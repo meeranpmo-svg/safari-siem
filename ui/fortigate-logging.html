@@ -1,0 +1,88 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FortiGate Traffic Logging</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- FortiGate Traffic Logging over /api/soc/netops/fgt-logging (engine/netops/fgt-logging.js): every accept rule of every FortiGate with its
+     logging (all sessions / security events only - the FortiOS default / nothing), the rules carrying traffic to watched addresses (the
+     domain controllers from LDAPS Clients) named apart, where each FortiGate sends its logs and what the SIEM received in 24 hours; a fix
+     is a four-eyes FortiManager change per rule, a standalone FortiGate gets the FortiOS commands. Reading changes nothing. -->
+<style>
+.mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-f]{cursor:pointer}.k .t[data-f]:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;background:rgba(127,140,160,.18)}.pill.bad,.pill.none,.pill.high{background:rgba(255,123,114,.18);color:#ff7b72}.pill.partial,.pill.utm,.pill.medium,.pill.maybe{background:rgba(227,179,65,.18);color:#e3b341}.pill.good,.pill.all{background:rgba(47,212,122,.16);color:#2fd47a}.pill.unknown,.pill.low{background:rgba(88,166,255,.15);color:#58a6ff}.pill.yes{background:rgba(255,123,114,.12);color:#ff9b94}
+.dv{border:1px solid rgba(127,140,160,.22);border-radius:10px;margin:0 0 10px;overflow:hidden}.dv>.h{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 12px;cursor:pointer}.dv>.h:hover{background:rgba(127,140,160,.07)}.dv>.h b{min-width:150px}.dv>.b{padding:6px 14px 12px;border-top:1px solid rgba(127,140,160,.15)}
+table.t2{width:100%;border-collapse:collapse;font-size:12.5px}table.t2 th,table.t2 td{text-align:left;padding:5px 7px;border-bottom:1px solid rgba(127,140,160,.15);vertical-align:top}
+pre.cli{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;padding:8px 10px;font:12px ui-monospace,Consolas,monospace;margin:6px 0}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;align-items:end}.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}textarea{width:100%;box-sizing:border-box}
+ul.fd{margin:4px 0 8px;padding-left:18px;font-size:12.5px}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Network security · logging</div><h1>FortiGate Traffic Logging</h1><div class="mut sm">Which rules log every session, which log security events only (the FortiOS default) or nothing - and whether the logs reach the SIEM</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><a class="btn" href="fortigate-fleet.html">FortiGate Fleet · changes</a><a class="btn" href="ldaps-clients.html">LDAPS Clients</a><button type="button" id="checkb" hidden>⟳ Check now</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <div class="k" id="kp"></div>
+ <section class="card"><div class="sm" id="watch"></div></section>
+ <section class="card" id="devs"><h2>FortiGates <span class="c" id="dc"></span></h2><div class="flt"><select id="fr" aria-label="Rules"><option value="">Every rule</option><option value="watched">Carrying watched traffic</option><option value="bad">Watched, not logging all</option><option value="utm">Security events only</option><option value="none">Logging nothing</option></select><input id="fq" placeholder="Search device, rule, address" aria-label="Search"></div><div id="list"></div></section>
+ <section class="card" id="setc" hidden><h2>Settings</h2><div class="form"><label style="grid-column:1/-1">Other addresses to watch - one IPv4 address or network per line<textarea id="sw" rows="3" dir="ltr" placeholder="10.0.1.0/24"></textarea></label><label>Watched ports (comma separated)<input id="sp" dir="ltr" value="389, 636, 3268, 3269"></label><label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="su" checked> Watch the domain controllers from LDAPS Clients</label><button type="button" id="saves">Save settings</button></div></section>
+ <p class="mut sm">Reading changes nothing. A fix is a FortiManager change per rule that a different person with the firewall approval scope approves; logging every session raises log volume, so start with the watched rules.</p>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  var F = { rules: '', q: '' }, OPEN = {}, SEL = {};
+  var STATE = { bad: 'needs fixing', partial: 'partly logged', good: 'logs all sessions', unknown: 'not read' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, /^\/(dashboards|api)\//.test(u) ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  function flash(t) { $('err').innerHTML = '<div class="card"><div class="ok">' + esc(t) + '</div></div>'; }
+  function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + (f && F.rules === f ? ' on' : '') + '"' + (f ? ' data-f="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function ruleOk(x) { if (F.rules === 'watched') return x.watched !== 'no'; if (F.rules === 'bad') return x.watched !== 'no' && x.log !== 'all'; if (F.rules === 'utm') return x.log === 'utm'; if (F.rules === 'none') return x.log === 'none'; return true; }
+  function draw() {
+    var K = V.kpis;
+    $('up').textContent = V.at ? 'checked ' + String(V.at).replace('T', ' ').slice(0, 16) + ' UTC' : 'not checked yet';
+    $('checkb').hidden = !can('operator');
+    if (!K) { $('kp').innerHTML = ''; $('watch').innerHTML = ''; $('list').innerHTML = '<div class="empty">' + esc(can('operator') ? 'Not checked yet - press Check now. It reads the FortiGates through FortiManager (read-only) and counts what the SIEM received.' : 'Not checked yet - an operator presses Check now.') + '</div>'; $('dc').textContent = ''; settings(); return; }
+    $('kp').innerHTML = tile('Watched rules not logging all', K.watched_bad, 'of ' + K.watched + ' carrying watched traffic', K.watched_bad ? 'bad' : 'ok', 'bad') + tile('Security events only', K.utm, 'of ' + K.accept + ' accept rules', K.utm ? 'warn' : 'ok', 'utm')
+      + tile('Logging nothing', K.none, 'accept rules', K.none ? 'bad' : 'ok', 'none') + tile('Traffic logs arriving', K.traffic_arriving + ' / ' + K.devices, 'FortiGates, last 24 h', K.traffic_arriving < K.devices ? 'warn' : 'ok', '') + tile('Nothing arriving', K.nothing_arriving, 'FortiGates silent for 24 h', K.nothing_arriving ? 'bad' : 'ok', '');
+    $('watch').innerHTML = '<b>Watching</b> ' + (V.watch.length ? V.watch.map(esc).join(', ') : '<span class="mut">no address - add the domain controllers in LDAPS Clients or here in the settings</span>') + ' <span class="mut">on ports ' + esc((V.ports || []).join(', ')) + '</span>' + (V.siem_error ? '<div class="err sm" style="margin-top:6px">' + esc(V.siem_error) + ' - the rules are still checked.</div>' : '');
+    list(); settings();
+  }
+  function list() {
+    var q = F.q.toLowerCase(), D = V.devices.filter(function (d) { return !q || (d.name + ' ' + d.site + ' ' + d.rules.map(function (x) { return x.id + ' ' + x.name + ' ' + x.dstaddr.join(' '); }).join(' ')).toLowerCase().indexOf(q) >= 0; });
+    if (F.rules) D = D.filter(function (d) { return d.rules.some(ruleOk); });
+    $('dc').textContent = D.length + ' of ' + V.devices.length;
+    $('list').innerHTML = D.map(function (d) { var open = OPEN[d.name] || F.rules || q, R = d.rules.filter(ruleOk), fixable = d.via !== 'direct' && can('operator');
+      return '<div class="dv" id="dv-' + esc(d.name) + '"><div class="h" data-dv="' + esc(d.name) + '" role="button" tabindex="0"><span class="pill ' + esc(d.state) + '">' + esc(STATE[d.state] || d.state) + '</span><b dir="ltr">' + esc(d.name) + '</b><span class="sm mut">' + esc([d.site, d.model, d.via === 'direct' ? 'standalone' : 'FortiManager'].filter(Boolean).join(' · ')) + '</span><span class="sp"></span>'
+        + '<span class="sm">' + esc(d.kpis.all + ' all · ' + d.kpis.utm + ' security only · ' + d.kpis.none + ' none') + '</span><span class="sm ' + (d.arrived.traffic ? '' : 'mut') + '">SIEM 24 h: ' + esc(d.arrived.traffic) + ' traffic, ' + esc(d.arrived.other) + ' other</span></div>'
+        + (open ? '<div class="b">' + (d.findings.length ? '<ul class="fd">' + d.findings.map(function (f) { return '<li><span class="pill ' + esc(f.sev) + '">' + esc(f.sev) + '</span> ' + esc(f.text) + '</li>'; }).join('') + '</ul>' : '')
+          + '<div class="sm mut">Logs sent to: ' + (d.dest.length ? d.dest.map(function (x) { return esc(x.kind + (x.server ? ' ' + x.server : '') + (x.to_siem ? ' (this platform)' : '')); }).join(', ') : 'nowhere read') + (d.unread.length ? ' · not read: ' + esc(d.unread.join(', ')) : '') + '</div>'
+          + (R.length ? '<table class="t2"><thead><tr>' + (fixable ? '<th></th>' : '') + '<th>Rule</th><th>From → to</th><th>Destination</th><th>Service</th><th>Logs</th><th>Watched</th></tr></thead><tbody>' + R.map(function (x) { var can2 = fixable && x.log !== 'all';
+              return '<tr>' + (fixable ? '<td>' + (can2 ? '<input type="checkbox" data-sel="' + esc(d.name) + '|' + x.id + '"' + (SEL[d.name + '|' + x.id] ? ' checked' : '') + ' aria-label="Select rule ' + x.id + '">' : '') + '</td>' : '') + '<td><b>' + esc(x.id) + '</b>' + (x.name ? '<div class="mut">' + esc(x.name) + '</div>' : '') + '</td><td class="sm">' + esc(x.src + ' → ' + x.dst_intf) + '</td><td class="sm" dir="ltr">' + esc(x.dstaddr.join(', ')) + '</td><td class="sm">' + esc(x.service.join(', ')) + '</td>'
+                + '<td><span class="pill ' + esc(x.log) + '">' + esc(x.log_label) + '</span></td><td>' + (x.watched === 'no' ? '<span class="mut sm">–</span>' : '<span class="pill ' + esc(x.watched) + '">' + (x.watched === 'yes' ? 'carries' : 'may carry') + '</span>' + (x.watches.length ? '<div class="sm mut">' + esc(x.watches.join(', ')) + '</div>' : x.unresolved ? '<div class="sm mut">an object could not be resolved</div>' : '')) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No rule matches.</div>')
+          + (fixable && d.rules.some(function (x) { return x.log !== 'all'; }) ? '<div class="flt"><input id="rs-' + esc(d.name) + '" placeholder="Why (at least 10 characters) - e.g. LDAPS to the domain controllers must reach the SIEM" style="flex:1;min-width:280px"><button type="button" data-prop="' + esc(d.name) + '">Propose "log all sessions" for the selected rules</button></div><div class="sm mut">One FortiManager change per rule; a different person with the firewall approval scope approves it in FortiGate Fleet → Changes.</div>' : '')
+          + (d.via === 'direct' && d.fix ? '<div class="sm" style="margin-top:8px"><b>Standalone FortiGate</b> - give its owner these FortiOS commands (in a maintenance window):</div><pre class="cli" id="cli-' + esc(d.name) + '">' + esc(d.fix) + '</pre><button type="button" class="sm" data-copy="cli-' + esc(d.name) + '">Copy</button>' : '')
+          + '</div>' : '') + '</div>'; }).join('') || '<div class="empty">No FortiGate matches.</div>';
+  }
+  function settings() { if (!can('admin')) { $('setc').hidden = true; return; } $('setc').hidden = false; var st = V.settings || {}; if ($('sw').dataset.set) return; $('sw').dataset.set = '1';
+    $('sw').value = (st.watch || []).join('\n'); $('sp').value = (st.ports || []).join(', '); $('su').checked = st.use_dcs !== false; }
+  function load() { return req('GET', '/netops/fgt-logging').then(function (j) { V = j; $('main').hidden = false; if (!$('err').querySelector('.ok')) $('err').innerHTML = ''; draw(); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'FortiGate Traffic Logging is not on this server yet - run the platform update.' : e.status === 403 ? 'FortiGate traffic logging is shown to analysts and above.' : e.message) + '</div></div>'; }); }
+  $('fr').addEventListener('change', function () { F.rules = $('fr').value; draw(); });
+  $('fq').addEventListener('input', function () { F.q = $('fq').value; list(); });
+  document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-f],[data-dv]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
+  document.addEventListener('change', function (e) { var t = e.target; if (t && t.hasAttribute && t.hasAttribute('data-sel')) SEL[t.getAttribute('data-sel')] = t.checked; });
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-f],[data-dv],[data-prop],[data-copy],#saves'); if (!t) return;
+    if (t.hasAttribute('data-f')) { F.rules = F.rules === t.getAttribute('data-f') ? '' : t.getAttribute('data-f'); $('fr').value = F.rules; draw(); $('devs').scrollIntoView({ block: 'start' }); }
+    else if (t.hasAttribute('data-dv')) { var n = t.getAttribute('data-dv'); OPEN[n] = !OPEN[n]; list(); }
+    else if (t.hasAttribute('data-copy')) { var txt = $(t.getAttribute('data-copy')).textContent; try { navigator.clipboard.writeText(txt).then(function () { t.textContent = 'Copied'; }, function () { t.textContent = 'Select and copy'; }); } catch (x) { t.textContent = 'Select and copy'; } }
+    else if (t.hasAttribute('data-prop')) { var dn = t.getAttribute('data-prop'), ids = Object.keys(SEL).filter(function (k) { return SEL[k] && k.indexOf(dn + '|') === 0; }).map(function (k) { return Number(k.split('|')[1]); }), why = ($('rs-' + dn) || {}).value || '';
+      if (!ids.length) { say(new Error('Select the rules to log, in ' + dn + '.')); return; } if (why.trim().length < 10) { say(new Error('Say why, in at least 10 characters.')); return; }
+      t.disabled = true; req('POST', '/netops/fgt-logging/propose', { device: dn, policyids: ids, reason: why.trim() }).then(function (r) { ids.forEach(function (i) { delete SEL[dn + '|' + i]; }); flash(r.proposed.length + ' change(s) proposed: ' + r.proposed.map(function (c) { return c.id; }).join(', ') + '. ' + r.note); list(); }, say).then(function () { t.disabled = false; }); }
+    else if (t.id === 'saves') { var w = $('sw').value.split(/[\s,;]+/).map(function (x) { return x.trim(); }).filter(Boolean), p = $('sp').value.split(/[\s,;]+/).filter(Boolean).map(Number);
+      req('PUT', '/netops/fgt-logging/settings', { watch: w, ports: p, use_dcs: $('su').checked }).then(function () { $('sw').dataset.set = ''; flash('Settings saved - press Check now.'); return load(); }, say); }
+  });
+  $('checkb').addEventListener('click', function () { $('checkb').disabled = true; req('POST', '/netops/fgt-logging/check').then(function (v) { V = v; flash('Checked ' + v.kpis.devices + ' FortiGate(s): ' + v.kpis.watched_bad + ' watched rule(s) not logging all.'); draw(); }, say).then(function () { $('checkb').disabled = false; }); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(load);
+})();
+</script></body></html>
