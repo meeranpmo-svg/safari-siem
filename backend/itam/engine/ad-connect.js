@@ -77,17 +77,43 @@ function createAdConnect(app, opts = {}) {
     k.once('error', () => { clearTimeout(t); ok([]); /* no LDAPS here: reported by the reachability check */ }); }));
   // the port is open but the TLS handshake is cut: either the DC has no certificate LDAPS can use, or it speaks only TLS 1.0 / 1.1.
   // An old-protocol handshake is tried ONLY to tell the two apart (read only, nothing sent; the connection itself always needs TLS 1.2)
-  const RESET = /ECONNRESET|EPIPE|socket disconnected before secure|socket hang up|wrong version number|handshake failure|unsupported protocol|no protocols available/i;
-  const hs = (host, servername, port, o) => new Promise((ok) => { let k; try { k = tls.connect(Object.assign({ host, port, servername, rejectUnauthorized: false }, o)); } catch (e) { ok('error'); return; }
-    const t = setTimeout(() => { k.destroy(); ok('timeout'); }, opts.probeMs || 4000);
-    k.once('secureConnect', () => { clearTimeout(t); k.destroy(); ok('ok'); });
-    k.once('error', (e) => { clearTimeout(t); ok(RESET.test(String(e.code || '') + ' ' + String(e.message || '')) ? 'reset' : 'error'); }); });
-  const tlsProbe = opts.tlsProbe || (async (host, servername, port = PORT) => { const r = await hs(host, servername, port, { minVersion: 'TLSv1.2' }); if (r !== 'reset') return r;
-    return (await hs(host, servername, port, { minVersion: 'TLSv1', maxVersion: 'TLSv1.1', ciphers: 'DEFAULT:@SECLEVEL=0' })) === 'ok' ? 'legacy' : 'reset'; });
-  const NO_CERT = (n) => ({ code: 'no_cert', text: 'accepts the connection on ' + PORT + ' but closes it at the TLS handshake - the domain controller has no certificate LDAPS can use',
-    fix: 'On ' + n + ': certlm.msc -> Personal -> Certificates needs a certificate issued to ' + n + ' with Server Authentication and its private key - from your AD CS the "Domain Controller Authentication" or "Kerberos Authentication" template (auto-enrolment: gpupdate /force then certutil -pulse). Check with certutil -verifystore My; while none is usable the System log shows Schannel event 36886. LDAPS picks a new certificate up within minutes, no restart. If a good certificate is there: a firewall doing SSL / deep inspection on TCP ' + PORT + ' also cuts the handshake - exempt it.' });
-  const OLD_TLS = (n) => ({ code: 'old_tls', text: 'speaks only TLS 1.0 / 1.1 on LDAPS - the platform requires TLS 1.2',
-    fix: 'Enable TLS 1.2 for Schannel on ' + n + ' (HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols\\TLS 1.2\\Server: Enabled = 1, DisabledByDefault = 0) and restart it in a maintenance window. Windows Server 2012 R2 and later have it on unless a hardening policy turned it off.' });
+  const RESET = /ECONNRESET|EPIPE|socket disconnected before secure|socket hang up|wrong version number|handshake failure|unsupported protocol|no protocols available|protocol version|insufficient security|no shared signature|no suitable signature/i;
+  // what was agreed in a handshake: protocol, cipher, the certificate's key size and signature hash (read from its DER)
+  const SIG = [['md5', '06092a864886f70d010104'], ['sha1', '06092a864886f70d010105'], ['sha1', '06072a8648ce3d0401'], ['sha256', '06092a864886f70d01010b'], ['sha256', '06082a8648ce3d040302'], ['sha384', '06092a864886f70d01010c'], ['sha512', '06092a864886f70d01010d']];
+  const sigOf = (raw) => { if (!raw) return ''; const h = raw.toString('hex'); let best = ''; let at = Infinity; for (const [n, o] of SIG) { const i = h.lastIndexOf(o); if (i >= 0 && (best === '' || i > at)) { best = n; at = i; } } return best; };
+  const hs = (host, servername, port, o) => new Promise((ok) => { let k; try { k = tls.connect(Object.assign({ host, port, servername, rejectUnauthorized: false }, o)); } catch (e) { ok({ state: 'error' }); return; }
+    const t = setTimeout(() => { k.destroy(); ok({ state: 'timeout' }); }, opts.probeMs || 4000);
+    k.once('secureConnect', () => { clearTimeout(t); const c = k.getPeerCertificate(false) || {}, ci = k.getCipher() || {};
+      const d = { protocol: k.getProtocol() || '', cipher: ci.standardName || ci.name || '', bits: c.bits || 0, sig: sigOf(c.raw), cert: !!(c && c.raw) }; k.destroy(); ok({ state: 'ok', detail: d }); });
+    k.once('error', (e) => { clearTimeout(t); ok({ state: RESET.test(String(e.code || '') + ' ' + String(e.message || '')) ? 'reset' : 'error' }); }); });
+  // one thing changed at a time: TLS 1.2 as the platform connects; TLS 1.2 with older crypto allowed (SHA-1 signature, small key,
+  // CBC ciphers); then TLS 1.0 / 1.1. Read only - nothing is sent; the platform itself always connects with TLS 1.2 and its normal settings
+  const WEAK = { ciphers: 'ALL:@SECLEVEL=0' };
+  const NOSHA1 = 'RSA-PSS+SHA256:RSA-PSS+SHA384:RSA-PSS+SHA512:RSA+SHA256:RSA+SHA384:RSA+SHA512:ECDSA+SHA256:ECDSA+SHA384:ECDSA+SHA512';
+  const tlsProbe = opts.tlsProbe || (async (host, servername, port = PORT) => {
+    const a = await hs(host, servername, port, { minVersion: 'TLSv1.2' }); if (a.state !== 'reset') return a;
+    const b = await hs(host, servername, port, Object.assign({ minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' }, WEAK));
+    if (b.state === 'ok') { // the same, refusing SHA-1 handshake signatures: if that fails, the DC signs the handshake with SHA-1 only
+      const n = await hs(host, servername, port, Object.assign({ minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', sigalgs: NOSHA1 }, WEAK));
+      return { state: 'weak', detail: Object.assign(b.detail, { sha1_handshake: n.state !== 'ok' }) }; }
+    const c = await hs(host, servername, port, Object.assign({ minVersion: 'TLSv1', maxVersion: 'TLSv1.1' }, WEAK)); if (c.state === 'ok') return { state: 'legacy', detail: c.detail };
+    return { state: 'reset' }; });
+  const st = (r) => (typeof r === 'string' ? { state: r === 'ok' ? 'ok' : r } : r || { state: 'error' });
+  const seen = (d) => (d ? 'it answered with ' + [d.protocol, d.cipher, d.bits ? d.bits + '-bit key' : '', d.sig ? 'certificate signed with ' + d.sig.toUpperCase() : ''].filter(Boolean).join(', ') : '');
+  const certWeak = (d) => [d && d.bits && d.bits < 2048 ? 'a ' + d.bits + '-bit key' : '', d && /^(sha1|md5)$/.test(d.sig) ? 'a ' + d.sig.toUpperCase() + ' signature' : ''].filter(Boolean);
+  const NEWCERT = (n) => 'Issue ' + n + ' a new certificate - RSA 2048-bit or larger, signed with SHA-256: from your CA a duplicate of the "Kerberos Authentication" template with Minimum key size 2048; the CA must itself sign with SHA-256 (on the CA: certutil -getreg ca\\csp\\CNGHashAlgorithm). Then on ' + n + ': certutil -pulse, and remove the old certificate from certlm.msc -> Personal.';
+  const NO_CERT = (n) => ({ code: 'no_cert', text: 'accepts the connection on ' + PORT + ' but closes it at the TLS handshake, whatever TLS version or crypto is offered - the domain controller has no certificate LDAPS can use',
+    fix: 'On ' + n + ': certlm.msc -> Personal -> Certificates needs a certificate issued to ' + n + ' with Server Authentication and its private key - from your AD CS the "Domain Controller Authentication" or "Kerberos Authentication" template (auto-enrolment: gpupdate /force then certutil -pulse). Check with certutil -verifystore My; while none is usable the System log shows Schannel event 36886. If a good certificate is there: a firewall doing SSL / deep inspection on TCP ' + PORT + ' also cuts the handshake - exempt it.' });
+  // a certificate whose private key is in an old CryptoAPI provider (the version 1 "Domain Controller" template) can sign the TLS 1.2
+  // handshake with SHA-1 only - Schannel then offers nothing else
+  const SHA1HS = (n) => 'The certificate LDAPS uses on ' + n + ' keeps its private key in an old CryptoAPI provider, which can sign only with SHA-1 - typical of the version 1 "Domain Controller" template. Issue it a certificate whose key is in the "Microsoft Software Key Storage Provider": on the CA duplicate "Kerberos Authentication" (Cryptography tab: Provider Category = Key Storage Provider, RSA 2048, request hash SHA256), issue it, supersede "Domain Controller" with it, then on ' + n + ': certutil -pulse and remove the old one from certlm.msc -> Personal. certutil -store My on ' + n + ' shows "Provider = Microsoft RSA SChannel Cryptographic Provider" (or another CSP) for the old one.';
+  const WEAK_TLS = (n, d) => { const cw = certWeak(d), s1 = !!(d && d.sha1_handshake), oldCipher = !s1 && !cw.length && d && d.cipher && !/GCM|CHACHA/i.test(d.cipher);
+    return { code: 'weak_tls', detail: d || null, text: 'TLS 1.2 works, but only with crypto below the platform\'s minimum' + (s1 ? ': the domain controller signs the TLS handshake with SHA-1 only' : '') + (cw.length ? (s1 ? '; ' : ': ') + 'the certificate has ' + cw.join(' and ') : '') + (oldCipher ? ': only old cipher suites (' + d.cipher + ')' : '') + ' - ' + seen(d),
+      fix: (s1 ? SHA1HS(n) + ' ' : '') + (cw.length && !s1 ? NEWCERT(n) + ' ' : '') + (oldCipher ? 'Turn on the TLS 1.2 ECDHE AES-GCM cipher suites on ' + n + ': Group Policy -> Computer Configuration -> Administrative Templates -> Network -> SSL Configuration Settings -> SSL Cipher Suite Order (put TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 and TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 first); Windows Server 2012 R2 needs update KB2919355 for them.' : '') || NEWCERT(n) }; };
+  const OLD_TLS = (n, d) => { const cw = certWeak(d);
+    return { code: 'old_tls', detail: d || null, text: 'speaks only ' + ((d && d.protocol) || 'TLS 1.0 / 1.1') + ' on LDAPS - the platform requires TLS 1.2 - ' + seen(d),
+      fix: 'Enable TLS 1.2 for Schannel on ' + n + ' (HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols\\TLS 1.2\\Server: Enabled = 1, DisabledByDefault = 0) and restart it in a maintenance window. Windows Server 2008 R2 has it off by default; 2012 and later have it on unless a hardening policy turned it off.' + (cw.length ? ' The certificate also has ' + cw.join(' and ') + ': ' + NEWCERT(n) : '') }; };
+  const diagOf = (r, n) => { const x = st(r); return x.state === 'reset' ? NO_CERT(n) : x.state === 'weak' ? WEAK_TLS(n, x.detail) : x.state === 'legacy' ? OLD_TLS(n, x.detail) : null; };
   const FQDN = /^(?=.{3,253}$)[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
   const isName = (x) => FQDN.test(x) && !isIp(x) && !/^\d+(\.\d+)+$/.test(x);
   const domOf = (fqdn) => { const p = String(fqdn || '').toLowerCase().replace(/\.$/, '').split('.'); return p.length >= 3 ? p.slice(1).join('.') : ''; };
@@ -145,8 +171,8 @@ function createAdConnect(app, opts = {}) {
     // no records anywhere, but addresses were typed: the addresses themselves, named from their certificate
     if (!out.length) for (const ip of servers) out.push({ host: dcName[ip] || ip, url: 'ldaps://' + (dcName[ip] || ip) + ':' + PORT, ip: dcName[ip] ? ip : '', address: ip, resolvable: false, ldaps: await reach(ip, PORT), typed: true });
     // port 636 open is not yet LDAPS: the handshake is tried (no certificate / old TLS cut it)
-    await Promise.all(out.filter((x) => x.ldaps === 'open').map(async (x) => { const h = x.resolvable ? x.host : x.address || x.host, r = await tlsProbe(h, isName(x.host) ? x.host : undefined);
-      if (r === 'reset' || r === 'legacy') { x.ldaps = r === 'reset' ? 'tls_reset' : 'old_tls'; x.ports = { 636: x.ldaps }; x.diag = (r === 'reset' ? NO_CERT : OLD_TLS)(isName(x.host) ? x.host : h); step(false, h + ': ' + x.diag.text); } }));
+    await Promise.all(out.filter((x) => x.ldaps === 'open').map(async (x) => { const h = x.resolvable ? x.host : x.address || x.host, r = await tlsProbe(h, isName(x.host) ? x.host : undefined), dg = diagOf(r, isName(x.host) ? x.host : h);
+      if (dg) { x.ldaps = { no_cert: 'tls_reset', weak_tls: 'weak_tls', old_tls: 'old_tls' }[dg.code]; x.ports = { 636: x.ldaps }; x.diag = dg; step(false, h + ': ' + dg.text); } }));
     // a domain controller that does not answer on LDAPS: LDAP (389), Kerberos (88) and DNS (53) are tried too, to say WHY
     await Promise.all(out.filter((x) => x.ldaps !== 'open' && !x.diag).map(async (x) => { const h = x.resolvable ? x.host : x.address || x.host;
       const [l, k, d] = await Promise.all([reach(h, 389), reach(h, 88), reach(h, 53)]); x.ports = { 636: x.ldaps, 389: l, 88: k, 53: d }; x.diag = diagnose(x, h); step(false, h + ': ' + x.diag.text); }));
@@ -183,8 +209,8 @@ function createAdConnect(app, opts = {}) {
       s.once('secureConnect', () => { clearTimeout(t); const p = s.getPeerCertificate(true); s.destroy(); resolve(p); });
       s.once('error', (e) => { clearTimeout(t); reject(e); });
     }).catch(async (e) => { warn('cert', 'AD connect: certificate not read', { host, err: String(e.code || e.message).slice(0, 80) });
-      if (RESET.test(String(e.code || '') + ' ' + String(e.message || ''))) { const r = await tlsProbe(host, isIp(named) ? undefined : named, port);
-        if (r === 'reset' || r === 'legacy') { const d = (r === 'reset' ? NO_CERT : OLD_TLS)(named); throw Object.assign(httpErr(424, d.text + '. ' + d.fix), { diag: d.code }); } }
+      if (RESET.test(String(e.code || '') + ' ' + String(e.message || ''))) { const d = diagOf(await tlsProbe(host, isIp(named) ? undefined : named, port), named);
+        if (d) { warn('cert-tls', 'AD connect: LDAPS handshake refused', { host, diag: d.code }); throw Object.assign(httpErr(424, d.text + '. ' + d.fix), { diag: d.code }); } }
       const dnsFail = /EAI_AGAIN|ENOTFOUND|ENODATA|ESERVFAIL/.test(String(e.code || '') + String(e.message || '')) && !isIp(host);
       throw Object.assign(httpErr(424, netWhy(e, host) + (dnsFail ? ' - or give its IP address: the platform connects to the IP and still verifies the certificate as ' + named : '')), dnsFail ? { need_ip: named } : {}); });
     if (!got || !got.raw) throw httpErr(424, host + ' presented no certificate');

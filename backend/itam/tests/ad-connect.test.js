@@ -103,7 +103,7 @@ test('port 636 open but the TLS handshake cut (ECONNRESET): no certificate LDAPS
   await new Promise((r) => cut.listen(0, '127.0.0.1', r)); t.after(() => cut.close());
   const s = await setup(t);
   let r = await s.call('POST', '/ad-connect/certificate', { server: 'dc01.corp-hq.com:' + cut.address().port, ip: '127.0.0.1' }); assert.equal(r.status, 424, r.raw);
-  assert.match(r.json.error, /closes it at the TLS handshake - the domain controller has no certificate LDAPS can use/); assert.match(r.json.error, /certlm\.msc.*issued to dc01\.corp-hq\.com.*Schannel event 36886/);
+  assert.match(r.json.error, /closes it at the TLS handshake, whatever TLS version or crypto is offered - the domain controller has no certificate LDAPS can use/); assert.match(r.json.error, /certlm\.msc.*issued to dc01\.corp-hq\.com.*Schannel event 36886/);
   assert.doesNotMatch(r.json.error, /ECONNRESET/, 'not the raw error');
   // discovery: the handshake decides - one DC without a certificate, one with only old TLS, one fine
   const nf = () => Object.assign(new Error('nf'), { code: 'ENOTFOUND' });
@@ -115,6 +115,21 @@ test('port 636 open but the TLS handshake cut (ECONNRESET): no certificate LDAPS
   assert.equal(by['10.8.0.1'].ldaps, 'tls_reset'); assert.equal(by['10.8.0.1'].diag.code, 'no_cert');
   assert.equal(by['10.8.0.2'].ldaps, 'old_tls'); assert.equal(by['10.8.0.2'].diag.code, 'old_tls'); assert.match(by['10.8.0.2'].diag.fix, /SCHANNEL\\Protocols\\TLS 1\.2\\Server/);
   assert.match(r.json.why, /^$|.*/); assert.ok(r.json.steps.some((x) => !x.ok && /10\.8\.0\.1: accepts the connection/.test(x.text)));
+});
+
+test('a handshake refused at TLS 1.2: one thing changed at a time says which - SHA-1 handshake signature only, TLS 1.1 only; a good DC reads normally', async (t) => {
+  // real local TLS servers behaving like old domain controllers (SYNTHETIC certificates)
+  const tlsM = require('node:tls'), ca = makeCA('Synthetic Old Root CA'), leaf = makeServerCert(ca, { cn: 'dc01.corp-hq.com', dns: ['dc01.corp-hq.com'] });
+  const serve = async (o) => { const v = tlsM.createServer(Object.assign({ key: leaf.key, cert: leaf.cert + ca.cert }, o), (k) => k.end()); v.on('tlsClientError', () => { /* the refused handshakes are the point */ });
+    await new Promise((r) => v.listen(0, '127.0.0.1', r)); t.after(() => v.close()); return v.address().port; };
+  const s = await setup(t), cert = (port) => s.call('POST', '/ad-connect/certificate', { server: 'dc01.corp-hq.com:' + port, ip: '127.0.0.1' });
+  let r = await cert(await serve({ sigalgs: 'RSA+SHA1', ciphers: 'ALL:@SECLEVEL=0' })); assert.equal(r.status, 424, r.raw);
+  assert.match(r.json.error, /TLS 1\.2 works, but .*signs the TLS handshake with SHA-1 only/); assert.match(r.json.error, /Key Storage Provider/); assert.match(r.json.error, /TLSv1\.2/);
+  assert.doesNotMatch(r.json.error, /speaks only/, 'not mistaken for old TLS');
+  r = await cert(await serve({ minVersion: 'TLSv1', maxVersion: 'TLSv1.1', ciphers: 'ALL:@SECLEVEL=0' })); assert.equal(r.status, 424, r.raw);
+  assert.match(r.json.error, /speaks only TLSv1\.1 on LDAPS/); assert.match(r.json.error, /SCHANNEL\\Protocols\\TLS 1\.2\\Server/);
+  r = await cert(await serve({})); assert.equal(r.status, 200, r.raw); assert.equal(r.json.root.fingerprint256, new (require('node:crypto').X509Certificate)(ca.cert).fingerprint256);
+  assert.ok(s.audits('ad_connect.certificate').length >= 1);
 });
 
 test('certificate: the presented certificate and the root CA with fingerprints; no root sent and LDAPS off are explained', async (t) => {
