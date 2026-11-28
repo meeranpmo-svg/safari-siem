@@ -1,0 +1,112 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email Configuration Assistant</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Email Configuration Assistant over /api/soc/mail-config (engine/collect/mail-config.js): Microsoft 365 (Exchange Online) and Mimecast
+     checked from DNS, a read-only Exchange Online PowerShell read-out the administrator uploads, and the Mimecast logs in the SIEM; each
+     check with its evidence, why it matters and the exact fix (console path and PowerShell); confirmations for what no API shows, risk
+     acceptance with an end date; the AI Configuration Assistant. Nothing here changes Microsoft 365 or Mimecast. -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 12px}.g2 .card,.g3 .card{margin:0}@media(max-width:1000px){.g2,.g3{grid-template-columns:1fr}}
+.mut{color:#8b93a4}.sm{font-size:12px}.hero{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.hero svg{flex:none}.k .t[data-f]{cursor:pointer}.k .t[data-f]:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
+.ar{cursor:pointer;transition:border-color .12s}.ar:hover,.ar.on{border-color:rgba(88,166,255,.6)}.ar .bar{display:flex;height:9px;border-radius:5px;overflow:hidden;background:rgba(127,140,160,.18);margin:8px 0}.ar .bar span{display:block;height:100%}
+.steps{list-style:none;margin:0;padding:0;counter-reset:st}.steps li{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid rgba(127,140,160,.15)}.steps li:last-child{border-bottom:0}.steps li::before{counter-increment:st;content:counter(st);flex:none;width:22px;height:22px;border-radius:50%;background:rgba(127,140,160,.25);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}.steps li.done::before{content:'✓';background:rgba(47,212,122,.25);color:#2fd47a}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;background:rgba(127,140,160,.18)}.pill.fail,.pill.critical{background:rgba(255,123,114,.18);color:#ff7b72}.pill.warn,.pill.high{background:rgba(240,136,62,.18);color:#f0883e}.pill.medium{background:rgba(227,179,65,.18);color:#e3b341}.pill.pass,.pill.confirmed{background:rgba(47,212,122,.16);color:#2fd47a}.pill.low,.pill.not_checked{background:rgba(88,166,255,.15);color:#58a6ff}.pill.na{background:rgba(127,140,160,.12);color:#8b93a4}
+.ck{border:1px solid rgba(127,140,160,.22);border-radius:10px;margin:0 0 8px;overflow:hidden}.ck>.h{display:flex;gap:10px;align-items:center;padding:9px 12px;cursor:pointer}.ck>.h:hover{background:rgba(127,140,160,.07)}.ck>.h b{flex:1}.ck>.b{padding:4px 14px 12px;border-top:1px solid rgba(127,140,160,.15)}
+.ck pre{white-space:pre-wrap;word-break:break-all;background:rgba(127,140,160,.1);border-radius:8px;padding:8px 10px;font:12px ui-monospace,Consolas,monospace;margin:6px 0}.ev{margin:4px 0;padding-left:18px;font-size:12.5px}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}textarea{width:100%;min-height:64px;box-sizing:border-box}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;align-items:end}.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Email security · configuration</div><h1>Email Configuration Assistant</h1><div class="mut sm">Microsoft 365 and Mimecast checked against good practice - what is wrong, why it matters and exactly how to fix it</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><a class="btn" href="m365-mail-admin.html">M365 Email Administration</a><a class="btn" href="mimecast-actions.html">Mimecast actions</a><button type="button" id="checkb" hidden>⟳ Check now</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <div class="g2">
+  <section class="card"><div class="hero"><div id="gauge"></div><div style="flex:1;min-width:260px"><div class="k" id="kp" style="margin:0"></div></div></div></section>
+  <section class="card"><h2>Set it up in four steps</h2><ol class="steps" id="steps"></ol></section>
+ </div>
+ <div class="g3" id="areas"></div>
+ <section class="card"><h2>Fix these first</h2><div id="next"></div></section>
+ <section class="card" id="cks"><h2>Every check <span class="c" id="cc"></span></h2><div class="flt"><select id="fs" aria-label="Status"><option value="">Every status</option><option value="fail">Fail</option><option value="warn">Warn</option><option value="not_checked">Not checked</option><option value="pass">Pass / confirmed</option><option value="accepted">Accepted risk</option></select><input id="fq" placeholder="Search" aria-label="Search"><span id="chip"></span></div><div id="list"></div></section>
+ <section class="card" id="askc" hidden><h2>Ask the AI Configuration Assistant</h2><textarea id="q" placeholder="How do I move DMARC to reject safely? How do I lock Exchange Online to accept mail only from Mimecast?" aria-label="Question"></textarea>
+  <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Reads the checks; it has no tool that changes anything - you make each change under your own sign-in.</span></div><div id="ans"></div></section>
+ <section class="card" id="setc" hidden><h2>Settings &amp; the Exchange Online read-out</h2><div id="set"></div></section>
+ <p class="mut sm">Nothing on this page changes Microsoft 365 or Mimecast. DNS is read live; Exchange Online from the read-only read-out you upload; Mimecast from its logs in the SIEM. Make each change in a pilot first.</p>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  var F = { status: '', area: '', q: '' }, OPEN = {};
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 120000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + (f && F.status === f ? ' on' : '') + '"' + (f ? ' data-f="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  function flash(t) { $('err').innerHTML = '<div class="card"><div class="ok">' + esc(t) + '</div></div>'; }
+  function gauge(sc) { var col = sc == null ? '#4a5162' : sc >= 85 ? '#2fd47a' : sc >= 60 ? '#e3b341' : '#ff7b72', R = 54, L = 2 * Math.PI * R, f = sc == null ? 0 : sc / 100;
+    return '<svg width="140" height="140" viewBox="0 0 140 140" role="img" aria-label="Configuration score ' + (sc == null ? 'not known' : sc) + '"><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="rgba(127,140,160,.2)" stroke-width="12"/><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="' + col + '" stroke-width="12" stroke-linecap="round" stroke-dasharray="' + (L * f).toFixed(1) + ' ' + L.toFixed(1) + '" transform="rotate(-90 70 70)"/><text x="70" y="72" text-anchor="middle" font-size="30" font-weight="700" fill="currentColor">' + (sc == null ? '–' : sc) + '</text><text x="70" y="94" text-anchor="middle" font-size="11" fill="#8b93a4">configured</text></svg>'; }
+  function draw() {
+    var K = V.kpis;
+    $('gauge').innerHTML = gauge(V.score);
+    $('kp').innerHTML = tile('Fail', K.fail, K.critical_open ? K.critical_open + ' critical' : '', K.fail ? 'bad' : 'ok', 'fail') + tile('Warn', K.warn, 'should be tightened', K.warn ? 'warn' : 'ok', 'warn') + tile('Pass / confirmed', K.pass, 'of ' + K.checks, 'ok', 'pass')
+      + tile('Not checked', K.not_checked, 'a step below is missing', K.not_checked ? '' : 'ok', 'not_checked') + tile('Accepted risk', K.accepted, 'with an end date', '', 'accepted') + tile('Coverage', K.coverage + '%', 'of the checks could be read', K.coverage < 70 ? 'warn' : '', '');
+    var st = V.settings || {}, man = V.checks.filter(function (c) { return c.manual; }), conf = man.filter(function (c) { return c.status === 'confirmed'; }).length;
+    var S = [[st.domains && st.domains.length, 'Your mail domains are set' + (st.domains && st.domains.length ? ': ' + st.domains.join(', ') : ' - add them in the settings below') + '.'],
+      [V.checked, V.checked ? 'DNS and Mimecast checked ' + String(V.checked.at).replace('T', ' ').slice(0, 16) + ' UTC.' : 'Press "Check now" to read DNS and the Mimecast logs.'],
+      [V.exo_at && V.exo_age_days <= 30, V.exo_at ? 'Exchange Online read-out from ' + String(V.exo_at).slice(0, 10) + (V.exo_age_days > 30 ? ' - ' + V.exo_age_days + ' days old: run it again.' : '.') : 'Download the read-only Exchange Online script, run it, upload its file (an administrator).'],
+      [conf === man.length, conf + ' of ' + man.length + ' Mimecast settings no API shows are confirmed by a person.']];
+    $('steps').innerHTML = S.map(function (x) { return '<li class="' + (x[0] ? 'done' : '') + '"><span>' + esc(x[1]) + '</span></li>'; }).join('');
+    var COL = { pass: '#2fd47a', warn: '#f0883e', fail: '#ff7b72', open: '#4a5162' };
+    $('areas').innerHTML = V.areas.map(function (a) { var t = Math.max(1, a.pass + a.warn + a.fail + a.open), seg = function (n, k) { return n ? '<span style="width:' + (100 * n / t).toFixed(1) + '%;background:' + COL[k] + '"></span>' : ''; };
+      return '<section class="card ar' + (F.area === a.area ? ' on' : '') + '" data-area="' + esc(a.area) + '" role="button" tabindex="0"><h2>' + esc(a.area) + '<span class="c">' + a.pass + ' pass · ' + a.warn + ' warn · ' + a.fail + ' fail · ' + a.open + ' not checked</span></h2><div class="bar">' + seg(a.pass, 'pass') + seg(a.warn, 'warn') + seg(a.fail, 'fail') + seg(a.open, 'open') + '</div></section>'; }).join('');
+    $('next').innerHTML = V.next.length ? V.next.map(function (n) { return '<div class="ck"><div class="h" data-go="' + esc(n.id) + '"><span class="pill ' + esc(n.status) + '">' + esc(n.status) + '</span><b>' + esc(n.title) + '</b><span class="pill ' + esc(n.severity) + '">' + esc(n.severity) + '</span><span class="sm mut">how to fix →</span></div></div>'; }).join('') : '<div class="empty">' + esc(V.kpis.not_checked ? 'Nothing failing in what could be read - finish the steps above to check the rest.' : 'Nothing to fix.') + '</div>';
+    list();
+    $('checkb').hidden = !can('operator'); $('askc').hidden = !can('operator'); $('aist').textContent = V.ai && V.ai.enabled ? 'Reads the checks; it has no tool that changes anything - you make each change under your own sign-in.' : 'AI not available: ' + ((V.ai && V.ai.reason) || '');
+    $('up').textContent = V.checked ? 'checked ' + String(V.checked.at).replace('T', ' ').slice(0, 16) + ' UTC' : 'not checked yet';
+    settings();
+  }
+  function list() {
+    var q = F.q.toLowerCase(), L = V.checks.filter(function (c) { return (!F.area || c.area === F.area) && (!F.status || (F.status === 'pass' ? c.status === 'pass' || c.status === 'confirmed' : F.status === 'accepted' ? !!c.accepted : c.status === F.status && !c.accepted)) && (!q || (c.id + ' ' + c.title + ' ' + c.why + ' ' + c.evidence.join(' ')).toLowerCase().indexOf(q) >= 0); });
+    $('cc').textContent = L.length + ' of ' + V.checks.length; $('chip').innerHTML = F.area || F.status ? '<span class="chip">' + esc([F.area, F.status].filter(Boolean).join(' · ')) + ' <button type="button" class="sm" id="clr">✕ show all</button></span>' : '';
+    var groups = ['DNS', 'Exchange Online', 'Mimecast'];
+    $('list').innerHTML = groups.map(function (g) { var G = L.filter(function (c) { return c.area === g; }); if (!G.length) return ''; return '<h3>' + esc(g) + '</h3>' + G.map(function (c) { var open = OPEN[c.id];
+      return '<div class="ck" id="ck-' + esc(c.id) + '"><div class="h" data-ck="' + esc(c.id) + '" role="button" tabindex="0" aria-expanded="' + (open ? 'true' : 'false') + '"><span class="pill ' + esc(c.status) + '">' + esc(c.status === 'not_checked' ? 'not checked' : c.status === 'na' ? 'n/a' : c.status) + '</span>' + (c.accepted ? '<span class="pill">accepted</span>' : '') + '<b>' + esc(c.title) + '</b><span class="pill ' + esc(c.severity) + '">' + esc(c.severity) + '</span><span class="sm mut">' + esc(c.id) + ' · NCA ECC ' + esc(c.nca) + '</span></div>'
+        + (open ? '<div class="b"><ul class="ev">' + c.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul>' + (c.accepted ? '<p class="sm">Accepted by ' + esc(c.accepted.by) + ' until ' + esc(c.accepted.until) + ': ' + esc(c.accepted.reason) + '</p>' : '')
+          + '<p class="sm"><b>Why it matters.</b> ' + esc(c.why) + '</p><p class="sm"><b>How to fix.</b> ' + esc(c.fix.where) + '</p>' + (c.fix.ps ? '<pre id="ps-' + esc(c.id) + '">' + esc(c.fix.ps) + '</pre><button type="button" class="sm" data-copy="ps-' + esc(c.id) + '">Copy PowerShell</button> ' : '')
+          + (can('admin') && c.manual && c.status !== 'confirmed' ? '<button type="button" class="sm" data-confirm="' + esc(c.id) + '">I checked it in Mimecast - confirm</button> ' : '')
+          + (can('admin') && (c.status === 'fail' || c.status === 'warn') && !c.accepted ? '<button type="button" class="sm" data-accept="' + esc(c.id) + '">Accept the risk…</button>' : '') + '</div>' : '') + '</div>'; }).join(''); }).join('') || '<div class="empty">No check matches.</div>';
+  }
+  function settings() { if (!can('admin')) { $('setc').hidden = true; return; } $('setc').hidden = false; var st = V.settings || {};
+    $('set').innerHTML = '<div class="form"><label>Mail domains (one per line)<textarea id="sd" rows="3">' + esc((st.domains || []).join('\n')) + '</textarea></label><label>Inbound gateway<select id="sg"><option value="mimecast">Mimecast (MX → Mimecast → Microsoft 365)</option><option value="microsoft">Microsoft 365 directly</option></select></label><label>Mimecast DKIM selectors (comma separated)<input id="ss" value="' + esc((st.mimecast_dkim_selectors || []).join(', ')) + '" placeholder="from Mimecast DNS Authentication - Outbound"></label><button type="button" id="saves">Save settings</button></div>'
+      + '<h3 style="margin-top:14px">Exchange Online read-out <span class="c">' + esc(V.exo_at ? 'last uploaded ' + String(V.exo_at).slice(0, 10) : 'not uploaded yet') + '</span></h3><p class="sm mut">Download the script, run it in PowerShell with the ExchangeOnlineManagement module as Global Reader (it only runs Get-* commands), then upload the sentra-mail-config.json it writes.</p>'
+      + '<div class="flt"><button type="button" id="dls">⬇ Download the read-only script</button><label class="btn">⬆ Upload sentra-mail-config.json<input type="file" id="upf" accept=".json,application/json" hidden></label></div>';
+    $('sg').value = st.gateway || 'mimecast'; }
+  function load() { return req('GET', '/mail-config').then(function (j) { V = j; $('main').hidden = false; if (!$('err').querySelector('.ok')) $('err').innerHTML = ''; draw(); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The Email Configuration Assistant is not on this server yet - run the platform update.' : e.status === 403 ? 'The email configuration is shown to analysts and above.' : e.message) + '</div></div>'; }); }
+  function openCheck(id) { OPEN[id] = true; F.status = ''; F.area = ''; F.q = ''; $('fs').value = ''; $('fq').value = ''; list(); var el = $('ck-' + id); if (el) el.scrollIntoView({ block: 'center' }); }
+  $('fs').addEventListener('change', function () { F.status = $('fs').value; draw(); });
+  $('fq').addEventListener('input', function () { F.q = $('fq').value; list(); });
+  document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-f],[data-ck],[data-area]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
+  document.addEventListener('change', function (e) { if (!e.target || e.target.id !== 'upf' || !e.target.files[0]) return; var f = e.target.files[0]; if (f.size > 1000000) { say(new Error('The file is larger than 1 MB - it is not the read-out.')); return; }
+    f.text().then(function (txt) { return req('POST', '/mail-config/exo', { readout: txt }); }).then(function (r) { flash('Exchange Online read-out from ' + String(r.at).slice(0, 10) + ' uploaded.'); V = r.view; draw(); }, say); });
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-f],[data-area],[data-ck],[data-go],[data-copy],[data-confirm],[data-accept],#clr,#saves,#dls'); if (!t) return;
+    if (t.hasAttribute('data-f')) { F.status = F.status === t.getAttribute('data-f') ? '' : t.getAttribute('data-f'); $('fs').value = F.status; draw(); $('cks').scrollIntoView({ block: 'start' }); }
+    else if (t.hasAttribute('data-area')) { F.area = F.area === t.getAttribute('data-area') ? '' : t.getAttribute('data-area'); draw(); $('cks').scrollIntoView({ block: 'start' }); }
+    else if (t.id === 'clr') { F.area = ''; F.status = ''; $('fs').value = ''; draw(); }
+    else if (t.hasAttribute('data-ck')) { var id = t.getAttribute('data-ck'); OPEN[id] = !OPEN[id]; list(); }
+    else if (t.hasAttribute('data-go')) openCheck(t.getAttribute('data-go'));
+    else if (t.hasAttribute('data-copy')) { var txt = $(t.getAttribute('data-copy')).textContent; try { navigator.clipboard.writeText(txt).then(function () { t.textContent = 'Copied'; }, function () { t.textContent = 'Select and copy'; }); } catch (x) { t.textContent = 'Select and copy'; } }
+    else if (t.hasAttribute('data-confirm')) { var n = window.prompt('What did you see in Mimecast? (the policy name / setting - recorded with your name, valid 180 days)'); if (!n) return; req('POST', '/mail-config/confirm', { check: t.getAttribute('data-confirm'), note: n }).then(function () { flash('Confirmed.'); load(); }, say); }
+    else if (t.hasAttribute('data-accept')) { var why = window.prompt('Why is this risk accepted? (at least 10 characters)'); if (!why) return; var until = window.prompt('Accepted until (YYYY-MM-DD, at most a year; a critical setting at most three months):'); if (!until) return;
+      req('POST', '/mail-config/accept', { check: t.getAttribute('data-accept'), reason: why, until: until.trim() }).then(function () { flash('Risk accepted until ' + until + '.'); load(); }, say); }
+    else if (t.id === 'saves') { var b = { domains: $('sd').value.split(/[\s,;]+/).map(function (x) { return x.trim(); }).filter(Boolean), gateway: $('sg').value, mimecast_dkim_selectors: $('ss').value.split(/[\s,;]+/).map(function (x) { return x.trim(); }).filter(Boolean) };
+      req('PUT', '/mail-config/settings', b).then(function () { flash('Settings saved - press Check now.'); load(); }, say); }
+    else if (t.id === 'dls') req('GET', '/mail-config/script').then(function (r) { var bl = new Blob([r.script], { type: 'text/plain' }), a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = r.file; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }, say);
+  });
+  $('checkb').addEventListener('click', function () { $('checkb').disabled = true; req('POST', '/mail-config/check').then(function (v) { V = v; flash('Checked: ' + v.kpis.fail + ' fail, ' + v.kpis.warn + ' warn.'); draw(); }, say).then(function () { $('checkb').disabled = false; }); });
+  $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
+    req('POST', '/mail-config/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>'; }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(load);
+})();
+</script></body></html>
