@@ -1,0 +1,127 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>M365 Email Administration</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Microsoft 365 email administration over /api/soc/m365/mailadmin (engine/collect/m365-mailadmin.js): the mail health score, every
+     Exchange Online mailbox with size against quota, archive and last activity, inbox rules that forward outside or delete / hide mail,
+     Exchange service health and the mail flow; disabling a rule, blocking / unblocking sign-in and signing a user out as proposals a
+     different person approves (run with a separate action app); the AI M365 Administrator. Names and rules for analysts and above. -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.mut{color:#8b93a4}.sm{font-size:12px}.hero{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.hero svg{flex:none}.k .t[data-go]{cursor:pointer}.k .t[data-go]:hover{outline:2px solid rgba(88,166,255,.55)}
+.ins{list-style:none;margin:0;padding:0}.ins li{display:flex;gap:10px;padding:7px 2px;border-bottom:1px solid rgba(127,140,160,.18)}.ins li:last-child{border-bottom:0}.ins i{width:9px;height:9px;border-radius:50%;margin-top:6px;flex:none;background:#58a6ff}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18);margin:1px 2px 1px 0}.pill.critical,.pill.external-forward,.pill.failed,.pill.rejected{background:rgba(255,123,114,.18);color:#ff7b72}
+.pill.high,.pill.deletes-mail,.pill.hides-mail{background:rgba(240,136,62,.18);color:#f0883e}.pill.medium,.pill.proposed{background:rgba(227,179,65,.18);color:#e3b341}.pill.low{background:rgba(88,166,255,.15);color:#58a6ff}.pill.done,.pill.approved,.pill.ok{background:rgba(47,212,122,.16);color:#2fd47a}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 10px}.tabs button{border-radius:16px}.tabs button.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}.tw{max-height:540px;overflow:auto}tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
+.q{display:flex;align-items:center;gap:6px;min-width:150px}.q .m{flex:1;height:7px;border-radius:4px;background:rgba(127,140,160,.2);overflow:hidden}.q .m i{display:block;height:100%}
+.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}textarea{width:100%;min-height:64px;box-sizing:border-box}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;align-items:end}.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Microsoft 365 · Exchange Online</div><h1>M365 Email Administration</h1><div class="mut sm">Mailboxes, inbox rules, Exchange service health and the mail flow - and actions a second person approves</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><a class="btn" href="m365-mail.html">Email logs</a><a class="btn" href="mimecast-actions.html">Mimecast actions</a><button type="button" id="readb" hidden>⟳ Read now</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <div class="g2"><section class="card"><div class="hero"><div id="gauge"></div><div style="flex:1;min-width:260px"><div class="k" id="kp" style="margin:0"></div></div></div></section><section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section></div>
+ <section class="card"><h2>What needs attention <span class="c" id="fc"></span></h2><div class="tw" id="find"></div></section>
+ <section class="card" id="tabc"><div class="tabs" id="tabs"><button type="button" data-tab="mbx" class="on">Mailboxes</button><button type="button" data-tab="rules">Inbox rules</button><button type="button" data-tab="health">Service &amp; mail flow</button><button type="button" data-tab="acts">Actions <span id="nact"></span></button></div>
+  <div class="flt" id="flt"></div><div class="tw" id="tab"></div></section>
+ <section class="card" id="askc" hidden><h2>Ask the AI M365 Administrator</h2><textarea id="q" placeholder="Is any mailbox forwarding mail outside? Which mailboxes will be full soon? Who still holds a licence without using the mailbox?" aria-label="Question"></textarea>
+  <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Read-only tools; an action is only ever a proposal a second person approves. It never sets or resets a password.</span></div><div id="ans"></div></section>
+ <section class="card" id="setc" hidden><h2>Action app <span class="c">a separate Entra ID app registration that may change things - the read-only Microsoft 365 app never does</span></h2><div id="set"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  var TAB = 'mbx', F = { mbx: '', rules: 'risky', q: '' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function tile(l, v, s, c, go) { return '<div class="t ' + (c || '') + '"' + (go ? ' data-go="' + esc(go) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(head, rows, empty) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(empty) + '</div>'; }
+  function words(x) { return String(x || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); }   // serviceDegradation → service degradation
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  function flash(t) { $('err').innerHTML = '<div class="card"><div class="ok">' + esc(t) + '</div></div>'; }
+  function gauge(sc) { var col = sc == null ? '#4a5162' : sc >= 85 ? '#2fd47a' : sc >= 60 ? '#e3b341' : '#ff7b72', R = 54, L = 2 * Math.PI * R, f = sc == null ? 0 : sc / 100;
+    return '<svg width="140" height="140" viewBox="0 0 140 140" role="img" aria-label="Mail health ' + (sc == null ? 'not known' : sc) + '"><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="rgba(127,140,160,.2)" stroke-width="12"/><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="' + col + '" stroke-width="12" stroke-linecap="round" stroke-dasharray="' + (L * f).toFixed(1) + ' ' + L.toFixed(1) + '" transform="rotate(-90 70 70)"/><text x="70" y="72" text-anchor="middle" font-size="30" font-weight="700" fill="currentColor">' + (sc == null ? '–' : sc) + '</text><text x="70" y="94" text-anchor="middle" font-size="11" fill="#8b93a4">mail health</text></svg>'; }
+  function draw() {
+    var K = V.kpis;
+    $('gauge').innerHTML = gauge(V.score);
+    $('kp').innerHTML = tile('Mailboxes', K.mailboxes, K.shared + ' shared · ' + K.storage_gb + ' GB', '', 'mbx:') + tile('Near their quota', K.near_quota, '80 % or more', K.near_quota ? 'warn' : 'ok', 'mbx:near_quota')
+      + tile('Forwarding outside', K.forwarding, 'inbox rules', K.forwarding ? 'bad' : 'ok', 'rules:external-forward') + tile('Risky rules', K.risky_rules, K.rules_scanned + ' of ' + K.mailboxes_with_mail + ' mailboxes checked', K.risky_rules ? 'warn' : 'ok', 'rules:risky')
+      + tile('Inactive 90+ days', K.inactive, 'licences to reclaim', '', 'mbx:inactive') + tile('Large, no archive', K.no_archive_large, '40 GB or more', K.no_archive_large ? 'warn' : '', 'mbx:no_archive')
+      + tile('Exchange Online', K.health ? words(K.health) : '–', K.issues + ' open issue(s)', K.issues ? 'warn' : K.health ? 'ok' : '', 'health:') + tile('Sign-in blocked', K.blocked_users, 'users', '', '');
+    $('ins').innerHTML = V.insights.map(function (s) { return '<li><i></i><span>' + esc(s) + '</span></li>'; }).join('');
+    $('fc').textContent = V.findings.length + ' item(s)';
+    $('find').innerHTML = table(['', 'What', 'Why', 'How to fix'], V.findings.map(function (f, i) { return '<tr class="click" data-fi="' + i + '"><td><span class="pill ' + esc(f.severity) + '">' + esc(f.severity) + '</span></td><td><b>' + esc(f.title) + '</b></td><td class="sm">' + esc(f.why) + '</td><td class="sm">' + esc(f.fix) + '</td></tr>'; }), V.at ? 'Nothing needs attention.' : 'Nothing read yet.');
+    var waiting = Array.isArray(V.actions) ? V.actions.filter(function (a) { return a.status === 'proposed'; }).length : V.actions; $('nact').textContent = waiting ? '(' + waiting + ' waiting)' : '';
+    $('readb').hidden = !can('operator'); $('askc').hidden = !can('operator'); $('aist').textContent = V.ai && V.ai.enabled ? 'Read-only tools; an action is only ever a proposal a second person approves. It never sets or resets a password.' : 'AI not available: ' + ((V.ai && V.ai.reason) || '');
+    $('note').textContent = V.note || ''; $('up').textContent = V.at ? 'read ' + String(V.at).replace('T', ' ').slice(0, 16) + ' UTC' : (V.connected ? 'not read yet' : 'Microsoft 365 not connected');
+    tab(); settings();
+  }
+  function quota(m) { var p = m.pct, c = p == null ? '#4a5162' : p >= 90 ? '#ff7b72' : p >= 80 ? '#e3b341' : '#2fd47a'; return '<div class="q"><div class="m"><i style="width:' + Math.min(100, p || 0) + '%;background:' + c + '"></i></div><span class="sm">' + (p == null ? '–' : esc(p) + '%') + '</span></div>'; }
+  function acts(uid, rid) { if (!can('operator') || !uid) return ''; return (rid ? '<button type="button" class="sm" data-a="disable-rule" data-u="' + esc(uid) + '" data-r="' + esc(rid) + '">Disable rule</button> ' : '') + '<button type="button" class="sm" data-a="block-signin" data-u="' + esc(uid) + '">Block sign-in</button> <button type="button" class="sm" data-a="revoke-sessions" data-u="' + esc(uid) + '">Sign out</button>'; }
+  function tab() {
+    document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === TAB); });
+    var T = $('tab'), q = (F.q || '').toLowerCase(), personal = Array.isArray(V.mailboxes);
+    if ((TAB === 'mbx' || TAB === 'rules') && !personal) { $('flt').innerHTML = ''; T.innerHTML = '<div class="empty">Mailbox names, addresses and inbox rules are personal data: they are shown to analysts and above. The counts above are for everyone.</div>'; return; }
+    if (TAB === 'mbx') {
+      $('flt').innerHTML = '<select id="mf" aria-label="Mailboxes"><option value="">All mailboxes</option><option value="near_quota">80 % full or more</option><option value="inactive">Inactive 90+ days</option><option value="no_archive">No archive</option><option value="shared">Shared</option></select><input id="fq" placeholder="Search name or address" aria-label="Search" value="' + esc(F.q) + '">';
+      $('mf').value = F.mbx;
+      var L = V.mailboxes.filter(function (m) { var f = F.mbx; return (!f || (f === 'near_quota' ? m.pct >= 80 : f === 'inactive' ? m.inactive_days >= 90 : f === 'no_archive' ? !m.archive : /shared/i.test(m.type))) && (!q || (m.upn + ' ' + m.name).toLowerCase().indexOf(q) >= 0); });
+      T.innerHTML = table(['Mailbox', 'Type', 'Used of quota', 'Size', 'Archive', 'Last activity', 'Sign-in', ''], L.slice(0, 1000).map(function (m) {
+        return '<tr><td><b>' + esc(m.name || m.upn) + '</b><div class="sm mut">' + esc(m.upn) + '</div></td><td class="sm">' + esc(m.type) + '</td><td>' + quota(m) + '</td><td class="sm">' + esc(m.used_gb + ' GB') + (m.quota_gb ? ' / ' + esc(m.quota_gb) + ' GB' : '') + '</td><td>' + (m.archive ? '<span class="pill ok">yes</span>' : '<span class="pill">no</span>') + '</td>'
+          + '<td class="sm">' + esc(m.last_activity || '–') + (m.inactive_days >= 90 ? ' <span class="pill low">' + esc(m.inactive_days) + ' d</span>' : '') + '</td><td>' + (m.enabled === false ? '<span class="pill high">blocked</span>' + (can('operator') && m.user_id ? ' <button type="button" class="sm" data-a="unblock-signin" data-u="' + esc(m.user_id) + '">Unblock</button>' : '') : m.enabled ? 'allowed' : '–') + '</td><td>' + (m.enabled !== false ? acts(m.user_id) : '') + '</td></tr>'; }), V.at ? 'No mailbox matches.' : 'Nothing read yet.');
+    } else if (TAB === 'rules') {
+      $('flt').innerHTML = '<select id="rf" aria-label="Rules"><option value="risky">Risky rules</option><option value="external-forward">Forwarding outside</option><option value="">All rules read</option></select><input id="fq" placeholder="Search user, rule, address" aria-label="Search" value="' + esc(F.q) + '"><span class="sm mut">' + esc(V.kpis.rules_scanned + ' of ' + V.kpis.mailboxes_with_mail + ' mailboxes read so far - each read covers more') + '</span>';
+      $('rf').value = F.rules;
+      var R = V.rules.filter(function (r) { var f = F.rules; return (!f || (f === 'risky' ? r.flags.length : r.flags.indexOf(f) >= 0)) && (!q || (r.upn + ' ' + r.name + ' ' + r.rule + ' ' + r.external.join(' ')).toLowerCase().indexOf(q) >= 0); });
+      T.innerHTML = table(['Mailbox', 'Rule', 'Enabled', 'Forwards to', 'Flags', ''], R.slice(0, 1000).map(function (r) {
+        return '<tr><td><b>' + esc(r.name || r.upn) + '</b><div class="sm mut">' + esc(r.upn) + (r.protected ? ' · protected account' : '') + '</div></td><td>' + esc(r.rule) + '</td><td>' + (r.enabled ? 'yes' : 'no') + '</td><td class="sm">' + esc(r.external.join(', ') || '–') + '</td><td>' + r.flags.map(function (f) { return '<span class="pill ' + esc(f) + '">' + esc(f) + '</span>'; }).join('') + '</td><td>' + (r.enabled ? acts(r.user_id, r.rule_id) : '') + '</td></tr>'; }), V.at ? 'No rule matches.' : 'Nothing read yet.');
+    } else if (TAB === 'health') {
+      $('flt').innerHTML = ''; var H = V.health, MF = V.mailflow;
+      T.innerHTML = '<h3>Exchange Online service</h3>' + (H ? '<p>Status: <b>' + esc(words(H.status)) + '</b></p>' + table(['Issue', 'Type', 'Status', 'Since', 'Impact'], (H.issues || []).map(function (i) { return '<tr><td><b>' + esc(i.id) + '</b> ' + esc(i.title) + '</td><td>' + esc(i.classification) + '</td><td>' + esc(i.status) + '</td><td class="sm">' + esc(String(i.start || '').slice(0, 16).replace('T', ' ')) + '</td><td class="sm">' + esc(i.impact || '') + '</td></tr>'; }), 'No open Exchange Online issue.') : '<div class="empty">Not read (ServiceHealth.Read.All).</div>')
+        + '<h3>Mail flow</h3>' + (MF && MF.kpis ? '<div class="k">' + Object.keys(MF.kpis).slice(0, 8).map(function (k) { return tile(k.replace(/_/g, ' '), MF.kpis[k], 'last ' + (MF.days || 7) + ' days', '', ''); }).join('') + '</div><p class="sm"><a href="m365-mail.html">Open the email logs →</a></p>' : '<div class="empty">No message trace in the SIEM yet - the Email logs page collects it (ExchangeMessageTrace.Read.All).</div>');
+    } else if (TAB === 'acts') {
+      $('flt').innerHTML = '';
+      if (!Array.isArray(V.actions)) { T.innerHTML = '<div class="empty">' + esc(V.actions + ' action(s) waiting - the details are shown to analysts and above.') + '</div>'; return; }
+      T.innerHTML = '<p class="sm mut">' + esc(V.action_app ? 'Approved actions run with the action app.' : 'No action app is set: an approved action is done in the Microsoft 365 / Entra admin centre by a person, then marked done here.') + ' Inbox rules are approved by an Exchange approver, sign-in by a SOC approver.</p>'
+        + table(['Action', 'On', 'Why', 'Proposed by', 'State', ''], V.actions.map(function (a) { var b = '';
+          if (a.status === 'proposed' && can('operator') && a.proposed_by !== ME.user && a.on_behalf_of !== ME.user) b = '<button type="button" data-dec="approved" data-id="' + esc(a.id) + '">Approve</button> <button type="button" data-dec="rejected" data-id="' + esc(a.id) + '">Reject</button>';
+          else if (a.status === 'proposed') b = '<span class="sm mut">waiting for a second person</span>';
+          if (a.status === 'approved' && can('operator')) b = '<button type="button" data-done="' + esc(a.id) + '">Mark done</button>';
+          return '<tr><td>' + esc(V.action_names[a.action] || a.action) + '<div class="sm mut">' + esc(a.id) + (a.risk === 'high' ? ' · high risk' : '') + '</div></td><td>' + esc(a.label) + '</td><td class="sm">' + esc(a.reason) + '</td><td class="sm">' + esc(a.proposed_by) + (a.on_behalf_of ? ' for ' + esc(a.on_behalf_of) : '') + '</td><td><span class="pill ' + esc(a.status) + '">' + esc(a.status) + '</span>' + (a.note || a.result ? '<div class="sm mut">' + esc(a.note || a.result) + '</div>' : '') + '</td><td>' + b + '</td></tr>'; }), 'No action proposed.');
+    }
+  }
+  function settings() { if (!can('admin')) { $('setc').hidden = true; return; } $('setc').hidden = false;
+    $('set').innerHTML = '<p class="sm">' + (V.action_app ? '<span class="pill ok">set</span>' : '<span class="pill">not set</span>') + ' Application permissions: <b>MailboxSettings.ReadWrite</b> (inbox rules), <b>User.EnableDisableAccount.All</b> (block / unblock sign-in), <b>User.RevokeSessions.All</b> (sign out). Nothing that resets a password or reads mail.</p>'
+      + '<div class="form"><label>Application (client) ID<input id="ai" autocomplete="off" placeholder="the action app, not the read-only one"></label><label>Client secret<input id="as" type="password" autocomplete="new-password"></label><button type="button" id="savea">Save</button>' + (V.action_app ? '<button type="button" id="rma">Remove</button>' : '') + '</div>'; }
+  function propose(action, uid, rid) {
+    var why = window.prompt((action === 'block-signin' ? 'Block sign-in and sign this user out everywhere. ' : '') + 'Why? (at least 10 characters - the approver reads this)'); if (!why) return;
+    req('POST', '/m365/mailadmin/actions', { action: action, user_id: uid, rule_id: rid || undefined, reason: why }).then(function (a) { flash(a.id + ' recorded: ' + (V.action_names[a.action] || a.action) + ' - ' + a.label + '. A second person approves it under Actions.'); load(); }, say);
+  }
+  function load() { return req('GET', '/m365/mailadmin').then(function (j) { V = j; $('main').hidden = false; if (!$('err').querySelector('.ok')) $('err').innerHTML = j.connected ? '' : '<div class="card"><div class="warn">Microsoft 365 is not connected - an administrator connects it in the Integration Hub (Microsoft 365), then Read now.</div></div>'; draw(); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'M365 Email Administration is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
+  document.addEventListener('change', function (e) { var t = e.target; if (!t) return; if (t.id === 'mf') { F.mbx = t.value; tab(); } else if (t.id === 'rf') { F.rules = t.value; tab(); } });
+  document.addEventListener('input', function (e) { if (e.target && e.target.id === 'fq') { F.q = e.target.value; tab(); var n = $('fq'); n.focus(); n.setSelectionRange(F.q.length, F.q.length); } });
+  document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-go]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
+  function go(g) { var p = g.split(':'); TAB = p[0] === 'rules' ? 'rules' : p[0] === 'health' ? 'health' : p[0] === 'acts' ? 'acts' : 'mbx'; F.q = ''; if (TAB === 'mbx') F.mbx = p[1] || ''; if (TAB === 'rules') F.rules = p[1] || 'risky'; tab(); $('tabc').scrollIntoView({ block: 'nearest' }); }
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-go],[data-tab],[data-fi],[data-a],[data-dec],[data-done],#savea,#rma'); if (!t) return;
+    if (t.hasAttribute('data-go')) go(t.getAttribute('data-go'));
+    else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); F.q = ''; tab(); }
+    else if (t.hasAttribute('data-fi')) { var f = V.findings[+t.getAttribute('data-fi')]; if (!f) return; var m = { quota: 'mbx:near_quota', inactive: 'mbx:inactive', archive: 'mbx:no_archive', forward: 'rules:external-forward', rule: 'rules:risky', service: 'health:', flow: 'health:' }[f.kind]; if (m) { go(m); if (f.user && Array.isArray(V.mailboxes)) { F.q = f.user; tab(); } } }
+    else if (t.hasAttribute('data-a')) propose(t.getAttribute('data-a'), t.getAttribute('data-u'), t.getAttribute('data-r'));
+    else if (t.hasAttribute('data-dec')) { var d = t.getAttribute('data-dec'), c = d === 'rejected' ? window.prompt('Why is it rejected?') : ''; if (d === 'rejected' && !c) return; t.disabled = true;
+      req('POST', '/m365/mailadmin/actions/' + encodeURIComponent(t.getAttribute('data-id')) + '/decide', { decision: d, comment: c || '' }).then(function (a) { flash(a.id + ': ' + a.status + (a.note || a.result ? ' - ' + (a.note || a.result) : '')); load(); }, say); }
+    else if (t.hasAttribute('data-done')) { var nt = window.prompt('What was done in the admin centre?'); if (nt) req('POST', '/m365/mailadmin/actions/' + encodeURIComponent(t.getAttribute('data-done')) + '/done', { note: nt }).then(load, say); }
+    else if (t.id === 'savea') { var b = { client_id: $('ai').value.trim(), client_secret: $('as').value }; $('as').value = ''; req('PUT', '/m365/mailadmin/action-app', b).then(function () { flash('Action app saved.'); load(); }, say); }
+    else if (t.id === 'rma') req('PUT', '/m365/mailadmin/action-app', { remove: true }).then(load, say);
+  });
+  $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
+    req('POST', '/m365/mailadmin/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: ' + r.proposed.map(esc).join(', ') + ' - a different person approves.</p>' : ''); load(); }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
+  $('readb').addEventListener('click', function () { $('readb').disabled = true; req('POST', '/m365/mailadmin/read').then(function (r) { flash(r.ok ? 'Read ' + r.mailboxes + ' mailboxes and the inbox rules of ' + r.rules_read + '.' : 'Read with gaps: ' + Object.keys(r.errors).join(', ') + ' - see "Not read" below.'); return load(); }, say).then(function () { $('readb').disabled = false; }); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(load);
+})();
+</script></body></html>
