@@ -292,6 +292,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('approvers/routes.js'); // approver list pushed by IT Asset Management (Roles & Functions): operators who may approve infra / security
   if (state) routeModules.push('netops/routes.js'); // AI Network Engineer: device polling, findings, troubleshooting, AI assistant, change plans
   if (state) routeModules.push('netops/synthetic-routes.js'); // Synthetic Monitoring & Apdex, WLC feed, health by device type (after netops: uses deps.netopsInstance)
+  if (state) routeModules.push('netops/h3c.js');   // H3C Switch Manager: fleet, front panel, guided troubleshooting, four-eyes port changes (after netops)
   if (state) routeModules.push('collect/webhook-ingest.js');  // inbound webhooks POST /ingest/webhook/<name> (own token + HMAC); admin config /collect/webhooks
   if (state) routeModules.push('sysadmin/routes.js'); // AI Windows Server + Exchange Server Administrators (read-only WinRM checks, health, AI, change plans)
   if (state) routeModules.push('soc/exchange-reports.js'); // Exchange Reports: read-only mailbox inventory, permissions, lists, OWA / ActiveSync, Exchange Online (after sysadmin: uses deps.sysadminInstance, deps.m365Graph)

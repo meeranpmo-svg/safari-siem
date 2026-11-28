@@ -1,0 +1,440 @@
+// Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE.
+'use strict';
+/*
+ * H3C Switch Manager (prefix {P} = /api/soc), registered after netops/routes.js (uses deps.netopsInstance).
+ * Every H3C / HPE Comware switch in the network inventory (vendor h3c-comware): the fleet, each switch's front panel, guided
+ * troubleshooting and port changes. Reads are read-only "display" commands from the CLI allow-list (cli.js) with the
+ * switch's read-only SSH login; changes are cw-* task templates (tasks.js): an operator proposes, a different named person
+ * approves (four-eyes, /netops/changes/:id/decide), an operator presses Run; prechecks, backup, verification and rollback
+ * are done by the platform. Uplinks (trunk / hybrid / aggregation members) are refused for anything that can cut traffic.
+ *   GET  {P}/netops/h3c                              viewer   fleet: health, ports, CPU / memory / temperature, firmware,
+ *                                                             backup age, findings with how to fix, insights, by site
+ *   GET  {P}/netops/h3c/switches/:id                 viewer   one switch: ports (front panel), VLANs, neighbours, IRF,
+ *                                                             power / fans / temperature, findings, change plans
+ *                                                             (MAC and ARP entries for analyst and above)
+ *   POST {P}/netops/h3c/switches/:id/read            operator read the switch now (fixed display commands)       audited
+ *   POST {P}/netops/h3c/switches/:id/port            operator {port} one port's counters + optical levels         audited
+ *   POST {P}/netops/h3c/switches/:id/troubleshoot    analyst  {kind: port-down|slow|errors|loop, port?}
+ *   POST {P}/netops/h3c/find                         analyst  {q: MAC or IP} where a device is connected
+ *   POST {P}/netops/h3c/switches/:id/changes         operator {action, port|ports, vlan?, name?, description?, reason}
+ *                                                             → a cw-* change plan for four-eyes approval            audited
+ * Background: switches with an SSH login and a trusted host key are read every 30 min (at most 10 per run), guarded.
+ */
+const { HttpError, wrap, audit, prefixOf } = require('../soc/routeutil');
+const { body, param } = require('../util/check');
+const { guard } = require('../util/errors');
+
+const VENDOR = 'h3c-comware';
+const LONG = { GE: 'GigabitEthernet', XGE: 'Ten-GigabitEthernet', WGE: 'Twenty-FiveGigE', FGE: 'FortyGigE', HGE: 'HundredGigE', BAGG: 'Bridge-Aggregation', MGE: 'M-GigabitEthernet', 'M-GE': 'M-GigabitEthernet' };
+const SHORT = Object.fromEntries(Object.entries(LONG).filter(([k]) => k !== 'MGE').map(([k, v]) => [v.toLowerCase(), k]));
+const PORT_RE = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|Bridge-Aggregation|GE|XGE|WGE|FGE|HGE|BAGG)(\d+(?:\/\d+){0,2})$/i;
+const MAC_RE = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/;
+const READ_A = ['display interface brief', 'display vlan brief', 'display lldp neighbor-information list', 'display mac-address', 'display stp brief', 'display link-aggregation summary', 'display arp', 'display irf'];
+const READ_B = ['display stp tc', 'display power', 'display fan', 'display environment', 'display version'];
+const ACTIONS = { enable: 'cw-port-enable', disable: 'cw-port-shutdown', bounce: 'cw-port-bounce', description: 'cw-port-description', vlan: 'cw-port-access-vlan', 'vlan-create': 'cw-vlan-create' };
+const KINDS = ['port-down', 'slow', 'errors', 'loop'];
+const DAY = 86400000;
+
+/* ---------- names ---------- */
+function longName(n) {   // GE1/0/3 → GigabitEthernet1/0/3 (any case); anything else unchanged
+  const m = PORT_RE.exec(String(n || '').trim()); if (!m) return String(n || '').trim();
+  const k = Object.keys(LONG).find((x) => x.toLowerCase() === m[1].toLowerCase());
+  return (k ? LONG[k] : Object.values(LONG).find((x) => x.toLowerCase() === m[1].toLowerCase()) || m[1]) + m[2];
+}
+function shortName(n) { const l = longName(n), m = /^([A-Za-z-]+)(.*)$/.exec(l); return m && SHORT[m[1].toLowerCase()] ? SHORT[m[1].toLowerCase()] + m[2] : l; }
+const isPort = (n) => PORT_RE.test(String(n || '').trim()) && !/^(Bridge-Aggregation|BAGG)/i.test(String(n).trim());
+function macNorm(v) {   // aabb.ccdd.eeff, aa:bb:cc:dd:ee:ff, aabb-ccdd-eeff → aabb-ccdd-eeff
+  const h = String(v || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+  return h.length === 12 ? h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8) : null;
+}
+
+/* ---------- Comware output parsers (pure) ---------- */
+const lines = (t) => String(t || '').split('\n').map((l) => l.replace(/\r$/, ''));
+function parseBrief(t) {   // display interface brief: the bridge-mode section
+  const out = [];
+  for (const l of lines(t)) {
+    const m = /^(\S+)\s+(UP|DOWN|ADM|Stby)\s+(\S+)\s+(\S+)\s+([ATH])\s+(\d+)\s*(.*)$/i.exec(l);
+    if (!m || !PORT_RE.test(m[1])) continue;
+    out.push({ name: longName(m[1]), link: m[2].toUpperCase() === 'STBY' ? 'standby' : m[2].toUpperCase() === 'ADM' ? 'adm' : m[2].toLowerCase(), speed: m[3], duplex: m[4], type: { A: 'access', T: 'trunk', H: 'hybrid' }[m[5].toUpperCase()], pvid: Number(m[6]), description: m[7].trim().slice(0, 80) });
+  }
+  return out;
+}
+function parseVlans(t) {   // display vlan brief
+  const out = [];
+  for (const l of lines(t)) {
+    const m = /^\s*(\d{1,4})\s+(.+)$/.exec(l); if (!m || +m[1] < 1 || +m[1] > 4094) continue;
+    const tok = m[2].trim().split(/\s+/), ports = [];
+    while (tok.length && PORT_RE.test(tok[tok.length - 1])) ports.unshift(longName(tok.pop()));
+    out.push({ id: +m[1], name: tok.join(' ').slice(0, 40), ports });
+  }
+  return out;
+}
+function parseLldp(t) {   // display lldp neighbor-information list
+  const out = [];
+  for (const l of lines(t)) {
+    const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$/.exec(l); if (!m || !PORT_RE.test(m[2])) continue;
+    out.push({ port: longName(m[2]), system: m[1].slice(0, 80), chassis: m[3].slice(0, 40), remote_port: m[4].slice(0, 60) });
+  }
+  return out;
+}
+function parseMacs(t) {   // display mac-address
+  const out = [];
+  for (const l of lines(t)) { const m = /^\s*([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})\s+(\d+)\s+(\S+)\s+(\S+)/i.exec(l); if (m && PORT_RE.test(m[4])) out.push({ mac: m[1].toLowerCase(), vlan: +m[2], state: m[3], port: longName(m[4]) }); }
+  return out;
+}
+function parseArp(t) {   // display arp
+  const out = [];
+  for (const l of lines(t)) { const m = /^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})\s+(\S+)\s+(\S+)/i.exec(l); if (m) out.push({ ip: m[1], mac: m[2].toLowerCase(), vlan: m[3], port: PORT_RE.test(m[4]) ? longName(m[4]) : m[4] }); }
+  return out;
+}
+function parseStp(t) {   // display stp brief
+  const out = [];
+  for (const l of lines(t)) { const m = /^\s*(\d+)\s+(\S+)\s+([A-Z]{3,6})\s+([A-Z]{5,12})\s*(\S*)/.exec(l); if (m && PORT_RE.test(m[2])) out.push({ instance: +m[1], port: longName(m[2]), role: m[3], state: m[4], protection: m[5] || '' }); }
+  return out;
+}
+function parseTc(t) {   // display stp tc
+  const m = {};
+  for (const l of lines(t)) { const x = /^\s*(\d+)\s+(\S+)\s+(\d+)\s+(\d+)\s*$/.exec(l); if (x && PORT_RE.test(x[2])) { const p = longName(x[2]); m[p] = (m[p] || 0) + Number(x[3]) + Number(x[4]); } }
+  return m;
+}
+function parseAgg(t) {   // display link-aggregation summary
+  const out = [];
+  for (const l of lines(t)) { const m = /^(BAGG\d+|Bridge-Aggregation\d+)\s+([SD])\s+(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\b/i.exec(l); if (m) out.push({ name: longName(m[1]), mode: m[2].toUpperCase() === 'D' ? 'dynamic (LACP)' : 'static', selected: +m[4], unselected: +m[5], individual: +m[6] }); }
+  return out;
+}
+function parseIrf(t) {   // display irf
+  const out = [];
+  for (const l of lines(t)) { const m = /^\s*([*+]*)\s*(\d+)\s+(Master|Standby|Loading)\s+(\d+)\s+([0-9a-f-]{14})/i.exec(l); if (m) out.push({ member: +m[2], role: m[3].toLowerCase(), priority: +m[4], self: m[1].includes('*') }); }
+  return out;
+}
+const BAD_STATE = /^(?:Fault|Failed|Fail|Abnormal|Off|Error)/i;
+function parseUnits(t, word) {   // display power / display fan
+  const out = []; let slot = null;
+  for (const l of lines(t)) {
+    const s = /^\s*Slot\s+(\d+)/i.exec(l); if (s) { slot = +s[1]; continue; }
+    const m = new RegExp('^\\s*(?:' + word + '\\s*)?(\\d+)\\s*:?\\s+(?:State\\s*:\\s*|Status\\s*:\\s*)?(Normal|Absent|Fault\\w*|Fail\\w*|Abnormal|Off|Error)\\b', 'i').exec(l);
+    if (m) out.push({ slot, id: +m[1], state: m[2].toLowerCase(), ok: !BAD_STATE.test(m[2]) });
+  }
+  return out;
+}
+function parseTemps(t) {   // display environment
+  const out = [];
+  for (const l of lines(t)) {
+    const m = /^\s*(\d+)\s+([A-Za-z][\w-]*(?:\s+\d+)?)\s+(-?\d+)\s+(-?\d+|NA)\s+(-?\d+|NA)\s+(-?\d+|NA)/.exec(l);
+    if (m) out.push({ slot: +m[1], sensor: m[2], temp: +m[3], warning: m[5] === 'NA' ? null : +m[5], alarm: m[6] === 'NA' ? null : +m[6] });
+  }
+  return out;
+}
+function parseVersion(t) {
+  const s = String(t || '');
+  return { version: ((/Comware Software, Version ([^\r\n]+)/.exec(s) || [])[1] || '').trim(), model: ((/^(?:H3C|HPE|HP)\s+(\S+)\s+uptime is/m.exec(s) || [])[1] || ''), uptime: ((/uptime is ([^\r\n]+)/.exec(s) || [])[1] || '').trim() };
+}
+function parsePortDetail(iface, diag) {   // display interface X + display transceiver diagnosis interface X
+  const s = String(iface || ''), num = (re) => { const m = re.exec(s); return m ? Number(m[1]) : null; };
+  const rate = (dir) => { const m = new RegExp('Last \\d+ seconds? ' + dir + '(?: rate)?:\\s*(\\d+) packets/sec\\s+(\\d+) bytes/sec(?:\\s+(\\d+)%)?', 'i').exec(s); return m ? { pps: +m[1], bps: +m[2] * 8, pct: m[3] != null ? +m[3] : null } : null; };
+  const d = String(diag || ''), dl = lines(d), hi = dl.findIndex((l) => /RX power/i.test(l));
+  let optics = null;
+  if (hi >= 0) {
+    const head = dl[hi].trim().split(/\s{2,}|\t/).map((x) => x.toLowerCase()), vals = (dl.slice(hi + 1).find((l) => /-?\d/.test(l)) || '').trim().split(/\s+/).map(Number);
+    const at = (re) => { const i = head.findIndex((h) => re.test(h)); return i >= 0 && Number.isFinite(vals[i]) ? vals[i] : null; };
+    optics = { rx_dbm: at(/rx power/), tx_dbm: at(/tx power/), temp_c: at(/temp/), bias_ma: at(/bias/) };
+  }
+  return {
+    state: ((/Current state:\s*([^\r\n]+)/i.exec(s) || [])[1] || '').trim(), protocol: ((/Line protocol state:\s*([^\r\n]+)/i.exec(s) || [])[1] || '').trim(),
+    description: ((/^\s*Description:\s*([^\r\n]*)/im.exec(s) || [])[1] || '').trim().slice(0, 80),
+    speed_duplex: ((/(\S+-speed mode, \S+-duplex mode)/i.exec(s) || /(Unknown-speed mode, unknown-duplex mode)/i.exec(s) || [])[1] || ''),
+    last_flap: ((/Last link flapping:\s*([^\r\n]+)/i.exec(s) || [])[1] || '').trim(),
+    pvid: num(/PVID:\s*(\d+)/i), link_type: ((/Port link-type:\s*(\S+)/i.exec(s) || [])[1] || '').toLowerCase(),
+    input: rate('input'), output: rate('output'),
+    in_errors: num(/(\d+) input errors/i), crc: num(/(\d+) CRC/i), out_errors: num(/(\d+) output errors/i), collisions: num(/(\d+) collisions/i),
+    in_drops: num(/Input[^\n]*?(\d+) drops/i), out_drops: num(/Output[^\n]*?(\d+) drops/i), optics,
+  };
+}
+
+/* ---------- views (pure) ---------- */
+function speedMbps(s) { const m = /^(\d+(?:\.\d+)?)([MG])/i.exec(String(s || '')); return m ? Number(m[1]) * (m[2].toUpperCase() === 'G' ? 1000 : 1) : null; }
+function portsOf(d, snap, rd) {
+  const byName = new Map();
+  for (const i of (snap && snap.interfaces) || []) if (isPort(i.name)) byName.set(longName(i.name), { name: longName(i.name), oper: i.oper, admin: i.admin, speed_mbps: i.speed_mbps || null, description: i.alias || '', util: i.util_in == null && i.util_out == null ? null : Math.max(i.util_in || 0, i.util_out || 0), in_bps: i.in_bps, out_bps: i.out_bps, err_per_min: i.err_per_min == null ? null : i.err_per_min, disc_per_min: i.disc_per_min == null ? null : i.disc_per_min, errors: (i.in_errors || 0) + (i.out_errors || 0), changed: i.changed || '' });
+  const r = rd || {};
+  for (const b of r.ports || []) {
+    if (!isPort(b.name)) continue;
+    const p = byName.get(b.name) || { name: b.name, util: null, err_per_min: null, disc_per_min: null, errors: 0 };
+    Object.assign(p, { link: b.link, type: b.type, pvid: b.pvid, duplex: b.duplex, speed: b.speed, description: b.description || p.description || '' });
+    if (p.speed_mbps == null) p.speed_mbps = speedMbps(b.speed);
+    if (!p.oper) { p.oper = b.link === 'up' ? 'up' : 'down'; p.admin = b.link === 'adm' ? 'down' : 'up'; }
+    byName.set(b.name, p);
+  }
+  const lldp = new Map((r.lldp || []).map((x) => [x.port, x])), stp = new Map((r.stp || []).map((x) => [x.port, x])), tc = r.tc || {};
+  const macCount = {}; for (const m of r.macs || []) macCount[m.port] = (macCount[m.port] || 0) + 1;
+  const aggMember = new Set(); for (const v of r.agg_members || []) aggMember.add(v);
+  const out = [...byName.values()].map((p) => {
+    const m = /(\d+)\/(\d+)\/(\d+)$/.exec(p.name) || [], nb = lldp.get(p.name), st = stp.get(p.name);
+    const state = p.admin === 'down' || p.link === 'adm' ? 'adm' : p.oper === 'up' ? ((p.err_per_min || 0) > 0 ? 'err' : (p.util || 0) >= 80 ? 'hot' : 'up') : 'down';
+    const fibre = /^(Ten|Twenty|Forty|Hundred)/i.test(p.name);   // before the first read (no link type yet) a 10G+ port on a switch is taken as its uplink
+    const uplink = (p.type && p.type !== 'access') || aggMember.has(p.name) || !!(nb && !/^SEP|phone|cam|ap\b/i.test(nb.system) && st && st.role === 'ROOT') || (!p.type && fibre);
+    return { name: p.name, short: shortName(p.name), member: m[1] ? +m[1] : 1, slot: m[2] ? +m[2] : 0, index: m[3] ? +m[3] : 0, fibre,
+      state, oper: p.oper || 'unknown', admin: p.admin || 'unknown', speed_mbps: p.speed_mbps, speed: p.speed || '', duplex: p.duplex || '', type: p.type || '', pvid: p.pvid == null ? null : p.pvid,
+      description: p.description || '', util: p.util, in_bps: p.in_bps == null ? null : p.in_bps, out_bps: p.out_bps == null ? null : p.out_bps, err_per_min: p.err_per_min, disc_per_min: p.disc_per_min, errors: p.errors || 0,
+      changed: p.changed || '', uplink, neighbour: nb ? { system: nb.system, port: nb.remote_port } : null, macs: macCount[p.name] || 0, stp: st ? { role: st.role, state: st.state } : null, tc: tc[p.name] || 0 };
+  });
+  out.sort((a, b) => a.member - b.member || a.slot - b.slot || Number(a.fibre) - Number(b.fibre) || a.index - b.index);
+  return out;
+}
+function fix(sev, title, detail, next, action) { return Object.assign({ severity: sev, title, detail, next: next || [] }, action ? { action } : {}); }
+function findingsOf(d, snap, rd, ports, ctx) {
+  const F = [], sys = (snap && snap.system) || {}, r = rd || {}, t = ctx.now;
+  if (!snap) F.push(fix('medium', 'Not polled yet', 'No SNMP / ping poll of this switch since the engine started.', [], null));
+  else if (snap.ok === false) F.push(fix('critical', 'Switch not reachable', String((snap.errors || [])[0] || 'no reply to ping or SNMP').slice(0, 200), ['ping ' + d.ip + ' from the SIEM server', 'check the uplink of the switch on its upstream switch']));
+  if (sys.cpu_pct != null && sys.cpu_pct >= 80) F.push(fix('high', `CPU ${Math.round(sys.cpu_pct)}%`, 'A busy CPU on a switch is usually a loop, a broadcast storm or many STP topology changes.', ['display cpu-usage', 'display stp tc', 'display logbuffer']));
+  if (sys.mem_pct != null && sys.mem_pct >= 85) F.push(fix('medium', `Memory ${Math.round(sys.mem_pct)}%`, 'Memory is nearly full; check for a memory leak in this Comware release.', ['display memory', 'display version']));
+  const hot = (r.temps || []).filter((x) => x.warning != null && x.temp >= x.warning);
+  const temp = sys.temp_c != null ? sys.temp_c : (r.temps || []).reduce((m, x) => Math.max(m, x.temp), -Infinity);
+  if (hot.length) F.push(fix('high', `Temperature ${hot[0].temp}°C on slot ${hot[0].slot} (warning ${hot[0].warning}°C)`, 'Check the room cooling and the fans.', ['display environment', 'display fan']));
+  else if (Number.isFinite(temp) && temp >= 65) F.push(fix('medium', `Temperature ${temp}°C`, 'Hotter than usual for a switch; check cooling and airflow.', ['display environment']));
+  for (const p of (r.power || []).filter((x) => !x.ok)) F.push(fix('high', `Power supply ${p.id}${p.slot != null ? ' (slot ' + p.slot + ')' : ''} ${p.state}`, 'The switch runs on one power supply: a second failure takes it down. Replace the unit.', ['display power', 'display device manuinfo']));
+  for (const f of (r.fans || []).filter((x) => !x.ok)) F.push(fix('high', `Fan ${f.id}${f.slot != null ? ' (slot ' + f.slot + ')' : ''} ${f.state}`, 'Replace the fan tray before the switch overheats.', ['display fan', 'display environment']));
+  if (r.irf_prev && r.irf && r.irf.length < r.irf_prev.length) F.push(fix('critical', `IRF stack lost a member (${r.irf_prev.length} → ${r.irf.length})`, 'A member of the IRF stack left: check its power and the IRF cables.', ['display irf', 'display irf topology', 'display irf link']));
+  for (const p of ports.filter((x) => x.state === 'err').slice(0, 5)) F.push(fix('medium', `${p.short}: ${p.err_per_min} errors / min`, p.uplink ? 'Errors on an uplink slow everything behind it: check the SFP and fibre.' : 'Usually a bad cable, a bad patch lead or a duplex mismatch.', [`display interface ${p.name}`].concat(p.fibre ? [`display transceiver diagnosis interface ${p.name}`] : []), { type: 'troubleshoot', kind: 'errors', port: p.name }));
+  for (const p of ports.filter((x) => x.uplink && (x.util || 0) >= 80).slice(0, 3)) F.push(fix('medium', `Uplink ${p.short} at ${p.util}%`, 'The uplink is near capacity: users behind it will see slowness. Add a link to the aggregation or move traffic.', [`display interface ${p.name}`, 'display link-aggregation summary'], { type: 'troubleshoot', kind: 'slow', port: p.name }));
+  for (const p of ports.filter((x) => x.oper === 'up' && x.speed_mbps && x.speed_mbps < 1000 && !x.uplink && /^GigabitEthernet/.test(x.name)).slice(0, 3)) F.push(fix('low', `${p.short} linked at ${p.speed_mbps} Mbit/s`, 'A gigabit port that comes up at 100 Mbit/s usually has a damaged cable (a broken pair).', [`display interface ${p.name}`], { type: 'troubleshoot', kind: 'slow', port: p.name }));
+  for (const p of ports.filter((x) => /^H/i.test(x.duplex || '')).slice(0, 3)) F.push(fix('medium', `${p.short} is half duplex`, 'Half duplex means a duplex mismatch or an old device: errors and slowness follow.', [`display interface ${p.name}`]));
+  for (const p of ports.filter((x) => !x.uplink && x.macs >= 8 && !x.neighbour).slice(0, 3)) F.push(fix('low', `${p.short}: ${p.macs} devices on one access port`, 'Several devices behind one wall port: an unmanaged switch or hub - a common source of loops.', [`display mac-address interface ${p.name}`], { type: 'troubleshoot', kind: 'loop', port: p.name }));
+  for (const p of ports.filter((x) => x.tc >= 50).slice(0, 3)) F.push(fix('high', `${p.short}: ${p.tc} spanning-tree topology changes`, 'Many topology changes flush MAC tables and cause short outages: a flapping link or a loop behind this port.', ['display stp tc', `display interface ${p.name}`], { type: 'troubleshoot', kind: 'loop', port: p.name }));
+  if ((r.moves || []).length) F.push(fix('high', `${r.moves.length} MAC address(es) moving between ports`, 'The same device seen on two ports between reads: a loop or a device moved. ' + r.moves.slice(0, 3).map((m) => m.mac + ' ' + shortName(m.from) + '→' + shortName(m.to)).join(', '), ['display mac-address', 'display stp brief'], { type: 'troubleshoot', kind: 'loop' }));
+  const backup = ctx.backup;
+  if (backup && backup !== 'ok') F.push(fix(backup === 'failing' ? 'high' : 'medium', `Configuration backup ${backup}`, 'The daily configuration read (read only) has not succeeded recently: check the SSH login and host key.', ['display current-configuration']));
+  if (ctx.majority && ctx.version && ctx.version !== ctx.majority) F.push(fix('low', `Firmware ${ctx.version} (most ${ctx.model || 'switches'}: ${ctx.majority})`, 'Different releases on the same model make behaviour inconsistent; plan an upgrade window.', ['display version']));
+  if (!r.at) F.push(fix('low', 'Ports, VLANs and neighbours not read yet', ctx.canRead ? 'Press "Read now" (operator), or wait for the next 30-minute read.' : 'An administrator adds the read-only SSH login and trusts the host key (AI Network Engineer → Devices → this switch).', []));
+  else if (t - r.at > DAY) F.push(fix('low', 'Last read over a day ago', 'The port details are older than a day.', []));
+  return F;
+}
+const SEV = { critical: 40, high: 15, medium: 7, low: 2 };
+function score(F) { return Math.max(0, 100 - F.reduce((s, f) => s + (SEV[f.severity] || 0), 0)); }
+
+/* ---------- troubleshooting (deterministic) ---------- */
+function troubleshoot(view, kind, portName) {
+  const P = view.ports, p = portName ? P.find((x) => x.name === longName(portName)) : null, r = view.read || {};
+  if (portName && !p) throw Object.assign(new Error(`port ${String(portName).slice(0, 40)} is not on ${view.name}`), { status: 404 });
+  const ev = [], next = [], actions = []; let verdict = '', sev = 'info';
+  const say = (ok, text) => ev.push({ ok, text });
+  if (kind === 'port-down') {
+    if (!p) throw Object.assign(new Error('port is required'), { status: 400 });
+    next.push(`display interface ${p.name}`, `display current-configuration interface ${p.name}`);
+    if (p.state === 'adm') { verdict = `${p.short} is shut down in the configuration (administratively down).`; sev = 'medium'; say(false, 'admin state: down (shutdown)'); actions.push({ action: 'enable', port: p.name, label: 'Enable the port (undo shutdown)' }); }
+    else if (p.oper === 'up') { verdict = `${p.short} is up. If the user still has no network, check the VLAN (PVID ${p.pvid == null ? '?' : p.pvid}) and the device's IP settings.`; say(true, 'link up' + (p.speed_mbps ? ' at ' + p.speed_mbps + ' Mbit/s' : '')); }
+    else {
+      verdict = `${p.short} has no link: the cable, the patch panel or the device at the far end.`; sev = 'medium'; say(false, 'admin up, link down');
+      if (p.changed) say(false, 'it changed state at the last poll: ' + p.changed + ' (flapping link or device restarted)');
+      if (p.fibre) next.push(`display transceiver diagnosis interface ${p.name}`);
+      if (!p.uplink) actions.push({ action: 'bounce', port: p.name, label: 'Bounce the port (shutdown + undo shutdown) - for a stuck PoE phone / camera' });
+    }
+    const vlan = (r.vlans || []).find((v) => v.id === p.pvid);
+    if (p.pvid != null && r.vlans && r.vlans.length && !vlan) { say(false, `PVID ${p.pvid} is not a VLAN on this switch`); verdict += ` The port's VLAN ${p.pvid} does not exist on the switch.`; sev = 'high'; actions.push({ action: 'vlan-create', vlan: p.pvid, label: `Create VLAN ${p.pvid}` }); }
+    else if (vlan) say(true, `VLAN ${vlan.id} (${vlan.name}) exists`);
+    if (p.stp && /DISCARD|BLOCK/i.test(p.stp.state)) say(false, `spanning tree is ${p.stp.state} on this port (role ${p.stp.role})`);
+  } else if (kind === 'slow') {
+    const list = p ? [p] : P.filter((x) => x.oper === 'up');
+    for (const x of list) {
+      if ((x.util || 0) >= 80) say(false, `${x.short} at ${x.util}% of ${x.speed_mbps} Mbit/s`);
+      if ((x.err_per_min || 0) > 0) say(false, `${x.short}: ${x.err_per_min} errors / min`);
+      if (/^H/i.test(x.duplex)) say(false, `${x.short} half duplex - duplex mismatch`);
+      if (x.speed_mbps && x.speed_mbps < 1000 && /^GigabitEthernet/.test(x.name)) say(false, `${x.short} linked at only ${x.speed_mbps} Mbit/s - cable fault`);
+    }
+    const up = P.filter((x) => x.uplink && (x.util || 0) >= 80);
+    for (const u of up) if (!p || u.name !== p.name) say(false, `uplink ${u.short} at ${u.util}%: everything behind this switch shares it`);
+    const cpu = view.system && view.system.cpu_pct; if (cpu != null && cpu >= 80) say(false, `switch CPU ${Math.round(cpu)}%`);
+    sev = ev.some((e) => !e.ok) ? 'medium' : 'info';
+    verdict = ev.some((e) => !e.ok) ? 'Found what slows traffic: ' + ev.filter((e) => !e.ok).map((e) => e.text).slice(0, 3).join('; ') + '.' : 'No congestion, errors, duplex or speed problem on the switch: look at the server, the Wi-Fi or the WAN.';
+    if (!ev.length) say(true, 'utilisation, errors, duplex and speed are normal');
+    next.push(...(p ? [`display interface ${p.name}`] : []), 'display interface brief', 'display cpu-usage');
+  } else if (kind === 'errors') {
+    const list = (p ? [p] : P.filter((x) => (x.err_per_min || 0) > 0)).sort((a, b) => (b.err_per_min || 0) - (a.err_per_min || 0));
+    for (const x of list.slice(0, 10)) { say(!(x.err_per_min > 0), `${x.short}: ${x.err_per_min == null ? 'no rate yet' : x.err_per_min + ' errors / min'}${x.uplink ? ' (uplink)' : ''}`); next.push(`display interface ${x.name}`); if (x.fibre) next.push(`display transceiver diagnosis interface ${x.name}`); }
+    const bad = list.filter((x) => x.err_per_min > 0);
+    sev = bad.length ? (bad.some((x) => x.uplink) ? 'high' : 'medium') : 'info';
+    verdict = bad.length ? `${bad.length} port(s) taking errors. CRC errors: replace the patch lead or cable first; on fibre check the RX power (below -14 dBm is too weak) and clean or replace the SFP.` : 'No port is taking errors now.';
+  } else if (kind === 'loop') {
+    next.push('display stp brief', 'display stp tc', 'display mac-address', 'display cpu-usage');
+    for (const m of (r.moves || []).slice(0, 8)) say(false, `${m.mac} moved ${shortName(m.from)} → ${shortName(m.to)} (VLAN ${m.vlan})`);
+    const tcs = P.filter((x) => x.tc >= 50).sort((a, b) => b.tc - a.tc);
+    for (const x of tcs.slice(0, 5)) say(false, `${x.short}: ${x.tc} topology changes`);
+    const hubs = P.filter((x) => !x.uplink && x.macs >= 8 && !x.neighbour);
+    for (const x of hubs.slice(0, 5)) say(false, `${x.short}: ${x.macs} MAC addresses on one access port (unmanaged switch?)`);
+    const cpu = view.system && view.system.cpu_pct; if (cpu != null && cpu >= 80) say(false, `switch CPU ${Math.round(cpu)}% (loops load the CPU)`);
+    if (!(r.stp || []).length) say(false, 'spanning tree reports no ports: is STP enabled? (display stp)');
+    const suspect = (p && !p.uplink ? p : null) || hubs[0] || tcs.find((x) => !x.uplink) || null;
+    sev = ev.length ? 'high' : 'info';
+    verdict = ev.length ? (suspect ? `Loop signs point at ${suspect.short}. Shutting that access port stops a loop at once; then find the cable plugged back into the network.` : 'Loop signs found - follow the MAC moves to the edge port.') : 'No loop signs: no MAC moves, no burst of topology changes, normal CPU.';
+    if (suspect) actions.push({ action: 'disable', port: suspect.name, label: `Shut down ${suspect.short} (stops the loop; a person approves)` });
+    if (!ev.length) say(true, 'no MAC moves, no topology-change burst, CPU normal');
+  } else throw Object.assign(new Error('kind must be one of: ' + KINDS.join(', ')), { status: 400 });
+  return { switch: view.id, name: view.name, kind, port: p ? p.name : null, verdict, severity: sev, evidence: ev, next: [...new Set(next)].slice(0, 10), actions, read_at: r.at || null };
+}
+
+/* ---------- the manager ---------- */
+function createH3c({ N, state, log, now }) {
+  const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads');
+  const { inventory, poller, cli, tasks, changes } = N;
+  const switches = () => inventory.list().filter((d) => d.vendor === VENDOR);
+  const sw = (id) => { const d = inventory.get(id); if (!d || d.vendor !== VENDOR) throw Object.assign(new Error('H3C switch not found'), { status: 404 }); return d; };
+  const canRead = (d) => !!(cli && inventory.credentialSummary(d.id).ssh && cli.hostKey(d.id));
+  const backups = () => { try { const v = N.ncm ? N.ncm.view() : null; return new Map(((v && v.devices) || []).map((x) => [x.id, x.backup])); } catch (e) { L.warn('h3c: ncm view failed', { err: String(e.message).slice(0, 200) }); return new Map(); } };
+
+  async function read(id, by) {
+    const d = sw(id);
+    if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key - an administrator adds them (AI Network Engineer → Devices → ${d.name})`), { status: 409 });
+    const a = await cli.run(d.id, READ_A, { by, via: 'h3c' }), b = await cli.run(d.id, READ_B, { by, via: 'h3c' });
+    const o = (r, i) => ((r.results[i] || {}).output || ''), prev = col.get(d.id) || {};
+    const macs = parseMacs(o(a, 3)), agg = parseAgg(o(a, 5)), ports = parseBrief(o(a, 0));
+    // MAC moves since the last read: the same MAC on another access port in the same VLAN (uplinks excluded: MACs travel over them)
+    const up = new Set(ports.filter((x) => x.type && x.type !== 'access').map((x) => x.name)), was = new Map((prev.mac_ports || []).map((x) => [x.mac + '|' + x.vlan, x.port]));
+    const moves = [];
+    for (const m of macs) { const p0 = was.get(m.mac + '|' + m.vlan); if (p0 && p0 !== m.port && !up.has(p0) && !up.has(m.port)) moves.push({ mac: m.mac, vlan: m.vlan, from: p0, to: m.port }); }
+    const rec = { id: d.id, at: clock(), by: by || '', ports, vlans: parseVlans(o(a, 1)), lldp: parseLldp(o(a, 2)), macs: macs.slice(0, 8000), stp: parseStp(o(a, 4)), agg,
+      agg_members: (o(a, 5).match(/\b(?:GE|XGE|WGE|FGE|HGE)\d+\/\d+\/\d+/g) || []).map(longName), arp: parseArp(o(a, 6)).slice(0, 8000), irf: parseIrf(o(a, 7)), irf_prev: prev.irf && prev.irf.length ? prev.irf : null,
+      tc: parseTc(o(b, 0)), power: parseUnits(o(b, 1), 'PSU|Power(?:ID)?'), fans: parseUnits(o(b, 2), 'Fan(?:ID)?'), temps: parseTemps(o(b, 3)), version: parseVersion(o(b, 4)),
+      moves: moves.slice(0, 50), mac_ports: macs.map((m) => ({ mac: m.mac, vlan: m.vlan, port: m.port })).slice(0, 8000) };
+    col.put(rec);
+    L.info('h3c read', { device: d.id, by, ports: ports.length, macs: macs.length, moves: moves.length });
+    return rec;
+  }
+  async function portDetail(id, port, by) {
+    const d = sw(id), name = longName(port);
+    if (!PORT_RE.test(name)) throw Object.assign(new Error('port must be an H3C port name, e.g. GigabitEthernet1/0/12'), { status: 400 });
+    if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key`), { status: 409 });
+    const fibre = /^(Ten|Twenty|Forty|Hundred)/i.test(name), r = await cli.run(d.id, [`display interface ${name}`].concat(fibre ? [`display transceiver diagnosis interface ${name}`] : []), { by, via: 'h3c' });
+    const x = parsePortDetail((r.results[0] || {}).output, fibre ? (r.results[1] || {}).output : '');
+    const hints = [];
+    if (x.crc > 0) hints.push(`${x.crc} CRC errors: replace the patch lead / cable${fibre ? ', clean or replace the SFP' : ''}`);
+    if (x.optics && x.optics.rx_dbm != null && x.optics.rx_dbm < -14) hints.push(`RX power ${x.optics.rx_dbm} dBm is too weak (below -14 dBm): dirty connector, bent fibre or a failing SFP at the far end`);
+    if (/half-duplex/i.test(x.speed_duplex)) hints.push('half duplex: set both ends to auto-negotiate');
+    if (/^100Mbps/i.test(x.speed_duplex) && /^GigabitEthernet/i.test(name)) hints.push('a gigabit port at 100 Mbit/s: usually a broken pair in the cable');
+    return Object.assign({ switch: d.id, port: name, at: clock(), hints }, x);
+  }
+
+  function view(id, role) {
+    const d = sw(id), all = fleetRows(), row = all.rows.find((x) => x.id === d.id), rd = col.get(d.id) || null, analyst = ['analyst', 'operator', 'admin'].includes(role);
+    const plans = changes.list({}).filter((c) => c.device === d.id).slice(0, 30).map((c) => ({ id: c.id, title: c.title, status: c.status, risk: c.risk, proposed_by: c.proposed_by, decided_by: c.decided_by || '', task: c.task ? c.task.type : null, at: c.proposed_at }));
+    const read = rd ? { at: rd.at, by: rd.by, vlans: rd.vlans, lldp: rd.lldp, stp: rd.stp, agg: rd.agg, irf: rd.irf, power: rd.power, fans: rd.fans, temps: rd.temps, version: rd.version, moves: analyst ? rd.moves : (rd.moves || []).map((m) => ({ vlan: m.vlan, from: m.from, to: m.to })),
+      macs: analyst ? rd.macs.slice(0, 2000) : undefined, arp: analyst ? rd.arp.slice(0, 2000) : undefined, mac_count: (rd.macs || []).length, arp_count: (rd.arp || []).length } : null;
+    return Object.assign({}, row, { read, ports: row.ports, plans, task_status: tasks ? tasks.status(d.id) : { enabled: false, reason: 'approved tasks are not available' }, actions: Object.keys(ACTIONS) });
+  }
+  function fleetRows() {
+    const t = clock(), list = switches(), bk = backups();
+    const facts = (d) => { const rd = col.get(d.id) || {}; return { version: (rd.version && rd.version.version) || (d.cli_facts && d.cli_facts.version) || '', model: (rd.version && rd.version.model) || (d.cli_facts && d.cli_facts.model) || '' }; };
+    const byModel = {}; for (const d of list) { const f = facts(d); if (f.model && f.version) ((byModel[f.model] = byModel[f.model] || {})[f.version] = (byModel[f.model][f.version] || 0) + 1); }
+    const majority = (m) => { const v = byModel[m]; if (!v) return ''; const e = Object.entries(v).sort((a, b) => b[1] - a[1]); return e.length > 1 && e[0][1] > e[1][1] ? e[0][0] : ''; };
+    const rows = list.map((d) => {
+      const snap = poller.snapshot(d.id), rd = col.get(d.id) || null, ports = portsOf(d, snap, rd), f = facts(d), sys = (snap && snap.system) || {};
+      const F = findingsOf(d, snap, rd, ports, { now: t, backup: bk.get(d.id) || null, version: f.version, model: f.model, majority: majority(f.model), canRead: canRead(d) });
+      const reach = !snap ? 'unknown' : snap.ok === false ? 'down' : 'up', c = (s) => ports.filter((p) => p.state === s).length;
+      const uplinkUtil = ports.filter((p) => p.uplink && p.util != null).reduce((m, p) => Math.max(m, p.util), null);
+      const temp = sys.temp_c != null ? sys.temp_c : rd && rd.temps && rd.temps.length ? Math.max(...rd.temps.map((x) => x.temp)) : null;
+      return { id: d.id, name: d.name, ip: d.ip, site: d.site || 'Unassigned', role: d.role || '', criticality: d.criticality || 2, model: f.model, version: f.version, serials: (d.cli_facts && d.cli_facts.serials) || [],
+        reach, polled_at: snap ? snap.at : null, read_at: rd ? rd.at : null, can_read: canRead(d), backup: bk.get(d.id) || 'never',
+        system: { cpu_pct: sys.cpu_pct == null ? null : Math.round(sys.cpu_pct), mem_pct: sys.mem_pct == null ? null : Math.round(sys.mem_pct), temp_c: temp, uptime_s: sys.uptime_s == null ? null : sys.uptime_s },
+        counts: { ports: ports.length, up: c('up') + c('err') + c('hot'), down: c('down'), adm: c('adm'), err: c('err'), hot: c('hot'), uplinks: ports.filter((p) => p.uplink).length },
+        uplink_util: uplinkUtil, irf_members: rd && rd.irf ? rd.irf.length : null, vlans: rd && rd.vlans ? rd.vlans.length : null,
+        psu_bad: rd ? (rd.power || []).filter((x) => !x.ok).length : 0, fan_bad: rd ? (rd.fans || []).filter((x) => !x.ok).length : 0,
+        findings: F, score: reach === 'down' ? 0 : score(F), ports };
+    });
+    return { rows, byModel };
+  }
+  function fleet() {
+    const { rows, byModel } = fleetRows(), t = clock();
+    const sites = {}; for (const r of rows) { const s = sites[r.site] || (sites[r.site] = { site: r.site, switches: 0, down: 0, issues: 0, score: 0 }); s.switches++; if (r.reach === 'down') s.down++; s.issues += r.findings.filter((f) => f.severity !== 'low').length; s.score += r.score; }
+    const siteList = Object.values(sites).map((s) => Object.assign(s, { score: Math.round(s.score / s.switches) })).sort((a, b) => a.score - b.score || a.site.localeCompare(b.site));
+    const sum = (k) => rows.reduce((s, r) => s + (r.counts[k] || 0), 0);
+    const insights = [];
+    const down = rows.filter((r) => r.reach === 'down'); if (down.length) insights.push({ severity: 'critical', text: `${down.length} switch(es) not reachable: ${down.slice(0, 4).map((r) => r.name).join(', ')}`, filter: 'down' });
+    const hw = rows.filter((r) => r.psu_bad || r.fan_bad); if (hw.length) insights.push({ severity: 'high', text: `${hw.length} switch(es) with a failed power supply or fan`, filter: 'hardware' });
+    const er = rows.filter((r) => r.counts.err); if (er.length) insights.push({ severity: 'medium', text: `${sum('err')} port(s) taking errors on ${er.length} switch(es)`, filter: 'errors' });
+    const hot = rows.filter((r) => r.uplink_util != null && r.uplink_util >= 80); if (hot.length) insights.push({ severity: 'medium', text: `${hot.length} switch(es) with an uplink above 80%`, filter: 'hot' });
+    const bk = rows.filter((r) => r.backup !== 'ok'); if (bk.length) insights.push({ severity: 'medium', text: `${bk.length} switch(es) without a recent configuration backup`, filter: 'backup' });
+    const drift = Object.entries(byModel).filter(([, v]) => Object.keys(v).length > 1); for (const [m, v] of drift) insights.push({ severity: 'low', text: `${m}: ${Object.keys(v).length} firmware releases in use (${Object.entries(v).map(([k, n]) => k + ' ×' + n).join(', ')})`, filter: 'firmware' });
+    const unread = rows.filter((r) => !r.can_read); if (unread.length) insights.push({ severity: 'low', text: `${unread.length} switch(es) without a read-only SSH login or trusted host key: ports and VLANs cannot be read`, filter: 'unread' });
+    const free = sum('down'); if (rows.length) insights.push({ severity: 'info', text: `${free} free (down) port(s) across the fleet - spare capacity before buying a switch`, filter: '' });
+    return { generated_at: new Date(t).toISOString(), kpis: { switches: rows.length, up: rows.filter((r) => r.reach === 'up').length, down: down.length, ports: sum('ports'), ports_up: sum('up'), ports_down: sum('down'), ports_err: sum('err'),
+      findings: rows.reduce((s, r) => s + r.findings.filter((f) => f.severity !== 'low').length, 0), score: rows.length ? Math.round(rows.reduce((s, r) => s + r.score, 0) / rows.length) : null, sites: siteList.length },
+      sites: siteList, switches: rows.map((r) => Object.assign({}, r, { ports: undefined })), insights, firmware: byModel, kinds: KINDS, actions: Object.keys(ACTIONS),
+      note: 'Read only: SNMP polls and fixed "display" commands over the read-only SSH login. Port changes are change plans a second person approves; uplinks are refused.' };
+  }
+  function find(q) {
+    const s = String(q || '').trim(), mac = macNorm(s), ip = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(s) ? s : null;
+    if (!mac && !ip) throw Object.assign(new Error('q must be a MAC address (any format) or an IPv4 address'), { status: 400 });
+    const reads = switches().map((d) => ({ d, r: col.get(d.id) })).filter((x) => x.r);
+    let macs = mac ? [mac] : [], arpHits = [];
+    if (ip) { for (const { d, r } of reads) for (const a of r.arp || []) if (a.ip === ip) arpHits.push({ switch: d.name, mac: a.mac, vlan: a.vlan }); macs = [...new Set(arpHits.map((a) => a.mac))]; }
+    const hits = [];
+    for (const { d, r } of reads) {
+      const up = new Set((r.ports || []).filter((p) => p.type && p.type !== 'access').map((p) => p.name).concat(r.agg_members || [])), lldp = new Map((r.lldp || []).map((x) => [x.port, x]));
+      for (const m of r.macs || []) if (macs.includes(m.mac)) hits.push({ switch: d.id, name: d.name, site: d.site || '', port: m.port, short: shortName(m.port), vlan: m.vlan, edge: !up.has(m.port) && !lldp.get(m.port), neighbour: lldp.get(m.port) ? lldp.get(m.port).system : null, read_at: r.at });
+    }
+    hits.sort((a, b) => Number(b.edge) - Number(a.edge) || b.read_at - a.read_at);
+    const at = hits.find((h) => h.edge) || null;
+    return { q: s, mac: macs[0] || null, ip, arp: arpHits.slice(0, 10), connected_at: at, seen: hits.slice(0, 30), switches_read: reads.length,
+      verdict: at ? `${macs[0]} is connected to ${at.name} port ${at.short} (VLAN ${at.vlan}).` : hits.length ? 'Seen only on uplinks: the device is behind a switch that is not read (or not H3C).' : ip && !macs.length ? `No switch has ${ip} in its ARP table: the gateway may be a firewall or another router.` : 'Not found in any read switch\'s MAC table: the device is off, or on a switch that has not been read.' };
+  }
+  function propose(id, b, by) {
+    const d = sw(id), type = ACTIONS[b.action]; if (!type) throw Object.assign(new Error('action must be one of: ' + Object.keys(ACTIONS).join(', ')), { status: 400 });
+    if (!tasks) throw Object.assign(new Error('approved tasks are not available'), { status: 503 });
+    const params = b.action === 'vlan-create' ? { vlan: b.vlan, name: b.name } : b.action === 'vlan' ? { vlan: b.vlan, interfaces: b.ports && b.ports.length ? b.ports : [b.port], description: b.description } : b.action === 'description' ? { interface: b.port, description: b.description } : { interface: b.port };
+    return tasks.propose({ device: d.id, type, params, reason: b.reason, source: 'user' }, by);
+  }
+  async function autoRead() {
+    let n = 0; const t = clock();
+    for (const d of switches()) {
+      if (n >= 10) break; const r = col.get(d.id);
+      if (!canRead(d) || (r && t - r.at < 25 * 60000)) continue;
+      n++; try { await read(d.id, 'system:h3c-auto'); } catch (e) { log && log.every ? log.every('h3c.auto.' + d.id, 3600000, 'warn', 'h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }) : L.warn('h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
+    }
+    return { read: n };
+  }
+  return { fleet, view, read, portDetail, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead };
+}
+
+function register(api, deps) {
+  const P = prefixOf(deps), N = deps.netopsInstance || null;
+  if (!N || !deps.state) return;
+  const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now });
+  deps.h3cInstance = H;
+  if (deps.config && deps.config.netops && deps.config.netops.enabled !== false && !deps.netops && !deps.h3c) {
+    const run = guard('netops.h3c.autoRead', () => H.autoRead());
+    const loop = () => { const t = setTimeout(async () => { try { await run(); } finally { loop(); } }, 30 * 60000); if (t.unref) t.unref(); };
+    loop();
+  }
+  const id = (ctx) => param(ctx.params.id, 'switch id');
+  api.route('GET', `${P}/netops/h3c`, wrap(deps, null, (ctx) => Object.assign(H.fleet(), { role: ctx.role || 'viewer' })));
+  api.route('GET', `${P}/netops/h3c/switches/:id`, wrap(deps, null, (ctx) => Object.assign(H.view(id(ctx), ctx.role), { role: ctx.role || 'viewer' })));
+  api.route('POST', `${P}/netops/h3c/switches/:id/read`, wrap(deps, 'operator', async (ctx) => {
+    const sid = id(ctx); audit(ctx, 'netops.h3c.read', sid, {});
+    const r = await H.read(sid, ctx.user);
+    return { ok: true, at: r.at, ports: r.ports.length, vlans: r.vlans.length, macs: r.macs.length, moves: r.moves.length };
+  }));
+  api.route('POST', `${P}/netops/h3c/switches/:id/port`, wrap(deps, 'operator', async (ctx) => {
+    const sid = id(ctx), b = body(ctx.body).str('port', { max: 40, required: true }).done();
+    audit(ctx, 'netops.h3c.port.read', sid, { port: b.port });
+    return H.portDetail(sid, b.port, ctx.user);
+  }));
+  api.route('POST', `${P}/netops/h3c/switches/:id/troubleshoot`, wrap(deps, 'analyst', (ctx) => {
+    const b = body(ctx.body).oneOf('kind', KINDS, { required: true }).str('port', { max: 40 }).done();
+    return H.troubleshoot(id(ctx), b.kind, b.port || null, ctx.role);
+  }));
+  api.route('POST', `${P}/netops/h3c/find`, wrap(deps, 'analyst', (ctx) => {
+    const b = body(ctx.body).str('q', { max: 40, required: true }).done();
+    return H.find(b.q);
+  }));
+  api.route('POST', `${P}/netops/h3c/switches/:id/changes`, wrap(deps, 'operator', (ctx) => {
+    const b = body(ctx.body).oneOf('action', Object.keys(ACTIONS), { required: true }).str('port', { max: 40 }).list('ports', { max: 48, item: 'str', itemMax: 40 })
+      .int('vlan', { min: 2, max: 4094 }).str('name', { max: 32 }).str('description', { max: 80 }).str('reason', { max: 500, required: true }).done();
+    if (b.action !== 'vlan-create' && !b.port && !(b.ports && b.ports.length)) throw new HttpError(400, 'port is required');
+    if ((b.action === 'vlan' || b.action === 'vlan-create') && !b.vlan) throw new HttpError(400, 'vlan is required');
+    if (b.action === 'description' && !b.description) throw new HttpError(400, 'description is required');
+    const sid = id(ctx), p = H.propose(sid, b, ctx.user);
+    audit(ctx, 'netops.h3c.change.propose', p.id, { device: sid, action: b.action, type: p.task && p.task.type, ports: b.ports && b.ports.length ? b.ports : b.port ? [b.port] : [], vlan: b.vlan || null });
+    return p;
+  }));
+}
+
+module.exports = { register, createH3c, longName, shortName, macNorm, parseBrief, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };

@@ -48,6 +48,14 @@ CFG_OK = [re.compile(x, re.I) for x in (
     r"^ switchport trunk allowed vlan (?:add|remove) \d{1,4}(?:,\d{1,4}){0,31}$",
     r"^ description [A-Za-z0-9 _.:/()#-]{1,80}$", r"^ no description$", r"^ shutdown$", r"^ no shutdown$",
     r"^boot system flash:[A-Za-z0-9._/-]{1,160}$", r"^no boot system$")]
+# H3C / HPE Comware (hp_comware): Netmiko enters system-view; the only lines an approved cw-* task may push
+CW_IFN = r"(?:GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE)\d{1,2}/\d{1,2}/\d{1,3}|Bridge-Aggregation\d{1,4}"
+CFG_OK_CW = [re.compile(x, re.I) for x in (
+    r"^vlan \d{1,4}$", r"^undo vlan \d{1,4}$", r"^ name [A-Za-z0-9_.-]{1,32}$",
+    r"^interface (?:" + CW_IFN + r")$",
+    r"^ port access vlan \d{1,4}$", r"^ undo port access vlan$",
+    r"^ description [A-Za-z0-9 _.:/()#-]{1,80}$", r"^ undo description$", r"^ shutdown$", r"^ undo shutdown$")]
+CW_REFUSED = re.compile(r"^\s*% ?(?:Unrecognized|Incomplete|Wrong parameter|Too many|Ambiguous)|^\s*Error:", re.M | re.I)
 COPY_SRC = re.compile(r"^(?:tftp|ftp|http|https)://[A-Za-z0-9.-]{1,253}(?::\d{1,5})?/[A-Za-z0-9._/-]{1,200}$")
 IMAGE = re.compile(r"^[A-Za-z0-9._-]{1,120}\.bin$")
 
@@ -109,9 +117,13 @@ def main():
     if op == "run" and (not cmds or len(cmds) > 12 or any(not isinstance(c, str) or not safe.match(c) or len(c) > 200 for c in cmds)):
         return fail("input", "only read-only show / get (display on Comware) commands are allowed")
     lines = req.get("lines") or []
-    if op == "config" and (not lines or len(lines) > 200 or any(not isinstance(l, str) or "\n" in l or "\r" in l or not any(r.match(l) for r in CFG_OK) for l in lines)):
-        bad_line = next((l for l in lines if not isinstance(l, str) or not any(r.match(l) for r in CFG_OK)), "")
+    comware = req.get("device_type") == "hp_comware"
+    allowed = CFG_OK_CW if comware else CFG_OK
+    if op == "config" and (not lines or len(lines) > 200 or any(not isinstance(l, str) or "\n" in l or "\r" in l or not any(r.match(l) for r in allowed) for l in lines)):
+        bad_line = next((l for l in lines if not isinstance(l, str) or not any(r.match(l) for r in allowed)), "")
         return fail("input", "configuration line not allowed for an approved task: %r" % str(bad_line)[:80])
+    if comware and op in ("copy", "reload"):
+        return fail("input", "image copy and reload are not approved tasks on Comware - a person does these")
     if op == "copy" and (not COPY_SRC.match(str(req.get("src") or "")) or not IMAGE.match(str(req.get("image") or "")) or not re.match(r"^[0-9a-f]{32}$", str(req.get("md5") or ""))):
         return fail("input", "copy needs a tftp/ftp/http(s) source, a .bin image name and the approved MD5")
     if op == "reload" and not req.get("cancel") and not (isinstance(req.get("minutes"), int) and 5 <= req["minutes"] <= 1440):
@@ -138,8 +150,8 @@ def main():
             prompt = conn.find_prompt()
             if op == "config":
                 o = conn.send_config_set(lines, read_timeout=float(req.get("read_timeout") or 120), cmd_verify=True)
-                if re.search(r"^% (?:Invalid|Incomplete|Ambiguous)|^%.*(?:not allowed|Error)", o, re.M):
-                    out({"ok": False, "kind": "error", "error": "the device refused a line: " + next((l for l in o.splitlines() if l.startswith("%")), "")[:200], "output": o[-4000:]})
+                if re.search(r"^% (?:Invalid|Incomplete|Ambiguous)|^%.*(?:not allowed|Error)", o, re.M) or (comware and CW_REFUSED.search(o)):
+                    out({"ok": False, "kind": "error", "error": "the device refused a line: " + next((l.strip() for l in o.splitlines() if l.strip().startswith("%") or l.strip().startswith("Error:")), "")[:200], "output": o[-4000:]})
                     return 0
                 out({"ok": True, "prompt": prompt, "output": o[-8000:]})
                 return 0

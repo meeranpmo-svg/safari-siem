@@ -48,6 +48,7 @@ const OID = {
   ifDescr: '1.3.6.1.2.1.2.2.1.2', ifAdmin: '1.3.6.1.2.1.2.2.1.7', ifOper: '1.3.6.1.2.1.2.2.1.8', ifInDisc: '1.3.6.1.2.1.2.2.1.13', ifInErr: '1.3.6.1.2.1.2.2.1.14',
   ifOutDisc: '1.3.6.1.2.1.2.2.1.19', ifOutErr: '1.3.6.1.2.1.2.2.1.20', ifName: '1.3.6.1.2.1.31.1.1.1.1', ifHCIn: '1.3.6.1.2.1.31.1.1.1.6', ifHCOut: '1.3.6.1.2.1.31.1.1.1.10',
   ifHighSpeed: '1.3.6.1.2.1.31.1.1.1.15', ifAlias: '1.3.6.1.2.1.31.1.1.1.18',
+  h3cCpu: '1.3.6.1.4.1.25506.2.6.1.1.1.1.6', h3cMem: '1.3.6.1.4.1.25506.2.6.1.1.1.1.8', h3cTemp: '1.3.6.1.4.1.25506.2.6.1.1.1.1.12',   // HH3C-ENTITY-EXT-MIB, per board / IRF member
   ciscoCpu5m: '1.3.6.1.4.1.9.9.109.1.1.1.1.8', ciscoMemUsed: '1.3.6.1.4.1.9.9.48.1.1.1.5', ciscoMemFree: '1.3.6.1.4.1.9.9.48.1.1.1.6',
   fgCpu: '1.3.6.1.4.1.12356.101.4.1.3.0', fgMem: '1.3.6.1.4.1.12356.101.4.1.4.0', fgSessions: '1.3.6.1.4.1.12356.101.4.1.8.0',
   panSessions: '1.3.6.1.4.1.25461.2.1.2.3.3.0', hrProcLoad: '1.3.6.1.2.1.25.3.3.1.2',
@@ -60,6 +61,13 @@ const ST = { 1: 'up', 2: 'down', 3: 'testing', 5: 'dormant', 6: 'notPresent', 7:
 function idx(oid, base) { return oid.slice(base.length + 1); }
 function col(rows, base) { const m = new Map(); for (const [o, v] of rows) m.set(idx(o, base), v); return m; }
 
+// H3C / HPE Comware: CPU, memory and temperature per entity (boards, IRF members); entities that are not boards report 0 and
+// an unreadable sensor reports 65535 - both ignored. The busiest board / hottest sensor is the switch's value.
+function h3cEntity(cpu, mem, temp) {
+  const vals = (rows, max) => (rows || []).map((r) => Number(r[1])).filter((v) => Number.isFinite(v) && v > 0 && v <= max);
+  const top = (a) => (a.length ? Math.max(...a) : null), c = vals(cpu, 100), m = vals(mem, 100), t = vals(temp, 150);
+  return { cpu_pct: top(c), mem_pct: top(m), temp_c: top(t), boards: c.length || null };
+}
 async function snmpCollect(dev, cred) {
   const s = createSnmp(Object.assign({ host: dev.ip, port: cred.port || 161, timeoutMs: 2500, retries: 1 }, cred));
   try {
@@ -80,6 +88,8 @@ async function snmpCollect(dev, cred) {
       const cpu = await W(OID.ciscoCpu5m); if (cpu.length) out.system.cpu_pct = Math.max(...cpu.map((r) => Number(r[1]) || 0));
       const mu = await W(OID.ciscoMemUsed), mf = await W(OID.ciscoMemFree);
       if (mu.length && mf.length) { const u = Number(mu[0][1]), f = Number(mf[0][1]); if (u + f > 0) out.system.mem_pct = Math.round(u / (u + f) * 1000) / 10; }
+    } else if (dev.vendor === 'h3c-comware') {
+      Object.assign(out.system, h3cEntity(await W(OID.h3cCpu), await W(OID.h3cMem), await W(OID.h3cTemp)));
     } else if (dev.vendor === 'fortigate') {
       const v = await s.get([OID.fgCpu, OID.fgMem, OID.fgSessions]).catch(() => ({}));
       if (v[OID.fgCpu] != null) out.system.cpu_pct = v[OID.fgCpu]; if (v[OID.fgMem] != null) out.system.mem_pct = v[OID.fgMem]; if (v[OID.fgSessions] != null) out.system.sessions = v[OID.fgSessions];
@@ -402,4 +412,4 @@ async function ucs(dev, cred, opts = {}) {
   return out;
 }
 
-module.exports = { upsParse, upsCollect, UPS_OID, ecStatRows, ecTunnelRows, ucs, ucsParse, ping, snmpCollect, fortigate, paloalto, genian, edgeconnect, OID, licenses, fortigateLicenses, paloaltoLicenses, PAN_LICENSE_INFO };
+module.exports = { h3cEntity, upsParse, upsCollect, UPS_OID, ecStatRows, ecTunnelRows, ucs, ucsParse, ping, snmpCollect, fortigate, paloalto, genian, edgeconnect, OID, licenses, fortigateLicenses, paloaltoLicenses, PAN_LICENSE_INFO };

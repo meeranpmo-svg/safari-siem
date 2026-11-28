@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE.
+'use strict';
+// H3C Switch Manager (h3c-switches.html) with the REAL engine output (backend/siem engine/netops/h3c.js, through the generated POC
+// data of SYNTHETIC switches) behind a stub server: the fleet tiles, insights and cards filter on click; a site filter; a switch's
+// front panel with every port; the port drawer with counters and optics; guided troubleshooting (the real troubleshoot()) and a
+// fix turned into a change plan with a reason; an uplink cannot be shut down from here; find a device by MAC; an administrator
+// approves another person's plan and runs an approved one; the AI answer and a hostile switch name / description stay text; a
+// viewer has no read / troubleshoot / find / MAC list; no switch yet says how to add one; POC mode; menu and installer.
+// Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node h3c-switches.test.js
+const http = require('http'), fs = require('fs'), path = require('path');
+const DASH = path.resolve(__dirname, '../../ui'), H = require(path.resolve(__dirname, '../../backend/siem/engine/netops/h3c'));
+let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
+const XSS = '<img src=x onerror=window.PWN=1>';
+const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-h3c.js'), 'utf8'))(win);
+const FLEET = win.ZYB_POC[0].data(), VIEW = (id) => win.ZYB_POC[1].data({ pathname: '/api/soc/netops/h3c/switches/' + id });
+let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false;
+function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], sites: [], insights: [], kpis: Object.assign({}, FLEET.kpis, { switches: 0, score: null }) });
+  const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS; return f; }
+function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].description = XSS; return v; }
+(async () => {
+  const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (u.pathname === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, fleet());
+    let m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, view(m[1]));
+    if (u.pathname.startsWith('/api/soc/netops/') && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
+      if ((m = /\/h3c\/switches\/([a-z0-9-]+)\/troubleshoot$/.exec(u.pathname))) { try { return json(200, H.troubleshoot(view(m[1]), body.kind, body.port)); } catch (e) { return json(e.status || 500, { error: e.message }); } }
+      if (/\/port$/.test(u.pathname)) return json(200, { port: body.port, state: 'UP', protocol: 'UP', speed_duplex: '10Gbps-speed mode, full-duplex mode', last_flap: '2 hours', input: { bps: 8e8 }, output: { bps: 3e8 }, in_errors: 0, crc: 41, out_errors: 0, optics: { rx_dbm: -15.2, tx_dbm: -2.1, temp_c: 37 }, hints: ['41 CRC errors: replace the patch lead / cable, clean or replace the SFP', 'RX power -15.2 dBm is too weak (below -14 dBm)'] });
+      if (/\/find$/.test(u.pathname)) return json(200, { q: body.q, mac: '0a01-0010-0001', connected_at: { switch: 'hq-fl1-acc', name: 'HQ-FL1-ACC (POC)', port: 'GigabitEthernet1/0/1', short: 'GE1/0/1', vlan: 10, edge: true }, seen: [], verdict: 'connected to HQ-FL1-ACC (POC) port GE1/0/1 (VLAN 10).' });
+      if (/\/changes$/.test(u.pathname)) return json(200, { id: 'NCHG-000099', title: 'Shut down (synthetic)', status: 'proposed' });
+      if (/\/ask$/.test(u.pathname)) return json(200, { answer: 'GE1/0/33 has a loop: ' + XSS });
+      if (/\/execute$/.test(u.pathname)) return json(200, { id: 'NCHG-000039', status: 'validated', validation: { summary: 'port enabled' } });
+      return json(200, { ok: true }); }); return; }
+    if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
+    fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + srv.address().port + '/dashboards/h3c-switches.html';
+  const { chromium } = require(process.env.PLAYWRIGHT || 'playwright'); const browser = await chromium.launch(), errs = [];
+  const open = async (q, sel) => { const p = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); p.on('pageerror', (x) => errs.push(x.message)); p.on('dialog', (d) => (d.type() === 'confirm' ? d.accept() : d.accept(/description/i.test(d.message()) ? 'Desk 9 (synthetic)' : /VLAN/i.test(d.message()) ? '20' : 'loop behind the meeting-room wall port (synthetic)')));
+    await p.goto(base + (q || '?standalone=1')); await p.waitForSelector(sel || '#fleet:not([hidden])', { timeout: 15000 }); await p.waitForTimeout(300); return p; };
+  try {
+    let p = await open();
+    const kp = (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ');
+    ok(/Switches 6/.test(kp) && /Not reachable 1/.test(kp) && /Ports with errors 1/.test(kp), 'tiles: ' + kp.slice(0, 160));
+    ok((await p.$$('#cards .swc')).length === 6 && (await p.$$('canvas')).length === 2, 'six switch cards and two charts');
+    ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#cards')), 'a hostile switch name stays text');
+    await p.click('#ins li[data-f="down"]'); ok((await p.$$('#cards .swc')).length === 1 && /NEOM-SITE-ACC/.test(await p.textContent('#cards')), 'an insight filters the cards');
+    await p.click('#clr'); ok((await p.$$('#cards .swc')).length === 6, '✕ show all');
+    await p.click('#kp [data-f="errors"]'); ok((await p.$$('#cards .swc')).length === 1, 'a tile filters'); await p.click('#clr');
+    await p.selectOption('#fs', 'Riyadh HQ (POC)'); ok((await p.$$('#cards .swc')).length === 4, 'site filter'); await p.click('#clr');
+    await p.fill('#fq', '0a01.0010.0001'); await p.click('#fb'); await p.waitForFunction(() => /connected to HQ-FL1-ACC/.test(document.getElementById('fr').textContent));
+    ok(posted.some((x) => /\/h3c\/find$/.test(x.url) && x.body.q === '0a01.0010.0001'), 'find a device by MAC');
+    await p.click('#fr button[data-sw]'); await p.waitForSelector('#sw:not([hidden])'); await p.waitForSelector('#drawer:not([hidden])');
+    ok(/GE1\/0\/1/.test(await p.textContent('#drawer h2')), 'Open goes to the switch and the port');
+    ok(!(await p.evaluate(() => window.PWN)), 'a hostile port description stays text'); await p.click('#dx');
+    const V2 = VIEW('hq-fl2-acc'); await p.click('#back'); await p.waitForSelector('#fleet:not([hidden])');
+    await p.click('.swc[data-sw="hq-fl2-acc"]'); await p.waitForSelector('#sw:not([hidden])');
+    ok((await p.$$('#panel .pt')).length === V2.ports.length && (await p.$$('#panel .pt.adm')).length >= 1 && (await p.$$('#panel .pt.ul')).length >= 2, 'front panel: every port, shut down and uplinks marked');
+    ok(/HQ-FL2-ACC/.test(await p.textContent('#h1')) && /CPU 87%/.test(await p.textContent('#sfind')), 'switch header and findings');
+    await p.click('#tsc [data-ts="loop"]'); await p.waitForFunction(() => /Loop signs point at GE1\/0\/33/.test(document.getElementById('tsr').textContent));
+    ok(/0a03-00c1-1a2b moved GE1\/0\/12 → GE1\/0\/33/.test(await p.textContent('#tsr')) && (await p.$$('#tsr .cmd')).length >= 3, 'loop troubleshooting: evidence and the next commands');
+    await p.click('#tsr [data-fix]'); await p.waitForTimeout(400);
+    const pr = posted.find((x) => /\/h3c\/switches\/hq-fl2-acc\/changes$/.test(x.url)); ok(pr && pr.body.action === 'disable' && pr.body.port === 'GigabitEthernet1/0/33' && /wall port/.test(pr.body.reason), 'the fix becomes a change plan with a reason');
+    ok(/waiting for a second person/.test(await p.textContent('#err')), 'says who approves next');
+    const up = V2.ports.find((x) => x.uplink); await p.click('#panel .pt[data-port="' + up.name + '"]'); await p.waitForSelector('#drawer:not([hidden])');
+    ok(await p.$eval('#drawer [data-act="disable"]', (b) => b.disabled) && /uplink/.test(await p.textContent('#drawer')), 'an uplink cannot be shut down from here');
+    await p.click('#pdb'); await p.waitForFunction(() => /RX -15.2 dBm/.test(document.getElementById('pd').textContent));
+    ok(/41 CRC/.test(await p.textContent('#pd')), 'port counters and optics with what they mean');
+    await p.click('#drawer [data-act="description"]'); await p.waitForTimeout(300);
+    ok(posted.some((x) => /\/changes$/.test(x.url) && x.body.action === 'description' && x.body.description === 'Desk 9 (synthetic)'), 'a description change from the drawer'); await p.click('#dx');
+    await p.click('#tabs [data-tab="macs"]'); ok((await p.$$('#tab tbody tr')).length > 5, 'MAC table for an operator');
+    await p.fill('#q', 'why is the CPU high?'); await p.click('#askb'); await p.waitForFunction(() => /has a loop/.test(document.getElementById('ans').textContent));
+    ok(posted.some((x) => /\/netops\/ask$/.test(x.url) && /hq-fl2-acc/.test(x.body.question)) && !(await p.evaluate(() => window.PWN)), 'the AI is asked about this switch and its answer stays text');
+    ok(!(await p.$('#tab [data-dec]')), 'an operator does not approve'); await p.close();
+    WHO = { user: 'syed.syn', role: 'admin' }; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])');
+    await p.click('#tabs [data-tab="plans"]'); await p.click('#tab [data-dec="approved"]'); await p.waitForTimeout(300);
+    ok(posted.some((x) => x.url === '/api/soc/netops/changes/NCHG-000041/decide' && x.body.decision === 'approved'), 'an administrator approves another person\'s plan'); await p.close();
+    WHO = { user: 'vera.syn', role: 'viewer' }; p = await open();
+    ok(await p.$eval('#findc', (e) => e.hidden), 'a viewer cannot search for devices'); await p.click('.swc[data-sw="hq-fl1-acc"]'); await p.waitForSelector('#sw:not([hidden])');
+    ok(await p.$eval('#readb', (e) => e.hidden) && await p.$eval('#tsc', (e) => e.hidden), 'a viewer has no Read now / troubleshooting');
+    await p.click('#tabs [data-tab="macs"]'); ok(/for analysts and above/.test(await p.textContent('#tab')), 'a viewer gets counts, not MAC addresses');
+    await p.click('#panel .pt'); ok(!(await p.$('#drawer [data-act]')) && !(await p.$('#pdb')), 'a viewer has no change or read buttons'); await p.close();
+    EMPTY = true; p = await open(); ok(/vendor "h3c-comware"/.test(await p.textContent('#cards')), 'no switch yet: how to add one'); await p.close(); EMPTY = false;
+    p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .swc')).length === 6, 'POC: illustrative switches, one ribbon'); await p.close();
+    ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "h3c-switches.html"') && / h3c-switches\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
+    ok(!errs.length, 'no page errors: ' + errs.join(' | '));
+  } finally { await browser.close(); srv.close(); }
+  console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' h3c checks'); process.exit(bad ? 1 : 0);
+})().catch((x) => { console.error(x); process.exit(1); });

@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE.
+'use strict';
+// H3C Switch Manager (engine/netops/h3c.js) over a SIMULATED Comware switch (synthetic outputs behind the cli-helper.py
+// request shape): the Comware parsers, the fleet (health, findings with how to fix, insights), the front-panel ports,
+// guided troubleshooting (port down, slow, errors, loop), finding a device by MAC / IP, port changes as cw-* change plans
+// with four-eyes approval and Run (prechecks, backup, exact Comware lines, verify, rollback, uplinks refused), the roles
+// (viewer / analyst / operator / admin and the refused cases), validation errors and the audit records.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { createState } = require('../engine/soc/state');
+const routes = require('../engine/netops/routes');
+const H3C = require('../engine/netops/h3c');
+const { h3cEntity } = require('../engine/netops/collectors');
+const { cwConfig, cwIf } = require('../engine/netops/tasks');
+const { fakeApi } = require('./soc-fakes');
+
+const MAC1 = '00aa-bb00-0001', MAC2 = '00aa-bb00-0002';
+function fakeComware() {
+  const ifs = {
+    'GigabitEthernet1/0/1': { link: 'UP', speed: '1G(a)', duplex: 'F(a)', type: 'A', pvid: 10, desc: 'PC-101-SYN' },
+    'GigabitEthernet1/0/2': { link: 'DOWN', speed: 'auto', duplex: 'A', type: 'A', pvid: 10, desc: '' },
+    'GigabitEthernet1/0/3': { link: 'ADM', speed: 'auto', duplex: 'A', type: 'A', pvid: 10, desc: 'Spare-SYN', shut: true },
+    'GigabitEthernet1/0/4': { link: 'UP', speed: '100M(a)', duplex: 'F(a)', type: 'A', pvid: 20, desc: 'Printer-SYN' },
+    'GigabitEthernet1/0/5': { link: 'UP', speed: '1G(a)', duplex: 'F(a)', type: 'A', pvid: 10, desc: 'Meeting-SYN' },
+    'GigabitEthernet1/0/6': { link: 'DOWN', speed: 'auto', duplex: 'A', type: 'A', pvid: 30, desc: '' },
+    'Ten-GigabitEthernet1/0/49': { link: 'UP', speed: '10G', duplex: 'F', type: 'T', pvid: 1, desc: 'Uplink-Core-SYN' },
+  };
+  const vlans = { 1: 'VLAN 0001', 10: 'Users-SYN', 20: 'Printers-SYN' };
+  const S = { mac1At: 'GE1/0/1' }, calls = [];
+  const short = (n) => n.replace('GigabitEthernet', 'GE').replace('Ten-GE', 'XGE');
+  const cfg = (n) => { const x = ifs[n]; return `#\ninterface ${n}\n port link-mode bridge\n` + (x.desc ? ` description ${x.desc}\n` : '') + (x.type === 'T' ? ' port link-type trunk\n port trunk permit vlan 1 10 20\n' : x.pvid !== 1 ? ` port access vlan ${x.pvid}\n` : '') + (x.shut ? ' shutdown\n' : '') + '#\nreturn'; };
+  const out = (c) => {
+    let m;
+    if (c === 'display interface brief') return 'Brief information on interfaces in route mode:\nInterface            Link Protocol Primary IP      Description\nVlan10               UP   UP       10.9.10.2\n\nBrief information on interfaces in bridge mode:\nLink: ADM - administratively down; Stby - standby\nInterface            Link Speed   Duplex Type PVID Description\n' + Object.entries(ifs).map(([n, x]) => `${short(n).padEnd(21)}${(x.shut ? 'ADM' : x.link).padEnd(5)}${x.speed.padEnd(8)}${x.duplex.padEnd(7)}${x.type.padEnd(5)}${String(x.pvid).padEnd(5)}${x.desc}`).join('\n');
+    if (c === 'display vlan brief') return 'Brief information about all VLANs:\nSupported Minimum VLAN ID: 1\nVLAN ID   Name                             Port\n' + Object.entries(vlans).map(([v, n]) => `${v.padEnd(10)}${n.padEnd(33)}${v === '10' ? 'GE1/0/1 GE1/0/2' : ''}`).join('\n');
+    if ((m = /^display vlan (\d+)$/.exec(c))) return vlans[m[1]] ? ` VLAN ID: ${m[1]}\n VLAN type: Static\n Name: ${vlans[m[1]]}` : `VLAN ${m[1]} does not exist.`;
+    if (c === 'display lldp neighbor-information list') return 'System Name          Local Interface Chassis ID      Port ID\nCORE-SW1-SYN         XGE1/0/49       3c8c-4012-0001  Ten-GigabitEthernet1/0/1';
+    if (c === 'display mac-address') { const rows = [`${MAC1}   10         Learned          ${S.mac1At}                  Y`, `${MAC2}   10         Learned          XGE1/0/49                Y`];
+      for (let i = 0; i < 9; i++) rows.push(`00aa-bb01-000${i}   10         Learned          GE1/0/5                  Y`);
+      return 'MAC Address      VLAN ID    State            Port/NickName            Aging\n' + rows.join('\n'); }
+    if (c === 'display stp brief') return ' MST ID   Port                                Role  STP State   Protection\n 0        GigabitEthernet1/0/1                DESI  FORWARDING  NONE\n 0        GigabitEthernet1/0/5                DESI  FORWARDING  NONE\n 0        Ten-GigabitEthernet1/0/49           ROOT  FORWARDING  NONE';
+    if (c === 'display link-aggregation summary') return 'Aggregation Interface Type:\nAGG        AGG           Partner ID              Selected  Unselected  Individual  Share\n';
+    if (c === 'display arp') return 'IP address      MAC address    VLAN/VSI name Interface                Aging Type\n10.9.10.21      ' + MAC1 + ' 10            ' + S.mac1At + '                  1166  D';
+    if (c === 'display irf') return 'MemberID    Role    Priority  CPU-Mac         Description\n *+1        Master  32        00e0-fc0f-8c02  ---';
+    if (c === 'display stp tc') return ' -------------- STP slot 1 TC or TCN count -------------\n MST ID     Port                                Receive     Send\n 0          GigabitEthernet1/0/5                70          55\n 0          Ten-GigabitEthernet1/0/49           1           2';
+    if (c === 'display power') return ' Slot 1:\n PowerID State    Mode   Current(A)  Voltage(V)  Power(W)\n 1       Normal   AC     --          --          --\n 2       Fault    AC     --          --          --';
+    if (c === 'display fan') return ' Slot 1:\n FanID   Status      Direction\n 1       Normal      Back-to-front';
+    if (c === 'display environment') return ' System temperature information (degree centigrade):\n Slot  Sensor    Temperature  Lower  Warning  Alarm  Shutdown\n 1     hotspot 1  41           0      80       95     NA';
+    if (c === 'display version') return 'H3C Comware Software, Version 7.1.070, Release 6616P01\nH3C S5130S-28S-EI uptime is 0 weeks, 3 days, 2 hours, 1 minute';
+    if ((m = /^display current-configuration interface (\S+)$/.exec(c))) return ifs[m[1]] ? cfg(m[1]) : '% Wrong parameter found at \'^\' position.';
+    if (c === 'display current-configuration') return '#\n sysname ACC-SW-SYN\n#\nlocal-user admin class manage\n password hash $h$6$SYNTHETICHASH\n#\nreturn';
+    if ((m = /^display interface (\S+)$/.exec(c))) return `${m[1]}\nCurrent state: UP\nLine protocol state: UP\nDescription: Uplink-Core-SYN\n10Gbps-speed mode, full-duplex mode\nLast link flapping: 2 hours 3 minutes 4 seconds\nPVID: 1\nPort link-type: Trunk\nLast 300 seconds input rate: 1200 packets/sec 950000 bytes/sec 1%\nLast 300 seconds output rate: 800 packets/sec 400000 bytes/sec 0%\nInput: 1234 packets, 0 input errors, 0 runts\n  37 CRC, 0 frame\nOutput: 999 packets, 0 output errors, 0 collisions`;
+    if ((m = /^display transceiver diagnosis interface (\S+)$/.exec(c))) return `${m[1]} transceiver diagnostic information:\n  Current diagnostic parameters:\n    Temp(°C)  Voltage(V)  Bias(mA)  RX power(dBm)  TX power(dBm)\n    36        3.31        6.12      -16.40         -2.34`;
+    return '';
+  };
+  const fn = async (req) => {
+    calls.push(JSON.parse(JSON.stringify(req)));
+    if (req.op === 'version') return { ok: true, netmiko: '4', paramiko: '3', python: '3' };
+    if (req.op === 'hostkey') return { ok: true, type: 'ssh-rsa', key: 'AAAA', fingerprint: 'SHA256:h3c' };
+    if (req.op === 'run') return { ok: true, prompt: '<ACC-SW-SYN>', results: req.commands.map((c) => ({ command: c, output: out(c) })) };
+    if (req.op === 'save') return { ok: true, output: 'save force: done' };
+    if (req.op === 'config') {
+      let cur = null, curV = null;
+      for (const l of req.lines) {
+        let m;
+        if ((m = /^interface (\S+)$/.exec(l))) { cur = ifs[m[1]]; curV = null; }
+        else if ((m = /^vlan (\d+)$/.exec(l))) { curV = m[1]; vlans[curV] = 'VLAN ' + curV.padStart(4, '0'); cur = null; }
+        else if ((m = /^ name (\S+)$/.exec(l)) && curV) vlans[curV] = m[1];
+        else if (cur && l === ' shutdown') cur.shut = true;
+        else if (cur && l === ' undo shutdown') cur.shut = false;
+        else if (cur && (m = /^ port access vlan (\d+)$/.exec(l))) cur.pvid = +m[1];
+        else if (cur && (m = /^ description (.+)$/.exec(l))) cur.desc = m[1];
+      }
+      return { ok: true, output: '[ACC-SW-SYN]' };
+    }
+    return { ok: false, kind: 'input', error: 'unknown op' };
+  };
+  return { fn, calls, ifs, vlans, S };
+}
+const SNAP = (id) => ({ device_id: id, at: Date.now(), ok: true, sources: ['snmp'], errors: [], system: { cpu_pct: 35, mem_pct: 52, temp_c: 41, uptime_s: 266000 },
+  interfaces: [{ name: 'GigabitEthernet1/0/1', oper: 'up', admin: 'up', speed_mbps: 1000, util_in: 12, util_out: 3, err_per_min: 12, in_errors: 400 },
+    { name: 'Ten-GigabitEthernet1/0/49', oper: 'up', admin: 'up', speed_mbps: 10000, util_in: 86, util_out: 40, err_per_min: 0 }, { name: 'Vlan10', oper: 'up', admin: 'up' }] });
+
+async function setup() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-h3c-')), secrets = path.join(dir, 'secrets.json'); fs.writeFileSync(secrets, '{}', { mode: 0o600 });
+  const state = await createState({ dir: path.join(dir, 'state') });
+  const config = { netops: { enabled: false } };
+  Object.defineProperty(config, 'secrets', { value: {}, enumerable: false, writable: true });
+  Object.defineProperty(config, '_paths', { value: { secrets }, enumerable: false });
+  const sw = fakeComware(), log = { info() {}, warn() {}, error() {}, every() {} };
+  const poller = { snapshot: (id) => (id === 'acc-sw-syn' ? SNAP(id) : null), snapshots: () => ({}), stats: () => ({}), forget() {}, start() {}, pollDevice: async (id) => ({ device_id: id, ok: true }) };
+  const N = routes.createNetops({ state, config, log, poller, cliRunner: sw.fn });
+  const api = fakeApi({ realRanks: true }), deps = { state, config, log, netops: N };
+  routes.register(api, deps); H3C.register(api, deps);
+  N.inventory.put({ id: 'acc-sw-syn', name: 'ACC-SW-SYN', vendor: 'h3c-comware', ip: '10.9.0.2', site: 'Riyadh HQ (synthetic)', role: 'access' }, 'admin');
+  N.inventory.put({ id: 'cisco-syn', name: 'CISCO-SYN', vendor: 'cisco-ios', ip: '10.9.0.3' }, 'admin');
+  N.inventory.setCredentials('acc-sw-syn', { ssh: { username: 'ro-syn', password: 'Read-only-1' } }, 'admin');
+  await N.cli.fetchHostKey('acc-sw-syn'); N.cli.trustHostKey('acc-sw-syn', 'SHA256:h3c', 'admin');
+  return { api, N, sw };
+}
+const U = '/api/soc/netops/h3c';
+
+test('h3c parsers: Comware display output → ports, VLANs, neighbours, MACs, STP, IRF, power, fans, temperature, optics', () => {
+  const sw = fakeComware(); let o; sw.fn({ op: 'run', commands: ['display interface brief'] }).then((r) => { o = r; });
+  const brief = H3C.parseBrief('Interface Link Speed Duplex Type PVID Description\nGE1/0/1              UP   1G(a)   F(a)   A    10   PC 1\nXGE1/0/49            UP   10G     F      T    1\nBAGG1                UP   20G(a)  F(a)   T    1\nVlan10 UP UP 10.0.0.1');
+  assert.deepEqual(brief.map((p) => [p.name, p.link, p.type, p.pvid]), [['GigabitEthernet1/0/1', 'up', 'access', 10], ['Ten-GigabitEthernet1/0/49', 'up', 'trunk', 1], ['Bridge-Aggregation1', 'up', 'trunk', 1]]);
+  assert.equal(brief[0].description, 'PC 1');
+  assert.deepEqual(H3C.parseVlans('VLAN ID   Name      Port\n1         VLAN 0001 GE1/0/1 GE1/0/2\n10        Users\n'), [{ id: 1, name: 'VLAN 0001', ports: ['GigabitEthernet1/0/1', 'GigabitEthernet1/0/2'] }, { id: 10, name: 'Users', ports: [] }]);
+  assert.equal(H3C.parseUnits(' Slot 1:\n 1       Normal   AC\n 2       Fault    AC', 'PSU|Power(?:ID)?').filter((x) => !x.ok).length, 1);
+  assert.deepEqual(H3C.parseTemps(' 1     hotspot 1  41           0      80       95     NA')[0], { slot: 1, sensor: 'hotspot 1', temp: 41, warning: 80, alarm: 95 });
+  assert.equal(H3C.parseIrf(' *+1        Master  32        00e0-fc0f-8c02  ---\n   2        Standby 1         00e0-fc0f-8c03  ---').length, 2);
+  assert.deepEqual(H3C.parseTc(' 0          GigabitEthernet1/0/5                70          55'), { 'GigabitEthernet1/0/5': 125 });
+  const pd = H3C.parsePortDetail('Current state: DOWN\nLast 300 seconds input rate: 10 packets/sec 100 bytes/sec 0%\nInput: 0 input errors\n 5 CRC, 0 frame', '  RX power(dBm)  TX power(dBm)\n  -18.1   -2.0');
+  assert.equal(pd.state, 'DOWN'); assert.equal(pd.crc, 5); assert.equal(pd.input.bps, 800); assert.equal(pd.optics.rx_dbm, -18.1);
+  assert.equal(H3C.macNorm('00AA.BB00.0001'), MAC1); assert.equal(H3C.macNorm('00:aa:bb:00:00:01'), MAC1); assert.equal(H3C.macNorm('nope'), null);
+  assert.equal(H3C.shortName('Ten-GigabitEthernet1/0/49'), 'XGE1/0/49'); assert.equal(H3C.longName('ge1/0/2'), 'GigabitEthernet1/0/2');
+  assert.ok(o === undefined || o);
+});
+
+test('h3c SNMP: CPU / memory / temperature from HH3C-ENTITY-EXT-MIB (non-boards and unreadable sensors ignored)', () => {
+  const r = h3cEntity([['x.1', 0], ['x.2', 23], ['x.3', 41]], [['x.2', 55]], [['x.1', 0], ['x.2', 65535], ['x.3', 47]]);
+  assert.deepEqual(r, { cpu_pct: 41, mem_pct: 55, temp_c: 47, boards: 2 });
+  assert.deepEqual(h3cEntity([], [], []), { cpu_pct: null, mem_pct: null, temp_c: null, boards: null });
+});
+
+test('h3c fleet: health, findings with how to fix, insights; viewer reads; before a read it says what to do', async () => {
+  const { api } = await setup();
+  let r = await api.call('GET', U, { role: 'viewer', user: 'vera.syn' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.kpis.switches, 1, 'only H3C switches, not the Cisco one');
+  const s = r.body.switches[0];
+  assert.equal(s.reach, 'up'); assert.equal(s.system.cpu_pct, 35); assert.equal(s.system.temp_c, 41);
+  assert.ok(s.findings.some((f) => /not read yet/.test(f.title)), 'says the ports are not read yet');
+  assert.ok(s.findings.some((f) => /errors \/ min/.test(f.title) && f.action && f.action.kind === 'errors'), 'port errors with a troubleshoot link');
+  assert.ok(s.findings.some((f) => /Uplink XGE1\/0\/49 at 86%/.test(f.title)), 'hot uplink');
+  assert.ok(s.score < 100 && s.score > 0);
+  assert.equal(s.ports, undefined, 'fleet rows do not carry every port');
+  assert.ok(r.body.insights.some((i) => /errors/.test(i.text)));
+});
+
+test('h3c read: operator only, audited; ports, VLANs, neighbours, IRF, PSU fault; MAC lists for analysts only', async () => {
+  const { api, sw } = await setup();
+  assert.equal((await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'viewer', user: 'vera.syn' })).status, 403);
+  assert.equal((await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'analyst', user: 'ana.syn' })).status, 403);
+  const r = await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.ports, 7); assert.equal(r.body.vlans, 3);
+  assert.ok(api.audits.some((a) => a.action === 'netops.h3c.read' && a.target === 'acc-sw-syn' && a.user === 'nora.syn'));
+  const runs = sw.calls.filter((c) => c.op === 'run');
+  assert.ok(runs.every((c) => c.device_type === 'hp_comware' && c.commands.every((x) => /^display /.test(x)) && c.username === 'ro-syn'), 'read-only display commands with the read-only login');
+  assert.ok(runs.every((c) => c.commands.length <= 8));
+  const v = await api.call('GET', U + '/switches/acc-sw-syn', { role: 'viewer', user: 'vera.syn' });
+  assert.equal(v.status, 200);
+  const P = Object.fromEntries(v.body.ports.map((p) => [p.short, p]));
+  assert.equal(P['GE1/0/3'].state, 'adm'); assert.equal(P['GE1/0/2'].state, 'down'); assert.equal(P['GE1/0/1'].state, 'err');
+  assert.equal(P['XGE1/0/49'].uplink, true); assert.equal(P['XGE1/0/49'].neighbour.system, 'CORE-SW1-SYN'); assert.equal(P['GE1/0/5'].macs, 9);
+  assert.equal(P['GE1/0/4'].speed_mbps, 100);
+  assert.ok(v.body.findings.some((f) => /Power supply 2 .*fault/i.test(f.title)), 'PSU fault');
+  assert.ok(v.body.findings.some((f) => /GE1\/0\/4 linked at 100/.test(f.title)), 'gigabit port at 100M');
+  assert.ok(v.body.findings.some((f) => /GE1\/0\/5: 9 devices/.test(f.title)), 'unmanaged switch behind a wall port');
+  assert.ok(v.body.findings.some((f) => /GE1\/0\/5: 125 spanning-tree/.test(f.title)), 'topology changes');
+  assert.equal(v.body.read.macs, undefined, 'a viewer gets counts, not MAC addresses'); assert.equal(v.body.read.mac_count, 11);
+  const a = await api.call('GET', U + '/switches/acc-sw-syn', { role: 'analyst', user: 'ana.syn' });
+  assert.equal(a.body.read.macs.length, 11);
+  assert.equal((await api.call('GET', U + '/switches/cisco-syn', { role: 'viewer' })).status, 404, 'a Cisco device is not an H3C switch');
+  assert.equal((await api.call('GET', U + '/switches/' + encodeURIComponent('../x'), { role: 'viewer' })).status, 400);
+});
+
+test('h3c read refused without the read-only SSH login / trusted host key (409 with what to do)', async () => {
+  const { api, N } = await setup();
+  N.inventory.put({ id: 'br-sw-syn', name: 'BR-SW-SYN', vendor: 'h3c-comware', ip: '10.9.1.2' }, 'admin');
+  const r = await api.call('POST', U + '/switches/br-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  assert.equal(r.status, 409); assert.match(r.body.error, /administrator adds them/);
+});
+
+test('h3c troubleshoot: port down (shut / no link / missing VLAN), slow, errors, loop with MAC moves; analyst only', async () => {
+  const { api, sw } = await setup();
+  await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  const T = (body, role = 'analyst') => api.call('POST', U + '/switches/acc-sw-syn/troubleshoot', { role, user: 'ana.syn', body });
+  assert.equal((await T({ kind: 'port-down', port: 'GE1/0/3' }, 'viewer')).status, 403);
+  let r = await T({ kind: 'port-down', port: 'GE1/0/3' });
+  assert.equal(r.status, 200); assert.match(r.body.verdict, /shut down/); assert.equal(r.body.actions[0].action, 'enable');
+  r = await T({ kind: 'port-down', port: 'GE1/0/2' }); assert.match(r.body.verdict, /no link/); assert.equal(r.body.actions[0].action, 'bounce');
+  r = await T({ kind: 'port-down', port: 'GE1/0/6' }); assert.match(r.body.verdict, /VLAN 30 does not exist/); assert.ok(r.body.actions.some((a) => a.action === 'vlan-create' && a.vlan === 30));
+  r = await T({ kind: 'slow', port: 'GE1/0/4' }); assert.match(r.body.verdict, /only 100 Mbit\/s/); assert.ok(r.body.evidence.some((e) => /uplink XGE1\/0\/49 at 86%/.test(e.text)));
+  r = await T({ kind: 'errors' }); assert.match(r.body.verdict, /1 port\(s\) taking errors/); assert.ok(r.body.next.includes('display interface GigabitEthernet1/0/1'));
+  sw.S.mac1At = 'GE1/0/5'; await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  r = await T({ kind: 'loop' });
+  assert.equal(r.body.severity, 'high'); assert.ok(r.body.evidence.some((e) => e.text.includes(MAC1 + ' moved GE1/0/1 → GE1/0/5')));
+  assert.deepEqual(r.body.actions[0], { action: 'disable', port: 'GigabitEthernet1/0/5', label: 'Shut down GE1/0/5 (stops the loop; a person approves)' });
+  assert.equal((await T({ kind: 'reboot' })).status, 400, 'unknown kind');
+  assert.equal((await T({ kind: 'port-down', port: 'GE9/9/9' })).status, 404);
+  assert.equal((await T({ kind: 'port-down' })).status, 400, 'port required');
+});
+
+test('h3c find: by MAC (any format) or IP via ARP → the access port; analyst only; validation', async () => {
+  const { api } = await setup();
+  await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  const F = (q, role = 'analyst') => api.call('POST', U + '/find', { role, user: 'ana.syn', body: { q } });
+  assert.equal((await F('00aa.bb00.0001', 'viewer')).status, 403);
+  let r = await F('00AA.BB00.0001'); assert.equal(r.status, 200); assert.equal(r.body.connected_at.short, 'GE1/0/1'); assert.match(r.body.verdict, /connected to ACC-SW-SYN port GE1\/0\/1/);
+  r = await F('10.9.10.21'); assert.equal(r.body.mac, MAC1); assert.equal(r.body.connected_at.short, 'GE1/0/1');
+  r = await F(MAC2); assert.equal(r.body.connected_at, null); assert.match(r.body.verdict, /only on uplinks/);
+  assert.equal((await F('not-a-mac')).status, 400);
+  assert.equal((await api.call('POST', U + '/find', { role: 'analyst', body: {} })).status, 400, 'q required');
+});
+
+test('h3c port detail: operator, audited; CRC and weak optical power explained', async () => {
+  const { api } = await setup();
+  assert.equal((await api.call('POST', U + '/switches/acc-sw-syn/port', { role: 'analyst', body: { port: 'XGE1/0/49' } })).status, 403);
+  const r = await api.call('POST', U + '/switches/acc-sw-syn/port', { role: 'operator', user: 'nora.syn', body: { port: 'XGE1/0/49' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.crc, 37); assert.equal(r.body.optics.rx_dbm, -16.4);
+  assert.ok(r.body.hints.some((h) => /RX power -16.4 dBm is too weak/.test(h)) && r.body.hints.some((h) => /37 CRC/.test(h)));
+  assert.ok(api.audits.some((a) => a.action === 'netops.h3c.port.read' && a.detail.port === 'XGE1/0/49'));
+  assert.equal((await api.call('POST', U + '/switches/acc-sw-syn/port', { role: 'operator', body: { port: 'Vlan10' } })).status, 400);
+});
+
+test('h3c changes: operator proposes → a different person approves → Run pushes exact Comware lines, verifies, saves; uplinks refused; rollback', async () => {
+  const { api, N, sw } = await setup();
+  const C = (body, role = 'operator', user = 'nora.syn') => api.call('POST', U + '/switches/acc-sw-syn/changes', { role, user, body });
+  assert.equal((await C({ action: 'enable', port: 'GE1/0/3', reason: 'new starter (synthetic)' }, 'analyst')).status, 403);
+  assert.equal((await C({ action: 'enable', port: 'GE1/0/3' })).status, 400, 'reason required');
+  assert.equal((await C({ action: 'reboot', port: 'GE1/0/3', reason: 'x' })).status, 400);
+  assert.equal((await C({ action: 'enable', reason: 'x' })).status, 400, 'port required');
+  assert.equal((await C({ action: 'vlan', port: 'GE1/0/2', reason: 'x' })).status, 400, 'vlan required');
+  assert.equal((await C({ action: 'enable', port: 'Vlan10', reason: 'x' })).status, 400, 'not a port name');
+  assert.equal((await C({ action: 'description', port: 'GE1/0/2', description: 'a;b', reason: 'x' })).status, 400, 'description characters');
+  const p = await C({ action: 'enable', port: 'GE1/0/3', reason: 'new starter (synthetic)', extra: 'dropped' });
+  assert.equal(p.status, 200, JSON.stringify(p.body)); assert.equal(p.body.task.type, 'cw-port-enable'); assert.deepEqual(p.body.task.params, { interface: 'GigabitEthernet1/0/3' });
+  assert.ok(api.audits.some((a) => a.action === 'netops.h3c.change.propose' && a.target === p.body.id && a.detail.action === 'enable'));
+  // four eyes: the proposer cannot approve; an AI / service identity cannot approve
+  assert.equal((await api.call('POST', '/api/soc/netops/changes/' + p.body.id + '/decide', { role: 'admin', user: 'nora.syn', body: { decision: 'approved' } })).status, 403);
+  assert.equal((await api.call('POST', '/api/soc/netops/changes/' + p.body.id + '/decide', { role: 'admin', user: 'ai:network-engineer', body: { decision: 'approved' } })).status, 403);
+  assert.equal((await api.call('POST', '/api/soc/netops/changes/' + p.body.id + '/decide', { role: 'admin', user: 'syed.syn', body: { decision: 'approved' } })).status, 200);
+  N.inventory.setCredentials('acc-sw-syn', { ssh_write: { username: 'rw-syn', password: 'Write-pw-1' } }, 'admin');
+  let r = await api.call('POST', '/api/soc/netops/changes/' + p.body.id + '/execute', { role: 'operator', user: 'omar.syn' });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.status, 'validated', JSON.stringify(r.body.run && r.body.run.steps));
+  const cfg = sw.calls.filter((c) => c.op === 'config');
+  assert.deepEqual(cfg[0].lines, ['interface GigabitEthernet1/0/3', ' undo shutdown']); assert.equal(cfg[0].device_type, 'hp_comware'); assert.equal(cfg[0].username, 'rw-syn');
+  assert.equal(sw.ifs['GigabitEthernet1/0/3'].shut, false); assert.ok(sw.calls.some((c) => c.op === 'save'));
+  const backup = r.body.run.steps.find((s) => s.name === 'backup');
+  assert.ok(sw.calls.some((c) => c.op === 'run' && c.commands[0] === 'display current-configuration'), 'Comware backup command');
+  assert.ok(backup.output.includes('sysname ACC-SW-SYN') && !backup.output.includes('SYNTHETICHASH'), 'backup without the password hash');
+  // an uplink is refused at the prechecks: nothing pushed
+  const before = sw.calls.filter((c) => c.op === 'config').length;
+  const u = await C({ action: 'disable', port: 'XGE1/0/49', reason: 'loop (synthetic)' });
+  await api.call('POST', '/api/soc/netops/changes/' + u.body.id + '/decide', { role: 'admin', user: 'syed.syn', body: { decision: 'approved' } });
+  r = await api.call('POST', '/api/soc/netops/changes/' + u.body.id + '/execute', { role: 'operator', user: 'omar.syn' });
+  assert.equal(r.body.status, 'execution-failed'); assert.match(JSON.stringify(r.body.run.steps), /is an uplink/);
+  assert.equal(sw.calls.filter((c) => c.op === 'config').length, before, 'nothing pushed to an uplink');
+  // access VLAN + description; the VLAN must exist first; the plan shows on the switch
+  const v = await C({ action: 'vlan', port: 'GE1/0/2', vlan: 20, description: 'Printer 2F', reason: 'move printer (synthetic)' });
+  assert.equal(v.status, 200); assert.equal(v.body.task.type, 'cw-port-access-vlan');
+  await api.call('POST', '/api/soc/netops/changes/' + v.body.id + '/decide', { role: 'admin', user: 'syed.syn', body: { decision: 'approved' } });
+  r = await api.call('POST', '/api/soc/netops/changes/' + v.body.id + '/execute', { role: 'operator', user: 'omar.syn' });
+  assert.equal(r.body.status, 'validated', JSON.stringify(r.body.run.steps));
+  assert.deepEqual(sw.calls.filter((c) => c.op === 'config').pop().lines, ['interface GigabitEthernet1/0/2', ' port access vlan 20', ' description Printer 2F']);
+  const view = await api.call('GET', U + '/switches/acc-sw-syn', { role: 'viewer' });
+  assert.equal(view.body.plans.length, 3); assert.ok(view.body.task_status.enabled);
+});
+
+test('h3c tasks: Comware names, configuration parser, the Cisco templates do not run on H3C and vice versa', async () => {
+  assert.equal(cwIf('ge1/0/7'), 'GigabitEthernet1/0/7'); assert.equal(cwIf('XGE1/0/49'), 'Ten-GigabitEthernet1/0/49');
+  assert.throws(() => cwIf('M-GigabitEthernet0/0/0'), /not an H3C port/); assert.throws(() => cwIf('GE1/0/1 ; reboot'), /not an H3C port/);
+  const c = cwConfig('interface GigabitEthernet1/0/9\n port link-type hybrid\n description X\n shutdown');
+  assert.equal(c.uplink, true); assert.equal(c.shutdown, true); assert.equal(c.description, 'X');
+  const { api } = await setup();
+  const t = (device, type, params) => api.call('POST', '/api/soc/netops/tasks', { role: 'operator', user: 'nora.syn', body: { device, type, params, reason: 'x' } });
+  assert.equal((await t('acc-sw-syn', 'port-shutdown', { interface: 'GigabitEthernet1/0/2' })).status, 400, 'IOS template on an H3C switch');
+  assert.equal((await t('cisco-syn', 'cw-port-shutdown', { interface: 'GigabitEthernet1/0/2' })).status, 400, 'Comware template on a Cisco switch');
+  const cat = await api.call('GET', '/api/soc/netops/tasks/catalogue', { role: 'viewer' });
+  assert.ok(cat.body.types.some((x) => x.type === 'cw-port-bounce' && x.vendor === 'h3c-comware'));
+});
+
+test('cli-helper.py: only the Comware lines of the cw-* templates are accepted on hp_comware', { skip: spawnSync('python3', ['-c', '1']).status !== 0 }, () => {
+  const helper = path.join(__dirname, '../engine/netops/cli-helper.py');
+  const py = `import importlib.util,sys,json\ns=importlib.util.spec_from_file_location('h',${JSON.stringify(helper)});m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nok=lambda l:any(r.match(l) for r in m.CFG_OK_CW)\nprint(json.dumps([ok(x) for x in sys.argv[1:]]))`;
+  const lines = ['interface GigabitEthernet1/0/3', ' undo shutdown', ' port access vlan 20', 'vlan 30', ' description Printer 2F', 'interface Ten-GigabitEthernet1/0/49',
+    ' switchport access vlan 20', 'undo stp global enable', 'local-user admin', ' password simple x', 'interface M-GigabitEthernet0/0/0', ' description a;reboot'];
+  const r = spawnSync('python3', ['-I', '-c', py, ...lines], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), [true, true, true, true, true, true, false, false, false, false, false, false]);
+});

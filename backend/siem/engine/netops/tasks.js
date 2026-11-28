@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE.
 'use strict';
 /*
- * Approved network tasks for the AI Network Engineer — Cisco IOS / IOS-XE switches and routers.
+ * Approved network tasks for the AI Network Engineer — Cisco IOS / IOS-XE switches and routers, and H3C / HPE Comware
+ * switches (cw-* templates: VLAN, access VLAN, description, shutdown / undo shutdown, bounce).
  * The engineer (or a person) proposes a TASK from a fixed template; the exact commands are built HERE from validated
  * parameters (never from free text, never from the AI's own wording); an administrator who did not ask for it approves
  * the change plan; then an operator presses Run and the SIEM carries it out with the device's WRITE login:
@@ -199,6 +200,101 @@ const TEMPLATES = {
   },
 };
 
+/* ---------- H3C / HPE Comware templates (h3c-comware) ----------
+   Comware's verbs: "display" reads, "undo" removes; Netmiko (hp_comware) enters system-view for the lines and saves with
+   "save force". Same rules as IOS: exact lines built here from validated parameters, uplinks (trunk / hybrid / aggregation)
+   refused for anything that could cut traffic, prechecks, backup, verification, automatic rollback. */
+const CW_LONG = { GE: 'GigabitEthernet', XGE: 'Ten-GigabitEthernet', WGE: 'Twenty-FiveGigE', FGE: 'FortyGigE', HGE: 'HundredGigE', BAGG: 'Bridge-Aggregation' };
+const CW_IF = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|GE|XGE|WGE|FGE|HGE)(\d{1,2}\/\d{1,2}\/\d{1,3})$/i;
+const CW_AGG = /^(Bridge-Aggregation|BAGG)(\d{1,4})$/i;
+function cwIf(v, { agg } = {}) {   // → the full Comware name (GE1/0/3 → GigabitEthernet1/0/3)
+  const s = String(v == null ? '' : v).trim();
+  let m = CW_IF.exec(s);
+  if (m) { const k = Object.keys(CW_LONG).find((x) => x.toLowerCase() === m[1].toLowerCase()); const full = k ? CW_LONG[k] : Object.values(CW_LONG).find((x) => x.toLowerCase() === m[1].toLowerCase()); return full + m[2]; }
+  m = agg ? CW_AGG.exec(s) : null; if (m) return 'Bridge-Aggregation' + m[2];
+  throw bad(`"${s.slice(0, 40)}" is not an H3C port name (e.g. GigabitEthernet1/0/12, GE1/0/12, Ten-GigabitEthernet1/0/49)`);
+}
+function cwList(a) {
+  const list = (Array.isArray(a) ? a : String(a || '').split(/[\s,;]+/)).map((x) => String(x).trim()).filter(Boolean);
+  if (!list.length) throw bad('at least one interface is required'); if (list.length > 48) throw bad('at most 48 interfaces per task');
+  return [...new Set(list.map((x) => cwIf(x)))];
+}
+function cwConfig(out) {   // display current-configuration interface X
+  const L = String(out || '').split('\n').map((l) => l.replace(/\r$/, ''));
+  const has = (re) => L.some((l) => re.test(l)), get = (re) => { for (const l of L) { const m = re.exec(l); if (m) return m[1]; } return null; };
+  const type = (get(/^\s*port link-type (access|trunk|hybrid)\b/i) || 'access').toLowerCase();
+  return { exists: has(/^interface /i), type, uplink: type !== 'access' || has(/^\s*port link-aggregation group /i),
+    accessVlan: get(/^\s*port access vlan (\d+)/i), description: get(/^\s*description (.+?)\s*$/i), shutdown: has(/^\s*shutdown\s*$/i) };
+}
+const cwVlanAbsent = (out) => /does not exist|not exist|Wrong parameter/i.test(String(out || ''));
+const cwVlanHas = (out, n) => String(out || '').split('\n').some((l) => new RegExp('^\\s*' + n + '\\s+').test(l));
+const CW_TEMPLATES = {
+  'cw-vlan-create': {
+    title: (p) => `Create VLAN ${p.vlan}${p.name ? ' (' + p.name + ')' : ''} (H3C)`, risk: 'low',
+    norm: (b) => ({ vlan: vlanId(b.vlan), name: text(b.name, VNAME, 'VLAN name', 32) }),
+    pre: (p) => [`display vlan ${p.vlan}`],
+    plan: (p, pre) => { if (!cwVlanAbsent(pre[0])) throw new TaskError(409, `VLAN ${p.vlan} already exists on the switch - nothing to create`); return { commands: [`vlan ${p.vlan}`].concat(p.name ? [` name ${p.name}`] : []), rollback: [`undo vlan ${p.vlan}`] }; },
+    verify: () => ['display vlan brief'],
+    check: (p, out) => (cwVlanHas(out[0], p.vlan) ? { ok: true, detail: `VLAN ${p.vlan} is configured` } : { ok: false, detail: `VLAN ${p.vlan} is not shown by display vlan brief` }),
+  },
+  'cw-port-access-vlan': {
+    title: (p) => `Put ${p.interfaces.length} H3C port(s) in VLAN ${p.vlan}`, risk: 'medium',
+    norm: (b) => ({ vlan: vlanId(b.vlan), interfaces: cwList(b.interfaces || b.interface), description: text(b.description, DESC, 'description', 80) }),
+    pre: (p) => [`display vlan ${p.vlan}`].concat(p.interfaces.map((i) => `display current-configuration interface ${i}`)),
+    plan: (p, pre) => {
+      if (cwVlanAbsent(pre[0])) throw new TaskError(409, `VLAN ${p.vlan} does not exist on the switch - create it first`);
+      const commands = [], rollback = [];
+      p.interfaces.forEach((i, k) => {
+        const c = cwConfig(pre[k + 1]);
+        if (!c.exists) throw new TaskError(409, `${i} does not exist on the switch`);
+        if (c.uplink) throw new TaskError(409, `${i} is a ${c.type === 'access' ? 'link-aggregation member' : c.type + ' port'} (an uplink) - changing its VLAN from here is refused`);
+        commands.push(`interface ${i}`, ` port access vlan ${p.vlan}`); if (p.description) commands.push(` description ${p.description}`);
+        rollback.push(`interface ${i}`, c.accessVlan ? ` port access vlan ${c.accessVlan}` : ' undo port access vlan');
+        if (p.description) rollback.push(c.description && DESC.test(c.description) && c.description.length <= 80 ? ` description ${c.description}` : ' undo description');
+      });
+      return { commands, rollback };
+    },
+    verify: (p) => p.interfaces.map((i) => `display current-configuration interface ${i}`),
+    check: (p, out) => { const badIf = p.interfaces.filter((i, k) => Number(cwConfig(out[k]).accessVlan) !== p.vlan); return badIf.length ? { ok: false, detail: `not in access VLAN ${p.vlan}: ${badIf.join(', ')}` } : { ok: true, detail: `${p.interfaces.length} port(s) in VLAN ${p.vlan}` }; },
+  },
+  'cw-port-description': {
+    title: (p) => `Describe ${p.interface} as "${p.description}" (H3C)`, risk: 'low',
+    norm: (b) => { const d = text(b.description, DESC, 'description', 80); if (!d) throw bad('description is required'); return { interface: cwIf(b.interface, { agg: true }), description: d }; },
+    pre: (p) => [`display current-configuration interface ${p.interface}`],
+    plan: (p, pre) => { const c = cwConfig(pre[0]); if (!c.exists) throw new TaskError(409, `${p.interface} does not exist on the switch`); return { commands: [`interface ${p.interface}`, ` description ${p.description}`], rollback: [`interface ${p.interface}`, c.description && DESC.test(c.description) && c.description.length <= 80 ? ` description ${c.description}` : ' undo description'] }; },
+    verify: (p) => [`display current-configuration interface ${p.interface}`],
+    check: (p, out) => (cwConfig(out[0]).description === p.description ? { ok: true, detail: 'description set' } : { ok: false, detail: 'description not shown in the configuration' }),
+  },
+  'cw-port-shutdown': {
+    title: (p) => `Shut down ${p.interface} (H3C)`, risk: 'high',
+    norm: (b) => ({ interface: cwIf(b.interface) }),
+    pre: (p) => [`display current-configuration interface ${p.interface}`],
+    plan: (p, pre) => { const c = cwConfig(pre[0]); if (!c.exists) throw new TaskError(409, `${p.interface} does not exist`); if (c.uplink) throw new TaskError(409, `${p.interface} is an uplink (${c.type}) - shutting it down from here is refused`); if (c.shutdown) throw new TaskError(409, `${p.interface} is already shut down`); return { commands: [`interface ${p.interface}`, ' shutdown'], rollback: [`interface ${p.interface}`, ' undo shutdown'] }; },
+    verify: (p) => [`display current-configuration interface ${p.interface}`],
+    check: (p, out) => (cwConfig(out[0]).shutdown ? { ok: true, detail: 'port administratively down' } : { ok: false, detail: 'port is not shut down' }),
+  },
+  'cw-port-enable': {
+    title: (p) => `Enable ${p.interface} (undo shutdown, H3C)`, risk: 'medium',
+    norm: (b) => ({ interface: cwIf(b.interface, { agg: true }) }),
+    pre: (p) => [`display current-configuration interface ${p.interface}`],
+    plan: (p, pre) => { const c = cwConfig(pre[0]); if (!c.exists) throw new TaskError(409, `${p.interface} does not exist`); if (!c.shutdown) throw new TaskError(409, `${p.interface} is not shut down`); return { commands: [`interface ${p.interface}`, ' undo shutdown'], rollback: [`interface ${p.interface}`, ' shutdown'] }; },
+    verify: (p) => [`display current-configuration interface ${p.interface}`],
+    check: (p, out) => (!cwConfig(out[0]).shutdown ? { ok: true, detail: 'port enabled' } : { ok: false, detail: 'port is still shut down' }),
+  },
+  'cw-port-bounce': {   // shut / undo shut: the usual cure for a stuck access port (PoE phone, camera); never an uplink
+    title: (p) => `Bounce ${p.interface} (shutdown, undo shutdown - H3C)`, risk: 'medium',
+    norm: (b) => ({ interface: cwIf(b.interface) }),
+    pre: (p) => [`display current-configuration interface ${p.interface}`],
+    plan: (p, pre) => { const c = cwConfig(pre[0]); if (!c.exists) throw new TaskError(409, `${p.interface} does not exist`); if (c.uplink) throw new TaskError(409, `${p.interface} is an uplink (${c.type}) - bouncing it from here is refused`); if (c.shutdown) throw new TaskError(409, `${p.interface} is shut down - enable it instead`); return { commands: [`interface ${p.interface}`, ' shutdown', ' undo shutdown'], rollback: [`interface ${p.interface}`, ' undo shutdown'] }; },
+    verify: (p) => [`display current-configuration interface ${p.interface}`],
+    check: (p, out) => (!cwConfig(out[0]).shutdown ? { ok: true, detail: 'port bounced and enabled' } : { ok: false, detail: 'port is still shut down' }),
+  },
+};
+// which templates run on which platform
+const VENDOR_TEMPLATES = { 'cisco-ios': TEMPLATES, 'h3c-comware': CW_TEMPLATES };
+const templateOf = (type) => TEMPLATES[type] || CW_TEMPLATES[type] || null;
+const BACKUP = { 'cisco-ios': 'show running-config', 'h3c-comware': 'display current-configuration' };
+
 function createTasks({ inventory, cli, changes, config, log, runner, pam } = {}) {
   const L = log || { info() {}, warn() {} };
   const cfg = () => (config && config.netops && config.netops.tasks) || {};
@@ -218,7 +314,7 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
     if (!exec) return { enabled: false, reason: 'the device CLI helper is not available' };
     if (id) {
       const d = device(id);
-      if (d.vendor !== 'cisco-ios') return { enabled: false, reason: `${d.name}: approved tasks run on Cisco IOS / IOS-XE only` };
+      if (!VENDOR_TEMPLATES[d.vendor]) return { enabled: false, reason: `${d.name}: approved tasks run on Cisco IOS / IOS-XE and H3C Comware only` };
       const ps = pam ? pam.status() : { enabled: false };
       if (ps.enabled && !ps.ready) return { enabled: false, reason: 'PAM: ' + ps.reason };
       if (!writeLogin(d)) return { enabled: false, reason: ps.enabled ? `${d.name}: no PAM account set - an administrator enters the PAM account reference under the device's credentials (SSH write login → from PAM)` : `${d.name}: no write login - an administrator sets one under the device's credentials (SSH write login: a PAM account reference, or a stored login)` };
@@ -227,9 +323,10 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
     return { enabled: true };
   }
   function build(id, type, params) {
-    const d = device(id), T = TEMPLATES[type];
-    if (!T) throw bad('unknown task type - one of: ' + Object.keys(TEMPLATES).join(', '));
-    if (d.vendor !== 'cisco-ios') throw bad(`${d.name} is ${d.vendor}: approved tasks are for Cisco IOS / IOS-XE`);
+    const d = device(id), VT = VENDOR_TEMPLATES[d.vendor];
+    if (!VT) throw bad(`${d.name} is ${d.vendor}: approved tasks are for Cisco IOS / IOS-XE and H3C Comware`);
+    const T = VT[type];
+    if (!T) throw bad(`unknown task type for ${d.vendor} - one of: ` + Object.keys(VT).join(', '));
     const p = T.norm(params || {});
     const preview = T.special === 'stage'
       ? [`copy ${p.url} flash:${p.image}`, `verify /md5 flash:${p.image}   (must equal ${p.md5})`, `boot system flash:${p.image}`, 'write memory   (no reload - schedule it with an ios-reload task)']
@@ -255,11 +352,12 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
 
   async function execute(planId, who) {
     const plan = changes.get(planId); if (!plan) throw new TaskError(404, 'change plan not found');
-    if (!plan.task || !TEMPLATES[plan.task.type]) throw new TaskError(400, 'this plan is not an approved task - it is applied by a person');
+    if (!plan.task || !templateOf(plan.task.type)) throw new TaskError(400, 'this plan is not an approved task - it is applied by a person');
     if (plan.status !== 'approved') throw new TaskError(409, plan.status === 'proposed' ? 'the plan is not approved yet' : 'the plan is ' + plan.status);
     const st = status(plan.device); if (!st.enabled) throw new TaskError(409, st.reason);
     if (running.has(plan.device)) throw new TaskError(429, 'another task is running on this device');
-    const d = device(plan.device), k = cli.hostKeyFull(d.id), T = TEMPLATES[plan.task.type];
+    const d = device(plan.device), k = cli.hostKeyFull(d.id), T = (VENDOR_TEMPLATES[d.vendor] || {})[plan.task.type];
+    if (!T) throw new TaskError(409, `${d.name} is ${d.vendor}: task ${plan.task.type} is not for this platform`);   // a plan never runs on another platform's syntax
     let w = writeLogin(d);
     const p = T.norm(plan.task.params);   // re-validated: the stored plan is never trusted blindly
     const by = (who && who.user) || '', steps = [], step = (name, ok, detail, output) => steps.push({ at: Date.now(), name, ok, detail: String(detail || '').slice(0, 600), output: output ? redact(String(output)).slice(0, 4000) : undefined });
@@ -274,7 +372,7 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
         step('PAM checkout', true, `checked out "${lease.account}"` + (co.lease ? ` (lease ${co.lease})` : '') + ' for this run only');
       }
       const pre = await show(d, w, k, T.pre(p)); step('prechecks', true, T.pre(p).join(' · '));
-      const backup = await show(d, w, k, ['show running-config']); step('backup', true, 'running configuration saved on the plan (secrets removed)', backup[0]);
+      const backup = await show(d, w, k, [BACKUP[d.vendor]]); step('backup', true, 'running configuration saved on the plan (secrets removed)', backup[0]);
       if (T.special === 'stage') {
         if (/Installation mode is INSTALL|INSTALL mode/i.test(pre[0])) throw new TaskError(409, 'the switch boots in INSTALL mode: upgrades use "install add file … activate commit" - a person does this one');
         const oldBoot = (/BOOT variable = ([^\r\n;]+)/i.exec(pre[1]) || [])[1] || '';
@@ -324,7 +422,7 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
     return changes.recordExecution(plan.id, { status: outcome, by, steps, finished: Date.now() });
   }
 
-  return { pamStatus: () => (pam ? pam.status() : { enabled: false }), catalogue: () => Object.keys(TEMPLATES).map((k) => ({ type: k, risk: TEMPLATES[k].risk })), build, propose, execute, status, TEMPLATES };
+  return { pamStatus: () => (pam ? pam.status() : { enabled: false }), catalogue: (vendor) => Object.entries(vendor ? { [vendor]: VENDOR_TEMPLATES[vendor] || {} } : VENDOR_TEMPLATES).flatMap(([v, M]) => Object.keys(M).map((k) => ({ type: k, risk: M[k].risk, vendor: v }))), build, propose, execute, status, TEMPLATES };
 }
 
-module.exports = { createTasks, TEMPLATES, TaskError, ifConfig, expand, vtyBlocks };
+module.exports = { createTasks, TEMPLATES, CW_TEMPLATES, TaskError, ifConfig, cwConfig, cwIf, expand, vtyBlocks };

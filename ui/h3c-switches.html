@@ -1,0 +1,277 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Switch Manager</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- H3C Switch Manager over /api/soc/netops/h3c (engine/netops/h3c.js): every H3C / HPE Comware switch - the fleet by site with health,
+     ports, CPU / memory / temperature, firmware and backup age; one switch's front panel with every port coloured by state, a port
+     drawer (counters, optics, VLAN, neighbour, MACs), guided troubleshooting (port down, slow, errors, loop, find a device), and port
+     changes as change plans a second person approves (enable, shut down, bounce, description, access VLAN; uplinks refused). -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:0 0 12px}.g2 .card,.g3 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.cv{position:relative;height:230px}.mut{color:#8b93a4}.sm{font-size:12px}.hero{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.hero svg{flex:none}
+.k .t{cursor:pointer}.k .t:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
+.ins{list-style:none;margin:0;padding:0}.ins li{display:flex;gap:10px;padding:7px 4px;border-bottom:1px solid rgba(127,140,160,.18);cursor:pointer;border-radius:6px}.ins li:hover{background:rgba(127,140,160,.1)}.ins li:last-child{border-bottom:0}.ins i{width:9px;height:9px;border-radius:50%;margin-top:6px;flex:none;background:#58a6ff}
+.ins i.critical,.ins i.high{background:#ff7b72}.ins i.medium{background:#e3b341}.ins i.low{background:#8b93a4}.ins i.info{background:#2fd47a}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18)}.pill.critical,.pill.high,.pill.down,.pill.failed,.pill.rejected,.pill.execution-failed{background:rgba(255,123,114,.18);color:#ff7b72}.pill.medium,.pill.proposed{background:rgba(227,179,65,.18);color:#e3b341}.pill.up,.pill.ok,.pill.validated,.pill.approved{background:rgba(47,212,122,.16);color:#2fd47a}.pill.low,.pill.info{background:rgba(88,166,255,.15);color:#58a6ff}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}.tw{max-height:460px;overflow:auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+.swc{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:12px;cursor:pointer;background:rgba(127,140,160,.04);transition:transform .12s,border-color .12s;text-align:left;color:inherit;font:inherit;width:100%}
+.swc:hover,.swc:focus-visible{transform:translateY(-2px);border-color:rgba(88,166,255,.6)}.swc.down{border-color:rgba(255,123,114,.6)}
+.swc h3{margin:0;font-size:15px;display:flex;justify-content:space-between;gap:6px;align-items:center}.swc .sub{font-size:12px;color:#8b93a4;margin:2px 0 8px}
+.bar{display:flex;height:8px;border-radius:5px;overflow:hidden;background:rgba(127,140,160,.18);margin:6px 0}.bar span{display:block;height:100%}
+.meters{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:11px}.meter b{display:block;font-size:14px}.meter .m{height:4px;border-radius:3px;background:rgba(127,140,160,.2);margin-top:3px}.meter .m i{display:block;height:100%;border-radius:3px}
+.c-up{background:#2fd47a}.c-err{background:#ff7b72}.c-hot{background:#f0883e}.c-down{background:#4a5162}.c-adm{background:#8957e5}
+/* front panel */
+.chassis{background:linear-gradient(180deg,#23272f,#181b21);border:1px solid #3a404c;border-radius:10px;padding:12px 14px 10px;margin:0 0 10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.25);color:#c9d1d9;overflow-x:auto}
+.chassis .hd{display:flex;justify-content:space-between;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#8b93a4;margin:0 0 8px}.chassis .hd b{color:#e6edf3;letter-spacing:.02em}
+.panel{display:flex;gap:18px;align-items:flex-start}.blk{display:grid;grid-auto-flow:column;grid-template-rows:repeat(2,auto);gap:5px}
+.pt{width:30px;height:26px;border-radius:4px;border:1px solid #0b0d10;cursor:pointer;position:relative;font-size:9px;color:#0d1117;font-weight:700;display:flex;align-items:flex-end;justify-content:center;padding:0 0 2px;box-shadow:inset 0 -6px 0 rgba(0,0,0,.25)}
+.pt.fibre{width:34px;border-radius:2px;box-shadow:inset 0 0 0 3px rgba(0,0,0,.35)}.pt:hover,.pt:focus-visible{outline:2px solid #58a6ff;outline-offset:1px;z-index:1}.pt.sel{outline:2px solid #fff}
+.pt.up{background:#2fd47a}.pt.err{background:#ff7b72;animation:blink 1.4s infinite}.pt.hot{background:#f0883e}.pt.down{background:#4a5162;color:#c9d1d9}.pt.adm{background:#8957e5;color:#fff}.pt.ul::after{content:'';position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:50%;background:#58a6ff}
+@keyframes blink{50%{filter:brightness(.65)}}@media (prefers-reduced-motion:reduce){.pt.err{animation:none}.swc{transition:none}}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:#8b93a4}.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+/* drawer */
+#drawer{position:fixed;top:0;right:0;width:min(440px,100%);height:100%;background:var(--card,#161b22);border-left:1px solid rgba(127,140,160,.3);box-shadow:-8px 0 24px rgba(0,0,0,.35);padding:16px;overflow:auto;z-index:50;box-sizing:border-box}
+#drawer h2{margin-top:0;display:flex;justify-content:space-between;align-items:center}.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px;margin:0 0 12px}.kv span:nth-child(odd){color:#8b93a4}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px}.acts button[disabled]{opacity:.45;cursor:not-allowed}
+.ev{list-style:none;padding:0;margin:6px 0}.ev li{padding:3px 0;font-size:13px}.ev li::before{content:'✗ ';color:#ff7b72;font-weight:700}.ev li.ok::before{content:'✓ ';color:#2fd47a}
+.cmd{display:flex;gap:6px;align-items:center;margin:3px 0}.cmd code{flex:1;background:rgba(127,140,160,.12);padding:3px 7px;border-radius:5px;font-size:12px;overflow-x:auto;white-space:nowrap}
+.verdict{border-left:4px solid #58a6ff;padding:8px 10px;background:rgba(88,166,255,.08);border-radius:6px;margin:8px 0}.verdict.high,.verdict.critical{border-color:#ff7b72;background:rgba(255,123,114,.08)}.verdict.medium{border-color:#e3b341;background:rgba(227,179,65,.08)}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 10px}.tabs button{border-radius:16px}.tabs button.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
+.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}textarea{width:100%;min-height:64px;box-sizing:border-box}
+tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Network · switching</div><h1 id="h1">H3C Switch Manager</h1><div class="mut sm" id="sub">Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><button type="button" id="back" hidden>← All switches</button><a class="btn" href="network-engineer.html">AI Network Engineer</a><button type="button" id="readb" hidden>⟳ Read now</button></div>
+<div id="err"></div>
+
+<div id="fleet" hidden>
+ <div class="g2">
+  <section class="card"><div class="hero"><div id="gauge"></div><div style="flex:1;min-width:260px"><div class="k" id="kp" style="margin:0"></div></div></div></section>
+  <section class="card"><h2>What the AI noticed <span class="c">click to filter</span></h2><ul class="ins" id="ins"></ul></section>
+ </div>
+ <div class="g3">
+  <section class="card"><h2>Ports across the fleet <span class="c">click a slice</span></h2><div class="cv"><canvas id="cv-ports"></canvas></div></section>
+  <section class="card"><h2>Health by site <span class="c">click a bar</span></h2><div class="cv"><canvas id="cv-sites"></canvas></div></section>
+  <section class="card" id="findc"><h2>Where is this device? <span class="c">MAC or IP address</span></h2>
+   <div class="flt"><input id="fq" placeholder="e.g. 00aa-bb00-0001, 00:aa:bb:00:00:01 or 10.1.10.21" aria-label="MAC or IP address" style="flex:1;min-width:200px"><button type="button" id="fb">Find</button></div><div id="fr" class="sm mut">Searches the MAC and ARP tables of every switch that has been read.</div></section>
+ </div>
+ <section class="card"><h2>Switches <span class="c" id="cnt"></span></h2>
+  <div class="flt"><select id="fs" aria-label="Site"><option value="">All sites</option></select><select id="ff" aria-label="Show"><option value="">All switches</option><option value="down">Not reachable</option><option value="errors">Ports with errors</option><option value="hot">Hot uplinks</option><option value="hardware">Power / fan fault</option><option value="backup">No recent backup</option><option value="firmware">Firmware drift</option><option value="unread">Not readable (no SSH)</option></select><input id="fx" placeholder="Search name, IP, model" aria-label="Search"><span class="chip" id="chip" hidden></span></div>
+  <div class="cards" id="cards"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+
+<div id="sw" hidden>
+ <div class="g2">
+  <section class="card"><div class="hero"><div id="sgauge"></div><div style="flex:1;min-width:260px"><div class="k" id="skp" style="margin:0"></div></div></div></section>
+  <section class="card"><h2>What needs attention <span class="c">click for the fix</span></h2><ul class="ins" id="sfind"></ul></section>
+ </div>
+ <section class="card"><h2>Front panel <span class="c">click a port</span></h2><div id="panel"></div>
+  <div class="legend"><span><i class="c-up"></i>up</span><span><i class="c-err"></i>errors</span><span><i class="c-hot"></i>above 80%</span><span><i class="c-down"></i>no link</span><span><i class="c-adm"></i>shut down</span><span><i style="background:#58a6ff;border-radius:50%"></i>uplink</span></div></section>
+ <section class="card" id="tsc"><h2>Guided troubleshooting</h2>
+  <div class="flt"><button type="button" data-ts="port-down">Port is down</button><button type="button" data-ts="slow">Slow network</button><button type="button" data-ts="errors">Errors / drops</button><button type="button" data-ts="loop">Loop / storm</button>
+   <select id="tsp" aria-label="Port"><option value="">(any port)</option></select></div><div id="tsr" class="sm mut">Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.</div></section>
+ <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="ports" class="on">Ports</button><button type="button" data-tab="vlans">VLANs</button><button type="button" data-tab="nbr">Neighbours</button><button type="button" data-tab="macs">MAC table</button><button type="button" data-tab="hw">Hardware</button><button type="button" data-tab="plans">Change plans</button></div>
+  <div class="flt" id="pflt"><select id="pf" aria-label="Ports"><option value="">All ports</option><option value="up">Up</option><option value="down">No link</option><option value="adm">Shut down</option><option value="err">Errors</option><option value="hot">Above 80%</option><option value="uplink">Uplinks</option></select><input id="pq" placeholder="Search port, description, neighbour" aria-label="Search ports"></div>
+  <div class="tw" id="tab"></div></section>
+ <section class="card"><h2>Ask the AI Network Engineer about this switch</h2><textarea id="q" placeholder="Why is GE1/0/5 flapping? Which VLAN is the printer on? Is this switch on the same firmware as the others?" aria-label="Question"></textarea>
+  <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut">Read-only tools; a change is only ever a proposal a second person approves.</span></div><div id="ans"></div></section>
+</div>
+
+<aside id="drawer" hidden aria-label="Port details"></aside>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, F = null, S = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
+  var can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; }, FILTER = { site: '', kind: '' }, TAB = 'ports', PORT = null, C = function () { return window.zybCharts; };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says what happened */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + (f && FILTER.kind === f ? ' on' : '') + '"' + (f != null ? ' data-f="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(head, rows, empty) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(empty) + '</div>'; }
+  function ago(t) { if (!t) return 'never'; var s = (Date.now() - (typeof t === 'number' ? t : Date.parse(t))) / 1000; return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; }
+  function bps(v) { if (v == null) return '–'; return v >= 1e9 ? (v / 1e9).toFixed(1) + ' Gbit/s' : v >= 1e6 ? (v / 1e6).toFixed(1) + ' Mbit/s' : v >= 1e3 ? Math.round(v / 1e3) + ' kbit/s' : Math.round(v) + ' bit/s'; }
+  function gauge(sc, what) { var col = sc == null ? '#4a5162' : sc >= 85 ? '#2fd47a' : sc >= 60 ? '#e3b341' : '#ff7b72', R = 54, L = 2 * Math.PI * R, f = sc == null ? 0 : sc / 100;
+    return '<svg width="140" height="140" viewBox="0 0 140 140" role="img" aria-label="' + esc(what) + ' ' + (sc == null ? 'not known' : sc) + '"><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="rgba(127,140,160,.2)" stroke-width="12"/><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="' + col + '" stroke-width="12" stroke-linecap="round" stroke-dasharray="' + (L * f).toFixed(1) + ' ' + L.toFixed(1) + '" transform="rotate(-90 70 70)"/><text x="70" y="72" text-anchor="middle" font-size="30" font-weight="700" fill="currentColor">' + (sc == null ? '–' : sc) + '</text><text x="70" y="94" text-anchor="middle" font-size="11" fill="#8b93a4">' + esc(what) + '</text></svg>'; }
+  function meter(l, v, unit, warn, bad) { var c = v == null ? '#4a5162' : v >= bad ? '#ff7b72' : v >= warn ? '#e3b341' : '#2fd47a'; return '<div class="meter">' + esc(l) + '<b>' + (v == null ? '–' : esc(v) + unit) + '</b><div class="m"><i style="width:' + Math.min(100, v || 0) + '%;background:' + c + '"></i></div></div>'; }
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  function flash(t) { $('err').innerHTML = '<div class="card"><div class="ok">' + esc(t) + '</div></div>'; }
+
+  /* ---------- fleet ---------- */
+  function match(s) {
+    var k = FILTER.kind;
+    if (FILTER.site && s.site !== FILTER.site) return false;
+    var q = ($('fx').value || '').toLowerCase(); if (q && (s.name + ' ' + s.ip + ' ' + s.model + ' ' + s.version).toLowerCase().indexOf(q) < 0) return false;
+    return !k || (k === 'down' ? s.reach === 'down' : k === 'up' ? s.reach === 'up' : k === 'errors' ? s.counts.err > 0 : k === 'hot' ? s.uplink_util != null && s.uplink_util >= 80 : k === 'hardware' ? s.psu_bad || s.fan_bad : k === 'backup' ? s.backup !== 'ok'
+      : k === 'firmware' ? s.findings.some(function (f) { return /^Firmware/.test(f.title); }) : k === 'unread' ? !s.can_read : k === 'issues' ? s.findings.some(function (f) { return f.severity !== 'low'; }) : true);
+  }
+  function drawFleet() {
+    var v = F, K = v.kpis;
+    $('gauge').innerHTML = gauge(K.score, 'fleet health');
+    $('kp').innerHTML = tile('Switches', K.switches, K.sites + ' site(s)', '', '') + tile('Reachable', K.up, '', K.up === K.switches ? 'ok' : '', 'up') + tile('Not reachable', K.down, '', K.down ? 'bad' : 'ok', 'down')
+      + tile('Ports up', K.ports_up, 'of ' + K.ports, '', '') + tile('Ports with errors', K.ports_err, 'now', K.ports_err ? 'warn' : 'ok', 'errors') + tile('Issues', K.findings, 'medium and above', K.findings ? 'warn' : 'ok', 'issues');
+    $('ins').innerHTML = v.insights.length ? v.insights.map(function (i) { return '<li data-f="' + esc(i.filter || '') + '" role="button" tabindex="0"><i class="' + esc(i.severity) + '"></i><span>' + esc(i.text) + '</span></li>'; }).join('') : '<li><i class="info"></i><span>No H3C switch in the inventory yet.</span></li>';
+    var sel = $('fs'), cur = FILTER.site; sel.innerHTML = '<option value="">All sites</option>' + v.sites.map(function (s) { return '<option value="' + esc(s.site) + '"' + (s.site === cur ? ' selected' : '') + '>' + esc(s.site) + ' (' + s.switches + ')</option>'; }).join('');
+    $('ff').value = ['down', 'errors', 'hot', 'hardware', 'backup', 'firmware', 'unread'].indexOf(FILTER.kind) >= 0 ? FILTER.kind : '';
+    var ch = C(); if (ch) {
+      var st = [['Up', K.ports_up - K.ports_err, 'ok'], ['Errors', K.ports_err, 'crit'], ['No link / shut', K.ports - K.ports_up, 'mute']];
+      ch.ring($('cv-ports'), st.map(function (x) { return x[0]; }), st.map(function (x) { return Math.max(0, x[1]); }), st.map(function (x) { return x[2]; }), { v: K.ports, l: 'ports' }, { onClick: function (i) { setKind(i === 1 ? 'errors' : i === 0 ? 'up' : ''); } });
+      if (v.sites.length) ch.bars($('cv-sites'), v.sites.map(function (s) { return s.site; }), [{ label: 'Health', data: v.sites.map(function (s) { return Math.max(2, s.score); }), colors: v.sites.map(function (s) { return s.score >= 85 ? 'ok' : s.score >= 60 ? 'warn' : 'crit'; }) }], { onClick: function (i) { FILTER.site = v.sites[i].site; drawFleet(); } });
+    }
+    $('findc').hidden = !can('analyst');
+    cards();
+    $('note').textContent = v.note || ''; $('up').textContent = 'updated ' + ago(v.generated_at);
+  }
+  function cards() {
+    var L = F.switches.filter(match);
+    $('cnt').textContent = L.length + ' of ' + F.switches.length;
+    var chip = FILTER.site || FILTER.kind; $('chip').hidden = !chip; $('chip').innerHTML = chip ? esc([FILTER.site, FILTER.kind].filter(Boolean).join(' · ')) + ' <button type="button" id="clr" class="sm">✕ show all</button>' : '';
+    $('cards').innerHTML = L.length ? L.map(function (s) {
+      var c = s.counts, tot = Math.max(1, c.ports), seg = function (n, cl) { return n ? '<span class="' + cl + '" style="width:' + (n / tot * 100).toFixed(1) + '%"></span>' : ''; }, top = s.findings.filter(function (f) { return f.severity !== 'low'; })[0];
+      var sc = s.score, col = s.reach === 'down' ? 'down' : sc >= 85 ? 'up' : sc >= 60 ? 'medium' : 'high';
+      return '<button type="button" class="swc ' + (s.reach === 'down' ? 'down' : '') + '" data-sw="' + esc(s.id) + '"><h3><span>' + esc(s.name) + '</span><span class="pill ' + col + '">' + (s.reach === 'down' ? 'down' : esc(sc)) + '</span></h3>'
+        + '<div class="sub">' + esc(s.site) + ' · ' + esc(s.ip) + (s.model ? ' · ' + esc(s.model) : '') + (s.version ? ' · ' + esc(s.version) : '') + '</div>'
+        + '<div class="bar" title="ports: up / errors / above 80% / no link / shut down">' + seg(c.up - c.err - c.hot, 'c-up') + seg(c.err, 'c-err') + seg(c.hot, 'c-hot') + seg(c.down, 'c-down') + seg(c.adm, 'c-adm') + '</div>'
+        + '<div class="sm mut">' + c.up + ' up · ' + c.down + ' no link · ' + c.adm + ' shut' + (c.err ? ' · <b style="color:#ff7b72">' + c.err + ' errors</b>' : '') + (s.uplink_util != null ? ' · uplink ' + esc(s.uplink_util) + '%' : '') + '</div>'
+        + '<div class="meters" style="margin-top:8px">' + meter('CPU', s.system.cpu_pct, '%', 70, 85) + meter('Memory', s.system.mem_pct, '%', 80, 90) + meter('Temp', s.system.temp_c, '°C', 55, 65) + '</div>'
+        + '<div class="sm" style="margin-top:8px;min-height:16px">' + (top ? '<span class="pill ' + esc(top.severity) + '">' + esc(top.severity) + '</span> ' + esc(top.title) : '<span class="mut">No issues</span>') + '</div></button>';
+    }).join('') : '<div class="empty">' + esc(F.switches.length ? 'No switch matches the filter.' : 'No H3C switch yet. Add each switch in the AI Network Engineer → Devices with vendor "h3c-comware", its SNMPv3 login (read only) and, for ports / VLANs / troubleshooting, a read-only SSH login and its trusted host key.') + '</div>';
+  }
+  function setKind(k) { FILTER.kind = FILTER.kind === k ? '' : k; drawFleet(); }
+
+  /* ---------- one switch ---------- */
+  function drawSwitch() {
+    var s = S, sys = s.system, rd = s.read || {};
+    $('h1').textContent = s.name; $('sub').textContent = s.site + ' · ' + s.ip + (s.model ? ' · ' + s.model : '') + (s.version ? ' · Comware ' + s.version : '') + (s.serials && s.serials.length ? ' · S/N ' + s.serials.join(', ') : '');
+    $('sgauge').innerHTML = gauge(s.reach === 'down' ? 0 : s.score, 'switch health');
+    var bad = function (L) { return (L || []).filter(function (x) { return !x.ok; }).length; };
+    $('skp').innerHTML = tile('State', s.reach, s.polled_at ? 'polled ' + ago(s.polled_at) : 'not polled', s.reach === 'up' ? 'ok' : s.reach === 'down' ? 'bad' : '') + tile('CPU', sys.cpu_pct == null ? '–' : sys.cpu_pct + '%', '', sys.cpu_pct >= 80 ? 'bad' : '') + tile('Memory', sys.mem_pct == null ? '–' : sys.mem_pct + '%', '', sys.mem_pct >= 85 ? 'warn' : '')
+      + tile('Temperature', sys.temp_c == null ? '–' : sys.temp_c + '°C', '', sys.temp_c >= 65 ? 'warn' : '') + tile('Ports', s.counts.up + ' / ' + s.counts.ports, s.counts.err + ' with errors', s.counts.err ? 'warn' : 'ok')
+      + tile('Power / fans', !rd.power ? '–' : bad(rd.power) || bad(rd.fans) ? 'fault' : 'ok', !rd.power ? 'not read' : (rd.power || []).length + ' PSU · ' + (rd.fans || []).length + ' fans' + (bad(rd.power) ? ' · ' + bad(rd.power) + ' PSU failed' : '') + (bad(rd.fans) ? ' · ' + bad(rd.fans) + ' fan failed' : ''), bad(rd.power) || bad(rd.fans) ? 'bad' : 'ok')
+      + tile('IRF members', s.irf_members == null ? '–' : s.irf_members, '', '') + tile('VLANs', s.vlans == null ? '–' : s.vlans, '', '') + tile('Backup', s.backup, '', s.backup === 'ok' ? 'ok' : 'warn');
+    $('sfind').innerHTML = s.findings.length ? s.findings.map(function (f, i) { return '<li data-fi="' + i + '" role="button" tabindex="0"><i class="' + esc(f.severity) + '"></i><span><b>' + esc(f.title) + '</b><br><span class="sm mut">' + esc(f.detail) + '</span></span></li>'; }).join('') : '<li><i class="info"></i><span>No issues found.</span></li>';
+    panel();
+    $('tsp').innerHTML = '<option value="">(any port)</option>' + s.ports.map(function (p) { return '<option value="' + esc(p.name) + '">' + esc(p.short + (p.description ? ' - ' + p.description : '')) + '</option>'; }).join('');
+    $('tsc').hidden = !can('analyst');
+    $('readb').hidden = !can('operator'); $('up').textContent = s.read_at ? 'ports read ' + ago(s.read_at) : (s.can_read ? 'ports not read yet' : 'no SSH login - ports from SNMP only');
+    tab();
+  }
+  function panel() {
+    var P = S.ports, members = {};
+    P.forEach(function (p) { (members[p.member] = members[p.member] || []).push(p); });
+    var keys = Object.keys(members).sort(function (a, b) { return a - b; });
+    $('panel').innerHTML = keys.length ? keys.map(function (m) {
+      var L = members[m], cu = L.filter(function (p) { return !p.fibre; }), fi = L.filter(function (p) { return p.fibre; });
+      var port = function (p) { return '<button type="button" class="pt ' + esc(p.state) + (p.fibre ? ' fibre' : '') + (p.uplink ? ' ul' : '') + (PORT === p.name ? ' sel' : '') + '" data-port="' + esc(p.name) + '" title="' + esc(p.short + ' · ' + p.state + (p.description ? ' · ' + p.description : '') + (p.neighbour ? ' · → ' + p.neighbour.system : '')) + '" aria-label="' + esc(p.short + ', ' + p.state) + '">' + esc(p.index) + '</button>'; };
+      return '<div class="chassis"><div class="hd"><b>' + esc(S.name) + (keys.length > 1 ? ' · IRF member ' + esc(m) : '') + '</b><span>' + esc(S.model || 'H3C') + '</span></div><div class="panel"><div class="blk">' + cu.map(port).join('') + '</div>' + (fi.length ? '<div class="blk">' + fi.map(port).join('') + '</div>' : '') + '</div></div>';
+    }).join('') : '<div class="empty">No ports yet: ' + esc(S.can_read ? 'press Read now (operator), or wait for the next poll.' : 'the switch has no SNMP poll or read-only SSH login yet.') + '</div>';
+  }
+  function tab() {
+    document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === TAB); });
+    $('pflt').hidden = TAB !== 'ports';
+    var rd = S.read || {}, T = $('tab');
+    if (TAB === 'ports') {
+      var f = $('pf').value, q = ($('pq').value || '').toLowerCase();
+      var L = S.ports.filter(function (p) { return (!f || (f === 'uplink' ? p.uplink : f === 'up' ? p.oper === 'up' : p.state === f)) && (!q || (p.name + ' ' + p.short + ' ' + p.description + ' ' + (p.neighbour ? p.neighbour.system : '')).toLowerCase().indexOf(q) >= 0); });
+      T.innerHTML = table(['Port', 'State', 'Speed', 'Type / VLAN', 'Load', 'Errors / min', 'Neighbour', 'MACs', 'Description'], L.map(function (p) {
+        return '<tr class="click" data-port="' + esc(p.name) + '"><td><b>' + esc(p.short) + '</b>' + (p.uplink ? ' <span class="pill low">uplink</span>' : '') + '</td><td><span class="pill ' + (p.state === 'up' ? 'up' : p.state === 'err' ? 'high' : p.state === 'hot' ? 'medium' : p.state === 'adm' ? '' : 'down') + '">' + esc(p.state === 'adm' ? 'shut down' : p.state === 'down' ? 'no link' : p.state === 'err' ? 'errors' : p.state === 'hot' ? 'busy' : 'up') + '</span></td>'
+          + '<td class="sm">' + esc(p.speed_mbps ? (p.speed_mbps >= 1000 ? p.speed_mbps / 1000 + 'G' : p.speed_mbps + 'M') : p.speed || '–') + (p.duplex && /^H/i.test(p.duplex) ? ' half' : '') + '</td><td class="sm">' + esc(p.type || '–') + (p.pvid != null ? ' · ' + esc(p.pvid) : '') + '</td><td class="sm">' + (p.util == null ? '–' : esc(p.util) + '%') + '</td>'
+          + '<td class="sm">' + (p.err_per_min == null ? '–' : esc(p.err_per_min)) + '</td><td class="sm">' + esc(p.neighbour ? p.neighbour.system + ' ' + p.neighbour.port : '') + '</td><td class="sm">' + esc(p.macs || '') + '</td><td class="sm">' + esc(p.description) + '</td></tr>'; }), 'No ports match.');
+    } else if (TAB === 'vlans') T.innerHTML = table(['VLAN', 'Name', 'Ports (untagged in the brief)'], (rd.vlans || []).map(function (v) { return '<tr><td><b>' + esc(v.id) + '</b></td><td>' + esc(v.name) + '</td><td class="sm">' + esc(v.ports.map(function (x) { return x.replace('GigabitEthernet', 'GE').replace('Ten-GE', 'XGE'); }).join(' ')) + '</td></tr>'; }), S.read ? 'No VLANs read.' : 'Not read yet.');
+    else if (TAB === 'nbr') T.innerHTML = table(['Local port', 'Neighbour', 'Its port', 'Chassis'], (rd.lldp || []).map(function (n) { return '<tr class="click" data-port="' + esc(n.port) + '"><td>' + esc(n.port) + '</td><td><b>' + esc(n.system) + '</b></td><td class="sm">' + esc(n.remote_port) + '</td><td class="sm">' + esc(n.chassis) + '</td></tr>'; }), S.read ? 'No LLDP neighbours.' : 'Not read yet.');
+    else if (TAB === 'macs') T.innerHTML = !can('analyst') ? '<div class="empty">' + esc((rd.mac_count || 0) + ' MAC addresses learned. The addresses themselves are for analysts and above.') + '</div>'
+      : table(['MAC', 'VLAN', 'Port', 'State'], (rd.macs || []).map(function (m) { return '<tr class="click" data-port="' + esc(m.port) + '"><td><code>' + esc(m.mac) + '</code></td><td>' + esc(m.vlan) + '</td><td>' + esc(m.port) + '</td><td class="sm">' + esc(m.state) + '</td></tr>'; }), S.read ? 'No MAC addresses.' : 'Not read yet.')
+        + ((rd.moves || []).length ? '<h3>MAC addresses that moved between reads</h3>' + table(['MAC', 'VLAN', 'From', 'To'], rd.moves.map(function (m) { return '<tr><td><code>' + esc(m.mac || '') + '</code></td><td>' + esc(m.vlan) + '</td><td>' + esc(m.from) + '</td><td>' + esc(m.to) + '</td></tr>'; }), '') : '');
+    else if (TAB === 'hw') T.innerHTML = '<h3>Power supplies</h3>' + table(['Slot', 'PSU', 'State'], (rd.power || []).map(function (x) { return '<tr><td>' + esc(x.slot) + '</td><td>' + esc(x.id) + '</td><td><span class="pill ' + (x.ok ? 'ok' : 'high') + '">' + esc(x.state) + '</span></td></tr>'; }), 'Not read.')
+      + '<h3>Fans</h3>' + table(['Slot', 'Fan', 'State'], (rd.fans || []).map(function (x) { return '<tr><td>' + esc(x.slot) + '</td><td>' + esc(x.id) + '</td><td><span class="pill ' + (x.ok ? 'ok' : 'high') + '">' + esc(x.state) + '</span></td></tr>'; }), 'Not read.')
+      + '<h3>Temperature</h3>' + table(['Slot', 'Sensor', '°C', 'Warning', 'Alarm'], (rd.temps || []).map(function (x) { return '<tr><td>' + esc(x.slot) + '</td><td>' + esc(x.sensor) + '</td><td><b>' + esc(x.temp) + '</b></td><td>' + esc(x.warning) + '</td><td>' + esc(x.alarm) + '</td></tr>'; }), 'Not read.')
+      + '<h3>IRF stack</h3>' + table(['Member', 'Role', 'Priority'], (rd.irf || []).map(function (x) { return '<tr><td>' + esc(x.member) + (x.self ? ' (this)' : '') + '</td><td>' + esc(x.role) + '</td><td>' + esc(x.priority) + '</td></tr>'; }), 'Not in an IRF stack, or not read.')
+      + '<h3>Link aggregation</h3>' + table(['Group', 'Mode', 'Selected', 'Unselected'], (rd.agg || []).map(function (x) { return '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.mode) + '</td><td>' + esc(x.selected) + '</td><td>' + esc(x.unselected) + '</td></tr>'; }), 'No aggregation groups.');
+    else if (TAB === 'plans') T.innerHTML = '<p class="sm mut">' + esc(S.task_status && S.task_status.enabled ? 'Approved plans are run by the SIEM with the write login: prechecks, backup, the exact Comware lines, verification, rollback on failure, save.' : 'Run is not available: ' + ((S.task_status && S.task_status.reason) || '') + ' - an approved plan can still be carried out by a person.') + '</p>'
+      + table(['Plan', 'What', 'State', 'Proposed by', 'Decided by', ''], S.plans.map(function (c) { var b = '';
+        if (c.status === 'proposed' && can('admin') && c.proposed_by !== ME.user) b = '<button type="button" data-dec="approved" data-id="' + esc(c.id) + '">Approve</button> <button type="button" data-dec="rejected" data-id="' + esc(c.id) + '">Reject</button>';
+        else if (c.status === 'proposed') b = '<span class="sm mut">waiting for a second person</span>';
+        if (c.status === 'approved' && c.task && can('operator') && S.task_status && S.task_status.enabled) b = '<button type="button" data-run="' + esc(c.id) + '">Run</button>';
+        return '<tr><td>' + esc(c.id) + '</td><td>' + esc(c.title) + '<div class="sm mut">' + esc(c.risk) + ' risk</div></td><td><span class="pill ' + esc(c.status) + '">' + esc(c.status) + '</span></td><td class="sm">' + esc(c.proposed_by) + '</td><td class="sm">' + esc(c.decided_by) + '</td><td>' + b + '</td></tr>'; }), 'No change plans for this switch.');
+  }
+  function drawer(name) {
+    var p = S.ports.filter(function (x) { return x.name === name; })[0]; if (!p) return; PORT = name; panel();
+    var op = can('operator'), dis = p.uplink ? ' disabled title="uplink: refused from here"' : '';
+    var act = op ? '<h3>Change <span class="c">a change plan a second person approves</span></h3><div class="acts">'
+      + (p.state === 'adm' ? '<button type="button" data-act="enable">Enable (undo shutdown)</button>' : '<button type="button" data-act="disable"' + dis + '>Shut down</button><button type="button" data-act="bounce"' + dis + '>Bounce</button>')
+      + '<button type="button" data-act="description">Description…</button><button type="button" data-act="vlan"' + dis + '>Access VLAN…</button></div>' + (p.uplink ? '<p class="sm mut">This is an uplink: shut down, bounce and VLAN changes are refused here because they can cut a whole site off.</p>' : '') : '';
+    $('drawer').innerHTML = '<h2><span>' + esc(p.short) + '</span><button type="button" id="dx" aria-label="Close">✕</button></h2>'
+      + '<div class="kv"><span>Name</span><span>' + esc(p.name) + '</span><span>State</span><span>' + esc(p.state === 'adm' ? 'shut down' : p.oper) + (p.changed ? ' (changed: ' + esc(p.changed) + ')' : '') + '</span><span>Speed</span><span>' + esc(p.speed_mbps ? p.speed_mbps + ' Mbit/s' : p.speed || '–') + ' ' + esc(p.duplex || '') + '</span>'
+      + '<span>Type / PVID</span><span>' + esc(p.type || '–') + ' · ' + esc(p.pvid == null ? '–' : p.pvid) + '</span><span>Load</span><span>' + (p.util == null ? '–' : esc(p.util) + '%') + ' · in ' + bps(p.in_bps) + ' · out ' + bps(p.out_bps) + '</span><span>Errors</span><span>' + (p.err_per_min == null ? '–' : esc(p.err_per_min) + ' / min') + (p.disc_per_min ? ' · drops ' + esc(p.disc_per_min) + ' / min' : '') + '</span>'
+      + '<span>Neighbour</span><span>' + esc(p.neighbour ? p.neighbour.system + ' (' + p.neighbour.port + ')' : '–') + '</span><span>MAC addresses</span><span>' + esc(p.macs) + '</span><span>Spanning tree</span><span>' + esc(p.stp ? p.stp.role + ' ' + p.stp.state : '–') + (p.tc ? ' · ' + esc(p.tc) + ' topology changes' : '') + '</span><span>Description</span><span>' + esc(p.description || '–') + '</span></div>'
+      + (can('analyst') ? '<h3>Troubleshoot</h3><div class="acts"><button type="button" data-pts="port-down">Not working</button><button type="button" data-pts="slow">Slow</button><button type="button" data-pts="errors">Errors</button></div>' : '')
+      + (op ? '<div class="acts"><button type="button" id="pdb">Read counters' + (p.fibre ? ' + optics' : '') + ' now</button></div><div id="pd"></div>' : '') + act + '<div id="dres"></div>';
+    $('drawer').hidden = false; $('dx').focus();
+  }
+  function tsShow(r, el) {
+    el.innerHTML = '<div class="verdict ' + esc(r.severity) + '">' + esc(r.verdict) + '</div><ul class="ev">' + r.evidence.map(function (e) { return '<li class="' + (e.ok ? 'ok' : '') + '">' + esc(e.text) + '</li>'; }).join('') + '</ul>'
+      + (r.next.length ? '<div class="sm mut">Next read-only commands on the switch:</div>' + r.next.map(function (c) { return '<div class="cmd"><code>' + esc(c) + '</code><button type="button" class="sm" data-copy="' + esc(c) + '">Copy</button></div>'; }).join('') : '')
+      + (r.actions.length && can('operator') ? '<div class="acts">' + r.actions.map(function (a) { return '<button type="button" data-fix="' + esc(JSON.stringify(a)) + '">' + esc(a.label) + '</button>'; }).join('') + '</div>' : r.actions.length ? '<p class="sm mut">An operator can turn this into a change plan: ' + esc(r.actions.map(function (a) { return a.label; }).join('; ')) + '</p>' : '');
+  }
+  function troubleshoot(kind, port, el) { el.innerHTML = '<span class="mut">Checking…</span>'; req('POST', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/troubleshoot', { kind: kind, port: port || undefined }).then(function (r) { tsShow(r, el); }, function (e) { el.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }); }
+  function propose(b) {
+    var why = window.prompt('Why? The approver reads this (at least a few words).'); if (!why || why.trim().length < 3) return;
+    b.reason = why.trim();
+    req('POST', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/changes', b).then(function (p) { flash(p.id + ' recorded: "' + p.title + '" - waiting for a second person to approve (Change plans).'); openSwitch(S.id, true); }, say);
+  }
+  function act(a, p) {
+    if (a === 'description') { var d = window.prompt('New description for ' + p.short + ' (letters, digits, space _ . : / ( ) # -):', p.description || ''); if (!d) return; propose({ action: 'description', port: p.name, description: d }); }
+    else if (a === 'vlan') { var v = Number(window.prompt('Access VLAN for ' + p.short + ' (2-4094):', p.pvid || '')); if (!v) return; propose({ action: 'vlan', port: p.name, vlan: v }); }
+    else propose({ action: a, port: p.name });
+  }
+
+  /* ---------- navigation ---------- */
+  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The H3C Switch Manager is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
+  function openSwitch(id, keep) { return req('GET', '/netops/h3c/switches/' + encodeURIComponent(id)).then(function (j) { S = j; if (!keep) { TAB = 'ports'; PORT = null; $('drawer').hidden = true; $('tsr').innerHTML = 'Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.'; $('ans').innerHTML = ''; }
+    $('fleet').hidden = true; $('sw').hidden = false; $('back').hidden = false; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); drawSwitch(); if (keep && PORT && !$('drawer').hidden) drawer(PORT); }, say); }
+
+  $('back').addEventListener('click', function () { history.replaceState(null, '', location.pathname + location.search); $('drawer').hidden = true; loadFleet(); });
+  $('fs').addEventListener('change', function () { FILTER.site = $('fs').value; drawFleet(); });
+  $('ff').addEventListener('change', function () { FILTER.kind = $('ff').value; drawFleet(); });
+  $('fx').addEventListener('input', cards);
+  $('pf').addEventListener('change', tab); $('pq').addEventListener('input', tab);
+  $('fb').addEventListener('click', function () { var q = $('fq').value.trim(); if (!q) return; $('fr').innerHTML = 'Searching…';
+    req('POST', '/netops/h3c/find', { q: q }).then(function (r) { $('fr').innerHTML = '<div class="verdict ' + (r.connected_at ? '' : 'medium') + '">' + esc(r.verdict) + '</div>' + (r.connected_at ? '<button type="button" data-sw="' + esc(r.connected_at.switch) + '" data-goport="' + esc(r.connected_at.port) + '">Open ' + esc(r.connected_at.name) + ' ' + esc(r.connected_at.short) + '</button>' : '')
+      + (r.seen.length > 1 ? '<div class="sm mut" style="margin-top:6px">Also seen on: ' + esc(r.seen.filter(function (h) { return h !== r.connected_at; }).slice(0, 6).map(function (h) { return h.name + ' ' + h.short + (h.edge ? '' : ' (uplink)'); }).join(', ')) + '</div>' : ''); }, function (e) { $('fr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }); });
+  $('fq').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('fb').click(); });
+  $('readb').addEventListener('click', function () { $('readb').disabled = true; req('POST', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/read').then(function (r) { flash('Read ' + r.ports + ' ports, ' + r.vlans + ' VLANs, ' + r.macs + ' MAC addresses.'); return openSwitch(S.id, true); }, say).then(function () { $('readb').disabled = false; }); });
+  $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
+    req('POST', '/netops/ask', { question: 'About the H3C switch ' + S.name + ' (device id ' + S.id + ', ' + S.ip + '): ' + q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>'; }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
+  function keyClick(e) { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return false; return true; }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('drawer').hidden) { $('drawer').hidden = true; PORT = null; panel(); return; } var t = e.target.closest && e.target.closest('[data-f],[data-fi]'); if (t && keyClick(e)) { e.preventDefault(); t.click(); } });
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-sw],[data-f],[data-fi],[data-port],[data-tab],[data-ts],[data-pts],[data-act],[data-fix],[data-copy],[data-dec],[data-run],#dx,#clr'); if (!t) return;
+    if (t.id === 'clr') { FILTER = { site: '', kind: '' }; drawFleet(); }
+    else if (t.id === 'dx') { $('drawer').hidden = true; PORT = null; panel(); }
+    else if (t.hasAttribute('data-sw')) { var gp = t.getAttribute('data-goport'); openSwitch(t.getAttribute('data-sw')).then(function () { if (gp) drawer(gp); }); }
+    else if (t.hasAttribute('data-f')) setKind(t.getAttribute('data-f'));
+    else if (t.hasAttribute('data-fi')) { var f = S.findings[+t.getAttribute('data-fi')]; if (!f) return; var el = $('tsr');
+      if (f.action && f.action.type === 'troubleshoot' && can('analyst')) { troubleshoot(f.action.kind, f.action.port, el); el.scrollIntoView({ block: 'nearest' }); }
+      else { el.innerHTML = '<div class="verdict ' + esc(f.severity) + '"><b>' + esc(f.title) + '</b><br>' + esc(f.detail) + '</div>' + (f.next.length ? '<div class="sm mut">Check on the switch:</div>' + f.next.map(function (c) { return '<div class="cmd"><code>' + esc(c) + '</code><button type="button" class="sm" data-copy="' + esc(c) + '">Copy</button></div>'; }).join('') : ''); el.scrollIntoView({ block: 'nearest' }); } }
+    else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); tab(); }
+    else if (t.hasAttribute('data-ts')) troubleshoot(t.getAttribute('data-ts'), $('tsp').value, $('tsr'));
+    else if (t.hasAttribute('data-pts')) troubleshoot(t.getAttribute('data-pts'), PORT, $('dres'));
+    else if (t.hasAttribute('data-act')) { var p = S.ports.filter(function (x) { return x.name === PORT; })[0]; if (p && !t.disabled) act(t.getAttribute('data-act'), p); }
+    else if (t.hasAttribute('data-fix')) { var a = null; try { a = JSON.parse(t.getAttribute('data-fix')); } catch (x) { a = null; /* never happens: written by this page */ } if (!a) return; if (a.action === 'vlan-create') { var nm = window.prompt('Name for VLAN ' + a.vlan + ' (optional, letters digits _ . -):', '') || ''; propose({ action: 'vlan-create', vlan: a.vlan, name: nm || undefined }); } else propose({ action: a.action, port: a.port }); }
+    else if (t.hasAttribute('data-copy')) { var c = t.getAttribute('data-copy'); if (navigator.clipboard) navigator.clipboard.writeText(c).then(function () { t.textContent = 'Copied'; }, function () { t.textContent = 'Select and copy'; }); }
+    else if (t.hasAttribute('data-dec')) { var d = t.getAttribute('data-dec'), cm = d === 'rejected' ? window.prompt('Why is it rejected?') : ''; if (d === 'rejected' && !cm) return; req('POST', '/netops/changes/' + encodeURIComponent(t.getAttribute('data-id')) + '/decide', { decision: d, comment: cm || '' }).then(function () { openSwitch(S.id, true); }, say); }
+    else if (t.hasAttribute('data-run')) { if (!window.confirm('Run ' + t.getAttribute('data-run') + ' on ' + S.name + ' now? The SIEM pushes the approved lines, verifies and rolls back on failure.')) return; t.disabled = true;
+      req('POST', '/netops/changes/' + encodeURIComponent(t.getAttribute('data-run')) + '/execute').then(function (c) { flash(c.id + ': ' + c.status + (c.validation ? ' - ' + c.validation.summary : '')); openSwitch(S.id, true); }, say); }
+    else if (t.hasAttribute('data-port')) drawer(t.getAttribute('data-port'));
+  });
+  document.addEventListener('click', function (e) { if (e.target && e.target.id === 'pdb') { var b = e.target; b.disabled = true; $('pd').innerHTML = '<span class="mut">Reading…</span>';
+    req('POST', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/port', { port: PORT }).then(function (r) { var o = r.optics;
+      $('pd').innerHTML = '<div class="kv"><span>State</span><span>' + esc(r.state) + ' / ' + esc(r.protocol) + '</span><span>Mode</span><span>' + esc(r.speed_duplex || '–') + '</span><span>Last flap</span><span>' + esc(r.last_flap || '–') + '</span><span>In / out</span><span>' + (r.input ? bps(r.input.bps) : '–') + ' / ' + (r.output ? bps(r.output.bps) : '–') + '</span><span>Errors</span><span>in ' + esc(r.in_errors == null ? '–' : r.in_errors) + ' · CRC ' + esc(r.crc == null ? '–' : r.crc) + ' · out ' + esc(r.out_errors == null ? '–' : r.out_errors) + '</span>'
+        + (o ? '<span>Optics</span><span>RX ' + esc(o.rx_dbm) + ' dBm · TX ' + esc(o.tx_dbm) + ' dBm · ' + esc(o.temp_c) + '°C</span>' : '') + '</div>' + (r.hints.length ? '<ul class="ev">' + r.hints.map(function (h) { return '<li>' + esc(h) + '</li>'; }).join('') + '</ul>' : '<p class="sm mut">Counters look clean.</p>'); },
+      function (x) { $('pd').innerHTML = '<div class="err">' + esc(x.message) + '</div>'; }).then(function () { b.disabled = false; }); } });
+
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(function () {
+    var h = (location.hash || '').slice(1); if (/^[a-z0-9][a-z0-9-]{1,39}$/.test(h)) openSwitch(h).then(function () { if ($('sw').hidden) loadFleet(); }); else loadFleet(); });
+})();
+</script></body></html>
