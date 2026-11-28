@@ -16,7 +16,7 @@ const BASE = 'DC=corp-hq,DC=com', SVC = 'CN=svc-read-syn,OU=Service,' + BASE, PW
 const ADM = { user: 'syed', role: 'admin' }, OP = { user: 'nora.syn', role: 'operator' }, BOT = { user: 'ai:desk', role: 'admin' };
 let T = Date.parse('2026-11-12T08:00:00Z');
 
-async function setup(t, { chain = true, dns, ipSan = true, dnsAt, probe, peer } = {}) {
+async function setup(t, { chain = true, dns, ipSan = true, dnsAt, probe, peer, tlsProbe } = {}) {
   const ca = makeCA('Synthetic Corp Root CA'), leaf = makeServerCert(ca, { cn: ('dc01.' + 'corp-hq.com'), dns: [('dc01.' + 'corp-hq.com')], ip: ipSan ? ['127.0.0.1'] : [] });
   const dir = makeDirectory();
   dir.add(BASE, { objectClass: ['domain'] }); dir.add('OU=Service,' + BASE, { objectClass: ['organizationalUnit'] }); dir.add('OU=Staff,' + BASE, { objectClass: ['organizationalUnit'] });
@@ -29,14 +29,14 @@ async function setup(t, { chain = true, dns, ipSan = true, dnsAt, probe, peer } 
   const ldap = await startFakeLdap({ key: leaf.key, cert: chain ? leaf.cert + ca.cert : leaf.cert, dir, passwords: { [SVC]: PW, ['CN=Admin Syn,OU=Service,' + BASE]: ADMPW } });
   t.after(() => ldap.close());
   const e = await startApp({ noAi: true }); t.after(() => e.close());
-  registerDuty(e.app.srv, e.app, { noTimer: true, now: () => T, python: process.env.PYTHON || 'python3', adConnectProbe: probe || (async () => 'open'), adConnectDnsAt: dnsAt || (() => ({ resolveSrv: async () => { throw Object.assign(new Error('nf'), { code: 'ENOTFOUND' }); }, reverse: async () => [], resolve4: async () => [] })), adConnectPeer: peer || (async () => []), adConnectDns: dns || { resolveSrv: async () => [{ name: ('dc02.' + 'corp-hq.com' + '.'), port: 389, priority: 10, weight: 50 }, { name: ('dc01.' + 'corp-hq.com' + '.'), port: 389, priority: 0, weight: 100 }] } });
+  registerDuty(e.app.srv, e.app, { noTimer: true, now: () => T, python: process.env.PYTHON || 'python3', adConnectProbe: probe || (async () => 'open'), adConnectDnsAt: dnsAt || (() => ({ resolveSrv: async () => { throw Object.assign(new Error('nf'), { code: 'ENOTFOUND' }); }, reverse: async () => [], resolve4: async () => [] })), adConnectPeer: peer || (async () => []), adConnectTlsProbe: tlsProbe, adConnectDns: dns || { resolveSrv: async () => [{ name: ('dc02.' + 'corp-hq.com' + '.'), port: 389, priority: 10, weight: 50 }, { name: ('dc01.' + 'corp-hq.com' + '.'), port: 389, priority: 0, weight: 100 }] } });
   const call = (m, p, b, who) => e.req(m, p, Object.assign(b !== undefined ? { body: b } : {}, who || ADM));
   const server = '127.0.0.1:' + ldap.port, dc = { name: ('dc01.' + 'corp-hq.com'), ip: '127.0.0.1', port: ldap.port };
   return { e, ca, leaf, dir, ldap, call, server, dc, audits: (a) => e.app.store.auditTail(300).filter((x) => x.action === a) };
 }
 
 test('discover: domain controllers from DNS in priority order; a DNS failure says what to fix; roles and validation', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { tlsProbe: async () => 'ok' });
   assert.equal((await s.call('POST', '/ad-connect/discover', { domain: 'corp-hq.com' }, OP)).status, 403);
   assert.equal((await s.call('POST', '/ad-connect/discover', { domain: 'corp-hq.com' }, BOT)).status, 403, 'an AI identity does not connect the directory');
   let r = await s.call('POST', '/ad-connect/discover', { domain: 'not a domain' }); assert.equal(r.status, 400); assert.match(r.json.error, /not a domain name, a domain controller name or an IP address/);
@@ -45,7 +45,7 @@ test('discover: domain controllers from DNS in priority order; a DNS failure say
   r = await s.call('POST', '/ad-connect/discover', { domain: 'CORP-HQ.com' }); assert.equal(r.status, 200, r.raw);
   assert.deepEqual(r.json.servers.map((x) => x.url), [('ldaps://dc01.' + 'corp-hq.com' + ':636'), ('ldaps://dc02.' + 'corp-hq.com' + ':636')]); assert.equal(r.json.base_dn, BASE);
   assert.equal(s.audits('ad_connect.discover').pop().detail.found, 2);
-  const f = await setup(t, { dns: { resolveSrv: async () => { throw Object.assign(new Error('queryA EAI_AGAIN'), { code: 'EAI_AGAIN' }); } } });
+  const f = await setup(t, { tlsProbe: async () => 'ok', dns: { resolveSrv: async () => { throw Object.assign(new Error('queryA EAI_AGAIN'), { code: 'EAI_AGAIN' }); } } });
   r = await f.call('POST', '/ad-connect/discover', { domain: 'corp-hq.com' }); assert.equal(r.json.servers.length, 0); assert.match(r.json.why, /no domain controller records for corp-hq\.com.*type a domain controller's IP address too/);
 });
 
@@ -55,7 +55,7 @@ test('discover from what the administrator knows: an IP address (named by its LD
   const platform = { resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); }, resolve4: async () => { throw nf(); } };
   const dcDns = (ip) => ({ resolveSrv: async (q) => { asked.push(ip + ' ' + q); if (ip === '10.0.1.10' && q === '_ldap._tcp.dc._msdcs.corp-hq.com') return [{ name: 'dc01.corp-hq.com.', port: 389, priority: 0, weight: 100 }, { name: 'dc02.corp-hq.com.', port: 389, priority: 0, weight: 50 }]; throw nf(); },
     reverse: async () => { throw nf(); }, resolve4: async (h) => ({ 'dc01.corp-hq.com': ['10.0.1.10'], 'dc02.corp-hq.com': ['10.0.1.11'] })[h] || [] });
-  const s = await setup(t, { dns: platform, dnsAt: dcDns, peer: async (ip) => (ip === '10.0.1.10' ? ['dc01.corp-hq.com'] : []), probe: async (h) => (h === '10.0.1.11' ? 'refused' : 'open') });
+  const s = await setup(t, { tlsProbe: async () => 'ok', dns: platform, dnsAt: dcDns, peer: async (ip) => (ip === '10.0.1.10' ? ['dc01.corp-hq.com'] : []), probe: async (h) => (h === '10.0.1.11' ? 'refused' : 'open') });
   let r = await s.call('POST', '/ad-connect/discover', { domain: '10.0.1.10' }); assert.equal(r.status, 200, r.raw);
   assert.equal(r.json.domain, 'corp-hq.com'); assert.equal(r.json.base_dn, BASE); assert.equal(r.json.via_dc, '10.0.1.10');
   assert.deepEqual(r.json.servers.map((x) => [x.host, x.ip, x.ldaps]), [['dc01.corp-hq.com', '10.0.1.10', 'open'], ['dc02.corp-hq.com', '10.0.1.11', 'refused']], 'LDAPS answering first; each with the IP to dial');
@@ -68,7 +68,7 @@ test('discover from what the administrator knows: an IP address (named by its LD
   // a domain controller's name: its parent is the domain
   r = await s.call('POST', '/ad-connect/discover', { domain: 'dc01.corp-hq.com', hints: ['10.0.1.10'] }); assert.equal(r.json.domain, 'corp-hq.com');
   // nothing answers: the typed address is offered, named from its certificate, with the reason
-  const n = await setup(t, { dns: platform, dnsAt: () => ({ resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }), peer: async () => ['dc09.corp-hq.com'], probe: async () => 'timeout' });
+  const n = await setup(t, { tlsProbe: async () => 'ok', dns: platform, dnsAt: () => ({ resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }), peer: async () => ['dc09.corp-hq.com'], probe: async () => 'timeout' });
   r = await n.call('POST', '/ad-connect/discover', { domain: '10.0.1.99' }); assert.equal(r.json.domain, '');
   assert.deepEqual(r.json.servers.map((x) => [x.host, x.ip, x.ldaps, x.typed]), [['dc09.corp-hq.com', '10.0.1.99', 'timeout', true]]); assert.match(r.json.why, /only the address/);
   r = await n.call('POST', '/ad-connect/discover', { domain: '10.0.1.10' }, OP); assert.equal(r.status, 403);
@@ -81,7 +81,7 @@ test('a domain controller that does not answer on LDAPS: LDAP, Kerberos and DNS 
     '10.9.0.4': { 636: 'refused', 389: 'refused', 88: 'refused', 53: 'refused' }, '10.9.0.5': { 636: 'timeout', 389: 'refused', 88: 'refused', 53: 'timeout' }, '10.9.0.6': { 636: 'timeout', 389: 'timeout', 88: 'timeout', 53: 'timeout' },
     '10.9.0.7': { 636: 'unreachable', 389: 'unreachable', 88: 'unreachable', 53: 'unreachable' } };
   const tried = [];
-  const s = await setup(t, { dns: { resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }, dnsAt: () => ({ resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }),
+  const s = await setup(t, { tlsProbe: async () => 'ok', dns: { resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }, dnsAt: () => ({ resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }),
     peer: async () => [], probe: async (h, p) => { tried.push(h + ':' + p); return (NET[h] || {})[p] || 'timeout'; } });
   const r = await s.call('POST', '/ad-connect/discover', { domain: '10.9.0.1', hints: ['10.9.0.2', '10.9.0.3', '10.9.0.4', '10.9.0.5', '10.9.0.6', '10.9.0.7'] }); assert.equal(r.status, 200, r.raw);
   const by = Object.fromEntries(r.json.servers.map((x) => [x.address, x]));
@@ -95,6 +95,26 @@ test('a domain controller that does not answer on LDAPS: LDAP, Kerberos and DNS 
   const r2 = await s.call('POST', '/ad-connect/discover', { domain: '10.9.0.5', hints: ['10.9.0.6', '10.9.0.7'] }), b2 = Object.fromEntries(r2.json.servers.map((x) => [x.address, x.diag.code]));
   assert.deepEqual(b2, { '10.9.0.5': 'not_dc', '10.9.0.6': 'silent', '10.9.0.7': 'no_route' });
   assert.match(r2.json.servers.find((x) => x.address === '10.9.0.6').diag.fix, /allow TCP 53, 88, 389 and 636/);
+});
+
+test('port 636 open but the TLS handshake cut (ECONNRESET): no certificate LDAPS can use, or only TLS 1.0 / 1.1 - said, with the fix', async (t) => {
+  // a real local listener that accepts on the port and cuts the connection at the client hello, as a DC without an LDAPS certificate does
+  const net = require('node:net'), cut = net.createServer((k) => { k.once('data', () => k.resetAndDestroy ? k.resetAndDestroy() : k.destroy()); });
+  await new Promise((r) => cut.listen(0, '127.0.0.1', r)); t.after(() => cut.close());
+  const s = await setup(t);
+  let r = await s.call('POST', '/ad-connect/certificate', { server: 'dc01.corp-hq.com:' + cut.address().port, ip: '127.0.0.1' }); assert.equal(r.status, 424, r.raw);
+  assert.match(r.json.error, /closes it at the TLS handshake - the domain controller has no certificate LDAPS can use/); assert.match(r.json.error, /certlm\.msc.*issued to dc01\.corp-hq\.com.*Schannel event 36886/);
+  assert.doesNotMatch(r.json.error, /ECONNRESET/, 'not the raw error');
+  // discovery: the handshake decides - one DC without a certificate, one with only old TLS, one fine
+  const nf = () => Object.assign(new Error('nf'), { code: 'ENOTFOUND' });
+  const d = await setup(t, { probe: async () => 'open', peer: async () => [], dns: { resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }, dnsAt: () => ({ resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }),
+    tlsProbe: async (h) => ({ '10.8.0.1': 'reset', '10.8.0.2': 'legacy' })[h] || 'ok' });
+  r = await d.call('POST', '/ad-connect/discover', { domain: '10.8.0.1', hints: ['10.8.0.2', '10.8.0.3'] }); assert.equal(r.status, 200, r.raw);
+  const by = Object.fromEntries(r.json.servers.map((x) => [x.address, x]));
+  assert.equal(r.json.servers[0].address, '10.8.0.3', 'the one with working LDAPS first'); assert.equal(by['10.8.0.3'].diag, undefined);
+  assert.equal(by['10.8.0.1'].ldaps, 'tls_reset'); assert.equal(by['10.8.0.1'].diag.code, 'no_cert');
+  assert.equal(by['10.8.0.2'].ldaps, 'old_tls'); assert.equal(by['10.8.0.2'].diag.code, 'old_tls'); assert.match(by['10.8.0.2'].diag.fix, /SCHANNEL\\Protocols\\TLS 1\.2\\Server/);
+  assert.match(r.json.why, /^$|.*/); assert.ok(r.json.steps.some((x) => !x.ok && /10\.8\.0\.1: accepts the connection/.test(x.text)));
 });
 
 test('certificate: the presented certificate and the root CA with fingerprints; no root sent and LDAPS off are explained', async (t) => {
