@@ -4976,6 +4976,23 @@ window.ZYB_NAV = [
     "g": "People & access"
    },
    {
+    "h": "ad-backup.html",
+    "s": "AD Object Backup",
+    "t": "AD Object Backup & Recovery - snapshots of users, computers, groups and OUs, unusual changes and recovery with approval",
+    "d": "Sealed daily snapshots of the directory's users, computers, groups, OUs and contacts; what changed between snapshots; machine learning that flags unusual changes (a mass disable, a mass deletion, privileged groups) with why; one object across the snapshots; recovery as AD Management requests or an approved AD Recycle Bin restore, verified by the next snapshot; the AI Directory Recovery Advisor",
+    "k": ["ad backup", "active directory backup", "restore user", "recycle bin", "deleted user", "directory snapshot", "recovery", "object restore"],
+    "fw": {
+     "nca": [
+      "2-9",
+      "2-2"
+     ],
+     "pdpl": [
+      "Art. 19"
+     ]
+    },
+    "g": "People & access"
+   },
+   {
     "h": "gpo-editor.html",
     "s": "Group Policy Editor",
     "t": "Group Policy Editor - what every GPO sets, what applies to each OU, and safe changes with the AI Group Policy Administrator",

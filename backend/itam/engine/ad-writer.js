@@ -43,6 +43,8 @@
  *                                                  max_age_days, min_age_days, complexity, reversible, lockout_threshold, lockout_minutes,
  *                                                  lockout_window_minutes }] } - fine-grained password policies (PSOs) the bind account
  *                                                  may see; by default only Domain Admins may read them, so none seen proves nothing
+ *     exportObjects({ max? })                    READ ONLY -> { objects: [{ dn, guid, sid, attrs }], truncated, meta: { recycle_bin, tombstone_days } }
+ *                                                  - AD Object Backup: a fixed attribute list, never a secret
  *     directoryUsers({ group?, max? })          READ ONLY -> { users: [{ dn, sam, upn, display_name, mail, department, title, enabled,
  *                                                  last_logon, admin_count, groups (count) }], truncated } - person accounts under baseDN
  *                                                  (or the direct members of one group), for Identity & Sign-in -> Directory users
@@ -51,6 +53,10 @@
 const real = require('./discovery/ldap-client');
 
 const UAC_NORMAL = 0x200, UAC_DISABLED = 0x2, UF_LOCKOUT = 0x10;
+// AD Object Backup: the ONLY attributes exported - identity, organisation, state and structure; never a password, LAPS, BitLocker or key attribute
+const EXPORT_ATTRS = ['objectGUID', 'objectSid', 'objectClass', 'sAMAccountName', 'userPrincipalName', 'displayName', 'givenName', 'sn', 'cn', 'name', 'ou', 'mail', 'department', 'title', 'company',
+  'physicalDeliveryOfficeName', 'telephoneNumber', 'manager', 'employeeID', 'description', 'userAccountControl', 'memberOf', 'groupType', 'managedBy', 'adminCount', 'whenCreated', 'whenChanged',
+  'lastLogonTimestamp', 'pwdLastSet', 'accountExpires', 'dNSHostName', 'operatingSystem', 'operatingSystemVersion', 'gPLink', 'gPOptions', 'servicePrincipalName', 'primaryGroupID'];
 const ATTR_OK = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
 
 function createAdWriter(o) {
@@ -224,6 +230,27 @@ function createAdWriter(o) {
             security: (gt & 0x80000000) !== 0, scope: gt & 0x8 ? 'universal' : gt & 0x4 ? 'domain-local' : gt & 0x2 ? 'global' : gt & 0x1 ? 'builtin' : '' }; }) };
       });
     },
+    // READ ONLY: every user, computer, group, OU and contact under baseDN with a FIXED list of attributes (AD Object Backup) - never a
+    // secret: no LAPS / BitLocker / password attributes are ever requested. Group membership comes from each object's memberOf (no
+    // ranged retrieval of large groups). meta: the AD Recycle Bin and the tombstone lifetime (how a deleted object can come back).
+    async exportObjects(q) {
+      const max = Math.max(1, Math.min(300000, (q && q.max) || 200000));
+      return session(async (conn) => {
+        const root = (await conn.search('', { scope: 'base', filter: '(objectClass=*)', attributes: ['configurationNamingContext', 'defaultNamingContext', 'dnsHostName'] })).entries[0], rf = (k) => ((root && root.attrs[k.toLowerCase()]) || [])[0] || '';
+        const r = await conn.search(o.baseDN, { scope: 'sub', filter: '(|(objectClass=user)(objectClass=group)(objectClass=organizationalUnit)(objectClass=contact))', pageSize: 500, maxEntries: max, attributes: EXPORT_ATTRS });
+        const meta = { server: rf('dnsHostName'), recycle_bin: null, tombstone_days: null, deleted_lifetime_days: null };
+        const cfg = rf('configurationNamingContext');
+        if (cfg) {
+          try { const pf = await one(conn, 'CN=Partitions,' + cfg, '(objectClass=*)', ['msDS-EnabledFeature'], 'base'); meta.recycle_bin = !!(pf && (pf.attrs['msds-enabledfeature'] || []).some((x) => /Recycle Bin Feature/i.test(x))); } catch (e) { meta.recycle_bin_error = String(e.message).slice(0, 120); }
+          try { const ds = await one(conn, 'CN=Directory Service,CN=Windows NT,CN=Services,' + cfg, '(objectClass=*)', ['tombstoneLifetime', 'msDS-DeletedObjectLifetime'], 'base'); const tl = parseInt(((ds && ds.attrs.tombstonelifetime) || [])[0], 10), dl = parseInt(((ds && ds.attrs['msds-deletedobjectlifetime']) || [])[0], 10); meta.tombstone_days = Number.isFinite(tl) ? tl : 180; meta.deleted_lifetime_days = Number.isFinite(dl) ? dl : meta.tombstone_days; } catch (e) { meta.tombstone_error = String(e.message).slice(0, 120); }
+        }
+        const guid = (b0) => { const b = b0 && Buffer.from(b0); return (b && b.length === 16 ? [b.slice(0, 4).reverse(), b.slice(4, 6).reverse(), b.slice(6, 8).reverse(), b.slice(8, 10), b.slice(10, 16)].map((x) => Buffer.from(x).toString('hex')).join('-') : ''); };
+        const objects = r.entries.map((e) => { const a = {};
+          for (const k of EXPORT_ATTRS) { const lk = k.toLowerCase(); if (lk === 'objectguid' || lk === 'objectsid') continue; const v = e.attrs[lk]; if (v && v.length) a[k] = v.length === 1 && k !== 'memberOf' && k !== 'objectClass' ? v[0] : v.slice(0, 5000); }
+          return { dn: e.dn, guid: guid((e.raw && e.raw.objectguid || [])[0]), sid: (() => { const b = (e.raw && e.raw.objectsid || [])[0]; return b && L.ad && L.ad.sidToString ? L.ad.sidToString(b) : ''; })(), attrs: a }; });
+        return { truncated: r.entries.length >= max, objects, meta };
+      });
+    },
     async groupMembers(name, gopt) {
       const chain = !!(gopt && gopt.nested), IN_CHAIN = (L.ad && L.ad.IN_CHAIN) || '1.2.840.113556.1.4.1941';
       return session(async (conn) => {
@@ -306,4 +333,4 @@ function tempPassword(rand) {
   return out.join('');
 }
 
-module.exports = { createAdWriter, tempPassword, fileTime };
+module.exports = { EXPORT_ATTRS, createAdWriter, tempPassword, fileTime };

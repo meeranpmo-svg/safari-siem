@@ -473,6 +473,9 @@ function registerDuty(srv, app, opts = {}) {
   if (WLC) { app.addons.welcomeMail = WLC.createWelcomeMail(app, { now: opts.now, siem: opts.welcomeSiem }); WLC.registerWelcomeMail(srv, app, app.addons.welcomeMail); }
   const ADMG = optional('./ad-manage');
   if (ADMG) { app.addons.adManage = ADMG.createAdManage(app, { now: opts.now, ad: opts.adManageAd, noTimer: opts.noTimer }); ADMG.registerAdManage(srv, app, app.addons.adManage); }
+  // AD Object Backup & Recovery (engine/ad-backup.js): sealed point-in-time snapshots of users / computers / groups / OUs, changes, explainable anomaly detection, recovery through AD Management requests or an approved Recycle Bin script, AI Directory Recovery Advisor (after AD Management)
+  const ADB = optional('./ad-backup');
+  if (ADB) { app.addons.adBackup = ADB.createAdBackup(app, { now: opts.now, export: opts.adBackupExport, sealer: opts.adBackupSealer, adManage: opts.adBackupManage, sdk: opts.adBackupSdk, getKey: opts.adBackupKey }); ADB.registerAdBackup(srv, app, app.addons.adBackup, { noTimer: opts.noTimer }); }
   // Password & MFA Posture (engine/identity-posture.js, Identity & access): report only; operator reads, admin adjusts the baseline (audited)
   const MOD_IDPOSTURE = optional('./identity-posture');
   if (MOD_IDPOSTURE) { app.addons.identityPosture = MOD_IDPOSTURE.createIdentityPosture(app, { now: opts.now }); MOD_IDPOSTURE.registerIdentityPosture(srv, app, app.addons.identityPosture); }
