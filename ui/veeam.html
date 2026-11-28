@@ -1,0 +1,97 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Veeam Backup & Replication</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Veeam Backup & Replication over /api/itam/veeam (engine/veeam-manager.js): the backup score, jobs (failed, warning, disabled, missed,
+     long-running), repositories with free space, fill dates and immutability, the 3-2-1-1-0 rule, malware detections and the licence,
+     14 days of sessions; job actions proposed here and approved by a second administrator; the AI Backup Administrator. -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:0 0 12px}.g2 .card,.g3 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.cv{position:relative;height:250px}.mut{color:#8b93a4}.sm{font-size:12px}.hero{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.hero svg{flex:none}
+.ins{list-style:none;margin:0;padding:0}.ins li{display:flex;gap:10px;padding:7px 2px;border-bottom:1px solid rgba(127,140,160,.18)}.ins li:last-child{border-bottom:0}.ins i{width:9px;height:9px;border-radius:50%;margin-top:6px;flex:none;background:#58a6ff}
+.rule{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.rule div{border:1px solid rgba(127,140,160,.25);border-radius:10px;padding:9px 10px}.rule b{display:block;font-size:13px}.rule .y{border-color:rgba(47,212,122,.5)}.rule .n{border-color:rgba(255,123,114,.55)}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18)}.pill.critical,.pill.high,.pill.failed{background:rgba(255,123,114,.18);color:#ff7b72}.pill.medium,.pill.warning{background:rgba(227,179,65,.18);color:#e3b341}.pill.low{background:rgba(88,166,255,.15);color:#58a6ff}.pill.success,.pill.done{background:rgba(47,212,122,.16);color:#2fd47a}
+.tw{max-height:520px;overflow:auto}.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}
+textarea{width:100%;min-height:70px;box-sizing:border-box}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Servers & VMs · backup</div><h1>Veeam Backup & Replication</h1><div class="mut sm">Jobs, repositories, the 3-2-1-1-0 rule and malware detections - and job actions a second administrator approves</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><a class="btn" href="backup.html">Backup coverage</a><button type="button" id="sync">⟳ Read now</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <div class="g2">
+  <section class="card"><div class="hero"><div id="gauge"></div><div style="flex:1;min-width:260px"><div class="k" id="kp" style="margin:0"></div></div></div></section>
+  <section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section>
+ </div>
+ <div class="g3">
+  <section class="card"><h2>3-2-1-1-0 <span class="c">copies, off-site, immutable, zero errors</span></h2><div class="rule" id="rule"></div><div class="sm mut" id="lic" style="margin-top:10px"></div></section>
+  <section class="card"><h2>Sessions, 14 days</h2><div class="cv"><canvas id="cv-days"></canvas></div></section>
+  <section class="card"><h2>Repositories <span class="c">used and free (GB)</span></h2><div class="cv"><canvas id="cv-repo"></canvas></div></section>
+ </div>
+ <section class="card"><h2>What needs attention <span class="c" id="fc"></span></h2><div class="tw" id="find"></div></section>
+ <section class="card"><h2>Jobs</h2><div class="flt"><select id="jf" aria-label="Show"><option value="">All jobs</option><option value="failed">Failed</option><option value="warning">Warning</option><option value="disabled">Disabled</option><option value="running">Running</option></select><input id="jq" placeholder="Find a job" aria-label="Find a job"></div><div class="tw" id="jobs"></div></section>
+ <section class="card"><h2>Repositories</h2><div class="tw" id="repos"></div></section>
+ <section class="card"><h2>Job actions <span class="c">proposed here, approved by a second administrator; run with the action login, or in the Veeam console</span></h2><div class="tw" id="acts"></div></section>
+ <section class="card"><h2>Ask the AI Backup Administrator</h2><textarea id="q" placeholder="Which jobs failed this week and why? Which repository fills first?" aria-label="Question"></textarea><div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist"></span></div><div id="ans"></div></section>
+ <section class="card" id="setc" hidden><h2>Action login <span class="c">a separate Veeam account allowed to start / stop / retry / enable / disable jobs - the read-only login on the Backup page never changes anything</span></h2><div id="set"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, ME = { role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/itam' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('IT Asset Management is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function tile(l, v, s, c) { return '<div class="t ' + (c || '') + '"><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(head, rows, empty) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(empty) + '</div>'; }
+  function ago(t) { if (!t) return 'never'; var s = (Date.now() - Date.parse(t)) / 1000; return s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; }
+  function gauge(sc) { var col = sc == null ? '#4a5162' : sc >= 85 ? '#2fd47a' : sc >= 60 ? '#e3b341' : '#ff7b72', R = 54, L = 2 * Math.PI * R, f = sc == null ? 0 : sc / 100;
+    return '<svg width="140" height="140" viewBox="0 0 140 140" role="img" aria-label="Backup score ' + (sc == null ? 'not known' : sc) + '"><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="rgba(127,140,160,.2)" stroke-width="12"/><circle cx="70" cy="70" r="' + R + '" fill="none" stroke="' + col + '" stroke-width="12" stroke-linecap="round" stroke-dasharray="' + (L * f).toFixed(1) + ' ' + L.toFixed(1) + '" transform="rotate(-90 70 70)"/><text x="70" y="70" text-anchor="middle" font-size="30" font-weight="800" fill="currentColor">' + (sc == null ? '—' : sc) + '</text><text x="70" y="92" text-anchor="middle" font-size="11" fill="#8b93a4">backup health</text></svg>'; }
+  function draw() {
+    var v = V, K = v.kpis, C = window.zybCharts;
+    $('gauge').innerHTML = gauge(v.score);
+    $('kp').innerHTML = tile('Jobs', K.jobs, K.running + ' running') + tile('Failed', K.failed, 'last run', K.failed ? 'bad' : 'ok') + tile('Warning', K.warning, '', K.warning ? 'warn' : 'ok') + tile('Disabled', K.disabled, '', K.disabled ? 'warn' : '')
+      + tile('Success, 14 days', K.success_pct == null ? '–' : K.success_pct + '%', 'of sessions', K.success_pct != null && K.success_pct < 90 ? 'warn' : 'ok') + tile('Repositories', K.free_tb + ' TB free', 'of ' + K.capacity_tb + ' TB') + tile('Malware events', K.malware, '14 days', K.malware ? 'bad' : 'ok');
+    $('ins').innerHTML = v.insights.map(function (s) { return '<li><i></i><span>' + esc(s) + '</span></li>'; }).join('');
+    $('rule').innerHTML = v.rule.map(function (r) { return '<div class="' + (r.ok ? 'y' : 'n') + '"><b>' + (r.ok ? '✓ ' : '✗ ') + esc(r.label) + '</b><span class="sm mut">' + esc(r.detail) + '</span></div>'; }).join('');
+    var lc = v.licence; $('lic').textContent = lc ? 'Licence: ' + (lc.type || '') + ' ' + (lc.status || '') + (lc.expires ? ' · expires ' + lc.expires.slice(0, 10) + ' (' + lc.days_left + ' days)' : '') + (lc.licensed ? ' · ' + lc.used + ' of ' + lc.licensed + ' instances' : '') : '';
+    if (C) {
+      C.bars($('cv-days'), v.days.map(function (d) { return d.day.slice(5); }), [{ label: 'Success', data: v.days.map(function (d) { return d.success; }), color: 'ok' }, { label: 'Warning', data: v.days.map(function (d) { return d.warning; }), color: 'warn' }, { label: 'Failed', data: v.days.map(function (d) { return d.failed; }), color: 'crit' }], { stacked: true });
+      if (v.repos.length) C.bars($('cv-repo'), v.repos.map(function (r) { return r.name; }), [{ label: 'Used', data: v.repos.map(function (r) { return r.used_gb || 0; }), color: 'acc' }, { label: 'Free', data: v.repos.map(function (r) { return r.free_gb || 0; }), color: 'ok' }], { stacked: true, horizontal: true }); else C.empty($('cv-repo'), 'No repository read yet.');
+    }
+    $('fc').textContent = v.findings.length + ' item(s)';
+    $('find').innerHTML = table(['', 'What', 'Why', 'How to fix'], v.findings.map(function (f) { return '<tr><td><span class="pill ' + esc(f.severity) + '">' + esc(f.severity) + '</span></td><td><b>' + esc(f.title) + '</b></td><td class="sm">' + esc(f.why) + '</td><td class="sm">' + esc(f.fix) + '</td></tr>'; }), 'Nothing needs attention.');
+    jobs(); repos(); acts(); settings();
+    $('aist').textContent = v.ai && v.ai.enabled ? '' : 'AI not available: ' + ((v.ai && v.ai.reason) || '');
+    $('note').textContent = v.note || ''; $('up').textContent = 'read ' + (v.servers[0] ? ago(v.servers[0].at) : 'never');
+  }
+  function jobs() { var f = $('jf').value, q = ($('jq').value || '').toLowerCase(), act = can('operator');
+    var L = V.jobs.filter(function (j) { return (!f || (f === 'failed' ? /fail/i.test(j.last_result) : f === 'warning' ? /warn/i.test(j.last_result) : f === 'disabled' ? j.disabled : j.running)) && (!q || j.name.toLowerCase().indexOf(q) >= 0); });
+    $('jobs').innerHTML = table(['Job', 'Type', 'Last result', 'Last run', 'Next run', 'Repository', 'Machines', 'Usual'].concat(act ? ['Propose'] : []), L.map(function (j) { var r = j.last_result.toLowerCase();
+      return '<tr><td><b>' + esc(j.name) + '</b>' + (j.disabled ? ' <span class="pill">disabled</span>' : '') + (j.running ? ' <span class="pill low">running ' + esc(j.running_min || '') + ' min</span>' : '') + '</td><td class="sm">' + esc(j.type) + '</td><td><span class="pill ' + esc(r) + '">' + esc(j.last_result) + '</span></td><td class="sm">' + esc(ago(j.last_run)) + '</td><td class="sm">' + esc(j.next_run ? j.next_run.slice(0, 16).replace('T', ' ') : '–') + '</td><td class="sm">' + esc(j.repository || '–') + '</td><td>' + esc(j.objects == null ? '–' : j.objects) + '</td><td class="sm">' + esc(j.median_min == null ? '–' : j.median_min + ' min') + '</td>'
+        + (act ? '<td><select data-job="' + esc(j.id) + '" data-plat="' + esc(j.platform_id) + '" aria-label="Propose an action for ' + esc(j.name) + '"><option value="">propose…</option>' + Object.keys(V.action_names).map(function (k) { return '<option value="' + esc(k) + '">' + esc(V.action_names[k]) + '</option>'; }).join('') + '</select></td>' : '') + '</tr>'; }), 'No job in this view.'); }
+  function repos() { $('repos').innerHTML = table(['Repository', 'Type', 'Free', 'Full at 95% in', 'Immutable', 'Off-site'], V.repos.map(function (r) { return '<tr><td><b>' + esc(r.name) + '</b><div class="sm mut">' + esc(r.host || '') + '</div></td><td class="sm">' + esc(r.type) + '</td><td><span class="pill ' + (r.free_pct < 10 ? 'high' : r.free_pct < 20 ? 'medium' : 'success') + '">' + esc(r.free_pct == null ? '–' : r.free_pct + '%') + '</span> <span class="sm mut">' + esc(r.free_gb) + ' / ' + esc(r.capacity_gb) + ' GB</span></td><td>' + esc(r.days_to_95 == null ? '–' : '~' + r.days_to_95 + ' days') + '</td><td>' + (r.immutable ? '<span class="pill success">yes</span>' : '<span class="pill medium">no</span>') + '</td><td>' + (r.offsite ? '<span class="pill success">yes</span>' : '–') + '</td></tr>'; }), 'No repository read yet.'); }
+  function acts() { var L = V.actions || [];
+    $('acts').innerHTML = table(['Action', 'Job', 'Why', 'Proposed by', 'State', ''], L.map(function (a) { var btn = '';
+      if (a.status === 'proposed' && can('admin')) btn = '<button type="button" data-dec="approved" data-id="' + esc(a.id) + '">Approve</button> <button type="button" data-dec="rejected" data-id="' + esc(a.id) + '">Reject</button>';
+      if (a.status === 'approved' && can('operator')) btn = '<button type="button" data-done="' + esc(a.id) + '">Mark done</button>';
+      return '<tr><td>' + esc(V.action_names[a.action] || a.action) + '<div class="sm mut">' + esc(a.id) + '</div></td><td>' + esc(a.job) + '</td><td class="sm">' + esc(a.reason) + '</td><td class="sm">' + esc(a.proposed_by) + (a.on_behalf_of ? ' for ' + esc(a.on_behalf_of) : '') + '</td><td><span class="pill ' + esc(a.status === 'done' ? 'done' : a.status === 'failed' || a.status === 'rejected' ? 'failed' : 'medium') + '">' + esc(a.status) + '</span>' + (a.note ? '<div class="sm mut">' + esc(a.note) + '</div>' : '') + (a.result ? '<div class="sm mut">' + esc(a.result) + '</div>' : '') + '</td><td>' + btn + '</td></tr>'; }), 'No job action yet.'); }
+  function settings() { if (!can('admin') || !V.platforms.length) { $('setc').hidden = true; return; } $('setc').hidden = false;
+    $('set').innerHTML = V.platforms.map(function (p) { return '<div class="flt"><b>' + esc(p.label) + '</b> <span class="pill ' + (p.action_login ? 'success' : '') + '">' + (p.action_login ? 'action login set' : 'no action login') + '</span><input data-u="' + esc(p.id) + '" placeholder="Veeam user (operator role)" aria-label="Action login user"><input type="password" data-p="' + esc(p.id) + '" placeholder="password" aria-label="Action login password" autocomplete="new-password"><button type="button" data-save="' + esc(p.id) + '">Save</button>' + (p.action_login ? '<button type="button" data-rm="' + esc(p.id) + '">Remove</button>' : '') + '</div>'; }).join(''); }
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  $('jf').addEventListener('change', jobs); $('jq').addEventListener('input', jobs);
+  document.addEventListener('change', function (e) { var sl = e.target.closest && e.target.closest('select[data-job]'); if (!sl || !sl.value) return; var why = window.prompt('Why? (at least 10 characters - the approver reads this)'); var a = sl.value; sl.value = ''; if (!why) return;
+    req('POST', '/veeam/actions', { platform: sl.getAttribute('data-plat'), job_id: sl.getAttribute('data-job'), action: a, reason: why }).then(load, say); });
+  document.addEventListener('click', function (e) { var b = e.target.closest && e.target.closest('button'); if (!b) return;
+    if (b.hasAttribute('data-dec')) { var d = b.getAttribute('data-dec'), c = d === 'rejected' ? window.prompt('Why is it rejected?') : ''; if (d === 'rejected' && !c) return; req('POST', '/veeam/actions/' + encodeURIComponent(b.getAttribute('data-id')) + '/decide', { decision: d, comment: c || '' }).then(load, say); }
+    else if (b.hasAttribute('data-done')) { var nt = window.prompt('What was done in the Veeam console?'); if (nt) req('POST', '/veeam/actions/' + encodeURIComponent(b.getAttribute('data-done')) + '/done', { note: nt }).then(load, say); }
+    else if (b.hasAttribute('data-save')) { var id = b.getAttribute('data-save'), u = document.querySelector('[data-u="' + id + '"]').value, pw = document.querySelector('[data-p="' + id + '"]').value; req('PUT', '/veeam/platforms/' + encodeURIComponent(id) + '/action-login', { username: u, password: pw }).then(load, say); }
+    else if (b.hasAttribute('data-rm')) req('PUT', '/veeam/platforms/' + encodeURIComponent(b.getAttribute('data-rm')) + '/action-login', { remove: true }).then(load, say);
+  });
+  $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
+    req('POST', '/veeam/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: ' + r.proposed.map(esc).join(', ') + '</p>' : ''); load(); }, function (e) { $('ans').innerHTML = '<div class="ans">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
+  $('sync').addEventListener('click', function () { $('sync').disabled = true; req('POST', '/veeam/sync').then(load, say).then(function () { $('sync').disabled = false; }); });
+  function load() { return req('GET', '/veeam').then(function (j) { V = j; $('main').hidden = false; $('err').innerHTML = ''; draw(); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'Veeam management is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(function () { $('sync').hidden = !can('operator'); load(); });
+})();
+</script></body></html>

@@ -2231,6 +2231,7 @@ window.ZYB_NAV = [
     },
     "g": "Storage & backup"
    },
+   {"h": "veeam.html", "s": "Veeam Backup & Replication", "t": "Veeam Backup & Replication - jobs, repositories, 3-2-1-1-0 and the AI Backup Administrator", "d": "Every Veeam job with its last result, missed and long-running runs, repositories with free space, fill dates and immutability, the 3-2-1-1-0 rule, malware detections and the licence; start / stop / retry / enable / disable a job as a proposal a second administrator approves; the AI Backup Administrator explains and proposes", "fw": {"nca": ["2-9"], "iso": ["8.13"]}, "k": ["veeam", "backup", "replication", "restore", "repository", "immutable", "3-2-1"]},
    {
     "h": "backup.html",
     "s": "Backup Coverage",

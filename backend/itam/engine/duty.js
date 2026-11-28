@@ -271,6 +271,9 @@ function registerDuty(srv, app, opts = {}) {
   // Hyper-V Optimization (engine/hyperv-optimize.js): rightsizing, idle VMs, storage, balance, network, anomalies from the same reports
   const HVO = optional('./hyperv-optimize');
   if (HVO) HVO.registerHypervOptimize(srv, app, HVO.createHypervOptimize(app, { now: opts.now }));
+  // Veeam Backup & Replication (engine/veeam-manager.js): jobs, repositories, 3-2-1-1-0, malware events, four-eyes job actions, AI Backup Administrator
+  const VBR = optional('./veeam-manager');
+  if (VBR) { app.addons.veeam = VBR.createVeeamManager(app, { now: opts.now, sdk: opts.veeamSdk, getKey: opts.veeamKey, request: opts.veeamRequest, read: opts.veeamRead }); VBR.registerVeeam(srv, app, app.addons.veeam, { noTimer: opts.noTimer }); }
   const HVN = optional('./hyperv-netmap');
   if (HVN) { app.addons.hypervNetmap = HVN.createHypervNetmap(app, { now: opts.now }); HVN.registerHypervNetmap(srv, app, app.addons.hypervNetmap); }
   if (HVM) { app.addons.hypervManager = HVM.createHypervManager(app, { now: opts.now, netmap: app.addons.hypervNetmap }); HVM.registerHypervManager(srv, app, app.addons.hypervManager); }

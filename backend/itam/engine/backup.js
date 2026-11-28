@@ -213,7 +213,11 @@ function createBackup(app, opts = {}) {
       failed_jobs: failed.slice(0, 500),
     };
   }
-  return { view, save, test, pin, remove, sync, tick, putSettings, setExempt, KINDS };
+  // for the Veeam manager (engine/veeam-manager.js) in this process only - never a route: the Veeam servers registered here, and
+  // one server's read-only login opened for a single reading (the caller wipes it after use)
+  const veeamPlatforms = () => plat.all((p) => p.kind === 'veeam').map((p) => ({ id: p.id, label: p.label }));
+  const credOf = (id) => { const p = plat.get(String(id)); if (!p || p.kind !== 'veeam') throw bad('no Veeam server ' + s(id, 60) + ' on the Backup page', 404); return cred(p); };
+  return { view, save, test, pin, remove, sync, tick, putSettings, setExempt, KINDS, veeamPlatforms, credOf };
 }
 
 function registerBackup(srv, app) {
