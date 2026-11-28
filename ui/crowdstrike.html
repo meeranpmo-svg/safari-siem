@@ -155,7 +155,15 @@
       + '<h3 style="margin-top:14px">Action API client <span class="c">optional - without it, approved actions are done in the Falcon console</span></h3><p class="sm mut">A separate client with Hosts <b>write</b> (containment) and Alerts <b>write</b> (status) only. ' + (c && c.action_login ? '<span class="pill ok">set</span>' : '<span class="pill">not set</span>') + '</p>'
       + (c ? '<div class="form"><label>Client ID<input id="ai" autocomplete="off"></label><label>Secret<input id="as" type="password" autocomplete="new-password"></label><button type="button" id="savea">Save</button>' + (c.action_login ? '<button type="button" id="rma">Remove</button>' : '') + '</div>' : '<p class="sm mut">Connect the read-only client first.</p>');
   }
-  function load() { return req('GET', '/falcon').then(function (j) { V = j; $('main').hidden = false; $('err').innerHTML = $('err').querySelector('.ok') ? $('err').innerHTML : ''; draw(); }, function (e) {
+  // links from other pages (the Security Center): #alerts:open, #hosts:contained, #gaps, #policies, #alert=<id>, #host=<id>
+  function fromHash() {
+    var h = decodeURIComponent((location.hash || '').slice(1)); if (!h || !V) return;
+    var m = /^(alert|host)=(.+)$/.exec(h); if (m) { if (m[1] === 'alert') { F.alerts = 'all'; go('alerts'); drawerAlert(m[2]); } else { go('hosts'); drawerHost(m[2]); } return; }
+    var g = h.split(':'); if (['alerts', 'hosts', 'policies', 'gaps', 'actions'].indexOf(g[0]) < 0) return;
+    F.day = ''; F.tactic = ''; F.platform = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; if (g[0] === 'hosts') F.hosts = g[1] || ''; go(g[0]);
+  }
+  var HASHED = false; window.addEventListener('hashchange', fromHash);
+  function load() { return req('GET', '/falcon').then(function (j) { V = j; $('main').hidden = false; $('err').innerHTML = $('err').querySelector('.ok') ? $('err').innerHTML : ''; draw(); if (!HASHED) { HASHED = true; fromHash(); } }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'CrowdStrike Falcon management is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
 
   document.addEventListener('change', function (e) { var id = e.target && e.target.id; if (id === 'af') { F.alerts = e.target.value; tab(); } else if (id === 'hf') { F.hosts = e.target.value; tab(); } });
