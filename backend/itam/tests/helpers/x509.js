@@ -89,4 +89,11 @@ function makeServerCert(ca, { cn = 'localhost', dns = ['localhost'], ip = ['127.
   return { cert, key: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
 }
 
-module.exports = { makeCA, makeServerCert, build, uint };
+// a server's OWN certificate, signed by its own key, not a CA (what New-SelfSignedCertificate makes on a domain controller)
+function makeSelfSigned({ cn = 'localhost', dns = [cn], ip = [], days = 30, bits = 2048 } = {}) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: bits });
+  const cert = build({ subject: cn, issuer: cn, pub: publicKey, signKey: privateKey, isCA: false, dns, ip, days });
+  return { cert, key: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+}
+
+module.exports = { makeCA, makeServerCert, makeSelfSigned, build, uint };

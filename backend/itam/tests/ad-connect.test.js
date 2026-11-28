@@ -9,15 +9,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startApp } = require('./helpers');
 const { registerDuty } = require('../engine/duty');
-const { makeCA, makeServerCert } = require('./helpers/x509');
+const { makeCA, makeServerCert, makeSelfSigned } = require('./helpers/x509');
 const { startFakeLdap, makeDirectory, deadPort } = require('./helpers/fake-ldap');
 
 const BASE = 'DC=corp-hq,DC=com', SVC = 'CN=svc-read-syn,OU=Service,' + BASE, PW = 'Synthetic-Read-Pass-3', ADMPW = 'Synthetic-Admin-Pass-9';
 const ADM = { user: 'syed', role: 'admin' }, OP = { user: 'nora.syn', role: 'operator' }, BOT = { user: 'ai:desk', role: 'admin' };
 let T = Date.parse('2026-11-12T08:00:00Z');
 
-async function setup(t, { chain = true, dns, ipSan = true, dnsAt, probe, peer, tlsProbe } = {}) {
-  const ca = makeCA('Synthetic Corp Root CA'), leaf = makeServerCert(ca, { cn: ('dc01.' + 'corp-hq.com'), dns: [('dc01.' + 'corp-hq.com')], ip: ipSan ? ['127.0.0.1'] : [] });
+async function setup(t, { chain = true, dns, ipSan = true, dnsAt, probe, peer, tlsProbe, selfSigned } = {}) {
+  const ca = makeCA('Synthetic Corp Root CA'), leaf = selfSigned ? makeSelfSigned({ cn: selfSigned, dns: [selfSigned] }) : makeServerCert(ca, { cn: ('dc01.' + 'corp-hq.com'), dns: [('dc01.' + 'corp-hq.com')], ip: ipSan ? ['127.0.0.1'] : [] });
   const dir = makeDirectory();
   dir.add(BASE, { objectClass: ['domain'] }); dir.add('OU=Service,' + BASE, { objectClass: ['organizationalUnit'] }); dir.add('OU=Staff,' + BASE, { objectClass: ['organizationalUnit'] });
   dir.add('CN=Domain Admins,OU=Service,' + BASE, { objectClass: ['top', 'group'], cn: 'Domain Admins', sAMAccountName: 'Domain Admins' });
@@ -26,7 +26,7 @@ async function setup(t, { chain = true, dns, ipSan = true, dnsAt, probe, peer, t
   dir.addMember('CN=Domain Admins,OU=Service,' + BASE, 'CN=Admin Syn,OU=Service,' + BASE);
   const P = (cn, sam, uac) => dir.add('CN=' + cn + ',OU=Staff,' + BASE, { objectClass: ['top', 'person', 'organizationalPerson', 'user'], objectCategory: 'person', cn, sAMAccountName: sam, userPrincipalName: sam + ('@' + 'corp-hq.com'), displayName: cn, userAccountControl: uac || '512' });
   P('Alia Synthetic', 'alia.syn'); P('Badr Synthetic', 'badr.syn'); P('Coral Synthetic', 'coral.syn', '514');
-  const ldap = await startFakeLdap({ key: leaf.key, cert: chain ? leaf.cert + ca.cert : leaf.cert, dir, passwords: { [SVC]: PW, ['CN=Admin Syn,OU=Service,' + BASE]: ADMPW } });
+  const ldap = await startFakeLdap({ key: leaf.key, cert: chain && !selfSigned ? leaf.cert + ca.cert : leaf.cert, dir, passwords: { [SVC]: PW, ['CN=Admin Syn,OU=Service,' + BASE]: ADMPW } });
   t.after(() => ldap.close());
   const e = await startApp({ noAi: true }); t.after(() => e.close());
   registerDuty(e.app.srv, e.app, { noTimer: true, now: () => T, python: process.env.PYTHON || 'python3', adConnectProbe: probe || (async () => 'open'), adConnectDnsAt: dnsAt || (() => ({ resolveSrv: async () => { throw Object.assign(new Error('nf'), { code: 'ENOTFOUND' }); }, reverse: async () => [], resolve4: async () => [] })), adConnectPeer: peer || (async () => []), adConnectTlsProbe: tlsProbe, adConnectDns: dns || { resolveSrv: async () => [{ name: ('dc02.' + 'corp-hq.com' + '.'), port: 389, priority: 10, weight: 50 }, { name: ('dc01.' + 'corp-hq.com' + '.'), port: 389, priority: 0, weight: 100 }] } });
@@ -130,6 +130,57 @@ test('a handshake refused at TLS 1.2: one thing changed at a time says which - S
   assert.match(r.json.error, /speaks only TLSv1\.1 on LDAPS/); assert.match(r.json.error, /SCHANNEL\\Protocols\\TLS 1\.2\\Server/);
   r = await cert(await serve({})); assert.equal(r.status, 200, r.raw); assert.equal(r.json.root.fingerprint256, new (require('node:crypto').X509Certificate)(ca.cert).fingerprint256);
   assert.ok(s.audits('ad_connect.certificate').length >= 1);
+});
+
+test('STOPGAP pin: a DC\'s own self-signed certificate read, pinned by its fingerprint, tested, saved with an end date; the import reads through the pin; a wrong pin sends nothing', async (t) => {
+  const { X509Certificate } = require('node:crypto'), DC = 'dc01.corp-hq.com', UPN = 'svc-read-syn@corp-hq.com';
+  const s = await setup(t, { selfSigned: DC }), fp = new X509Certificate(s.leaf.cert).fingerprint256;
+  let r = await s.call('POST', '/ad-connect/certificate', { server: DC + ':' + s.ldap.port, ip: '127.0.0.1' }); assert.equal(r.status, 200, r.raw);
+  assert.equal(r.json.root, null); assert.equal(r.json.self_signed.fingerprint256, fp); assert.equal(r.json.self_signed.pinnable, true); assert.equal(r.json.self_signed.bits, 2048); assert.equal(r.json.self_signed.sig, 'sha256');
+  assert.match(r.json.why, /self-signed certificate - no CA.*pin it/); assert.match(r.json.self_signed.how_to_check, /certutil -hashfile/); assert.equal(s.audits('ad_connect.certificate').pop().detail.self_signed, true);
+  // validation: one trust or the other, every DC pinned, real fingerprints
+  const T0 = { servers: [s.dc], user: UPN, password: PW };
+  r = await s.call('POST', '/ad-connect/test', T0); assert.equal(r.status, 400); assert.match(r.json.error, /ca_pem is required.*or pin/);
+  r = await s.call('POST', '/ad-connect/test', Object.assign({ ca_pem: s.ca.cert, pins: { [DC]: fp } }, T0)); assert.equal(r.status, 400); assert.match(r.json.error, /not both/);
+  r = await s.call('POST', '/ad-connect/test', Object.assign({ pins: { [DC]: 'AB:CD' } }, T0)); assert.equal(r.status, 400); assert.match(r.json.error, /SHA-256 fingerprint/);
+  r = await s.call('POST', '/ad-connect/test', Object.assign({ servers: [s.dc, { name: 'dc02.corp-hq.com', ip: '127.0.0.1', port: s.ldap.port }], pins: { [DC]: fp } }, { user: UPN, password: PW })); assert.equal(r.status, 400); assert.match(r.json.error, /no fingerprint for dc02/);
+  // a wrong pin: refused after the handshake, BEFORE the password is sent
+  const binds = s.ldap.binds.length, wrong = fp.replace(/^../, fp.startsWith('00') ? '11' : '00');
+  r = await s.call('POST', '/ad-connect/test', Object.assign({ pins: { [DC]: wrong } }, T0)); assert.equal(r.status, 424, r.raw); assert.match(r.json.error, /not the one you pinned/);
+  assert.equal(s.ldap.binds.length, binds, 'nothing was sent to a server that is not the pinned one');
+  // the right pin
+  r = await s.call('POST', '/ad-connect/test', Object.assign({ pins: { [DC.toUpperCase()]: fp.toLowerCase() } }, T0)); assert.equal(r.status, 200, r.raw); assert.equal(r.json.people, 3);
+  // save: an end date is required, at most three months
+  r = await s.call('POST', '/ad-connect/save', Object.assign({ pins: { [DC]: fp } }, T0)); assert.equal(r.status, 400); assert.match(r.json.error, /pin_until/);
+  r = await s.call('POST', '/ad-connect/save', Object.assign({ pins: { [DC]: fp }, pin_until: '2027-06-30' }, T0)); assert.equal(r.status, 400); assert.match(r.json.error, /at most three months/);
+  r = await s.call('POST', '/ad-connect/save', Object.assign({ pins: { [DC]: fp }, pin_until: '2027-01-31' }, T0)); assert.equal(r.status, 200, r.raw);
+  const v = (await s.call('GET', '/onboarding/ad', undefined, OP)).json;
+  assert.equal(v.ca.source, 'pinned'); assert.equal(v.ca.stopgap, true); assert.deepEqual(v.ca.pins, { [DC]: fp }); assert.equal(v.ca.pin_until, '2027-01-31');
+  const sa = s.audits('ad_connect.save').pop(); assert.match(sa.detail.trust, /pinned \(stopgap\) until 2027-01-31/); assert.deepEqual(sa.detail.pins, { [DC]: fp });
+  assert.match(s.audits('onboarding.ad.settings').pop().detail.ca, /^pinned until 2027-01-31: dc01\.corp-hq\.com /);
+  assert.ok(!JSON.stringify(s.e.app.store.auditTail(300)).includes(PW), 'no password in the audit');
+  r = await s.call('POST', '/ad-directory/refresh', {}, OP); assert.equal(r.status, 200, r.raw); assert.equal(r.json.users.length, 3, 'the import reads through the pinned connection');
+  // the end date: a warning in the last two weeks, and after it
+  const T1 = T; T = Date.parse('2027-01-20T08:00:00Z'); let w = (await s.call('GET', '/onboarding/ad', undefined, OP)).json.ca; assert.equal(w.days_left, 12); assert.match(w.warning, /ends in 12 day\(s\) \(2027-01-31\)/);
+  T = Date.parse('2027-02-02T08:00:00Z'); w = (await s.call('GET', '/onboarding/ad', undefined, OP)).json.ca; assert.equal(w.expired, true); assert.match(w.warning, /ended on 2027-01-31 - finish the CA change, or pin again/); T = T1;
+  // a CA saved later replaces the pins
+  r = await s.call('POST', '/onboarding/ad', { ca_pem: s.ca.cert, bind_password: PW }); assert.equal(r.status, 200, r.raw); assert.equal(r.json.ca.source, 'settings');
+  assert.equal(s.e.app.store.collection('onboarding_ad').all()[0].server_pins, undefined);
+  // roles: an operator and an AI identity cannot pin
+  assert.equal((await s.call('POST', '/ad-connect/save', Object.assign({ pins: { [DC]: fp }, pin_until: '2027-01-31' }, T0), OP)).status, 403);
+  assert.equal((await s.call('POST', '/ad-connect/save', Object.assign({ pins: { [DC]: fp }, pin_until: '2027-01-31' }, T0), BOT)).status, 403);
+});
+
+test('STOPGAP pin: a self-signed certificate for another name cannot be pinned, and the LDAP client refuses a pinned certificate for the wrong name', async (t) => {
+  const s = await setup(t, { selfSigned: 'dc09.corp-hq.com' });
+  const r = await s.call('POST', '/ad-connect/certificate', { server: 'dc01.corp-hq.com:' + s.ldap.port, ip: '127.0.0.1' }); assert.equal(r.status, 200, r.raw);
+  assert.equal(r.json.self_signed.pinnable, false); assert.match(r.json.self_signed.why_not, /not issued to dc01\.corp-hq\.com/);
+  const fp = new (require('node:crypto').X509Certificate)(s.leaf.cert).fingerprint256, L = require('../engine/discovery/ldap-client');
+  const c = L.createClient({ servers: [{ url: 'ldaps://dc01.corp-hq.com:' + s.ldap.port, ip: '127.0.0.1', pin: fp }], timeoutMs: 3000 });
+  await assert.rejects(c.run(async (conn) => conn.bind(SVC, PW)), /not issued to dc01\.corp-hq\.com/);
+  assert.equal(s.ldap.binds.length, 0, 'no bind sent');
+  assert.throws(() => L.createClient({ servers: [{ url: 'ldaps://dc01.corp-hq.com:636', pin: 'nope' }] }), /invalid pin/);
+  assert.throws(() => L.createClient({ servers: ['ldaps://dc01.corp-hq.com:636'] }), /PEM/, 'without a pin the CA is still required');
 });
 
 test('certificate: the presented certificate and the root CA with fingerprints; no root sent and LDAPS off are explained', async (t) => {

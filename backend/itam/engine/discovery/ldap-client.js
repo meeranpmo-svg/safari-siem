@@ -421,14 +421,20 @@ Conn.prototype.unbind = Conn.prototype.close;
 
 /* ───────────── client: server list, TLS, failover ───────────── */
 /* "ldaps://dc1.example.com:636" | { url, ip?, servername? }  →  { url, scheme, host, port, ip, servername } */
+// a server may carry a PIN instead of a CA: the SHA-256 fingerprint of the exact certificate it must present (a domain controller's
+// self-signed certificate, the administrator having compared the fingerprint). It is checked after the handshake and BEFORE anything is
+// sent: the fingerprint, the certificate's dates and the server's name in it. Strength is enforced by TLS 1.2 and OpenSSL's defaults.
+const PIN_RE = /^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/;
 function parseServer(s) {
   const o = typeof s === 'string' ? { url: s } : Object.assign({}, s || {});
   const m = /^(ldaps?):\/\/(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?\/?$/.exec(String(o.url || '').trim());
   if (!m) throw new LdapError('invalid LDAP server URL "' + o.url + '" (use ldaps://dc.example.com:636 or ldap://dc.example.com:389 for StartTLS)');
   const scheme = m[1].toLowerCase(), host = m[2].replace(/^\[|\]$/g, '');
   if (o.ip && !net.isIP(String(o.ip))) throw new LdapError('invalid ip "' + o.ip + '" for ' + o.url);
+  if (o.pin && !PIN_RE.test(String(o.pin))) throw new LdapError('invalid pin for ' + o.url + ' (the SHA-256 fingerprint, AA:BB:...)', { code: 'PIN' });
   return { url: scheme + '://' + m[2] + ':' + (m[3] || (scheme === 'ldaps' ? 636 : 389)), scheme: scheme, host: host,
-    port: Number(m[3] || (scheme === 'ldaps' ? 636 : 389)), ip: o.ip ? String(o.ip) : '', servername: o.servername ? String(o.servername) : host };
+    port: Number(m[3] || (scheme === 'ldaps' ? 636 : 389)), ip: o.ip ? String(o.ip) : '', servername: o.servername ? String(o.servername) : host,
+    pin: o.pin ? String(o.pin).toUpperCase() : '' };
 }
 
 function createClient(o) {
@@ -439,7 +445,8 @@ function createClient(o) {
   if (!ca && o.caFile) {
     try { ca = fs.readFileSync(o.caFile); } catch (e) { throw new LdapError('cannot read caFile ' + o.caFile + ': ' + e.code, { code: 'CA_FILE' }); }
   }
-  if (!ca || !/-----BEGIN CERTIFICATE-----/.test(String(ca))) throw new LdapError('caFile must be a PEM (Base-64) certificate of the AD CS root CA', { code: 'CA_FILE' });
+  const allPinned = servers.every(function (x) { return !!x.pin; });
+  if (!allPinned && (!ca || !/-----BEGIN CERTIFICATE-----/.test(String(ca)))) throw new LdapError('caFile must be a PEM (Base-64) certificate of the AD CS root CA', { code: 'CA_FILE' });
   const opts = { timeoutMs: Math.max(500, Number(o.timeoutMs) || 10000), log: o.log, maxMessageBytes: o.maxMessageBytes };
   const connectMs = Math.max(500, Number(o.connectTimeoutMs) || opts.timeoutMs);
 
@@ -447,7 +454,7 @@ function createClient(o) {
 
   function connectTo(s) {
     return new Promise(function (resolve, reject) {
-      const tlsOpts = { ca: ca, rejectUnauthorized: true, minVersion: 'TLSv1.2',
+      const tlsOpts = s.pin ? { rejectUnauthorized: false, minVersion: 'TLSv1.2' } : { ca: ca, rejectUnauthorized: true, minVersion: 'TLSv1.2',
         checkServerIdentity: function (_h, cert) { return tls.checkServerIdentity(s.servername, cert); } };
       if (!net.isIP(s.servername)) tlsOpts.servername = s.servername;
       const dial = s.ip || s.host;
@@ -464,7 +471,12 @@ function createClient(o) {
       function secured(ts, firstId) {
         ts.once('secureConnect', function () {
           if (done) return;
-          if (!ts.authorized) return fail(new LdapError('TLS certificate not trusted: ' + ts.authorizationError, { code: String(ts.authorizationError) }));
+          if (s.pin) {                                     // pinned: this exact certificate, in date, for this name - else nothing is sent
+            const c = ts.getPeerCertificate(false) || {}, now = Date.now();
+            if (String(c.fingerprint256 || '').toUpperCase() !== s.pin) return fail(new LdapError('the certificate is not the pinned one (SHA-256 ' + String(c.fingerprint256 || 'none').slice(0, 23) + '...) - it was replaced: read and pin it again', { code: 'PIN_MISMATCH' }));
+            if (!(Date.parse(c.valid_from) <= now && now <= Date.parse(c.valid_to))) return fail(new LdapError('the pinned certificate is outside its dates (valid ' + c.valid_from + ' to ' + c.valid_to + ')', { code: 'PIN_EXPIRED' }));
+            const idErr = tls.checkServerIdentity(s.servername, c); if (idErr) return fail(new LdapError('the pinned certificate is not issued to ' + s.servername, { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }));
+          } else if (!ts.authorized) return fail(new LdapError('TLS certificate not trusted: ' + ts.authorizationError, { code: String(ts.authorizationError) }));
           done = true; clearTimeout(timer);
           ts.removeListener('error', fail);
           resolve(new Conn(ts, s, opts, firstId));

@@ -47,6 +47,11 @@ const calls = [];
       steps: [{ ok: true, text: '10.20.0.10 is dc01.synthetic.test (the name in its LDAPS certificate)' }, { ok: false, text: 'the platform\'s DNS has no domain controller records for synthetic.test (ENOTFOUND)' }, { ok: true, text: '10.20.0.10 (as DNS server) lists 2 domain controller(s) for synthetic.test' }],
       fix: { text: 'The platform server\'s DNS does not know your domain. Best: point it at a domain controller (10.20.0.10) as its DNS server. Or add these lines to /etc/hosts:', hosts: ['10.20.0.10 dc01.synthetic.test dc01', '10.20.0.11 dc02.synthetic.test dc02'] }, why: '' }) : json(200, { domain: b.domain, base_dn: 'DC=synthetic,DC=test', servers: [{ host: 'dc01.synthetic.test', url: 'ldaps://dc01.synthetic.test:636' }, { host: 'dc02.synthetic.test', url: 'ldaps://dc02.synthetic.test:636' }, { host: 'dc03.synthetic.test', url: 'ldaps://dc03.synthetic.test:636' }], why: '' }));
     if (u === '/api/itam/ad-connect/certificate') return body((b) => /^dc09\./.test(b.server) && !b.ip ? json(424, { error: 'the platform server cannot resolve dc09.synthetic.test - its DNS server must be one of your domain controllers (or add the name to /etc/hosts) - or give its IP address: the platform connects to the IP and still verifies the certificate as dc09.synthetic.test' })
+      : /^ss\d\./.test(b.server) ? json(200, { server: 'ldaps://' + b.server + ':636', host: b.server, name_matches: true, ip: '', verify_as: b.server, by_ip: '', root: null, chain: ['CN=' + b.server],
+        presented: { subject: 'CN=' + b.server, issuer: 'CN=' + b.server, valid_to: '2027-11-28T00:00:00.000Z', names: [b.server], fingerprint256: (b.server.startsWith('ss1') ? 'A1' : 'B2') + ':00'.repeat(31) },
+        self_signed: { fingerprint256: (b.server.startsWith('ss1') ? 'A1' : 'B2') + ':00'.repeat(31), plain: 'a1' + '00'.repeat(31), valid_to: '2027-11-28T00:00:00.000Z', bits: b.server.startsWith('ss9') ? 1024 : 2048, sig: 'sha256',
+          pinnable: !b.server.startsWith('ss9'), why_not: b.server.startsWith('ss9') ? 'cannot be pinned: a 1024-bit key (2048 or more needed)' : '', how_to_check: 'certutil -hashfile C:\\Temp\\ldaps.cer SHA256 (synthetic)' },
+        why: 'the domain controller presents its own self-signed certificate - no CA (synthetic)', how_to_check: '' })
       : /^dc66\./.test(b.server) ? json(424, { error: 'dc66.synthetic.test refused the connection on that port - LDAPS (636) is off' }) : json(200, { server: 'ldaps://' + b.server + ':636', host: b.server, name_matches: true,
       ip: /^\d+\./.test(b.server) ? b.server : '', verify_as: /^\d+\./.test(b.server) ? 'dc01.synthetic.test' : b.server, by_ip: /^\d+\./.test(b.server) ? 'You typed an IP address. The certificate is for dc01.synthetic.test: the platform connects to ' + b.server + ' and verifies the certificate under that name.' : '', presented: { subject: 'CN=dc01.synthetic.test', issuer: 'CN=Synthetic Root CA', valid_to: '2027-11-12T00:00:00.000Z', names: ['dc01.synthetic.test'], fingerprint256: 'AA:BB' }, chain: [], root: { subject: 'CN=Synthetic Root CA', fingerprint256: '11:22:33:44:SYN', valid_to: '2036-01-01T00:00:00.000Z', pem: ROOTPEM }, why: '', how_to_check: 'On the domain controller: certlm.msc -> Trusted Root (synthetic)' }));
     if (u === '/api/itam/ad-connect/test') return body(() => { adTries++; adTries === 1 ? json(401, { error: 'the domain controller refused the sign-in: the user name or password is wrong (AD code 52e)' }) : json(200, { ok: true, server: 'ldaps://dc01.synthetic.test:636', dc: 'dc01.synthetic.test', base_dn: 'DC=synthetic,DC=test', bind_dn: 'CN=svc-read,OU=Service,DC=synthetic,DC=test', people: 420, enabled: 401, domain: 'synthetic.test' }); });
@@ -214,6 +219,26 @@ const calls = [];
     await wait(() => /Signed in/.test(document.getElementById('modal').innerText));
     const mx = calls.filter((c) => c[1] === '/api/itam/ad-connect/test').pop()[2].servers;
     ok(JSON.stringify(mx) === JSON.stringify([{ name: 'dc01.synthetic.test', ip: '192.168.12.51' }, { name: 'dc09.synthetic.test', ip: '10.0.0.9' }]), 'mixed list: an IP verified as its certificate name, a name dialled at its IP, the dead one gone: ' + JSON.stringify(mx));
+    await page.click('[data-ad=close]');
+    // STOPGAP: domain controllers with their own self-signed certificates - pinned by fingerprint with an end date, never a CA asked for
+    await page.click('#cn-ad [data-act=add]'); await page.waitForSelector('#ad-manual');
+    await page.fill('#ad-q', 'synthetic.test'); await page.fill('#ad-manual', 'ss1.synthetic.test, ss9.synthetic.test'); await page.click('[data-ad=next1]');
+    await page.waitForSelector('[data-pincard="ss9.synthetic.test"]');
+    let pm = await txt('#modal'); ok(/Stopgap - pin each certificate/.test(pm) && /A1:00:00/.test(pm) && /2048-bit RSA, SHA256/.test(pm) && /cannot be pinned: a 1024-bit key/.test(pm) && !(await page.$('#ad-pem')), 'pin: each DC\'s fingerprint, strength, the weak one refused, no CA asked for');
+    ok(await page.$eval('[data-ad=next2]', (b) => b.disabled) && !(await page.$('[data-pin="ss9.synthetic.test"]')), 'pin: Next waits; the weak certificate has no pin box');
+    ok(/New-SelfSignedCertificate .*-KeyLength 2048 -HashAlgorithm SHA256 -Provider "Microsoft Software Key Storage Provider"/.test(await page.$eval('#modal details', (d) => d.textContent)), 'pin: how to make the certificate on a DC');
+    await page.click('[data-pin="ss1.synthetic.test"]');
+    ok(await page.$eval('[data-ad=next2]', (b) => b.disabled), 'pin: one DC still unpinnable - Next stays off');
+    await page.click('[data-ad=close]'); await page.click('#cn-ad [data-act=add]'); await page.waitForSelector('#ad-manual');
+    await page.fill('#ad-q', 'synthetic.test'); await page.fill('#ad-manual', 'ss1.synthetic.test'); await page.click('[data-ad=next1]'); await page.waitForSelector('[data-pin="ss1.synthetic.test"]');
+    const pu = await page.$eval('#ad-pinuntil', (e) => [e.value, e.max]); ok(/^\d{4}-\d{2}-\d{2}$/.test(pu[0]) && pu[0] < pu[1], 'pin: an end date proposed, at most three months: ' + pu.join(' / '));
+    await page.check('[data-pin="ss1.synthetic.test"]'); ok(!(await page.$eval('[data-ad=next2]', (b) => b.disabled)), 'pin: confirmed - Next');
+    await page.fill('#ad-pinuntil', '2030-01-01'); await page.click('[data-ad=next2]'); ok(await toastIs(/end date within three months/), 'pin: an end date too far refused');
+    await page.fill('#ad-pinuntil', pu[0]); await page.click('[data-ad=next2]'); await page.waitForSelector('#ad-user');
+    await page.fill('#ad-user', 'svc-read@synthetic.test'); await page.fill('#ad-pw', 'Synthetic-AD-Pass'); await page.click('[data-ad=test]');
+    await wait(() => /Signed in/.test(document.getElementById('modal').innerText));
+    const pt = calls.filter((c) => c[1] === '/api/itam/ad-connect/test').pop()[2];
+    ok(pt.pins && pt.pins['ss1.synthetic.test'] === 'A1' + ':00'.repeat(31) && pt.pin_until === pu[0] && pt.ca_pem === undefined, 'pin: the test is sent with the pin and its end date, no CA: ' + JSON.stringify({ pins: pt.pins, pin_until: pt.pin_until, ca: pt.ca_pem }));
     await page.click('[data-ad=close]');
     // AD Management: switched off, then switched on through the wizard
     ok(/switched off - press Switch on/.test(await txt('#cn-admanage')), 'AD Management card: switched off, says what to press');

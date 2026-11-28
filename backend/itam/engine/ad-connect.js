@@ -27,12 +27,16 @@ const ldap = require('./discovery/ldap-client');
  *                sealed in the vault there, never returned, logged or audited)
  *   POST /ad-connect/discover     admin  {domain?, hints[]?} - a domain, DC names and / or IP addresses        audited
  *   POST /ad-connect/certificate  admin  {server, ip?} - ip: dial it for a DC name the platform's DNS cannot resolve audited
- *   POST /ad-connect/test         admin  {servers[] (name | {name, ip}), ca_pem, user, password}               audited
- *   POST /ad-connect/save         admin  {servers[], ca_pem, user, password, domain}                           audited
+ *   POST /ad-connect/test         admin  {servers[] (name | {name, ip}), ca_pem | pins, user, password}       audited
+ *   POST /ad-connect/save         admin  {servers[], ca_pem | pins + pin_until, user, password, domain}        audited
+ *   STOPGAP pins {dc name: SHA-256 fingerprint}: no usable CA - each DC's own self-signed certificate (2048-bit or more, SHA-256, for its
+ *   name) trusted by its fingerprint, compared by the administrator; with an end date of at most three months (pin_until). A CA later
+ *   replaces the pins. The certificate read in step 2 says whether it can be pinned (self_signed.pinnable)
  */
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
 const DOMAIN = /^(?=.{3,253}$)[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
 const SERVER = /^(ldaps?:\/\/)?[A-Za-z0-9.-]{1,253}(:\d{1,5})?\/?$/i;
+const PIN = /^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/;
 const PEM = /^(-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+$/;
 const ACCOUNT = /^([^\u0000-\u001f@\\]{1,104}@[A-Za-z0-9.-]{1,253}|[A-Za-z0-9-]{1,15}\\[A-Za-z0-9._ -]{1,20}|CN=[^\u0000-\u001f]{1,400})$/i;
 const PRIV = /^(domain admins|enterprise admins|schema admins|administrators|account operators|backup operators|server operators|print operators|dnsadmins|group policy creator owners|key admins|enterprise key admins|organization management)$/i;
@@ -224,17 +228,27 @@ function createAdConnect(app, opts = {}) {
     const verifyAs = byIp ? (dnsNames[0] || (/\./.test(cnName) ? cnName : '')).toLowerCase() : named;
     let nameOk = true; try { nameOk = !!verifyAs && !tls.checkServerIdentity(verifyAs, chain[0]); } catch (e) { nameOk = false; /* no usable name: reported below */ }
     const root = chain.length > 1 && selfSigned ? Object.assign(info(top), { pem: topX.toString() }) : null;
-    audit(who, 'ad_connect.certificate', host, { leaf: leaf.fingerprint256, root: root ? root.fingerprint256 : null });
+    // the DC's own self-signed certificate (no CA): it can be PINNED by its fingerprint as a stopgap - only a strong one, for this name, in date
+    const leafX = new X509Certificate(chain[0].raw), selfLeaf = chain.length === 1 && !leafX.ca && leafX.subject === leafX.issuer && leafX.verify(leafX.publicKey);   // not checkIssued: a server certificate has no keyCertSign
+    let self = null;
+    if (selfLeaf) {
+      const bits = chain[0].bits || 0, sig = sigOf(chain[0].raw), now = Date.now(), inDate = Date.parse(leafX.validFrom) <= now && now <= Date.parse(leafX.validTo);
+      const no = [bits < 2048 ? 'a ' + bits + '-bit key (2048 or more needed)' : '', /^(sha1|md5)$/.test(sig) ? 'a ' + sig.toUpperCase() + ' signature (SHA-256 needed)' : '', !nameOk ? 'not issued to ' + (verifyAs || named) : '', !inDate ? 'outside its dates' : ''].filter(Boolean);
+      self = { fingerprint256: leafX.fingerprint256, plain: leafX.fingerprint256.replace(/:/g, '').toLowerCase(), valid_to: new Date(leafX.validTo).toISOString(), bits, sig, pinnable: !no.length, why_not: no.length ? 'cannot be pinned: ' + no.join(', ') : '',
+        how_to_check: 'On ' + (verifyAs || named) + ', for the certificate you made for LDAPS: certutil -hashfile C:\\Temp\\ldaps.cer SHA256 (or, in PowerShell: (Get-ChildItem Cert:\\LocalMachine\\My\\<thumbprint>).GetCertHashString("SHA256")) - it must equal the fingerprint above.' };
+    }
+    audit(who, 'ad_connect.certificate', host, { leaf: leaf.fingerprint256, root: root ? root.fingerprint256 : null, self_signed: !!self });
     return { server: 'ldaps://' + named + ':' + port, host: named, presented: leaf, name_matches: nameOk, verify_as: verifyAs, ip: byIp ? named : (b.ip || ''),
-      by_ip: byIp ? (verifyAs ? 'You typed an IP address. The certificate is for ' + verifyAs + ': the platform connects to ' + host + ' and verifies the certificate under that name.' : 'You typed an IP address and the certificate names no domain controller - type the domain controller\'s full name instead.') : '', chain: chain.map((x) => info(x).subject), root,
-      why: root ? '' : 'the domain controller did not send its root CA - export it (on the DC: certlm.msc -> Trusted Root Certification Authorities -> your CA -> Export, Base-64) and paste it',
+      self_signed: self, by_ip: byIp ? (verifyAs ? 'You typed an IP address. The certificate is for ' + verifyAs + ': the platform connects to ' + host + ' and verifies the certificate under that name.' : 'You typed an IP address and the certificate names no domain controller - type the domain controller\'s full name instead.') : '', chain: chain.map((x) => info(x).subject), root,
+      why: root ? '' : self ? 'the domain controller presents its own self-signed certificate - no CA. As a stopgap until your CA is fixed, pin it by its fingerprint (below)' : 'the domain controller did not send its root CA - export it (on the DC: certlm.msc -> Trusted Root Certification Authorities -> your CA -> Export, Base-64) and paste it',
       how_to_check: 'On the domain controller: certlm.msc -> Trusted Root Certification Authorities -> the CA -> Details -> Thumbprint (SHA-1 there; PowerShell: (Get-ChildItem Cert:\\LocalMachine\\Root | ? Subject -like "*<CA name>*").GetCertHashString("SHA256")).' };
   }
 
   // sign in over verified LDAPS, read the domain, find the account, count people - nothing saved
   async function probe(b0) {
     const b = body(b0 || {}).list('servers', { required: true, max: 4 })
-      .str('ca_pem', { required: true, max: 20000, re: PEM, msg: 'ca_pem must be the root CA certificate (PEM) - read it in step 2 or paste it' })
+      .str('ca_pem', { max: 20000, re: PEM, msg: 'ca_pem must be the root CA certificate (PEM) - read it in step 2 or paste it' })
+      .str('pin_until', { max: 10 })
       .str('user', { required: true, max: 420, re: ACCOUNT, msg: 'user must be user@domain, DOMAIN\\user or a DN' }).str('password', { required: true, max: 256 }).str('domain', { max: 253, re: DOMAIN, msg: 'domain must be the AD domain name' }).done();
     // each server: a DC name (or ldaps:// URL), or {name, ip} - dial the IP, verify the certificate as the name
     const targets = b.servers.map((x) => {
@@ -247,9 +261,18 @@ function createAdConnect(app, opts = {}) {
       const u = 'ldaps://' + n.toLowerCase() + ':' + port;
       return ip ? { url: u, ip } : { url: u };
     });
-    try { const x = new X509Certificate(b.ca_pem); if (!x.ca) throw httpErr(400, 'ca_pem is not a CA certificate - give the root CA, not the domain controller\'s own certificate'); } catch (e) { if (e.status) throw e; throw httpErr(400, 'ca_pem is not a readable certificate'); }
+    // trust: the root CA (ca_pem), OR - stopgap - each DC's own certificate pinned by its SHA-256 fingerprint (pins {dc name: fingerprint})
+    const P = b0 && b0.pins;
+    if (!b.ca_pem === (P === undefined)) throw httpErr(400, P === undefined ? 'ca_pem is required - read it in step 2 or paste it (or pin each domain controller\'s certificate)' : 'give ca_pem or pins, not both');
+    let pins = null;
+    if (P !== undefined) {
+      if (!P || typeof P !== 'object' || Array.isArray(P) || Object.keys(P).length > 4) throw httpErr(400, 'pins must be {domain controller name: SHA-256 fingerprint}');
+      pins = {}; for (const [k, v] of Object.entries(P)) { if (!/^[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/.test(k) || !PIN.test(String(v))) throw httpErr(400, 'pins: ' + String(k).slice(0, 60) + ' must be a domain controller name with its SHA-256 fingerprint (AA:BB:...)'); pins[k.toLowerCase()] = String(v).toUpperCase(); }
+      for (const t of targets) { const h = t.url.replace(/^ldaps?:\/\/|:\d+$/g, ''); if (!pins[h]) throw httpErr(400, 'pins: no fingerprint for ' + h + ' - every domain controller is pinned, or the CA is used'); t.pin = pins[h]; }
+      if (Object.keys(pins).some((h) => !targets.some((t) => t.url.replace(/^ldaps?:\/\/|:\d+$/g, '') === h))) throw httpErr(400, 'pins: a fingerprint for a domain controller not in servers');
+    } else { try { const x = new X509Certificate(b.ca_pem); if (!x.ca) throw httpErr(400, 'ca_pem is not a CA certificate - give the root CA, not the domain controller\'s own certificate (or pin it as a stopgap)'); } catch (e) { if (e.status) throw e; throw httpErr(400, 'ca_pem is not a readable certificate'); } }
     const servers = targets.map((t) => t.url), L = opts.ldap || ldap;
-    const client = L.createClient({ servers: targets, ca: b.ca_pem, timeoutMs: opts.timeoutMs || 10000 });
+    const client = L.createClient({ servers: targets, ca: b.ca_pem || undefined, timeoutMs: opts.timeoutMs || 10000 });
     let r;
     try {
       r = await client.run(async (conn) => {
@@ -270,6 +293,7 @@ function createAdConnect(app, opts = {}) {
       const ad = /\bdata ([0-9a-f]{3})\b/i.exec(String(e.diagnostic || e.message || ''));
       if (ad && BIND_HELP[ad[1]]) throw httpErr(401, 'the domain controller refused the sign-in: ' + BIND_HELP[ad[1]] + ' (AD code ' + ad[1] + ')');
       if (e.code === 'EMPTY_PASSWORD') throw httpErr(400, 'password is required');
+      if (/PIN_MISMATCH|PIN_EXPIRED|not the pinned one|pinned certificate is outside/.test(String(e.message || '') + ' ' + String(e.code || ''))) throw httpErr(424, 'the domain controller\'s certificate is not the one you pinned (or is out of date) - read the certificate again in step 2');
       const host = (targets[0].ip || servers[0] || '').replace(/^ldaps?:\/\/|:\d+$/g, '');
       const why = String(e.message || '').split(' — ').pop();
       warn('test', 'AD connect: sign-in test failed', { err: String(e.code || '').slice(0, 40) });
@@ -280,7 +304,7 @@ function createAdConnect(app, opts = {}) {
     const priv = groups.filter((g) => PRIV.test(g));
     if ((r.acc.attrs.admincount || [])[0] === '1' || priv.length) throw httpErr(403, 'refused: ' + b.user + ' is a privileged account (' + (priv.length ? priv.join(', ') : 'adminCount = 1') + '). Reading people needs only a normal domain user - create a dedicated service account (step 3) and use that');
     const ips = {}; for (const t of targets) if (t.ip) ips[t.url.replace(/^ldaps?:\/\/|:\d+$/g, '')] = t.ip;
-    return { b, servers, ips, base_dn: r.base, bind_dn: r.acc.dn, dc: r.dc, server: r.server, people: r.people, enabled: r.enabled, capped: r.capped, domain: b.domain || r.base.replace(/DC=/gi, '').split(',').join('.').toLowerCase() };
+    return { b, pins, servers, ips, base_dn: r.base, bind_dn: r.acc.dn, dc: r.dc, server: r.server, people: r.people, enabled: r.enabled, capped: r.capped, domain: b.domain || r.base.replace(/DC=/gi, '').split(',').join('.').toLowerCase() };
   }
   const pub = (r) => ({ ok: true, server: r.server, dc: r.dc, base_dn: r.base_dn, bind_dn: r.bind_dn, people: r.people, enabled: r.enabled, capped: r.capped, domain: r.domain });
   async function test(b0, who) {
@@ -293,8 +317,9 @@ function createAdConnect(app, opts = {}) {
     person(who, 'connects the directory');
     const ob = OB(); if (!ob) throw httpErr(409, 'HR onboarding (which holds the directory connection) is not installed - run the update');
     const r = await probe(b0);
-    ob.configure({ servers: r.servers, server_ips: r.ips, ca_pem: r.b.ca_pem, bind_dn: r.bind_dn, bind_password: r.b.password, base_dn: r.base_dn, upn_suffix: r.domain }, who);
-    audit(who, 'ad_connect.save', r.base_dn, { servers: r.servers.length, bind_dn: r.bind_dn, people: r.people });
+    if (r.pins) { const u = Date.parse(String(r.b.pin_until || '') + 'T23:59:59Z'); if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.b.pin_until || '')) || !(u > Date.now())) throw httpErr(400, 'pin_until: the date the stopgap pin ends (YYYY-MM-DD, at most three months) is required'); }
+    ob.configure(Object.assign({ servers: r.servers, server_ips: r.ips }, r.pins ? { server_pins: r.pins, pin_until: r.b.pin_until } : { ca_pem: r.b.ca_pem }, { bind_dn: r.bind_dn, bind_password: r.b.password, base_dn: r.base_dn, upn_suffix: r.domain }), who);
+    audit(who, 'ad_connect.save', r.base_dn, Object.assign({ servers: r.servers.length, bind_dn: r.bind_dn, people: r.people }, r.pins ? { trust: 'pinned (stopgap) until ' + r.b.pin_until, pins: r.pins } : { trust: 'ca' }));
     return Object.assign(pub(r), { saved: true });
   }
   return { discover, certificate, test, save };

@@ -65,9 +65,16 @@ function createOnboardingAd(app, opts = {}) {
   // Directory after the administrator compared its fingerprint) - a public certificate, not a secret
   function caInfo(c) {
     if (c.ca_pem) { try { const x = new (require('node:crypto').X509Certificate)(c.ca_pem); return { source: 'settings', subject: x.subject.replace(/\n/g, ', '), fingerprint256: x.fingerprint256, valid_to: new Date(x.validTo).toISOString() }; } catch (e) { return { source: 'settings', error: 'not a readable certificate' }; } }
+    if (pinned(c)) { const left = Math.ceil((Date.parse(c.pin_until + 'T23:59:59Z') - now()) / 864e5);
+      return { source: 'pinned', stopgap: true, pins: c.server_pins, pin_until: c.pin_until || null, days_left: left, expired: left < 0,
+        warning: left < 0 ? 'the stopgap pin ended on ' + c.pin_until + ' - finish the CA change, or pin again' : left <= 14 ? 'the stopgap pin ends in ' + left + ' day(s) (' + c.pin_until + ')' : '' }; }
     return c.ca_file ? { source: 'file', path: c.ca_file } : null;
   }
-  const hasCa = (c) => !!(c.ca_file || c.ca_pem);
+  // STOPGAP: no usable CA - each domain controller's own certificate pinned by its SHA-256 fingerprint (Connect Active Directory),
+  // with an end date. Every server must have its pin; a CA set later replaces the pins
+  const hostOf = (u) => String(u).replace(/^ldaps?:\/\/|:\d+\/?$/gi, '').toLowerCase();
+  const pinned = (c) => !!(c.server_pins && (c.servers || []).length && (c.servers || []).every((u) => c.server_pins[hostOf(u)]));
+  const hasCa = (c) => !!(c.ca_file || c.ca_pem || pinned(c));
   const enabled = () => { const c = cfg(); return !!(c.enabled && c.bind_enc && c.ou && (c.servers || []).length); };
   const moversEnabled = () => { const c = cfg(); return !!(c.movers_enabled && c.bind_enc && c.base_dn && (c.servers || []).length); };
   const leaversEnabled = () => { const c = cfg(); return !!(c.leavers_enabled && c.bind_enc && c.base_dn && (c.servers || []).length); };
@@ -88,6 +95,16 @@ function createOnboardingAd(app, opts = {}) {
       for (const [k, v] of Object.entries(m)) if (!/^[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/.test(k) || !isIp(String(v))) throw httpErr(400, 'server_ips: ' + k.slice(0, 60) + ' must be a domain controller name with an IP address');
       b.server_ips = Object.fromEntries(Object.entries(m).map(([k, v]) => [k.toLowerCase(), String(v)]));
     }
+    // server_pins {dc name: SHA-256 fingerprint} + pin_until: the stopgap trust (set by Connect Active Directory)
+    if (input && input.server_pins !== undefined) {
+      const m = input.server_pins; if (!m || typeof m !== 'object' || Array.isArray(m) || !Object.keys(m).length || Object.keys(m).length > 4) throw httpErr(400, 'server_pins must be {domain controller name: SHA-256 fingerprint}, 1 to 4');
+      for (const [k, v] of Object.entries(m)) if (!/^[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/.test(k) || !/^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(String(v))) throw httpErr(400, 'server_pins: ' + k.slice(0, 60) + ' must be a domain controller name with its SHA-256 fingerprint');
+      b.server_pins = Object.fromEntries(Object.entries(m).map(([k, v]) => [k.toLowerCase(), String(v).toUpperCase()]));
+      const until = Date.parse(String(input.pin_until || '') + 'T23:59:59Z');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.pin_until || '')) || !(until > now())) throw httpErr(400, 'pin_until: a future date (YYYY-MM-DD) - a pin is a stopgap');
+      if (until > now() + 92 * 864e5) throw httpErr(400, 'pin_until: at most three months - a pin is a stopgap until the CA change');
+      b.pin_until = String(input.pin_until);
+    }
     if (b.servers && b.servers.some((s) => !URL_RE.test(s))) throw httpErr(400, 'servers: each must be ldaps://dc.domain:636 (or ldap://dc.domain:389, upgraded with StartTLS)');
     if (b.allowed_groups) {
       const bad = b.allowed_groups.filter((g) => !GROUP.test(g)); if (bad.length) throw httpErr(400, 'allowed_groups: ' + bad[0] + ' is not a group name');
@@ -95,10 +112,13 @@ function createOnboardingAd(app, opts = {}) {
     }
     if (b.ca_pem) { try { const x = new (require('node:crypto').X509Certificate)(b.ca_pem); if (!x.ca) throw httpErr(400, 'ca_pem is not a CA certificate - give the root CA that issued the domain controller certificate'); } catch (e) { if (e.status) throw e; throw httpErr(400, 'ca_pem is not a readable certificate'); } }
     const c = Object.assign({}, cfg());
-    for (const k of ['enabled', 'servers', 'server_ips', 'ca_file', 'ca_pem', 'bind_dn', 'base_dn', 'ou', 'upn_suffix', 'allowed_groups', 'leavers_enabled', 'leavers_ou', 'disable_hour', 'scramble_password', 'never_disable', 'movers_enabled']) if (b[k] !== undefined) c[k] = b[k];
+    // the two kinds of trust replace each other: a CA ends the pins, pins end the CA
+    if (b.server_pins) { delete c.ca_pem; delete c.ca_file; }
+    if (b.ca_pem || b.ca_file) { delete c.server_pins; delete c.pin_until; }
+    for (const k of ['enabled', 'servers', 'server_ips', 'server_pins', 'pin_until', 'ca_file', 'ca_pem', 'bind_dn', 'base_dn', 'ou', 'upn_suffix', 'allowed_groups', 'leavers_enabled', 'leavers_ou', 'disable_hour', 'scramble_password', 'never_disable', 'movers_enabled']) if (b[k] !== undefined) c[k] = b[k];
     // changing where the connection points must not carry the stored bind password to the new target: it has to be sent again
     if (cfg().bind_enc && !b.bind_password) {
-      const before = cfg(), moved = ['servers', 'server_ips', 'ca_pem', 'ca_file'].find((k) => b[k] !== undefined && JSON.stringify(b[k]) !== JSON.stringify(before[k] === undefined ? (k === 'server_ips' ? {} : undefined) : before[k]));
+      const before = cfg(), moved = ['servers', 'server_ips', 'server_pins', 'ca_pem', 'ca_file'].find((k) => b[k] !== undefined && JSON.stringify(b[k]) !== JSON.stringify(before[k] === undefined ? (k === 'server_ips' ? {} : undefined) : before[k]));
       if (moved) throw httpErr(400, 'bind_password is required when ' + moved + ' change - the stored password is not sent to a new target');
     }
     if (c.ou && c.base_dn && !low(c.ou).endsWith(low(c.base_dn))) throw httpErr(400, 'ou must be inside base_dn');
@@ -109,7 +129,7 @@ function createOnboardingAd(app, opts = {}) {
     if (c.leavers_enabled && !(c.servers && c.servers.length && hasCa(c) && c.bind_dn && c.bind_enc && c.base_dn)) throw httpErr(400, 'leavers_enabled needs servers, the CA certificate, bind_dn, bind_password and base_dn first');
     c.updated_by = who.user; c.updated_at = iso();
     cfgC().put(c);
-    audit(who, 'onboarding.ad.settings', 'ad', { ca: b.ca_pem ? 'certificate ' + (caInfo(c) || {}).fingerprint256 : b.ca_file ? 'file' : 'unchanged', enabled: !!c.enabled, servers: (c.servers || []).length, ou: c.ou || null, allowed_groups: (c.allowed_groups || []).length, bind_password: b.bind_password ? 'changed' : 'unchanged',
+    audit(who, 'onboarding.ad.settings', 'ad', { ca: b.ca_pem ? 'certificate ' + (caInfo(c) || {}).fingerprint256 : b.ca_file ? 'file' : b.server_pins ? 'pinned until ' + b.pin_until + ': ' + Object.entries(b.server_pins).map(([h, f]) => h + ' ' + f).join('; ') : 'unchanged', enabled: !!c.enabled, servers: (c.servers || []).length, ou: c.ou || null, allowed_groups: (c.allowed_groups || []).length, bind_password: b.bind_password ? 'changed' : 'unchanged',
       leavers_enabled: !!c.leavers_enabled, movers_enabled: !!c.movers_enabled, leavers_ou: c.leavers_ou || null, disable_hour: c.disable_hour, never_disable: (c.never_disable || []).length });
     return view();
   }
@@ -118,7 +138,9 @@ function createOnboardingAd(app, opts = {}) {
     const c = cfg();
     if (opts.writer) return opts.writer(c);
     let password; try { password = sealer.unseal('bind', c.bind_enc); } catch (e) { throw httpErr(503, 'the bind password cannot be opened from the vault - save it again'); }
-    return createAdWriter({ servers: (c.servers || []).map((u) => { const h = String(u).replace(/^ldaps?:\/\/|:\d+\/?$/gi, '').toLowerCase(), ip = (c.server_ips || {})[h]; return ip ? { url: u, ip } : u; }), ca: c.ca_pem || undefined, caFile: c.ca_pem ? undefined : c.ca_file, bindDN: c.bind_dn, password, baseDN: c.base_dn, log: (level, msg, meta) => warn('ldap', 'AD writer: ' + msg, meta) });
+    const pins = pinned(c) ? c.server_pins : null;
+    if (pins && caInfo(c).warning) warn('pin', 'AD: ' + caInfo(c).warning, { pin_until: c.pin_until });
+    return createAdWriter({ servers: (c.servers || []).map((u) => { const h = hostOf(u), ip = (c.server_ips || {})[h], pin = pins && pins[h]; return ip || pin ? Object.assign({ url: u }, ip ? { ip } : {}, pin ? { pin } : {}) : u; }), ca: pins ? undefined : c.ca_pem || undefined, caFile: pins || c.ca_pem ? undefined : c.ca_file, bindDN: c.bind_dn, password, baseDN: c.base_dn, log: (level, msg, meta) => warn('ldap', 'AD writer: ' + msg, meta) });
   }
   async function test(who) {
     const c = cfg(); let r;
