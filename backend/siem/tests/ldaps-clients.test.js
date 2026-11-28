@@ -10,6 +10,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { createState } = require('../engine/soc/state');
 const LC = require('../engine/collect/ldaps-clients');
 const { fakeApi } = require('./soc-fakes');
+const Q = require('../engine/api/query');
 
 const NOW = Date.parse('2026-11-28T09:00:00Z'), H = 3600e3;
 const DCS = [{ name: 'dc01.safari.syn', ip: '10.9.1.10' }, { name: 'dc02.safari.syn', ip: '10.9.1.11' }];
@@ -29,7 +30,7 @@ const READOUT = (dc, conns, at) => JSON.stringify({ generated_by: 'sentra-ldaps-
 async function setup(search) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ldapscl-')), state = await createState({ dir });
   const api = fakeApi({ realRanks: true }), seen = [];
-  const deps = { state, log: { info() {}, warn() {}, error() {} }, now: () => NOW, search: search || { fetchEvents: async (o) => { seen.push(o); return EVENTS; } } };
+  const deps = { state, log: { info() {}, warn() {}, error() {} }, now: () => NOW, search: search || { fetchEvents: async (o) => { seen.push(o); const m = Q.compileJS(o.q); return EVENTS.filter((e) => m(e)); } } };   // the REAL query language filters
   LC.register(api, deps); return { api, seen };
 }
 const call = (api, m, p, who, body) => api.call(m, '/api/soc/ldaps-clients' + p, Object.assign({ body }, who));
@@ -42,7 +43,7 @@ test('the inventory: SIEM traffic grouped by client, LDAPS apart from plain LDAP
   let r = await call(api, 'POST', '/scan', OP); assert.equal(r.status, 409, 'no domain controllers yet'); assert.match(r.body.error, /settings first/);
   assert.equal((await call(api, 'PUT', '/settings', AD, { dcs: DCS, days: 7 })).status, 200);
   r = await call(api, 'POST', '/scan', OP); assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.match(seen[0].q, /dst_port:\(636 3269 389 3268\) AND dst_ip:\(10\.9\.1\.10 10\.9\.1\.11\)/); assert.equal(seen[0].from, NOW - 7 * 864e5);
+  assert.equal(seen[0].q, 'dst_port:(636 OR 3269 OR 389 OR 3268) AND dst_ip:(10.9.1.10 OR 10.9.1.11)', 'OR spelt out: a space inside ( ) means AND'); assert.equal(seen[0].from, NOW - 7 * 864e5);
   const c = by(r.body);
   assert.deepEqual(Object.keys(c).sort(), ['10.9.20.5', '10.9.30.7', '10.9.40.2']);
   assert.equal(c['10.9.20.5'].kind, 'ldaps'); assert.deepEqual(c['10.9.20.5'].dcs, ['dc01.safari.syn', 'dc02.safari.syn']); assert.equal(c['10.9.20.5'].seen, 3); assert.equal(c['10.9.20.5'].name, 'fgt-hq-syn');
@@ -51,6 +52,12 @@ test('the inventory: SIEM traffic grouped by client, LDAPS apart from plain LDAP
   assert.equal(r.body.kpis.ldaps, 2); assert.equal(r.body.kpis.check, 1); assert.equal(r.body.ready, false);
   assert.ok(r.body.blockers.some((b) => /Run the read-out on dc01\.safari\.syn/.test(b)));
   assert.equal(api.audits.filter((a) => a.action === 'ldaps_clients.scan').pop().detail.clients, 3);
+  // nothing on the LDAP ports: why - no traffic to the DCs logged at all, or other ports only
+  const none = await setup({ fetchEvents: async () => [] }); await call(none.api, 'PUT', '/settings', AD, { dcs: DCS }); r = await call(none.api, 'POST', '/scan', OP);
+  assert.equal(r.body.kpis.clients, 0); assert.match(r.body.scan.hint, /no traffic at all to the domain controllers.*Log Allowed Traffic = All Sessions/); assert.ok(r.body.blockers.includes(r.body.scan.hint));
+  const other = [E('10.9.70.1', '10.9.1.10', 53, 1, { src_type: 'fortigate' }), E('10.9.70.1', '10.9.1.10', 53, 2, { src_type: 'fortigate' }), E('10.9.70.2', '10.9.1.11', 88, 1, { src_type: 'netflow' })];
+  const op = await setup({ fetchEvents: async (o) => { const m = Q.compileJS(o.q); return other.filter((e) => m(e)); } }); await call(op.api, 'PUT', '/settings', AD, { dcs: DCS }); r = await call(op.api, 'POST', '/scan', OP);
+  assert.match(r.body.scan.hint, /holds 3 event\(s\) to the domain controllers \(ports 53 \(2\), 88 \(1\); from fortigate \(2\), netflow \(1\)\) but none on 389/);
   // a failed search is said, not hidden
   const f = await setup({ fetchEvents: async () => { throw new Error('store offline (synthetic)'); } });
   await call(f.api, 'PUT', '/settings', AD, { dcs: DCS }); r = await call(f.api, 'POST', '/scan', OP); assert.equal(r.status, 200); assert.match(r.body.scan.error, /store offline/); assert.ok(r.body.blockers.some((b) => /SIEM search failed/.test(b)));

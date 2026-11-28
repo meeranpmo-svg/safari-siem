@@ -107,6 +107,7 @@ function build({ settings = {}, scan = null, readouts = {}, edits = {}, now = Da
   const blockers = [];
   if (!dcs.length) blockers.push('Add the domain controllers in the settings.');
   if (!scan) blockers.push('Look in the SIEM (Look now).');
+  else if (scan.hint) blockers.push(scan.hint);
   else if (scan.error) blockers.push('The SIEM search failed: ' + scan.error);
   for (const d of dcs) if (!readouts[d.name]) blockers.push('Run the read-out on ' + d.name + ' and upload it - traffic on its own subnet is seen only that way.');
   if (open) blockers.push(open + ' LDAPS client(s) still open - each needs an owner, an action and done.');
@@ -115,7 +116,7 @@ function build({ settings = {}, scan = null, readouts = {}, edits = {}, now = Da
   for (const d of stale) blockers.push('The read-out of ' + d + ' is older than 14 days - run it again before the switch.');
   return { ready: dcs.length > 0 && !!scan && !scan.error && read.length === dcs.length && !open && !openCheck && !stale.length, blockers, kpis, clients,
     dcs: dcs.map((d) => Object.assign({}, d, { readout_at: readouts[d.name] ? readouts[d.name].at : null, readout_hours: readouts[d.name] ? readouts[d.name].hours : null, connections: readouts[d.name] ? readouts[d.name].connections.length : 0 })),
-    scan: scan ? { at: scan.at, by: scan.by, days: scan.days, events: scan.events, error: scan.error || null, capped: !!scan.capped } : null, actions: ACTIONS, statuses: STATUSES, platform_ip: platform || null };
+    scan: scan ? { at: scan.at, by: scan.by, days: scan.days, events: scan.events, error: scan.error || null, capped: !!scan.capped, hint: scan.hint || '' } : null, actions: ACTIONS, statuses: STATUSES, platform_ip: platform || null };
 }
 
 function createLdapsClients({ state, log, now, search } = {}) {
@@ -143,7 +144,7 @@ function createLdapsClients({ state, log, now, search } = {}) {
   async function scan(who) {
     const st = settings(); if (!st.dcs.length) throw err(409, 'add the domain controllers in the settings first');
     if (!search || typeof search.fetchEvents !== 'function') throw err(503, 'the event store is not available');
-    const t = NOW(), from = t - st.days * DAY, q = 'dst_port:(' + PORTS.join(' ') + ') AND dst_ip:(' + st.dcs.map((d) => d.ip).join(' ') + ')', LIMIT = 500000;
+    const t = NOW(), from = t - st.days * DAY, dcQ = 'dst_ip:(' + st.dcs.map((d) => d.ip).join(' OR ') + ')', q = 'dst_port:(' + PORTS.join(' OR ') + ') AND ' + dcQ, LIMIT = 500000;   // inside ( ) a space means AND: OR is spelt out
     let ev; try { ev = await search.fetchEvents({ q, from, to: t, limit: LIMIT }); }
     catch (e) { L.warn('ldaps-clients: SIEM search failed', { err: s(e.message, 120) }); const v = { at: iso(), by: who, days: st.days, events: 0, rows: [], error: 'the search failed (' + s(e.message, 100) + ')' }; put('scan', v); return view(); }
     const dcIp = new Set(st.dcs.map((d) => d.ip)), by = {};
@@ -155,7 +156,16 @@ function createLdapsClients({ state, log, now, search } = {}) {
       const n = s(f.srcname || f.src_hostname || e.src_host || '', 253).toLowerCase(); if (!r.name && n) r.name = n;
     }
     const rows = Object.values(by).map((r) => ({ ip: r.ip, name: r.name, dcs: [...r.dcs], ports: [...r.ports], count: r.count, first: r.first, last: r.last }));
-    put('scan', { at: iso(), by: who, days: st.days, events: ev.length, capped: ev.length >= LIMIT, rows });
+    // nothing on the LDAP ports: say why - no traffic to the DCs logged at all, or traffic on other ports only
+    let hint = '';
+    if (!rows.length) {
+      let any = []; try { any = await search.fetchEvents({ q: dcQ, from, to: t, limit: 50000 }); } catch (e) { any = []; L.warn('ldaps-clients: SIEM search (any port) failed', { err: s(e.message, 120) }); }
+      const ports = {}, srcs = {}; for (const e of any) { if (e.dst_port) ports[e.dst_port] = (ports[e.dst_port] || 0) + 1; const k = s(e.src_type || 'unknown', 30); srcs[k] = (srcs[k] || 0) + 1; }
+      const top = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => k + ' (' + n + ')').join(', ');
+      hint = !any.length ? 'The SIEM holds no traffic at all to the domain controllers in the last ' + st.days + ' days: the firewall between the clients and the domain controllers does not log these sessions (FortiGate: Log Allowed Traffic = All Sessions on the policies to the domain controllers, with the logs sent to the SIEM), or the clients sit on the domain controllers\' own subnet. The domain controller read-outs see every client either way.'
+        : 'The SIEM holds ' + any.length + ' event(s) to the domain controllers (ports ' + top(ports) + '; from ' + top(srcs) + ') but none on 389, 636, 3268 or 3269: the policies carrying LDAP may log security events only - set Log Allowed Traffic = All Sessions on them. The domain controller read-outs see every client either way.';
+    }
+    put('scan', { at: iso(), by: who, days: st.days, events: ev.length, capped: ev.length >= LIMIT, rows, hint });
     return view();
   }
 
