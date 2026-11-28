@@ -298,6 +298,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('netops/h3c.js');   // H3C Switch Manager: fleet, front panel, guided troubleshooting, four-eyes port changes (after netops)
   if (state) routeModules.push('collect/webhook-ingest.js');  // inbound webhooks POST /ingest/webhook/<name> (own token + HMAC); admin config /collect/webhooks
   if (state) routeModules.push('sysadmin/routes.js'); // AI Windows Server + Exchange Server Administrators (read-only WinRM checks, health, AI, change plans)
+  if (state) routeModules.push('sysadmin/ad-dns-health.js');   // AD & DNS Health: architecture, per-DC health, explainable ML on each DC's history, AI AD & DNS Engineer (read-only; after sysadmin)
   if (state) routeModules.push('soc/exchange-reports.js'); // Exchange Reports: read-only mailbox inventory, permissions, lists, OWA / ActiveSync, Exchange Online (after sysadmin: uses deps.sysadminInstance, deps.m365Graph)
   if (state) routeModules.push('soc/adchanges-routes.js'); // AD change auditing: AD changes (old -> new), lockout analyzer, policy changes, GPO report snapshots (after sysadmin: read-only gpo_report check)
   if (state) routeModules.push('zscaler/routes.js'); // AI Security Engineer — Zscaler (ZIA + ZPA read-only posture, change plans) — before duty (sets deps.zscalerInstance)

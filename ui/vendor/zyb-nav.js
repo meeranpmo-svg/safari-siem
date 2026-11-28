@@ -2020,6 +2020,21 @@ window.ZYB_NAV = [
     }
    },
    {
+    "h": "ad-dns-health.html",
+    "s": "AD & DNS Health",
+    "t": "AD & DNS Health - the directory's architecture, every domain controller's health and its DNS, with what is unusual",
+    "d": "The forest, domain, sites, site links and FSMO holders drawn with every domain controller coloured by health; dcdiag, replication, SYSVOL, time, DNS service, answers and errors per DC; findings with the fix; machine learning on each DC's own history (replication delay, DNS failures, query rate, clock) and the health trend projected a day ahead; the AI AD & DNS Engineer",
+    "k": ["active directory health", "domain controller", "dns health", "replication", "dcdiag", "repadmin", "fsmo", "sites", "dns server"],
+    "fw": {
+     "nca": [
+      "2-3",
+      "2-12"
+     ],
+     "pdpl": []
+    },
+    "g": "Servers"
+   },
+   {
     "h": "windows-servers.html",
     "s": "Windows Servers",
     "g": "Servers",

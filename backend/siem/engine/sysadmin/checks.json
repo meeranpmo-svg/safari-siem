@@ -484,7 +484,8 @@
    "scope": "windows",
    "when": "dc",
    "title": "Active Directory: FSMO role holders, functional levels, domain controllers",
-   "script": "if (-not (Get-Module -ListAvailable -Name ActiveDirectory)) { [pscustomobject]@{available=$false; reason='not a domain controller (the AD tools are not present)'} | ConvertTo-Json -Compress } else { Import-Module ActiveDirectory; $d = Get-ADDomain; $f = Get-ADForest; [pscustomobject]@{available=$true; domain=$d.DNSRoot; domain_mode=\"$($d.DomainMode)\"; forest_mode=\"$($f.ForestMode)\"; pdc=$d.PDCEmulator; rid=$d.RIDMaster; infrastructure=$d.InfrastructureMaster; schema=$f.SchemaMaster; naming=$f.DomainNamingMaster; dcs=@(Get-ADDomainController -Filter * | ForEach-Object { [pscustomobject]@{name=$_.HostName; site=$_.Site; ip=$_.IPv4Address; gc=$_.IsGlobalCatalog; read_only=$_.IsReadOnly; os=\"$($_.OperatingSystem)\"} })} | ConvertTo-Json -Compress -Depth 4 }"
+   "script": "if (-not (Get-Module -ListAvailable -Name ActiveDirectory)) { [pscustomobject]@{available=$false; reason='not a domain controller (the AD tools are not present)'} | ConvertTo-Json -Compress } else { Import-Module ActiveDirectory; $d = Get-ADDomain; $f = Get-ADForest; [pscustomobject]@{available=$true; domain=$d.DNSRoot; domain_mode=\"$($d.DomainMode)\"; forest_mode=\"$($f.ForestMode)\"; pdc=$d.PDCEmulator; rid=$d.RIDMaster; infrastructure=$d.InfrastructureMaster; schema=$f.SchemaMaster; naming=$f.DomainNamingMaster; dcs=@(Get-ADDomainController -Filter * | ForEach-Object { [pscustomobject]@{name=$_.HostName; site=$_.Site; ip=$_.IPv4Address; gc=$_.IsGlobalCatalog; read_only=$_.IsReadOnly; os=\"$($_.OperatingSystem)\"} })} | ConvertTo-Json -Compress -Depth 4 }",
+   "baseline": true
   },
   {
    "id": "dc_sysvol",
@@ -499,7 +500,8 @@
    "scope": "windows",
    "when": "dc",
    "title": "DNS server: service state and zones",
-   "script": "if (-not (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue)) { [pscustomobject]@{available=$false; reason='the DNS server role is not installed here'} | ConvertTo-Json -Compress } else { $svc = Get-Service DNS -ErrorAction SilentlyContinue; [pscustomobject]@{available=$true; service=\"$($svc.Status)\"; zones=@(Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated } | ForEach-Object { [pscustomobject]@{zone=$_.ZoneName; type=\"$($_.ZoneType)\"; ad_integrated=$_.IsDsIntegrated; dynamic=\"$($_.DynamicUpdate)\"; reverse=$_.IsReverseLookupZone} })} | ConvertTo-Json -Compress -Depth 4 }"
+   "script": "if (-not (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue)) { [pscustomobject]@{available=$false; reason='the DNS server role is not installed here'} | ConvertTo-Json -Compress } else { $svc = Get-Service DNS -ErrorAction SilentlyContinue; [pscustomobject]@{available=$true; service=\"$($svc.Status)\"; zones=@(Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated } | ForEach-Object { [pscustomobject]@{zone=$_.ZoneName; type=\"$($_.ZoneType)\"; ad_integrated=$_.IsDsIntegrated; dynamic=\"$($_.DynamicUpdate)\"; reverse=$_.IsReverseLookupZone} })} | ConvertTo-Json -Compress -Depth 4 }",
+   "baseline": true
   },
   {
    "id": "dc_time",
@@ -508,6 +510,30 @@
    "baseline": true,
    "title": "Time service: source and offset (Kerberos needs the clocks within 5 minutes)",
    "script": "$src = ((w32tm /query /source 2>&1) -join ' ').Trim(); $st = ((w32tm /query /status 2>&1) -join \"`n\"); $off = $null; if ($src -and $src -notmatch 'Local CMOS|Free-running') { $peer = ($src -replace ',0x.*$','').Trim(); $c = ((w32tm /stripchart /computer:$peer /samples:1 /dataonly 2>&1) -join \"`n\"); $m = [regex]::Match($c, '([+-]\\d+\\.\\d+)s'); if ($m.Success) { $off = [double]$m.Groups[1].Value } }; [pscustomobject]@{source=$src; local_clock=[bool]($src -match 'Local CMOS|Free-running'); offset_s=$off; status=$st} | ConvertTo-Json -Compress"
+  },
+  {
+   "id": "dc_sites",
+   "scope": "windows",
+   "when": "dc",
+   "baseline": true,
+   "title": "AD sites, subnets, site links and the domain controllers in each site (read only)",
+   "script": "if (-not (Get-Module -ListAvailable -Name ActiveDirectory)) { [pscustomobject]@{available=$false; reason='not a domain controller (the AD tools are not present)'} | ConvertTo-Json -Compress } else { Import-Module ActiveDirectory; $cn = { param($v) (($v -split ',')[0] -replace '^CN=','') }; $s = @(Get-ADReplicationSite -Filter * | ForEach-Object { [pscustomobject]@{name=$_.Name} }); $l = @(Get-ADReplicationSiteLink -Filter * | ForEach-Object { [pscustomobject]@{name=$_.Name; cost=$_.Cost; interval=$_.ReplicationFrequencyInMinutes; sites=@($_.SitesIncluded | ForEach-Object { & $cn $_ })} }); $n = @(Get-ADReplicationSubnet -Filter * | ForEach-Object { [pscustomobject]@{subnet=$_.Name; site=(& $cn $_.Site)} }); $d = @(Get-ADDomainController -Filter * | ForEach-Object { [pscustomobject]@{name=$_.HostName; site=$_.Site; ip=$_.IPv4Address; gc=[bool]$_.IsGlobalCatalog; rodc=[bool]$_.IsReadOnly; os=$_.OperatingSystem} }); [pscustomobject]@{available=$true; sites=$s; links=$l; subnets=$n; dcs=$d} | ConvertTo-Json -Compress -Depth 5 }"
+  },
+  {
+   "id": "dns_resolve",
+   "scope": "windows",
+   "when": "dc",
+   "baseline": true,
+   "title": "DNS answers from this domain controller: the DC locator SRV records, its own A record, an external name through the forwarders, with timings (read only)",
+   "script": "$dom = $env:USERDNSDOMAIN; if (-not $dom) { $dom = (Get-CimInstance Win32_ComputerSystem).Domain }; function T($n, $ty) { $sw = [Diagnostics.Stopwatch]::StartNew(); try { $r = @(Resolve-DnsName -Name $n -Type $ty -Server 127.0.0.1 -DnsOnly -QuickTimeout -ErrorAction Stop); $sw.Stop(); [pscustomobject]@{name=$n; type=$ty; ok=$true; answers=$r.Count; ms=[int]$sw.ElapsedMilliseconds} } catch { $sw.Stop(); [pscustomobject]@{name=$n; type=$ty; ok=$false; error=\"$($_.Exception.Message)\"; ms=[int]$sw.ElapsedMilliseconds} } }; $t = @((T \"_ldap._tcp.dc._msdcs.$dom\" 'SRV'), (T \"_kerberos._tcp.$dom\" 'SRV'), (T \"$($env:COMPUTERNAME).$dom\" 'A'), (T 'www.microsoft.com' 'A')); $f = @(); if (Get-Command Get-DnsServerForwarder -ErrorAction SilentlyContinue) { $f = @((Get-DnsServerForwarder).IPAddress | ForEach-Object { \"$_\" }) }; [pscustomobject]@{domain=$dom; tests=$t; forwarders=$f} | ConvertTo-Json -Compress -Depth 4"
+  },
+  {
+   "id": "dns_stats",
+   "scope": "windows",
+   "when": "dc",
+   "baseline": true,
+   "title": "DNS server counters since its last start: queries, responses, recursion failures and time-outs, SERVFAIL, NXDOMAIN, refused (read only)",
+   "script": "if (-not (Get-Command Get-DnsServerStatistics -ErrorAction SilentlyContinue)) { [pscustomobject]@{available=$false; reason='the DNS server role is not installed here'} | ConvertTo-Json -Compress } else { $s = Get-DnsServerStatistics; function P($o, $ns) { foreach ($n in $ns) { if ($o -and $o.PSObject.Properties[$n]) { return [int64]$o.$n } }; return $null }; $q = $s.QueryStatistics; $r = $s.RecursionStatistics; $e = $s.ErrorStatistics; [pscustomobject]@{available=$true; uptime_s=[int64]$s.TimeStatistics.TimeElapsedSinceLastServerStartTime.TotalSeconds; queries=(P $q @('TotalQueries')); responses=(P $q @('TotalResponses')); recursion_failures=(P $r @('RecursionFailure','Failures')); recursion_timeouts=(P $r @('Timeout','Timeouts')); servfail=(P $e @('ServFail','ServerFailure')); nxdomain=(P $e @('NxDomain','NameError')); refused=(P $e @('Refused'))} | ConvertTo-Json -Compress }"
   },
   {
    "id": "hv_host",
