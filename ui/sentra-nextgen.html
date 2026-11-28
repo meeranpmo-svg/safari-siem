@@ -26,17 +26,18 @@
 .ng-orb{transform-box:fill-box;transform-origin:center;animation:ng-breathe 4s ease-in-out infinite}.ng-halo{transform-box:fill-box;transform-origin:center;animation:ng-halo 4s ease-in-out infinite}
 .ng-spin{transform-box:fill-box;transform-origin:center;animation:ng-spin 40s linear infinite}.ng-draw{stroke-dasharray:100;animation:ng-draw 1.8s cubic-bezier(.2,.7,.2,1) both}
 .ng-dot{filter:drop-shadow(0 0 6px #ff4d5e)}.ng-fig{animation:ng-glow 3s ease-in-out infinite}
-@media (prefers-reduced-motion:reduce){.ng-orb,.ng-halo,.ng-spin,.ng-draw,.ng-fig{animation:none}}
+.ng-still .ng-orb,.ng-still .ng-halo,.ng-still .ng-spin,.ng-still .ng-draw,.ng-still .ng-fig{animation:none}
+.ng-mo{display:flex;gap:8px;align-items:center;justify-content:center;font-size:12px;color:#8b93a4;margin:6px 0 0}.ng-mo button{font-size:12px;padding:2px 10px}
 .ng-cap{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px}@media(max-width:1200px){.ng-cap{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(max-width:560px){.ng-cap{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ng-cap a{display:flex;flex-direction:column;justify-content:center;min-height:86px;padding:10px 8px;border-radius:10px;text-align:center;text-decoration:none;color:#e6ecf3;font-weight:700;font-size:13.5px;line-height:1.25;background:linear-gradient(160deg,rgba(43,200,185,.16),rgba(88,166,255,.08));border:1px solid rgba(43,200,185,.28);transition:transform .12s,border-color .12s}
 .ng-cap a:hover,.ng-cap a:focus-visible{transform:translateY(-2px);border-color:#2bc8b9;outline:none}.ng-cap a span{display:block;font-weight:400;font-size:11px;color:#8b93a4;margin-top:4px}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Security operations · platform</div><h1>Sentra Next-Gen SIEM</h1><div class="mut sm">Unify the data, hunt and detect, respond under human governance - measured on this installation</div></div><span class="sp"></span>
- <span class="muted" id="up"></span><a class="btn" href="soc-overview.html">SOC overview</a><a class="btn" href="ai-team.html">AI team</a><button type="button" id="refresh">⟳ Refresh</button></div>
+ <span class="muted" id="up"></span><a class="btn" href="soc-overview.html">SOC overview</a><a class="btn" href="ai-team.html">AI team</a><button type="button" id="motion" aria-pressed="true">Motion: on</button><button type="button" id="refresh">⟳ Refresh</button></div>
 <div id="err"></div>
 <div id="main" hidden>
  <div class="ng-hero"><h1>Powering the agentic SOC with cross-domain investigations<br>and governed, machine-speed response</h1><p>Every source in one pipeline, detections and hunting over all of it, and AI engineers that investigate and propose - a named person decides.</p></div>
- <div class="ng-g"><div id="wheel"></div><div class="ng-hl" id="hl"></div></div>
+ <div class="ng-g"><div><div id="wheel"></div><div class="ng-mo" id="mo" hidden></div></div><div class="ng-hl" id="hl"></div></div>
  <div class="ng-p" id="pillars"></div>
  <section class="card" style="margin-top:12px"><h2>Capabilities <span class="c">each opens the page in this platform that does it</span></h2><div class="ng-cap" id="caps"></div></section>
  <p class="mut sm" id="note" style="margin-top:12px"></p>
@@ -91,7 +92,13 @@
       + '<text x="' + C + '" y="' + (C - 6) + '" text-anchor="middle" fill="#fff" font-size="21" font-weight="800">Sentra</text><text x="' + C + '" y="' + (C + 20) + '" text-anchor="middle" fill="#fff" font-size="17" font-weight="700">Next-Gen SIEM</text></svg>';
     $('wheel').innerHTML = h;
   }
-  var RM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches), FIRST = true;
+  // movement: on unless the computer asks for reduced motion (Windows "Show animations in Windows" off - the default on Windows
+  // Server); the Motion switch overrides it for this browser (remembered locally - a convenience, nothing else is stored)
+  var OSRM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches), SAVED = null, FIRST = true, LAST = null;
+  try { SAVED = localStorage.getItem('zyb-ng-motion'); } catch (e) { SAVED = null; /* storage blocked: follow the computer's setting */ }
+  var RM = SAVED === 'on' ? false : SAVED === 'off' ? true : OSRM;
+  function motionUi() { document.body.classList.toggle('ng-still', RM); $('motion').textContent = 'Motion: ' + (RM ? 'off' : 'on'); $('motion').setAttribute('aria-pressed', RM ? 'false' : 'true');
+    $('mo').hidden = !(RM && OSRM && SAVED !== 'off'); $('mo').innerHTML = 'The movement is off because this computer has animations switched off (Windows: Settings → Accessibility → Visual effects → Animation effects). <button type="button" id="mo-on">Turn the movement on</button>'; }
   // the headline figures count up from 0 on the first draw (not on the minute refresh, not with reduced motion)
   function countUp() { [].forEach.call(document.querySelectorAll('#hl .ng-num'), function (el) { var to = Number(el.getAttribute('data-to')); if (!isFinite(to)) return;
     var dec = (String(el.getAttribute('data-to')).split('.')[1] || '').length, t0 = null;
@@ -110,8 +117,12 @@
     $('note').textContent = V.note || '';
     $('up').textContent = 'updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   }
-  function load() { return req('/soc/nextgen').then(function (V) { $('main').hidden = false; $('err').innerHTML = ''; draw(V); }, function (e) {
-    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'Sentra Next-Gen SIEM is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
+  // nothing to draw from the SIEM: the wheel is still drawn - with the last good reading of this visit, or empty ("not read") - and
+  // the reason is shown above it, so the page never goes blank
+  var SKELETON = {"pillars":{"unify":0,"detect":0,"respond":0},"segments":[{"id":"data","pillar":"unify","title":"First & third-party data","page":"soc-sources.html","state":"none","figure":"–","sub":"not read","next":"Connect the first log source (Connections & Setup)"},{"id":"pipeline","pillar":"unify","title":"Real-time data pipeline","page":"pipeline-health.html","state":"none","figure":"–","sub":"not read","next":"No events flowing yet"},{"id":"collect","pillar":"unify","title":"Agents & collectors","page":"agents.html","state":"none","figure":"–","sub":"not read","next":"Install the Windows agent or point syslog at the platform"},{"id":"search","pillar":"detect","title":"Lightning search","page":"soc-hunt.html","state":"none","figure":"–","sub":"not read","next":"The event store is not answering - check ClickHouse"},{"id":"intel","pillar":"detect","title":"Threat intelligence","page":"soc-ti.html","state":"none","figure":"–","sub":"not read","next":"Load a threat-intelligence feed"},{"id":"detections","pillar":"detect","title":"AI-powered detections","page":"soc-alerts.html","state":"none","figure":"–","sub":"not read","next":"Load the detection rules"},{"id":"cases","pillar":"respond","title":"Case management","page":"soc-cases.html","state":"none","figure":"–","sub":"not read","next":"Open a case from an alert to start"},{"id":"investigate","pillar":"respond","title":"Agentic investigations","page":"ai-team.html","state":"none","figure":"–","sub":"not read","next":"Every AI finding is a proposal: a named person decides"},{"id":"soar","pillar":"respond","title":"Governed SOAR","page":"soar.html","state":"none","figure":"–","sub":"not read","next":"Switch on the first playbook (four-eyes approval stays)"}],"headline":[{"id":"noise","value":null,"unit":"%","label":"Noise removed before an analyst sees it","basis":"the SIEM did not answer","why":"not read"},{"id":"mttr","value":null,"unit":"min","label":"Median time to resolve an alert (30 days)","basis":"the SIEM did not answer","why":"not read"},{"id":"fp","value":null,"unit":"%","label":"Closed alerts that were false positives (30 days) - lower is better","basis":"the SIEM did not answer","why":"not read"},{"id":"eps","value":null,"unit":"eps","label":"Events per second, right now","basis":"the SIEM did not answer","why":"not read"}],"note":""};
+  function load() { return req('/soc/nextgen').then(function (V) { LAST = V; $('main').hidden = false; $('err').innerHTML = V.partial ? '<div class="card"><div class="warn">' + esc(V.note) + '</div></div>' : ''; draw(V); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'Sentra Next-Gen SIEM is not on this server yet - run the platform update (the graphics below are empty until then).' : e.status === 0 ? 'The SIEM is not reachable - the graphics below show ' + (LAST ? 'the last reading.' : 'no figures yet.') : 'The SIEM could not give the figures (' + e.message + ') - the graphics below show ' + (LAST ? 'the last reading.' : 'no figures yet.')) + '</div></div>';
+    $('main').hidden = false; draw(LAST || SKELETON); }); }
   // what the platform does, each tile to the page that does it (fixed navigation - the figures are in the wheel above)
   var CAPS = [['Incident Response', 'incident-response.html', 'cases, tasks, evidence'], ['Correlation', 'soc-alerts.html', 'related events merged into one alert'], ['Automated Response', 'soar.html', 'governed, four-eyes'],
     ['Playbook Designer', 'soc-response.html', 'response steps per threat'], ['Trends and Patterns', 'soc-performance.html', 'volumes and response times'], ['Device Analytics Behaviour', 'soc-ueba.html', 'UEBA baselines per user and host'],
@@ -120,6 +131,10 @@
     ['Threat Hunting', 'soc-hunt.html', 'search and ML hunts'], ['Predictive Analytics', 'aiops.html', 'trends and forecasts'], ['Geographical Visualisation', 'network-geomap.html', 'sites on the map of Saudi Arabia'], ['Latest Vulnerabilities', 'vuln-dashboard.html', 'findings and their trend']];
   $('caps').innerHTML = CAPS.map(function (c) { return '<a href="' + esc(c[1]) + '">' + esc(c[0]) + '<span>' + esc(c[2]) + '</span></a>'; }).join('');
   $('refresh').addEventListener('click', function () { load(); });
+  function setMotion(on) { RM = !on; SAVED = on ? 'on' : 'off'; try { localStorage.setItem('zyb-ng-motion', SAVED); } catch (e) { /* storage blocked: it lasts for this visit only */ } motionUi(); if (LAST || !$('main').hidden) { FIRST = on; draw(LAST || SKELETON); } }
+  $('motion').addEventListener('click', function () { setMotion(RM); });
+  document.addEventListener('click', function (e) { if (e.target && e.target.id === 'mo-on') setMotion(true); });
+  motionUi();
   load();
   // live: the figures are read again every minute while the page is in view
   (function again() { setTimeout(function () { if (!document.hidden) load().then(again, again); else again(); }, 60000); })();

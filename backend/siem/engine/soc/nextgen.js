@@ -20,30 +20,32 @@ const median = (a) => { if (!a.length) return null; const s = a.slice().sort((x,
 const pct = (a, b) => (b ? Math.round(1000 * a / b) / 10 : null);
 
 // everything the page shows, from plain numbers (no engine objects) so it can be tested on its own
-function analyse(x, now = Date.now()) {
+function analyse(x0, now = Date.now()) {
+  // every list is taken as a list, whatever shape a part of the platform answered in (a count, an object, null)
+  const L = (v) => (Array.isArray(v) ? v.filter((e) => e && typeof e === 'object') : []), x = x0 || {};
   const from = now - 30 * DAY;
   // ---- UNIFY
-  const src = x.sources || [], live = src.filter((s) => s.last_seen && now - s.last_seen <= 15 * 60000);
+  const src = L(x.sources), live = src.filter((s) => s.last_seen && now - s.last_seen <= 15 * 60000);
   const types = [...new Set(src.map((s) => s.src_type).filter(Boolean))], cloud = types.filter((t) => CLOUD.test(t));
   const collectors = [...new Set(src.map((s) => s.collector).filter(Boolean))];
-  const pipe = x.pipeline || {}, stages = pipe.stages || [], stageErr = stages.reduce((a, s) => a + (s.errors || 0), 0), stageCalls = stages.reduce((a, s) => a + (s.calls || 0), 0);
+  const pipe = x.pipeline || {}, stages = L(pipe.stages), stageErr = stages.reduce((a, s) => a + (s.errors || 0), 0), stageCalls = stages.reduce((a, s) => a + (s.calls || 0), 0);
   const parseErr = src.reduce((a, s) => a + (s.parse_errors_since_start || 0), 0), srcEvents = src.reduce((a, s) => a + (s.events_since_start || 0), 0);
   // ---- HUNT & DETECT
-  const det = x.detector || {}, rules = det.rules || [];
+  const det = x.detector || {}, rules = L(det.rules);
   const matches = rules.reduce((a, r) => a + (r.matches || 0), 0), suppressed = rules.reduce((a, r) => a + (r.suppressed || 0), 0), ruleAlerts = rules.reduce((a, r) => a + (r.alerts || 0), 0);
   const firing = rules.filter((r) => r.alerts).length, intel = x.intel || {}, iocs = (intel.ip || 0) + (intel.domain || 0) + (intel.hash || 0);
   const intelHits = Object.values(intel.hits || {}).reduce((a, n) => a + (Number(n) || 0), 0);
   // ---- RESPOND
-  const A = (x.alerts || []).filter((a) => (a.created || 0) >= from), closed = A.filter((a) => /^closed/.test(String(a.status || '')));
+  const A = (L(x.alerts)).filter((a) => (a.created || 0) >= from), closed = A.filter((a) => /^closed/.test(String(a.status || '')));
   const fp = closed.filter((a) => a.status === 'closed-false-positive').length;
   const res = closed.filter((a) => a.closed_at > a.created).map((a) => (a.closed_at - a.created) / 60000);
   const ack = A.filter((a) => a.ack_at > a.created).map((a) => (a.ack_at - a.created) / 60000);
-  const openAlerts = (x.alerts || []).filter((a) => !/^closed/.test(String(a.status || ''))).length, merged = (x.alertStats || {}).merged || 0;
-  const C = x.cases || [], openCases = C.filter((c) => !/closed|resolved/.test(String(c.status || ''))).length;
+  const openAlerts = (L(x.alerts)).filter((a) => !/^closed/.test(String(a.status || ''))).length, merged = (x.alertStats || {}).merged || 0;
+  const C = L(x.cases), openCases = C.filter((c) => !/closed|resolved/.test(String(c.status || ''))).length;
   const caseRes = C.filter((c) => c.closed_at && c.created && c.closed_at >= from).map((c) => (c.closed_at - c.created) / 3600000);
-  const runs = (x.soarRuns || []).filter((r) => (r.at || 0) >= from), autoRuns = runs.filter((r) => r.auto).length;
-  const duty = x.dutyItems || [], dutyOpen = duty.filter((d) => !/resolved|closed/.test(String(d.status || ''))).length, dutyFixed = duty.filter((d) => d.status === 'resolved' && (d.resolved_at || d.updated || 0) >= from).length;
-  const aiCalls = (x.aiLedger || []).filter((l) => Date.parse(l.day) >= from - DAY).reduce((a, l) => a + (l.calls || 0), 0);
+  const runs = (L(x.soarRuns)).filter((r) => (r.at || 0) >= from), autoRuns = runs.filter((r) => r.auto).length;
+  const duty = L(x.dutyItems), dutyOpen = duty.filter((d) => !/resolved|closed/.test(String(d.status || ''))).length, dutyFixed = duty.filter((d) => d.status === 'resolved' && (d.resolved_at || d.updated || 0) >= from).length;
+  const aiCalls = (L(x.aiLedger)).filter((l) => Date.parse(l.day) >= from - DAY).reduce((a, l) => a + (l.calls || 0), 0);
 
   const seg = (id, pillar, title, page, state, figure, sub, next) => ({ id, pillar, title, page, state, figure, sub, next });
   const segments = [
@@ -99,7 +101,14 @@ function gather(deps) {
 
 function register(api, deps) {
   const P = prefixOf(deps);
-  api.route('GET', `${P}/soc/nextgen`, wrap(deps, null, (ctx) => ctx.ok(analyse(gather(deps), deps.now ? deps.now() : Date.now()))));
+  // a part of the platform that answers in an unexpected shape never blanks the page: the overview falls back to what could be
+  // measured from nothing (every section "not set"), says why, and the detail goes to the log
+  const EMPTY = { sources: [], pipeline: {}, detector: {}, intel: {}, search: false, alerts: [], alertStats: {}, cases: [], soarRuns: [], dutyItems: [], aiLedger: [] };
+  api.route('GET', `${P}/soc/nextgen`, wrap(deps, null, (ctx) => { const t = deps.now ? deps.now() : Date.now();
+    let v; try { v = analyse(gather(deps), t); } catch (e) {
+      if (deps.log && deps.log.every) deps.log.every('nextgen:analyse', 600000, 'warn', 'next-gen overview could not be built from the live figures', { err: String(e.message).slice(0, 200) });
+      v = Object.assign(analyse(Object.assign({}, EMPTY), t), { partial: true, note: 'The live figures could not be read just now (the detail is in the SIEM log) - the wheel shows what could be measured.' }); }
+    return ctx.ok(v); }));
 }
 
 module.exports = { register, analyse, gather };

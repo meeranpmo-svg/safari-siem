@@ -69,3 +69,11 @@ test('route: GET /api/soc/soc/nextgen answers a viewer from the live parts', asy
   const r = await api.call('GET', path, { role: 'viewer', user: 'vera.syn' });
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.segments.length, 9); assert.equal(r.body.totals.live_sources, 2);
 });
+
+test('a part of the platform answering in an unexpected shape never breaks the overview (the graphics went blank on a server)', () => {
+  const N = require('../engine/soc/nextgen');
+  for (const x of [{ detector: { rules: 40 }, sources: { a: 1 }, alerts: null, pipeline: { stages: 5 }, cases: 'x', intel: null, soarRuns: [null, 3] }, {}, null]) {
+    const v = N.analyse(x, Date.parse('2026-11-28T09:00:00Z'));
+    assert.ok(Array.isArray(v.segments) && v.segments.length >= 6 && v.pillars && Array.isArray(v.headline), JSON.stringify(x));
+  }
+});
