@@ -277,6 +277,9 @@ function registerDuty(srv, app, opts = {}) {
   // CrowdStrike Falcon EDR (engine/falcon-manager.js): hosts, sensor health, alerts, policies, coverage, four-eyes containment / alert actions, AI Endpoint Security Administrator
   const CSF = optional('./falcon-manager');
   if (CSF) { app.addons.falcon = CSF.createFalconManager(app, { now: opts.now, sdk: opts.falconSdk, getKey: opts.falconKey, request: opts.falconRequest, read: opts.falconRead }); CSF.registerFalcon(srv, app, app.addons.falcon, { noTimer: opts.noTimer }); }
+  // Agent rollout (engine/agent-rollout.js): Windows computers without an asset agent, deployment keys bound to the computers picked
+  const ARO = optional('./agent-rollout');
+  if (ARO && app.agentgw) ARO.registerAgentRollout(srv, app, ARO.createAgentRollout(app, { now: opts.now }));
   const HVN = optional('./hyperv-netmap');
   if (HVN) { app.addons.hypervNetmap = HVN.createHypervNetmap(app, { now: opts.now }); HVN.registerHypervNetmap(srv, app, app.addons.hypervNetmap); }
   if (HVM) { app.addons.hypervManager = HVM.createHypervManager(app, { now: opts.now, netmap: app.addons.hypervNetmap }); HVM.registerHypervManager(srv, app, app.addons.hypervManager); }

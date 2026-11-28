@@ -27,22 +27,37 @@ function createAgentGateway({ store, audit, config }) {
   }
 
   // ---- admin: issue / list / revoke enrolment tokens ------------------------------------------------------------
+  // a DEPLOYMENT key (body.hosts): one key for a rollout to named computers only - it enrols each listed computer once (its
+  // short name, case-insensitive), nothing else, and expires after body.hours (1-168, default 24). Without hosts: one-time key.
+  const HOST = /^[A-Za-z0-9][A-Za-z0-9-]{0,62}(?:\.[A-Za-z0-9-]{1,63}){0,6}$/;
+  const shortHost = (h) => String(h || '').trim().split('.')[0].toUpperCase();
   function issueToken(body, who) {
+    const b = body || {};
+    let hosts = null, hours = ttlH;
+    if (b.hosts !== undefined) {
+      if (!Array.isArray(b.hosts) || !b.hosts.length) throw bad('hosts: a list of at least one computer name', 400);
+      if (b.hosts.length > 500) throw bad('hosts: at most 500 computers per deployment key', 400);
+      for (const [i, h] of b.hosts.entries()) if (typeof h !== 'string' || !HOST.test(h.trim())) throw bad(`hosts[${i}]: not a computer name (letters, digits, - and dots)`, 400);
+      hosts = [...new Set(b.hosts.map(shortHost))];
+      if (b.hours !== undefined) { hours = Number(b.hours); if (!Number.isInteger(hours) || hours < 1 || hours > 168) throw bad('hours: 1-168 (a deployment key lives at most a week)', 400); }
+    } else if (b.hours !== undefined) throw bad('hours: only for a deployment key (with hosts)', 400);
     const token = newToken();
     const now = Date.now();
     const rec = {
       id: tokId(token), prefix: token.slice(0, 8), created_by: who && who.user, created_at: new Date(now).toISOString(),
-      expires_at: new Date(now + ttlH * 3600 * 1000).toISOString(),
-      note: asset.s(body && body.note, 300) || null, site: asset.s(body && body.site, 200) || null,
+      expires_at: new Date(now + hours * 3600 * 1000).toISOString(),
+      note: asset.s(b.note, 300) || null, site: asset.s(b.site, 200) || null,
       used_at: null, used_by_agent: null,
     };
+    if (hosts) Object.assign(rec, { kind: 'deployment', hosts, enrolled: [] });
     tokens.put(rec);
-    if (audit) audit({ by: who && who.user, role: who && who.role, action: 'agent.token.issue', target: token.slice(0, 8), detail: { note: rec.note, site: rec.site, expires_at: rec.expires_at } });
+    if (audit) audit({ by: who && who.user, role: who && who.role, action: 'agent.token.issue', target: token.slice(0, 8), detail: { note: rec.note, site: rec.site, expires_at: rec.expires_at, deployment_hosts: hosts ? hosts.length : undefined } });
     // the raw token is returned exactly once; it is never stored in plaintext elsewhere or logged
-    return { token, expires_at: rec.expires_at, note: rec.note, site: rec.site, install_hint: `printf '%s\\n' '${token}' | itam-agent enrol --server https://<portal-url>${(config && config.api && config.api.agent_prefix) || '/agent'} --token-stdin` };
+    return { token, expires_at: rec.expires_at, note: rec.note, site: rec.site, kind: rec.kind || 'one-time', hosts: hosts || undefined, install_hint: `printf '%s\\n' '${token}' | itam-agent enrol --server https://<portal-url>${(config && config.api && config.api.agent_prefix) || '/agent'} --token-stdin` };
   }
   function listTokens() {
-    return tokens.all().map((t) => ({ token_prefix: t.prefix || String(t.id).slice(0, 8), created_by: t.created_by, created_at: t.created_at, expires_at: t.expires_at, note: t.note, site: t.site, used_at: t.used_at, used_by_agent: t.used_by_agent, revoked: !!t.revoked }));
+    return tokens.all().map((t) => ({ token_prefix: t.prefix || String(t.id).slice(0, 8), created_by: t.created_by, created_at: t.created_at, expires_at: t.expires_at, note: t.note, site: t.site, used_at: t.used_at, used_by_agent: t.used_by_agent, revoked: !!t.revoked,
+      kind: t.kind || 'one-time', hosts: t.kind === 'deployment' ? (t.hosts || []).length : undefined, enrolled: t.kind === 'deployment' ? (t.enrolled || []).length : undefined }));
   }
   function revokeToken(prefix, who) {
     // the first 8 characters shown in the list, matching exactly one token - a short prefix could revoke the wrong one
@@ -93,6 +108,9 @@ function createAgentGateway({ store, audit, config }) {
     if (!t || t.revoked) throw bad('invalid enrolment token', 401, 'enrol_bad_token');
     if (t.used_at) throw bad('enrolment token already used', 401, 'enrol_used');
     if (Date.parse(t.expires_at) < Date.now()) throw bad('enrolment token expired', 401, 'enrol_expired');
+    const dh = t.kind === 'deployment' ? shortHost(body.hostname || body.name) : null;
+    if (t.kind === 'deployment' && !(t.hosts || []).includes(dh)) throw bad('this deployment key is not for this computer', 401, 'enrol_not_listed');
+    if (t.kind === 'deployment' && (t.enrolled || []).some((e) => e.host === dh)) throw bad('this computer already enrolled with this deployment key', 401, 'enrol_used');
     const key = crypto.randomBytes(32).toString('hex');
     const id = newAgentId();
     const now = new Date().toISOString();
@@ -103,7 +121,8 @@ function createAgentGateway({ store, audit, config }) {
       status: 'active', enrolled_at: now, last_seen: now, last_report_at: null, last_seq: 0, nonces: [], asset_id: null,
     };
     agents.put(agentRec);
-    tokens.patch(t.id, (o) => { o.used_at = now; o.used_by_agent = id; });
+    if (t.kind === 'deployment') tokens.patch(t.id, (o) => { o.enrolled = (o.enrolled || []).concat([{ host: dh, agent: id, at: now }]); if (o.enrolled.length >= (o.hosts || []).length) { o.used_at = now; o.used_by_agent = id; } return o; });
+    else tokens.patch(t.id, (o) => { o.used_at = now; o.used_by_agent = id; });
     if (audit) audit({ by: `agent:${id}`, role: 'system', action: 'agent.enrol', target: id, detail: { platform: agentRec.platform, name: agentRec.name, site: agentRec.site, token_prefix: token.slice(0, 8) } });
     // key returned exactly once
     return { agent_id: id, agent_key: key, heartbeat_interval_s: 3600 };

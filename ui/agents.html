@@ -11,10 +11,14 @@ pre.cmd{white-space:pre-wrap;word-break:break-all;background:rgba(127,140,160,.1
 .frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;align-items:end}.frm label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
 .note{border-left:3px solid #f59f00;padding:6px 10px;border-radius:4px;background:rgba(245,159,0,.08);font-size:12.5px;margin:6px 0}.ok{color:#3fb950}
 .steps li{margin:0 0 6px}
+.ro-f{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}.ro-t{max-height:380px;overflow:auto;border:1px solid rgba(127,140,160,.2);border-radius:8px}
+.ro-t table{margin:0}.ro-t tr.sel td{background:rgba(88,166,255,.08)}.st{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600}.st.none{background:rgba(255,123,114,.16);color:#ff7b72}.st.silent{background:rgba(227,179,65,.16);color:#e3b341}.st.connected{background:rgba(47,212,122,.15);color:#2fd47a}
+.wiz{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 6px}.wiz button.on{background:#1f6feb;color:#fff;border-color:#1f6feb}.prog{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px;margin-top:8px}.prog>div{border:1px solid rgba(127,140,160,.25);border-radius:8px;padding:6px 9px;font-size:12.5px}.prog .done{border-color:rgba(47,212,122,.6)}.prog .done b::before{content:'✓ ';color:#2fd47a}.prog .wait b::before{content:'… ';color:#8b93a4}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Platform · agents · downloads</div><h1>Agents &amp; Downloads</h1><div class="mut sm">Download an agent from the platform, check its fingerprint, connect it with a one-time key - for servers, desktops and the computers at project sites that are not on the company network</div></div><span class="sp"></span><span class="muted" id="up"></span></div>
 <div id="err"></div>
 <div class="k" id="kp"></div>
+<section class="card" id="roc"><h2>Install on many Windows computers <span class="c">pick the computers without an agent - one key for exactly those, then one script</span></h2><div id="ro"><div class="empty">Loading…</div></div></section>
 <section class="card"><h2>How the agents reach the platform</h2>
  <ul class="steps sm">
   <li><b>Outbound only.</b> Every agent opens an HTTPS connection to <code id="host1"></code> on port 443 - it never listens and needs no inbound firewall rule. A computer at a project site connects over the internet or a site VPN.</li>
@@ -101,5 +105,97 @@ pre.cmd{white-space:pre-wrap;word-break:break-all;background:rgba(127,140,160,.1
       drawAgents(); $('up').textContent = M ? 'packages built ' + String(M.built).replace('T', ' ').slice(0, 16) + ' UTC' : '';
     });
   }
+})();
+</script>
+<script>
+/* Install on many Windows computers: the Windows computers in IT Asset Management without an asset agent (/api/itam/agents/rollout),
+   a deployment key that enrols only the computers picked (each once, expires within a week - /api/itam/agents/rollout/key, admin), and
+   three ways to run it: a push from the administrator's own PC with their own Windows rights (Invoke-Command / WinRM - no password
+   reaches the platform), a Group Policy computer start-up script, or one computer by hand. Every way downloads the agent from this
+   portal and checks its SHA-256 before running it. The page then ticks off each computer as its agent connects. */
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, ME = { role: 'viewer', user: '' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  var ORG = window.ZYB_ORG || {}, SERVER = 'https://' + (ORG.portal_host || location.host), V = null, SEL = {}, F = { st: 'todo', site: '', type: '', q: '' }, KEY = null, WAY = 'push', SHA = '', TIMER = null;
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(new Error('IT Asset Management is not reachable')); }; x.send(b ? JSON.stringify(b) : null); }); }
+  var psq = function (x) { return "'" + String(x).replace(/'/g, "''") + "'"; };
+  // the same block runs on every computer: download from the portal, check the fingerprint, enrol with the key from a file, install
+  function block() {
+    return "param($Server, $Sha, $Key)\n"
+      + "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $ErrorActionPreference = 'Stop'\n"
+      + "if ((Get-ScheduledTask -TaskName 'Sentra Asset Agent' -ErrorAction SilentlyContinue) -and (Test-Path \"$env:ProgramData\\SentraAssetAgent\\agent.key\")) { return \"$env:COMPUTERNAME - already installed\" }\n"
+      + "$d = Join-Path $env:ProgramData 'SentraAgent-setup'; New-Item -ItemType Directory -Force $d | Out-Null\n"
+      + "$f = Join-Path $d 'sentra-asset-agent.ps1'; $p = Invoke-RestMethod \"$Server/agent/packages/sentra-asset-agent.ps1\"\n"
+      + "[IO.File]::WriteAllBytes($f, [Convert]::FromBase64String($p.b64))\n"
+      + "if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $Sha) { Remove-Item $f -Force; throw \"$env:COMPUTERNAME - the downloaded agent does not match its fingerprint - stopped\" }\n"
+      + "$k = Join-Path $d 'enrol.key'; Set-Content -LiteralPath $k -Value $Key -NoNewline\n"
+      + "try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f -Server \"$Server/agent\" -Install -TokenFile $k | Out-Null } finally { if (Test-Path $k) { Remove-Item $k -Force } ; Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }\n"
+      + "\"$env:COMPUTERNAME - installed\"";
+  }
+  function scripts() {
+    var hosts = KEY.hosts, H = '@(' + hosts.map(psq).join(', ') + ')', head = '# Sentra asset agent - deployment ' + KEY.prefix + '... valid until ' + KEY.expires_at.replace('T', ' ').slice(0, 16) + ' UTC, only for the ' + hosts.length + ' computer(s) below, each once.\n';
+    return {
+      push: head + '# Run in PowerShell AS ADMINISTRATOR on your admin PC or a domain controller, with an account that is admin on these computers (WinRM on).\n'
+        + '$Computers = ' + H + '\n$Install = {\n' + block() + '\n}\n'
+        + 'Invoke-Command -ComputerName $Computers -ScriptBlock $Install -ArgumentList ' + psq(SERVER) + ', ' + psq(SHA.toUpperCase()) + ', ' + psq(KEY.token) + ' -ThrottleLimit 16 -ErrorAction Continue -ErrorVariable failed\n'
+        + 'if ($failed) { "Not reached / failed:"; $failed | ForEach-Object { \'  \' + $_.TargetObject + \': \' + $_.Exception.Message } }',
+      gpo: head + '# Group Policy: Computer Configuration > Policies > Windows Settings > Scripts > Startup > PowerShell Scripts - add this file.\n'
+        + '# Each listed computer installs the agent at its next start-up; the others skip it. Remove the policy once every computer shows connected.\n'
+        + 'if ($env:COMPUTERNAME -notin ' + H + ') { return }\n& {\n' + block() + '\n} ' + psq(SERVER) + ' ' + psq(SHA.toUpperCase()) + ' ' + psq(KEY.token),
+      one: head + '# On the computer itself: open PowerShell AS ADMINISTRATOR, paste and press Enter.\n& {\n' + block() + '\n} ' + psq(SERVER) + ' ' + psq(SHA.toUpperCase()) + ' ' + psq(KEY.token)
+    };
+  }
+  function list() { return V.computers.filter(function (c) { return (F.st === 'all' || (F.st === 'todo' ? c.state !== 'connected' : c.state === F.st)) && (!F.site || c.site === F.site) && (!F.type || (F.type === 'servers' ? c.type === 'server' || c.type === 'vm' : c.type === 'workstation' || c.type === 'laptop'))
+    && (!F.q || (c.name + ' ' + c.host + ' ' + c.ip + ' ' + c.os).toLowerCase().indexOf(F.q.toLowerCase()) >= 0); }); }
+  function draw() {
+    var K = V.kpis, L = list(), n = Object.keys(SEL).length;
+    $('ro').innerHTML = '<div class="k">' + ['Windows computers:' + K.windows, 'Agent connected:' + K.connected, 'Silent agent:' + K.silent, 'No agent yet:' + K.none].map(function (x, i) { var a = x.split(':'); return '<div class="t ' + ['', 'ok', K.silent ? 'warn' : '', K.none ? 'bad' : 'ok'][i] + '"><div class="l">' + esc(a[0]) + '</div><div class="v">' + esc(a[1]) + '</div></div>'; }).join('') + '</div>'
+      + '<p class="sm"><b>1.</b> Pick the computers. <b>2.</b> ' + (can('admin') ? 'Create the key' : 'An administrator creates the key') + ' - it works only for these computers, once each. <b>3.</b> Run one script. <b>4.</b> Watch them connect here.</p>'
+      + '<div class="ro-f"><select id="ro-st" aria-label="Show"><option value="todo">Need an agent (none or silent)</option><option value="none">No agent yet</option><option value="silent">Silent agent</option><option value="connected">Connected</option><option value="all">All Windows computers</option></select>'
+      + '<select id="ro-ty" aria-label="Type"><option value="">Servers and PCs</option><option value="servers">Servers and VMs</option><option value="pcs">PCs and laptops</option></select>'
+      + '<select id="ro-si" aria-label="Site"><option value="">Every site</option>' + V.sites.map(function (x) { return '<option' + (F.site === x ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select>'
+      + '<input id="ro-q" type="search" placeholder="Search name, IP, OS" aria-label="Search" value="' + esc(F.q) + '"><button type="button" id="ro-all">Select all shown (' + L.length + ')</button><button type="button" id="ro-none">Clear</button><b class="sm" id="ro-n">' + n + ' selected</b></div>'
+      + '<div class="ro-t">' + (L.length ? '<table><thead><tr><th></th><th>Computer</th><th>Type</th><th>OS</th><th>Site</th><th>Agent</th></tr></thead><tbody>' + L.slice(0, 1000).map(function (c) { var on = !!SEL[c.host];
+        return '<tr class="' + (on ? 'sel' : '') + '"><td><input type="checkbox" data-h="' + esc(c.host) + '"' + (on ? ' checked' : '') + ' aria-label="' + esc(c.host) + '"></td><td><b>' + esc(c.host) + '</b>' + (c.ip ? '<div class="mut sm">' + esc(c.ip) + '</div>' : '') + '</td><td class="sm">' + esc(c.type) + '</td><td class="sm">' + esc(c.os || 'not known yet') + '</td><td class="sm">' + esc(c.site) + '</td><td><span class="st ' + esc(c.state) + '">' + esc(c.state === 'none' ? 'no agent' : c.state) + '</span></td></tr>'; }).join('') + '</tbody></table>'
+        : '<div class="empty">' + esc(V.computers.length ? 'No computer matches.' : 'No Windows computer in IT Asset Management yet - run discovery (Active Directory) first, or type the names below.') + '</div>') + '</div>'
+      + '<details style="margin-top:8px"><summary class="sm">Or type / paste computer names (one per line, or separated by commas)</summary><textarea id="ro-paste" rows="3" style="width:100%;box-sizing:border-box" placeholder="HQ-FS-01&#10;HQ-SQL-01"></textarea><button type="button" id="ro-add">Add these</button></details>'
+      + (can('admin') ? '<div class="ro-f" style="margin-top:10px"><label class="sm">Key valid for <select id="ro-h"><option value="24">24 hours</option><option value="72">3 days</option><option value="168">7 days (Group Policy)</option></select></label><button type="button" class="pri" id="ro-go"' + (n && SHA ? '' : ' disabled') + '>Create the deployment key for ' + n + ' computer(s)</button>' + (SHA ? '' : '<span class="sm err">The agent package is not built on this server - run the platform update.</span>') + '</div>' : '<p class="mut sm">An administrator creates the deployment key.</p>')
+      + '<div id="ro-out"></div>' + deps();
+    $('ro-st').value = F.st; $('ro-ty').value = F.type;
+    if (KEY) out();
+  }
+  function deps() { var D = (V.deployments || []).filter(function (d) { return !d.revoked; }).slice(0, 8); if (!D.length) return '';
+    return '<h3 style="margin-top:14px">Deployment keys</h3><table><thead><tr><th>Key</th><th>Computers</th><th>Connected</th><th>By</th><th>Valid until</th></tr></thead><tbody>' + D.map(function (d) { return '<tr><td class="mono">' + esc(d.token_prefix) + '…</td><td>' + esc(d.hosts) + '</td><td>' + esc(d.enrolled) + ' / ' + esc(d.hosts) + (d.used_at ? ' <span class="st connected">done</span>' : '') + '</td><td class="sm">' + esc(d.created_by) + '</td><td class="sm">' + (d.expired ? '<span class="st none">expired</span>' : esc(String(d.expires_at).replace('T', ' ').slice(0, 16))) + '</td></tr>'; }).join('') + '</tbody></table>'; }
+  function out() {
+    var S = scripts(), byHost = {}; V.computers.forEach(function (c) { byHost[c.host] = c; });
+    var done = KEY.hosts.filter(function (h) { return byHost[h] && byHost[h].state === 'connected'; }).length;
+    $('ro-out').innerHTML = '<p class="note">Deployment key <b>' + esc(KEY.prefix) + '…</b> for ' + KEY.hosts.length + ' computer(s), valid until ' + esc(KEY.expires_at.replace('T', ' ').slice(0, 16)) + ' UTC. The scripts below hold it - copy what you need now; it is not shown again. It enrols only these computers, each once.</p>'
+      + '<div class="wiz">' + [['push', 'Push from my admin PC (servers)'], ['gpo', 'Group Policy start-up script (many PCs)'], ['one', 'One computer by hand']].map(function (w) { return '<button type="button" data-way="' + w[0] + '" class="' + (WAY === w[0] ? 'on' : '') + '">' + w[1] + '</button>'; }).join('') + '</div>'
+      + '<p class="sm mut">' + { push: 'Uses your own Windows rights over WinRM (on by default on Windows Server). No password is given to this platform. Computers that cannot be reached are listed at the end - use Group Policy or "one computer" for those.', gpo: 'Save as install-sentra-agent.ps1, add it as a computer start-up PowerShell script in a GPO linked to the computers\' OU. Computers not on the list skip it; installed ones skip it too.', one: 'Paste into PowerShell run as Administrator on the computer.' }[WAY] + '</p>'
+      + '<pre class="cmd" id="ro-script">' + esc(S[WAY]) + '</pre><button type="button" class="pri" data-copy1="ro-script">Copy</button>'
+      + (WAY === 'gpo' ? ' <button type="button" id="ro-dl">⬇ Download install-sentra-agent.ps1</button>' : '')
+      + '<h3 style="margin-top:12px">Progress <span class="c">' + done + ' of ' + KEY.hosts.length + ' connected · checked every 15 s</span></h3><div class="prog">' + KEY.hosts.map(function (h) { var c = byHost[h], ok = c && c.state === 'connected'; return '<div class="' + (ok ? 'done' : 'wait') + '"><b>' + esc(h) + '</b><div class="mut sm">' + (ok ? 'connected' : c ? (c.state === 'silent' ? 'agent silent - waiting' : 'waiting') : 'not in IT Asset Management yet - waiting') + '</div></div>'; }).join('') + '</div>';
+  }
+  function load() { return req('GET', '/api/itam/agents/rollout').then(function (v) { V = v; draw(); }, function (e) { $('ro').innerHTML = '<div class="err">' + esc(e.status === 404 ? 'The agent rollout is not on this server yet - run the platform update.' : e.message) + '</div>'; }); }
+  document.addEventListener('change', function (e) { var t = e.target; if (!t || !$('ro') || !$('ro').contains(t)) return;
+    if (t.hasAttribute('data-h')) { if (t.checked) SEL[t.getAttribute('data-h')] = 1; else delete SEL[t.getAttribute('data-h')]; t.closest('tr').className = t.checked ? 'sel' : ''; var n = Object.keys(SEL).length; $('ro-n').textContent = n + ' selected'; if ($('ro-go')) { $('ro-go').disabled = !n || !SHA; $('ro-go').textContent = 'Create the deployment key for ' + n + ' computer(s)'; } return; }
+    if (t.id === 'ro-st') F.st = t.value; else if (t.id === 'ro-ty') F.type = t.value; else if (t.id === 'ro-si') F.site = t.value; else return; draw(); });
+  document.addEventListener('input', function (e) { if (e.target && e.target.id === 'ro-q') { F.q = e.target.value; draw(); var q = $('ro-q'); q.focus(); q.setSelectionRange(F.q.length, F.q.length); } });
+  document.addEventListener('click', function (e) { var t = e.target.closest && e.target.closest('#ro-all,#ro-none,#ro-add,#ro-go,[data-way],#ro-dl'); if (!t) return;
+    if (t.id === 'ro-all') { list().forEach(function (c) { SEL[c.host] = 1; }); draw(); }
+    else if (t.id === 'ro-none') { SEL = {}; draw(); }
+    else if (t.id === 'ro-add') { String($('ro-paste').value || '').split(/[\s,;]+/).map(function (x) { return x.trim().split('.')[0].toUpperCase(); }).filter(function (x) { return /^[A-Z0-9][A-Z0-9-]{0,62}$/.test(x); }).forEach(function (h) { SEL[h] = 1; }); draw(); }
+    else if (t.id === 'ro-go') { var hosts = Object.keys(SEL); t.disabled = true;
+      req('POST', '/api/itam/agents/rollout/key', { hosts: hosts, hours: Number($('ro-h').value) }).then(function (k) { KEY = { token: k.token, prefix: k.token.slice(0, 8), hosts: k.hosts, expires_at: k.expires_at }; WAY = 'push'; return load(); }, function (er) { $('ro-out').innerHTML = '<div class="err">' + esc(er.message) + '</div>'; t.disabled = false; })
+        .then(function () { if (TIMER) clearInterval(TIMER); TIMER = setInterval(function () { if (KEY) load(); }, 15000); }); }
+    else if (t.hasAttribute('data-way')) { WAY = t.getAttribute('data-way'); out(); }
+    else if (t.id === 'ro-dl') { var b = new Blob([scripts().gpo.replace(/\n/g, '\r\n')], { type: 'text/plain' }), a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'install-sentra-agent.ps1'; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000); } });
+  var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json');
+  w.onload = function () { try { var j = JSON.parse(w.responseText); ME = { user: String(j.user || ''), role: String(j.role || 'viewer').toLowerCase() }; } catch (e) { /* not JSON: viewer */ } start(); }; w.onerror = start; w.send();
+  function start() { if (!can('operator')) { $('roc').hidden = true; return; }
+    req('GET', 'agents/manifest.json').then(function (m) { var i = ((m && m.items) || []).filter(function (x) { return x.file === 'sentra-asset-agent.ps1'; })[0]; SHA = i ? i.sha256 : ''; }, function () { SHA = ''; /* not built: the page says so */ }).then(load); }
 })();
 </script></body></html>
