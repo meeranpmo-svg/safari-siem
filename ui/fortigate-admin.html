@@ -1,0 +1,170 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FortiGate Administration</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- FortiGate Administration over /api/soc/netops/fortigate-admin (engine/netops/fgt-admin.js) and the FortiManager change plans
+     (/api/soc/fortimanager/changes, engine/netops/fmg.js): every FortiGate with health, audit score, rule base and next steps; one
+     FortiGate's rule base with what is wrong with each rule, failed audit tests with the FortiOS fix, IPsec / SD-WAN, licences and its
+     changes; rule fixes (disable / log all), package installs, configuration retrieval and firmware upgrades as change plans a
+     different person approves; the AI Security Administrator. -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-f]{cursor:pointer}.k .t[data-f]:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
+.ins{list-style:none;margin:0;padding:0}.ins li{display:flex;gap:10px;padding:7px 4px;border-bottom:1px solid rgba(127,140,160,.18)}.ins li:last-child{border-bottom:0}.ins i{width:9px;height:9px;border-radius:50%;margin-top:6px;flex:none;background:#58a6ff}
+.ins i.critical,.ins i.high{background:#ff7b72}.ins i.medium{background:#e3b341}.ins i.low{background:#8b93a4}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18);margin:1px 2px 1px 0}.pill.critical,.pill.down,.pill.failed,.pill.rejected,.pill.any-any,.pill.conflict{background:rgba(255,123,114,.18);color:#ff7b72}
+.pill.high,.pill.attention,.pill.no-log,.pill.no-inspection{background:rgba(240,136,62,.18);color:#f0883e}.pill.medium,.pill.watch,.pill.proposed,.pill.unused,.pill.shadowed,.pill.running{background:rgba(227,179,65,.18);color:#e3b341}
+.pill.ok,.pill.done,.pill.approved,.pill.up{background:rgba(47,212,122,.16);color:#2fd47a}.pill.low,.pill.disabled{background:rgba(139,147,164,.18);color:#aab2c2}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+.fg{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:12px;cursor:pointer;background:rgba(127,140,160,.04);text-align:left;color:inherit;font:inherit;width:100%;transition:transform .12s,border-color .12s}
+.fg:hover,.fg:focus-visible{transform:translateY(-2px);border-color:rgba(88,166,255,.6)}.fg.down{border-color:rgba(255,123,114,.6)}.fg h3{margin:0;font-size:15px;display:flex;justify-content:space-between;gap:6px}.fg .sub{font-size:12px;color:#8b93a4;margin:2px 0 8px}
+.bars{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:11px}.bars b{display:block;font-size:14px}.bars .m{height:4px;border-radius:3px;background:rgba(127,140,160,.2);margin-top:3px}.bars .m i{display:block;height:100%;border-radius:3px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 10px}.tabs button{border-radius:16px}.tabs button.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}.tw{max-height:560px;overflow:auto}
+.nx{display:flex;gap:10px;align-items:flex-start;padding:8px 4px;border-bottom:1px solid rgba(127,140,160,.15)}.nx:last-child{border-bottom:0}.nx .b{flex:1}
+pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;padding:8px;font:12px ui-monospace,Consolas,monospace;margin:6px 0}
+.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}textarea{width:100%;min-height:64px;box-sizing:border-box}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;align-items:end}.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Network security · FortiGate</div><h1 id="h1">FortiGate Administration</h1><div class="mut sm" id="sub">Every FortiGate through FortiManager: health, rule base, audit and what to do next - each change approved by a second person</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><button type="button" id="back" hidden>← All FortiGates</button><a class="btn" href="firewall-audit.html">Firewall audit</a><button type="button" id="pollb" hidden>⟳ Poll now</button><button type="button" id="auditb" hidden>Run the audit</button></div>
+<div id="err"></div>
+<div id="fleet" hidden>
+ <div class="g2"><section class="card"><div class="k" id="kp" style="margin:0"></div></section><section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section></div>
+ <section class="card"><h2>FortiGates <span class="c" id="cnt"></span></h2><div class="flt"><input id="fx" placeholder="Search name, site, model, firmware" aria-label="Search"><span id="chip"></span></div><div class="cards" id="cards"></div></section>
+</div>
+<div id="dev" hidden>
+ <div class="g2"><section class="card"><div class="k" id="dkp" style="margin:0"></div></section><section class="card"><h2>What to do next</h2><div id="next"></div></section></div>
+ <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="rules" class="on">Rule base</button><button type="button" data-tab="audit">Audit findings</button><button type="button" data-tab="vpn">VPN &amp; SD-WAN</button><button type="button" data-tab="lic">Licences</button><button type="button" data-tab="changes">Changes</button><button type="button" data-tab="propose">Propose a change</button></div>
+  <div class="flt" id="tflt"></div><div class="tw" id="tab"></div></section>
+</div>
+<section class="card" id="askc" hidden><h2>Ask the AI Security Administrator</h2><textarea id="q" placeholder="Which rules on FGT-HQ-01 can be disabled safely? Why is the audit score low? Which FortiGates need a firmware upgrade?" aria-label="Question"></textarea>
+ <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Reads FortiManager and the audit; a change is only ever a plan a second person approves.</span></div><div id="ans"></div></section>
+<p class="mut sm" id="note">Rule fixes are written to the FortiManager policy package (read first, read back, put back if it did not take); the FortiGate gets them when the package is installed - its own approved change.</p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, D = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  var FILTER = '', TAB = 'rules', RF = '', RQ = '';
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + (f && FILTER === f ? ' on' : '') + '"' + (f ? ' data-f="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(head, rows, empty) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(empty) + '</div>'; }
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  function flash(t) { $('err').innerHTML = '<div class="card"><div class="ok">' + esc(t) + '</div></div>'; }
+  function meter(l, v) { var c = v == null ? '#4a5162' : v >= 85 ? '#ff7b72' : v >= 70 ? '#e3b341' : '#2fd47a'; return '<div>' + esc(l) + '<b>' + (v == null ? '–' : esc(v) + '%') + '</b><div class="m"><i style="width:' + Math.min(100, v || 0) + '%;background:' + c + '"></i></div></div>'; }
+
+  /* ---------- fleet ---------- */
+  function match(d) { var q = ($('fx').value || '').toLowerCase(); if (q && (d.name + ' ' + d.site + ' ' + d.model + ' ' + d.firmware).toLowerCase().indexOf(q) < 0) return false;
+    var a = d.audit, rb = a && a.rulebase; return !FILTER || (FILTER === 'down' ? d.health === 'down' : FILTER === 'attention' ? d.health === 'attention' || d.health === 'watch' : FILTER === 'ok' ? d.health === 'ok' : FILTER === 'sync' ? d.conf === 'modified'
+      : FILTER === 'critical' ? a && a.critical : FILTER === 'anyany' ? rb && rb.any_any : FILTER === 'nolog' ? rb && rb.no_log : FILTER === 'unused' ? rb && rb.unused : FILTER === 'tunnels' ? d.tunnels.down : FILTER === 'changes' ? d.changes_open : FILTER === 'noaudit' ? !a : true); }
+  function drawFleet() {
+    var K = V.kpis;
+    $('kp').innerHTML = tile('FortiGates', K.devices, K.ok + ' healthy', '', '') + tile('Need attention', K.attention, '', K.attention ? 'warn' : 'ok', 'attention') + tile('Not connected', K.down, 'to FortiManager', K.down ? 'bad' : 'ok', 'down')
+      + tile('Changed outside FortiManager', K.out_of_sync, '', K.out_of_sync ? 'warn' : 'ok', 'sync') + tile('Audit score', K.audit_score == null ? '–' : K.audit_score + '%', V.audit_at ? 'audit ' + String(V.audit_at).slice(0, 10) : 'not audited yet', K.audit_score != null && K.audit_score < 70 ? 'warn' : '', '')
+      + tile('Critical findings', K.critical, '', K.critical ? 'bad' : 'ok', 'critical') + tile('Any-to-any rules', K.any_any, '', K.any_any ? 'bad' : 'ok', 'anyany') + tile('Rules not logging', K.no_log, '', K.no_log ? 'warn' : 'ok', 'nolog')
+      + tile('Unused rules', K.unused, 'no hits', '', 'unused') + tile('Tunnels down', K.tunnels_down, 'IPsec', K.tunnels_down ? 'warn' : 'ok', 'tunnels') + tile('Changes open', K.changes_open, 'waiting / running', '', 'changes');
+    $('ins').innerHTML = V.insights.length ? V.insights.map(function (i) { return '<li><i class="' + esc(i.sev) + '"></i><span>' + esc(i.text) + '</span></li>'; }).join('') : '<li><i class="low"></i><span>Nothing stands out.</span></li>';
+    var L = V.devices.filter(match); $('cnt').textContent = L.length + ' of ' + V.devices.length;
+    $('chip').innerHTML = FILTER ? '<span class="chip">' + esc(FILTER) + ' <button type="button" class="sm" id="clr">✕ show all</button></span>' : '';
+    $('cards').innerHTML = L.length ? L.map(function (d) { var m = d.metrics || {}, a = d.audit, n = d.next[0];
+      return '<button type="button" class="fg ' + (d.health === 'down' ? 'down' : '') + '" data-dev="' + esc(d.name) + '"><h3><span>' + esc(d.name) + '</span><span class="pill ' + esc(d.health) + '">' + esc(d.health) + '</span></h3><div class="sub">' + esc([d.site, d.model, d.firmware ? 'FortiOS ' + d.firmware : '', d.ha_mode && d.ha_mode !== 'standalone' ? 'HA ' + d.ha_mode : ''].filter(Boolean).join(' · ')) + '</div>'
+        + '<div class="bars">' + meter('CPU', m.cpu) + meter('Memory', m.mem) + '<div>Audit<b>' + (a && a.score != null ? esc(a.score) + '%' : '–') + '</b><span class="mut">' + (a ? esc(a.critical + ' crit · ' + a.high + ' high') : 'not audited') + '</span></div></div>'
+        + '<div class="sm" style="margin-top:8px">' + (d.tunnels.up + d.tunnels.down ? 'IPsec ' + d.tunnels.up + ' up' + (d.tunnels.down ? ' · <b style="color:#ff7b72">' + d.tunnels.down + ' down</b>' : '') + ' · ' : '') + (a && a.rulebase ? esc(a.rulebase.total + ' rules') : '') + (d.package ? ' · package ' + esc(d.package) : '') + '</div>'
+        + '<div class="sm" style="margin-top:6px;min-height:16px">' + (n ? '<span class="pill ' + esc(n.sev) + '">' + esc(n.sev) + '</span> ' + esc(n.text) : '<span class="mut">Nothing to do</span>') + '</div></button>'; }).join('')
+      : '<div class="empty">' + esc(V.devices.length ? 'No FortiGate matches.' : 'No FortiGate in the FortiManager poll yet - connect FortiManager in the Integration Hub, then Poll now.') + '</div>';
+    $('up').textContent = V.status.last_poll_at ? 'polled ' + String(V.status.last_poll_at).replace('T', ' ').slice(0, 16) + ' UTC' : 'not polled yet';
+  }
+
+  /* ---------- one FortiGate ---------- */
+  function drawDev() {
+    var d = D, m = d.metrics || {}, a = d.audit, b = d.baseline || {};
+    $('h1').textContent = d.name; $('sub').textContent = [d.site, d.model, d.firmware ? 'FortiOS ' + d.firmware : '', d.serial, d.adom ? 'ADOM ' + d.adom : '', d.package ? 'package ' + d.package : 'package not read'].filter(Boolean).join(' · ');
+    $('dkp').innerHTML = tile('Health', d.health, d.conn === 'up' ? 'connected' : 'not connected', d.health === 'ok' ? 'ok' : d.health === 'down' ? 'bad' : 'warn') + tile('CPU', m.cpu == null ? '–' : m.cpu + '%', b.cpu != null ? 'usually ' + Math.round(b.cpu) + '%' : '', m.cpu >= 80 ? 'bad' : '')
+      + tile('Memory', m.mem == null ? '–' : m.mem + '%', m.mem >= 88 ? 'conserve mode risk' : b.mem != null ? 'usually ' + Math.round(b.mem) + '%' : '', m.mem >= 88 ? 'bad' : '') + tile('Sessions', m.sessions == null ? '–' : Number(m.sessions).toLocaleString(), b.sessions != null ? 'usually ' + Math.round(b.sessions).toLocaleString() : '')
+      + tile('Configuration', d.conf === 'modified' ? 'changed outside' : d.conf, 'FortiManager', d.conf === 'modified' ? 'warn' : 'ok') + tile('HA', d.ha_mode || 'standalone', (d.ha_members || []).map(function (x) { return x.name + ' ' + x.status; }).join(' · '))
+      + tile('Audit score', a && a.score != null ? a.score + '%' : '–', a ? a.critical + ' critical · ' + a.high + ' high' : 'not audited', a && a.critical ? 'bad' : '') + tile('Rules', a && a.rulebase ? a.rulebase.total : '–', a && a.rulebase ? a.rulebase.unused + ' unused · ' + a.rulebase.shadowed + ' shadowed' : '');
+    $('next').innerHTML = d.next.length ? d.next.map(function (n, i) { var act = '';
+      if (n.kind === 'rules') act = '<button type="button" class="sm" data-rf="' + esc(n.flag) + '">Show these rules</button>';
+      else if (n.kind === 'change' && can('operator')) act = '<button type="button" class="sm" data-pt="' + esc(n.type) + '">Propose</button>';
+      else if (n.kind === 'fix') act = '<button type="button" class="sm" data-fx="' + i + '">How to fix</button>';
+      return '<div class="nx"><span class="pill ' + esc(n.sev) + '">' + esc(n.sev) + '</span><div class="b">' + esc(n.text) + '<div id="fx' + i + '"></div></div>' + act + '</div>'; }).join('') : '<div class="empty">Nothing to do on this FortiGate.</div>';
+    $('pollb').hidden = $('auditb').hidden = !can('operator'); tab();
+  }
+  function tab() {
+    document.querySelectorAll('#tabs button').forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-tab') === TAB); });
+    var d = D, T = $('tab'); $('tflt').innerHTML = '';
+    if (TAB === 'rules') {
+      if (!d.rules) { T.innerHTML = '<div class="empty">' + esc(d.rules_note || 'No rule base: run the Firewall & Security Device Audit to read it.') + '</div>'; return; }
+      var F = ['unused', 'shadowed', 'conflict', 'any-any', 'no-log', 'no-inspection', 'disabled'], cnt = function (f) { return d.rules.filter(function (r) { return r.flags.indexOf(f) >= 0; }).length; };
+      $('tflt').innerHTML = '<select id="rf" aria-label="Rules"><option value="">All ' + d.rules.length + ' rules</option><option value="any">Rules with a problem</option>' + F.map(function (f) { return '<option value="' + f + '">' + f + ' (' + cnt(f) + ')</option>'; }).join('') + '</select><input id="rq" placeholder="Search id, name, address, service" aria-label="Search rules" value="' + esc(RQ) + '">';
+      $('rf').value = RF;
+      var q = RQ.toLowerCase(), L = d.rules.filter(function (r) { return (!RF || (RF === 'any' ? r.flags.length : r.flags.indexOf(RF) >= 0)) && (!q || (r.id + ' ' + r.name + ' ' + r.src + ' ' + r.dst + ' ' + r.service).toLowerCase().indexOf(q) >= 0); });
+      T.innerHTML = table(['#', 'Rule', 'From', 'To', 'Service', 'Action', 'Hits', 'Log', 'Problems'].concat(can('operator') ? ['Fix (a plan)'] : []), L.map(function (r) {
+        return '<tr><td>' + esc(r.id) + '</td><td><b>' + esc(r.name || '(no name)') + '</b>' + (r.comments ? '<div class="sm mut">' + esc(r.comments) + '</div>' : '') + '</td><td class="sm">' + esc(r.src) + '</td><td class="sm">' + esc(r.dst) + '</td><td class="sm">' + esc(r.service) + '</td><td>' + esc(r.enabled ? r.action : 'disabled') + '</td><td>' + (r.hits == null ? '–' : esc(r.hits)) + '</td><td class="sm">' + esc(r.log || '–') + '</td>'
+          + '<td>' + r.flags.map(function (f) { return '<span class="pill ' + esc(f) + '">' + esc(f) + '</span>'; }).join('') + (r.shadowed_by ? '<div class="sm mut">covered by rule ' + esc(r.shadowed_by) + '</div>' : '') + '</td>'
+          + (can('operator') ? '<td>' + (r.enabled ? '<button type="button" class="sm" data-pe="disable" data-pid="' + esc(r.id) + '">Disable</button> ' : '') + (r.enabled && r.action === 'accept' && r.log !== 'all' ? '<button type="button" class="sm" data-pe="log-all" data-pid="' + esc(r.id) + '">Log all</button>' : '') + '</td>' : '') + '</tr>'; }), 'No rule matches.');
+    } else if (TAB === 'audit') {
+      var tests = (d.tests || []).filter(function (t) { return t.result === 'fail'; });
+      T.innerHTML = d.tests ? table(['', 'Test', 'Evidence', 'How to fix (FortiOS)'], tests.map(function (t) { return '<tr><td><span class="pill ' + esc(t.severity) + '">' + esc(t.severity) + '</span></td><td><b>' + esc(t.id + ' ' + t.title) + '</b><div class="sm mut">' + esc(t.area) + (t.refs ? ' · NCA ' + esc(t.refs.nca) + ' · ISO ' + esc(t.refs.iso) : '') + '</div>' + (t.accepted ? '<span class="pill">accepted until ' + esc(t.accepted.until) + '</span>' : '') + '</td><td class="sm">' + esc((t.evidence || []).slice(0, 6).join(' · ')) + '</td><td>' + (t.fix ? '<pre class="fix">' + esc(t.fix) + '</pre>' : '') + '</td></tr>'; }), 'No failed test.')
+        : '<div class="empty">' + esc(d.audit ? 'The audit findings are shown to analysts and above.' : 'Not audited yet - run the audit.') + '</div>';
+    } else if (TAB === 'vpn') {
+      T.innerHTML = '<h3>IPsec tunnels</h3>' + table(['Tunnel', 'Peer', 'State', 'In', 'Out'], (d.tunnels_list || []).map(function (t) { return '<tr><td><b>' + esc(t.name) + '</b></td><td class="sm">' + esc(t.peer) + '</td><td><span class="pill ' + (t.up ? 'up' : 'down') + '">' + (t.up ? 'up' : 'down') + '</span></td><td class="sm">' + esc(t.in_bytes == null ? '–' : Math.round(t.in_bytes / 1048576) + ' MB') + '</td><td class="sm">' + esc(t.out_bytes == null ? '–' : Math.round(t.out_bytes / 1048576) + ' MB') + '</td></tr>'; }), 'No IPsec tunnel read.')
+        + '<h3>SD-WAN</h3>' + table(['Health check', 'Member', 'State', 'Latency', 'Jitter', 'Loss', 'SLA'], (d.links || []).map(function (l) { return '<tr><td>' + esc(l.check) + '</td><td><b>' + esc(l.member) + '</b></td><td><span class="pill ' + esc(l.state === 'up' ? 'up' : 'down') + '">' + esc(l.state) + '</span></td><td>' + esc(l.latency == null ? '–' : l.latency + ' ms') + '</td><td>' + esc(l.jitter == null ? '–' : l.jitter + ' ms') + '</td><td>' + esc(l.loss == null ? '–' : l.loss + '%') + '</td><td>' + (l.sla_ok == null ? '–' : l.sla_ok ? '<span class="pill ok">met</span>' : '<span class="pill high">missed</span>') + '</td></tr>'; }), 'No SD-WAN health check read.');
+    } else if (TAB === 'lic') {
+      T.innerHTML = table(['Licence / contract', 'Status', 'Expires'], (d.licences || []).map(function (l) { return '<tr><td><b>' + esc(l.name) + '</b></td><td>' + esc(l.status) + '</td><td>' + esc(l.expires || '–') + '</td></tr>'; }), 'No licence read.')
+        + (d.findings || []).filter(function (f) { return f.code === 'licence'; }).map(function (f) { return '<p class="sm"><span class="pill ' + esc(f.severity) + '">' + esc(f.severity) + '</span> ' + esc(f.title) + '</p>'; }).join('');
+    } else if (TAB === 'changes') {
+      T.innerHTML = table(['Change', 'What', 'Why', 'Proposed by', 'State', ''], d.changes.map(function (c) { var b = '';
+        if (c.status === 'proposed' && can('operator') && c.proposed_by !== ME.user && c.requested_by !== ME.user) b = '<button type="button" data-dec="approved" data-id="' + esc(c.id) + '">Approve</button> <button type="button" data-dec="rejected" data-id="' + esc(c.id) + '">Reject</button>';
+        else if (c.status === 'proposed') b = '<span class="sm mut">waiting for a second person</span>';
+        if (c.status === 'approved' && can('operator')) b = c.executed_here ? '<button type="button" data-run="' + esc(c.id) + '">Run</button>' : '<button type="button" data-done="' + esc(c.id) + '">Mark done</button>';
+        if (c.status === 'running' && can('operator')) b = '<button type="button" data-refresh="' + esc(c.id) + '">Check progress</button>';
+        var last = c.history && c.history.length ? c.history[c.history.length - 1].what : '';
+        return '<tr><td>' + esc(c.id) + '</td><td><b>' + esc(c.title) + '</b>' + (c.package ? '<div class="sm mut">package ' + esc(c.package) + '</div>' : '') + '</td><td class="sm">' + esc(c.reason) + '</td><td class="sm">' + esc(c.proposed_by) + (c.requested_by ? ' for ' + esc(c.requested_by) : '') + '</td><td><span class="pill ' + esc(c.status) + '">' + esc(c.status) + '</span><div class="sm mut">' + esc(last) + '</div>'
+          + (c.needs_install && can('operator') ? '<button type="button" class="sm" data-pt="install-package">Propose installing ' + esc(c.package) + '</button>' : '') + '</td><td>' + b + '</td></tr>'; }), 'No change on this FortiGate.');
+    } else if (TAB === 'propose') {
+      T.innerHTML = can('operator') ? '<div class="form"><label>Change<select id="pt"><option value="install-package">Install the policy package</option><option value="retrieve-config">Retrieve the configuration into FortiManager</option><option value="firmware-upgrade">Upgrade FortiOS</option></select></label>'
+        + '<label>Package<input id="pp" value="' + esc(d.package || '') + '" placeholder="policy package"></label><label>FortiOS version (upgrade)<input id="pv" placeholder="7.2.10"></label><label>Window (optional)<input id="pw" type="datetime-local"></label><label style="grid-column:1/-1">Why (the approver reads this)<input id="pr" minlength="10" maxlength="600"></label><button type="button" class="pri" id="pgo">Propose</button></div>'
+        + '<p class="sm mut">Install runs from here after approval (FortiManager write key); retrieval and upgrades are planned here and done in FortiManager by a person.</p>' : '<div class="empty">Operators propose changes.</div>';
+    }
+  }
+  function propose(b) { req('POST', '/fortimanager/changes', b).then(function (c) { flash(c.id + ' recorded: ' + c.title + ' - waiting for a second person with the firewall approval scope.'); TAB = 'changes'; openDev(D.name, true); }, say); }
+  function proposeRule(op, pid) { var why = window.prompt((op === 'disable' ? 'Disable rule ' : 'Log all traffic of rule ') + pid + ' on ' + D.name + '. Why? (the approver reads this; say who confirmed it with the rule owner)'); if (!why) return;
+    propose({ type: 'policy-edit', devices: [D.name], policyid: Number(pid), op: op, reason: why }); }
+
+  function loadFleet() { return req('GET', '/netops/fortigate-admin').then(function (j) { V = j; ME.role = j.role || ME.role; $('fleet').hidden = false; $('dev').hidden = true; $('back').hidden = true; $('h1').textContent = 'FortiGate Administration'; $('sub').textContent = 'Every FortiGate through FortiManager: health, rule base, audit and what to do next - each change approved by a second person';
+    $('pollb').hidden = $('auditb').hidden = !can('operator'); $('askc').hidden = !can('operator'); $('aist').textContent = j.ai && j.ai.enabled ? 'Reads FortiManager and the audit; a change is only ever a plan a second person approves.' : 'AI not available: ' + ((j.ai && j.ai.reason) || ''); drawFleet(); },
+    function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'FortiGate Administration is not on this server yet - run the platform update.' : e.status === 503 ? e.message : e.message) + '</div></div>'; }); }
+  function openDev(name, keep) { return req('GET', '/netops/fortigate-admin/devices/' + encodeURIComponent(name)).then(function (j) { D = j; if (!keep) { TAB = 'rules'; RF = ''; RQ = ''; } $('fleet').hidden = true; $('dev').hidden = false; $('back').hidden = false; if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name); drawDev(); }, say); }
+
+  $('back').addEventListener('click', function () { history.replaceState(null, '', location.pathname + location.search); $('err').innerHTML = ''; loadFleet(); });
+  $('fx').addEventListener('input', drawFleet);
+  $('pollb').addEventListener('click', function () { $('pollb').disabled = true; req('POST', '/fortimanager/poll').then(function () { flash('FortiManager polled.'); return D && !$('dev').hidden ? openDev(D.name, true) : loadFleet(); }, say).then(function () { $('pollb').disabled = false; }); });
+  $('auditb').addEventListener('click', function () { $('auditb').disabled = true; req('POST', '/netops/fw-audit/run').then(function (v) { flash('Audit run: ' + ((v.last && v.last.kpis && v.last.kpis.open) || 0) + ' open finding(s).'); return D && !$('dev').hidden ? openDev(D.name, true) : loadFleet(); }, say).then(function () { $('auditb').disabled = false; }); });
+  document.addEventListener('change', function (e) { if (e.target && e.target.id === 'rf') { RF = e.target.value; tab(); } });
+  document.addEventListener('input', function (e) { if (e.target && e.target.id === 'rq') { RQ = e.target.value; tab(); var n = $('rq'); n.focus(); n.setSelectionRange(RQ.length, RQ.length); } });
+  document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-f]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-f],[data-dev],#clr,[data-tab],[data-rf],[data-pt],[data-fx],[data-pe],[data-dec],[data-run],[data-done],[data-refresh],#pgo'); if (!t) return;
+    if (t.id === 'clr') { FILTER = ''; drawFleet(); }
+    else if (t.hasAttribute('data-f')) { FILTER = FILTER === t.getAttribute('data-f') ? '' : t.getAttribute('data-f'); drawFleet(); }
+    else if (t.hasAttribute('data-dev')) openDev(t.getAttribute('data-dev'));
+    else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); tab(); }
+    else if (t.hasAttribute('data-rf')) { TAB = 'rules'; RF = t.getAttribute('data-rf'); tab(); $('tabs').scrollIntoView({ block: 'nearest' }); }
+    else if (t.hasAttribute('data-pt')) { TAB = 'propose'; tab(); $('pt').value = t.getAttribute('data-pt'); $('pr').focus(); }
+    else if (t.hasAttribute('data-fx')) { var n = D.next[+t.getAttribute('data-fx')]; $('fx' + t.getAttribute('data-fx')).innerHTML = n && n.fix ? '<pre class="fix">' + esc(n.fix) + '</pre>' : ''; }
+    else if (t.hasAttribute('data-pe')) proposeRule(t.getAttribute('data-pe'), t.getAttribute('data-pid'));
+    else if (t.id === 'pgo') { var ty = $('pt').value, b = { type: ty, devices: [D.name], reason: $('pr').value.trim() }; if (ty === 'install-package') b.package = $('pp').value.trim(); if (ty === 'firmware-upgrade') b.version = $('pv').value.trim(); if ($('pw').value) b.window = $('pw').value.slice(0, 16); propose(b); }
+    else if (t.hasAttribute('data-dec')) { var dd = t.getAttribute('data-dec'), cm = dd === 'rejected' ? window.prompt('Why is it rejected?') : ''; if (dd === 'rejected' && !cm) return; req('POST', '/fortimanager/changes/' + encodeURIComponent(t.getAttribute('data-id')) + '/decide', { decision: dd, comment: cm || '' }).then(function () { openDev(D.name, true); }, say); }
+    else if (t.hasAttribute('data-run')) { if (!window.confirm('Run ' + t.getAttribute('data-run') + ' now with the FortiManager write key?')) return; t.disabled = true; req('POST', '/fortimanager/changes/' + encodeURIComponent(t.getAttribute('data-run')) + '/run').then(function (c) { flash(c.id + ': ' + c.status + ' - ' + ((c.history || []).slice(-1)[0] || {}).what); openDev(D.name, true); }, say); }
+    else if (t.hasAttribute('data-done')) { var nt = window.prompt('What was done in FortiManager?'); if (nt) req('POST', '/fortimanager/changes/' + encodeURIComponent(t.getAttribute('data-done')) + '/done', { note: nt }).then(function () { openDev(D.name, true); }, say); }
+    else if (t.hasAttribute('data-refresh')) req('POST', '/fortimanager/changes/' + encodeURIComponent(t.getAttribute('data-refresh')) + '/refresh').then(function () { openDev(D.name, true); }, say);
+  });
+  $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; if (D && !$('dev').hidden) q = 'About FortiGate ' + D.name + ': ' + q; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
+    req('POST', '/netops/fortigate-admin/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: ' + r.proposed.map(esc).join(', ') + ' - a different person approves.</p>' : ''); if (D && !$('dev').hidden) openDev(D.name, true); }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(function () {
+    var h = decodeURIComponent((location.hash || '').slice(1)); loadFleet().then(function () { if (h && /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$/.test(h)) openDev(h); }); });
+})();
+</script></body></html>

@@ -168,7 +168,16 @@ function auditFortigate(d, now) {
   const RL = X.rules, sh = shadowed(RL);
   const rulebase = { total: RL.length, enabled: RL.filter((r) => r.enabled).length, accept: RL.filter((r) => r.enabled && r.action === 'accept').length, any_any: tests.find((t) => t.id === 'FW-01').result === 'fail' ? tests.find((t) => t.id === 'FW-01').evidence.length : 0,
     no_log: RL.filter((r) => r.enabled && r.action === 'accept' && (r.log === 'disable' || r.log === '')).length, unused: RL.filter((r) => r.enabled && r.action === 'accept' && r.hits === 0).length, shadowed: sh.length, disabled: RL.filter((r) => !r.enabled).length, hits_known: RL.some((r) => r.hits !== null) };
-  return Object.assign({ id: String(dev.id || dev.name), name: String(dev.name || ''), kind: 'firewall', vendor: 'fortigate', model: dev.model || (fleet && fleet.model) || '', site: dev.site || (fleet && fleet.site) || '', firmware: dev.firmware || (fleet && fleet.firmware) || '', rulebase }, score(tests));
+  // the rules themselves with what is wrong with each (for the FortiGate administration page and the AI): unused (accept, no hits),
+  // shadowed (never reached - an earlier rule covers it), any-any, no logging, internet-facing without inspection
+  const shBy = new Map(sh.map((x) => [x.id, x])), wan = X.wan || new Set();
+  const flagged = RL.slice(0, 3000).map((r) => { const f = [], acc = r.enabled && r.action === 'accept';
+    if (acc && r.hits === 0) f.push('unused'); if (shBy.has(r.id) && r.enabled) f.push(shBy.get(r.id).conflict ? 'conflict' : 'shadowed');
+    if (acc && ALL(r.srcaddr) && ALL(r.dstaddr) && SVC_ALL(r.service)) f.push('any-any'); if (acc && (r.log === 'disable' || r.log === '')) f.push('no-log');
+    if (acc && r.srcintf.some((i) => wan.has(i)) && !r.utm) f.push('no-inspection'); if (!r.enabled) f.push('disabled');
+    return { id: r.id, seq: r.seq, name: r.name, enabled: r.enabled, action: r.action, src: r.srcintf.join(',') + ' ' + r.srcaddr.join(','), dst: r.dstintf.join(',') + ' ' + r.dstaddr.join(','), service: r.service.join(','),
+      log: r.log, utm: r.utm, hits: r.hits, last_used: r.last_used, shadowed_by: shBy.has(r.id) ? shBy.get(r.id).by : null, flags: f, comments: r.comments.slice(0, 120) }; });
+  return Object.assign({ id: String(dev.id || dev.name), name: String(dev.name || ''), kind: 'firewall', vendor: 'fortigate', model: dev.model || (fleet && fleet.model) || '', site: dev.site || (fleet && fleet.site) || '', firmware: dev.firmware || (fleet && fleet.firmware) || '', rulebase, rules: flagged }, score(tests));
 }
 
 // ---------- switches: H3C Comware / Cisco IOS configuration text ----------

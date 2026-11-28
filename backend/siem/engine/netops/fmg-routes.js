@@ -10,7 +10,7 @@
  *   GET  {P}/fortimanager/fleet              KPIs, devices with health + findings, models / firmware, SD-WAN links     viewer
  *   GET  {P}/fortimanager/devices/:id        one FortiGate                                                            viewer
  *   GET  {P}/fortimanager/changes            change plans                                                             viewer
- *   POST {P}/fortimanager/changes            propose {type, devices[], package?, version?, window?, reason}          operator
+ *   POST {P}/fortimanager/changes            propose {type, devices[], package?, version?, window?, policyid?, op?, reason} operator
  *   POST {P}/fortimanager/changes/:id/decide {decision, comment}  a different PERSON with the firewall scope  approve:eng:security
  *   POST {P}/fortimanager/changes/:id/run    install-package only, with the write key                                operator
  *   POST {P}/fortimanager/changes/:id/refresh follow the FortiManager task                                           operator
@@ -102,9 +102,9 @@ function register(api, deps) {
   api.route('GET', `${P}/fortimanager/devices/:id`, wrap(deps, null, (ctx) => { const id = String(ctx.params.id || ''); if (!/^[A-Za-z0-9 ._()-]{1,63}$/.test(id)) throw new HttpError(400, 'id: a FortiGate serial or name'); return F.device(id); }));
   api.route('GET', `${P}/fortimanager/changes`, wrap(deps, null, () => ({ changes: F.changes(), types: F.TYPES, write_enabled: F.status().write_enabled })));
   api.route('POST', `${P}/fortimanager/changes`, wrap(deps, 'operator', async (ctx) => {
-    const b = body(ctx.body).oneOf('type', Object.keys(F.TYPES), { required: true }).list('devices', { required: true, max: 100, item: 'str', itemMax: 63 }).str('package', { max: 63 }).str('version', { max: 12 }).str('window', { max: 16 }).str('reason', { required: true, max: 600 }).done();
+    const b = body(ctx.body).oneOf('type', Object.keys(F.TYPES), { required: true }).list('devices', { required: true, max: 100, item: 'str', itemMax: 63 }).str('package', { max: 127 }).str('version', { max: 12 }).str('window', { max: 16 }).str('reason', { required: true, max: 600 }).int('policyid', { min: 1, max: 1000000 }).str('op', { max: 20 }).done();
     const c = F.propose(b, ctx.user);
-    audit(ctx, 'netops.fortimanager.change.propose', c.id, { type: c.type, devices: c.devices.length, adom: c.adom, package: c.package || null, version: c.version || null });
+    audit(ctx, 'netops.fortimanager.change.propose', c.id, { type: c.type, devices: c.devices.length, adom: c.adom, package: c.package || null, version: c.version || null, policyid: c.policyid || null, op: c.op || null });
     return c;
   }));
   const id = (ctx) => param(String(ctx.params.id || ''), 'id');

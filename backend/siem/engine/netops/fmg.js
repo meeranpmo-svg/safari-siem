@@ -17,6 +17,10 @@
  *                     with the separate WRITE key, only when write_enabled is on); the task is followed to the end
  *   retrieve-config   a person runs "Retrieve Config" in FortiManager and marks it done (recorded plan, not run from here)
  *   firmware-upgrade  a person schedules the upgrade in FortiManager and marks it done (recorded plan, not run from here)
+ *   policy-edit       one rule of the device's policy package: disable it, or log all its traffic (a fixed field and value); the
+ *                     rule's present value is read first, the change is written to the package with the WRITE key, read back,
+ *                     and put back as it was when the read-back does not show it; the FortiGate gets it with an install-package
+ * A change the AI proposed on a person's behalf records that person (requested_by): they do not approve it either.
  * Nothing the model or a page sends becomes an API call: the call is built here from validated names that exist in the poll.
  *   createFmg({ config, secrets, state, log, transport?, now? })
  *     .poll() .status() .fleet() .device(sn) .testConnection()
@@ -27,8 +31,10 @@ const H = require('./http');
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$/;          // FortiManager device / ADOM / package names
 const SERIAL = /^[A-Z0-9]{6,20}$/;
 const VER = /^\d{1,2}\.\d{1,2}\.\d{1,3}$/;
-const TYPES = { 'install-package': 'Install a policy package', 'retrieve-config': 'Retrieve the configuration into FortiManager', 'firmware-upgrade': 'Upgrade FortiOS' };
-const EXECUTED = new Set(['install-package']);
+const TYPES = { 'install-package': 'Install a policy package', 'retrieve-config': 'Retrieve the configuration into FortiManager', 'firmware-upgrade': 'Upgrade FortiOS', 'policy-edit': 'Fix a firewall rule in the policy package' };
+const EXECUTED = new Set(['install-package', 'policy-edit']);
+// a rule fix is one of these, on one rule of one package - never a free edit: the field and value are fixed here
+const POLICY_OPS = { disable: { title: 'Disable the rule', field: 'status', value: 'disable' }, 'log-all': { title: 'Log all traffic of the rule', field: 'logtraffic', value: 'all' } };
 const SYSTEM_ADOMS = /^(?:Fortinet|FortiAnalyzer|FortiAuthenticator|FortiCache|FortiCarrier|FortiClient|FortiDDoS|FortiDeceptor|FortiFirewall|FortiFirewallCarrier|FortiMail|FortiManager|FortiProxy|FortiSandbox|FortiWeb|Syslog|Unmanaged_Devices|others|rootp)$/i;
 const MON = {
   res: '/api/v2/monitor/system/resource/usage?interval=1-min',
@@ -192,6 +198,16 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     if (code !== 0) throw new FmgError(502, 'FortiManager ' + url + ': ' + ((res.status && res.status.message) || 'error ' + code));
     return res.data;
   }
+  // which policy package each device is in (/pm/pkg/adom/<adom>, scope members, folders walked); optional - a failure leaves it unknown
+  async function packagesOf(adom) {
+    const m = new Map();
+    try {
+      const walk = (L, path) => { for (const p of Array.isArray(L) ? L : []) { const nm = String(p.name || ''); if (!NAME.test(nm)) continue; const full = path ? path + '/' + nm : nm;
+        if (Array.isArray(p.subobj) && String(p.type || '') === 'folder') walk(p.subobj, full); else for (const sm of p['scope member'] || []) if (sm && sm.name && !m.has(String(sm.name))) m.set(String(sm.name), full); } };
+      walk(await rpc('get', `/pm/pkg/adom/${adom}`), '');
+    } catch (e) { L.warn('fortimanager: policy packages not read', { adom, err: String(e.message).slice(0, 200) }); }
+    return m;
+  }
   async function adoms() {
     const want = Array.isArray(C().adoms) && C().adoms.length ? C().adoms : null;
     if (want) return want;
@@ -220,7 +236,8 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       for (const adom of fmgOn ? await adoms() : []) {
         if (!NAME.test(adom)) continue;
         const d = await rpc('get', `/dvmdb/adom/${adom}/device`, { fields: ['name', 'sn', 'ip', 'platform_str', 'os_ver', 'mr', 'patch', 'build', 'conn_status', 'conf_status', 'ha_mode', 'ha_slave', 'hostname', 'desc', 'latitude', 'longitude'] });
-        for (const x of Array.isArray(d) ? d : []) list.push(normDevice(x, adom));
+        const pk = await packagesOf(adom);
+        for (const x of Array.isArray(d) ? d : []) { const nd = normDevice(x, adom); if (pk.has(nd.name)) nd.package = pk.get(nd.name); list.push(nd); }
       }
       // standalone FortiGates (not in FortiManager): read directly, each with its own key and pinned certificate
       const direct = await directPoll(errors);
@@ -364,7 +381,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     const miss = names.filter((n) => !NAME.test(n) || !known.has(n)); if (miss.length) throw bad('devices: not managed by FortiManager (from the last poll): ' + miss.slice(0, 5).join(', '));
     const adomSet = [...new Set(names.map((n) => known.get(n).adom))];
     const plan = { id: nextId(), type: p.type, title: TYPES[p.type], devices: names, adom: adomSet.length === 1 ? adomSet[0] : null, reason: String(p.reason || '').slice(0, 600),
-      status: 'proposed', proposed_by: by, proposed_at: new Date(NOW()).toISOString(), history: [{ at: new Date(NOW()).toISOString(), by, what: 'proposed' }], executed_here: EXECUTED.has(p.type) };
+      status: 'proposed', proposed_by: by, requested_by: p.requested_by ? String(p.requested_by).slice(0, 120) : null, proposed_at: new Date(NOW()).toISOString(), history: [{ at: new Date(NOW()).toISOString(), by, what: 'proposed' }], executed_here: EXECUTED.has(p.type) };
     if (!plan.reason || plan.reason.length < 10) throw bad('reason: say why, in at least 10 characters');
     const stand = names.filter((n) => known.get(n).via === 'direct');
     if (stand.length && p.type !== 'firmware-upgrade') throw bad('devices: ' + stand.slice(0, 5).join(', ') + ' are standalone FortiGates (not in FortiManager) - plan that change on the device itself');
@@ -372,6 +389,14 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       if (!p.package || !NAME.test(p.package)) throw bad('package: the policy package name as FortiManager shows it');
       if (!plan.adom) throw bad('devices: an install covers devices of one ADOM');
       plan.package = p.package;
+    }
+    if (p.type === 'policy-edit') {
+      if (names.length !== 1) throw bad('devices: a rule fix is for one FortiGate');
+      const d = known.get(names[0]), op = POLICY_OPS[p.op], pid = Number(p.policyid);
+      if (!op) throw bad('op: one of ' + Object.keys(POLICY_OPS).join(', '));
+      if (!Number.isInteger(pid) || pid < 1 || pid > 1000000) throw bad('policyid: the rule id (a whole number)');
+      const pkg = p.package || d.package; if (!pkg || !/^[A-Za-z0-9][A-Za-z0-9 ._()/-]{0,126}$/.test(pkg) || pkg.split('/').some((x) => !NAME.test(x))) throw bad('package: the device\'s policy package (not read from FortiManager yet - give its name)');
+      Object.assign(plan, { package: pkg, policyid: pid, op: p.op, title: op.title + ' ' + pid + ' on ' + d.name });
     }
     if (p.type === 'firmware-upgrade') {
       if (!VER.test(String(p.version || ''))) throw bad('version: FortiOS version such as 7.2.10');
@@ -389,6 +414,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     if (c.status !== 'proposed') throw new FmgError(409, 'only a proposed change is decided (this one is ' + c.status + ')');
     if (!['approved', 'rejected'].includes(decision)) throw bad('decision: approved or rejected');
     if (String(by).toLowerCase() === String(c.proposed_by).toLowerCase()) throw new FmgError(403, 'four-eyes: the person who proposed a change does not approve it');
+    if (c.requested_by && String(by).toLowerCase() === String(c.requested_by).toLowerCase()) throw new FmgError(403, 'four-eyes: this was proposed by the AI at your request - another person approves it');
     if (decision === 'rejected' && !(comment && String(comment).trim().length >= 5)) throw bad('comment: say why it is rejected');
     return chg.patch(id, (x) => { x.status = decision; x.decided_by = by; x.decided_at = new Date(NOW()).toISOString(); x.comment = String(comment || '').slice(0, 400); x.history.push({ at: x.decided_at, by, what: decision }); return x; });
   }
@@ -400,6 +426,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     const known = new Map(devs.all((d) => !d.removed_at).map((d) => [d.name, d]));
     const miss = c.devices.filter((n) => !known.has(n) || known.get(n).adom !== c.adom); if (miss.length) throw new FmgError(409, 'no longer managed in ADOM ' + c.adom + ': ' + miss.join(', '));
     chg.patch(id, (x) => { x.status = 'running'; x.run_by = by; x.run_at = new Date(NOW()).toISOString(); x.history.push({ at: x.run_at, by, what: 'run' }); return x; });
+    if (c.type === 'policy-edit') return runPolicyEdit(c, by);
     try {
       const data = await rpc('exec', '/securityconsole/install/package', { data: { adom: c.adom, pkg: c.package, scope: c.devices.map((n) => ({ name: n, vdom: 'root' })), flags: ['none'] } }, { write: true });
       const task = data && (data.task != null ? data.task : data.taskid);
@@ -407,6 +434,26 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     } catch (e) {
       return chg.patch(id, (x) => { x.status = 'failed'; x.error = e.message; x.history.push({ at: new Date(NOW()).toISOString(), by, what: 'failed: ' + e.message }); return x; });
     }
+  }
+  async function runPolicyEdit(c, by) {
+    const op = POLICY_OPS[c.op], url = `/pm/config/adom/${c.adom}/pkg/${c.package}/firewall/policy/${Number(c.policyid)}`, at = () => new Date(NOW()).toISOString();
+    const val = (r) => String(r && r[op.field] != null ? r[op.field] : '').toLowerCase();
+    const end = (status, what, extra) => chg.patch(c.id, (x) => Object.assign(x, extra || {}, { status, done_at: at(), history: x.history.concat([{ at: at(), by, what }]) }));
+    let before;
+    try { before = await rpc('get', url, { fields: ['policyid', 'name', op.field], option: ['no loadsub'], verbose: 1 }); }
+    catch (e) { return end('failed', 'rule ' + c.policyid + ' not read: ' + e.message, { error: e.message }); }
+    if (!before || Number(before.policyid) !== Number(c.policyid)) return end('failed', 'rule ' + c.policyid + ' is not in package ' + c.package, { error: 'rule not found' });
+    const prev = val(before);
+    if (prev === op.value) return end('done', 'nothing to change: rule ' + c.policyid + ' already has ' + op.field + ' ' + op.value, { previous: prev });
+    try {
+      await rpc('update', url, { data: { [op.field]: op.value } }, { write: true });
+      const after = await rpc('get', url, { fields: ['policyid', op.field], verbose: 1 });
+      if (val(after) !== op.value) {
+        await rpc('update', url, { data: { [op.field]: prev } }, { write: true }).catch((e) => { L.error('fortimanager: rule fix not put back', { id: c.id, err: e.message }); });
+        return end('failed', 'the read-back did not show ' + op.field + ' ' + op.value + ' - put back to ' + prev, { error: 'verification failed', previous: prev, rolled_back: true });
+      }
+      return end('done', op.field + ' ' + prev + ' → ' + op.value + ' in package ' + c.package + ' - install the package to send it to the FortiGate', { previous: prev, needs_install: true });
+    } catch (e) { return end('failed', 'FortiManager refused: ' + e.message, { error: e.message, previous: prev }); }
   }
   async function refreshTask(id) {
     const c = must(id); if (c.status !== 'running' || c.task == null) return c;
@@ -421,7 +468,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     return chg.patch(id, (x) => { x.status = 'done'; x.done_by = by; x.done_at = new Date(NOW()).toISOString(); x.note = String(note || '').slice(0, 400); x.history.push({ at: x.done_at, by, what: 'done in FortiManager' }); return x; });
   }
   const changes = () => chg.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
-  return { poll, readAudit, status, fleet, device, testConnection, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES };
+  return { poll, readAudit, status, fleet, device, testConnection, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS };
 }
 
-module.exports = { createFmg, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
+module.exports = { POLICY_OPS, createFmg, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
