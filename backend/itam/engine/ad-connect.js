@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE.
 'use strict';
 const tls = require('node:tls');
+const net = require('node:net');
 const dnsP = require('node:dns').promises;
 const { X509Certificate } = require('node:crypto');
 const { body, isIp } = require('./check');
@@ -10,7 +11,9 @@ const ldap = require('./discovery/ldap-client');
  * Connect Active Directory ({P} = /api/itam; Integration Hub -> Active Directory -> Connect): the guided way to set the directory
  * connection that Directory users (import), SSO Access from AD, AD Management, access reviews and HR onboarding all use - without
  * typing ldaps:// URLs, a CA file path, a bind DN or a base DN.
- *   discover     the domain name -> its domain controllers from DNS (_ldap._tcp.dc._msdcs.<domain>, the records AD registers)
+ *   discover     the domain name, a domain controller's name or its IP address -> the domain and every domain controller (SRV
+ *                _ldap._tcp.dc._msdcs.<domain>), asked of the platform's DNS and then of the domain controller itself; each with its
+ *                address and whether LDAPS answers; the /etc/hosts lines when the platform's DNS does not know the domain
  *   certificate  a domain controller -> the certificate it presents on LDAPS (636) and the root CA in its chain, with SHA-256
  *                fingerprints for the administrator to compare (certlm.msc on the DC). READ ONLY: the handshake is not trusted and
  *                nothing is sent over it; trust comes only from the administrator's confirmation, and from then on every connection
@@ -22,7 +25,7 @@ const ldap = require('./discovery/ldap-client');
  *                Administrators, operators ...) is REFUSED: reading people needs only a normal domain user
  *   save         the same test again on the server, then the settings through HR onboarding's directory settings (the password is
  *                sealed in the vault there, never returned, logged or audited)
- *   POST /ad-connect/discover     admin  {domain}                                                              audited
+ *   POST /ad-connect/discover     admin  {domain?, hints[]?} - a domain, DC names and / or IP addresses        audited
  *   POST /ad-connect/certificate  admin  {server, ip?} - ip: dial it for a DC name the platform's DNS cannot resolve audited
  *   POST /ad-connect/test         admin  {servers[] (name | {name, ip}), ca_pem, user, password}               audited
  *   POST /ad-connect/save         admin  {servers[], ca_pem, user, password, domain}                           audited
@@ -54,17 +57,78 @@ function createAdConnect(app, opts = {}) {
     return m.slice(0, 200);
   };
 
+  // ---- discovery: whatever the administrator knows - the domain name, a domain controller's name or its IP address - leads to the
+  // domain and every domain controller in it. The platform's own DNS is tried first; a domain controller's address is then asked
+  // directly (AD domain controllers are DNS servers): its PTR name, else the name in the certificate it presents on LDAPS (read only,
+  // nothing sent), gives the domain; the SRV records (_ldap._tcp.dc._msdcs.<domain>) give every domain controller, their A records
+  // the addresses; each is checked for LDAPS (TCP 636). A domain controller the platform's DNS cannot resolve carries its IP, so the
+  // next steps dial the IP and verify the certificate as the name.
+  const PORT = opts.ldapsPort || 636;
+  const dnsAt = opts.dnsAt || ((ip) => { const r = new dnsP.Resolver({ timeout: 2500, tries: 1 }); r.setServers([ip]); return r; });
+  const reach = opts.probe || ((host, port) => new Promise((ok) => { const k = net.connect({ host, port }); const t = setTimeout(() => { k.destroy(); ok('timeout'); }, opts.probeMs || 3000);
+    k.once('connect', () => { clearTimeout(t); k.destroy(); ok('open'); });
+    k.once('error', (e) => { clearTimeout(t); const c = String(e.code || ''); ok(/ECONNREFUSED/.test(c) ? 'refused' : /ENOTFOUND|EAI_AGAIN/.test(c) ? 'unresolved' : 'unreachable'); }); }));
+  // the names in the certificate a host presents on LDAPS - not trusted, nothing sent; only used to learn the DC's name
+  const peerNames = opts.peer || ((host) => new Promise((ok) => { const k = tls.connect({ host, port: PORT, rejectUnauthorized: false, minVersion: 'TLSv1.2' });
+    const t = setTimeout(() => { k.destroy(); ok([]); }, opts.probeMs || 3000);
+    k.once('secureConnect', () => { clearTimeout(t); const c = k.getPeerCertificate(false); k.destroy(); const n = String((c && c.subjectaltname) || '').split(/,\s*/).filter((x) => /^DNS:/.test(x)).map((x) => x.slice(4));
+      if (c && c.subject && c.subject.CN) n.push(String(c.subject.CN)); ok(n); });
+    k.once('error', () => { clearTimeout(t); ok([]); /* no LDAPS here: reported by the reachability check */ }); }));
+  const FQDN = /^(?=.{3,253}$)[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
+  const isName = (x) => FQDN.test(x) && !isIp(x) && !/^\d+(\.\d+)+$/.test(x);
+  const domOf = (fqdn) => { const p = String(fqdn || '').toLowerCase().replace(/\.$/, '').split('.'); return p.length >= 3 ? p.slice(1).join('.') : ''; };
+  const short = (e) => String((e && (e.code || e.message)) || 'no answer').slice(0, 60);
+  async function srvAt(R, domain) { const r = await R.resolveSrv('_ldap._tcp.dc._msdcs.' + domain); return r.sort((a, c) => a.priority - c.priority || c.weight - a.weight).map((x) => String(x.name).replace(/\.$/, '').toLowerCase()).filter((x, i, a) => a.indexOf(x) === i).slice(0, 8); }
+
   async function discover(b0, who) {
     person(who, 'discovers the domain');
-    const b = body(b0 || {}).str('domain', { required: true, max: 253, re: DOMAIN, msg: 'domain must be the AD domain name, e.g. corp.local' }).done();
-    const domain = b.domain.toLowerCase(); let servers = [], why = '';
-    try {
-      const r = await resolver.resolveSrv('_ldap._tcp.dc._msdcs.' + domain);
-      servers = r.sort((a, c) => a.priority - c.priority || c.weight - a.weight).map((x) => ({ host: String(x.name).replace(/\.$/, '').toLowerCase(), url: 'ldaps://' + String(x.name).replace(/\.$/, '').toLowerCase() + ':636', priority: x.priority }))
-        .filter((x, i, a) => a.findIndex((y) => y.host === x.host) === i).slice(0, 8);
-    } catch (e) { why = netWhy(e, '_ldap._tcp.dc._msdcs.' + domain); warn('dns', 'AD discovery: no domain controller records', { domain, err: String(e.code || e.message).slice(0, 80) }); }
-    audit(who, 'ad_connect.discover', domain, { found: servers.length });
-    return { domain, base_dn: baseOf(domain), servers, why: servers.length ? '' : (why || 'no domain controller records in DNS') + ' - or type a domain controller\'s name' };
+    const b = body(b0 || {}).str('domain', { max: 253 }).list('hints', { max: 8, item: 'str', itemMax: 253 }).done();
+    const given = [b.domain || ''].concat(b.hints || []).map((x) => x.trim().toLowerCase().replace(/^ldaps?:\/\//, '').replace(/:\d+\/?$/, '').replace(/\.$/, '')).filter(Boolean);
+    if (!given.length) throw httpErr(400, 'domain: type the domain name (corp.local), a domain controller\'s name or its IP address');
+    const bad = given.filter((x) => !isIp(x) && !isName(x)); if (bad.length) throw httpErr(400, 'domain: ' + bad[0].slice(0, 80) + ' is not a domain name, a domain controller name or an IP address');
+    const steps = [], step = (ok, text) => steps.push({ ok, text: String(text).slice(0, 300) });
+    const ips = given.filter(isIp), names = given.filter(isName);
+    // a typed name is the domain (corp.local) or a domain controller (dc01.corp.local): both are tried as the domain, the DC's parent too
+    const cands = []; const cand = (d, from) => { d = String(d || '').toLowerCase(); if (d && FQDN.test(d) && !cands.some((c) => c.d === d)) cands.push({ d, from }); };
+    names.forEach((n) => { cand(n, 'typed'); cand(domOf(n), 'the domain of ' + n); });
+    const dcName = {};   // ip -> the DC's name learnt from it
+    for (const ip of ips.slice(0, 4)) {
+      let n = '';
+      for (const [R, via] of [[resolver, 'the platform\'s DNS'], [dnsAt(ip), ip]]) { if (n || typeof R.reverse !== 'function') continue; try { n = ((await R.reverse(ip)) || []).map((x) => String(x).toLowerCase()).find((x) => domOf(x)) || ''; if (n) step(true, ip + ' is ' + n + ' (reverse DNS at ' + via + ')'); } catch (e) { /* no PTR record there: the certificate is tried next */ } }
+      if (!n) { const pn = (await peerNames(ip)).map((x) => String(x).toLowerCase()).filter((x) => !/^\*/.test(x) && domOf(x)); n = pn[0] || ''; step(!!n, n ? ip + ' is ' + n + ' (the name in its LDAPS certificate)' : ip + ': no reverse DNS name and no certificate on LDAPS (636) naming it'); }
+      if (n) { dcName[ip] = n; cand(domOf(n), 'the domain of ' + n); }
+    }
+    // the SRV records: the platform's DNS first, then each domain controller's address as the DNS server
+    let domain = '', found = [], via = null, platformDns = false;
+    const servers = ips.slice(0, 4);
+    for (const c of cands) {
+      try { found = await srvAt(resolver, c.d); domain = c.d; via = null; platformDns = true; step(true, 'the platform\'s DNS lists ' + found.length + ' domain controller(s) for ' + c.d); break; }
+      catch (e) { step(false, 'the platform\'s DNS has no domain controller records for ' + c.d + ' (' + short(e) + ')'); }
+      for (const ip of servers) { try { found = await srvAt(dnsAt(ip), c.d); domain = c.d; via = ip; step(true, ip + ' (as DNS server) lists ' + found.length + ' domain controller(s) for ' + c.d); break; } catch (e) { step(false, ip + ' (as DNS server) has no records for ' + c.d + ' (' + short(e) + ')'); } }
+      if (domain) break;
+    }
+    // each domain controller: its address (needed when the platform's DNS cannot resolve it) and whether LDAPS answers
+    const out = [];
+    for (const h of found) {
+      let ip = Object.keys(dcName).find((k) => dcName[k] === h) || '', resolvable = false;
+      try { const a = await (resolver.resolve4 ? resolver.resolve4(h) : Promise.reject(new Error('no resolve4'))); resolvable = !!(a && a.length); if (!ip && resolvable) ip = a[0]; } catch (e) { /* the platform cannot resolve it: the DC's own DNS is asked below */ }
+      if (!resolvable && !ip && via) { try { ip = ((await dnsAt(via).resolve4(h)) || [])[0] || ''; } catch (e) { /* no A record at the DC either: shown without an address */ } }
+      out.push({ host: h, url: 'ldaps://' + h + ':' + PORT, ip: resolvable ? '' : ip, address: ip, resolvable, ldaps: await reach(resolvable ? h : ip || h, PORT) });
+    }
+    // no records anywhere, but addresses were typed: the addresses themselves, named from their certificate
+    if (!out.length) for (const ip of servers) out.push({ host: dcName[ip] || ip, url: 'ldaps://' + (dcName[ip] || ip) + ':' + PORT, ip: dcName[ip] ? ip : '', address: ip, resolvable: false, ldaps: await reach(ip, PORT), typed: true });
+    out.sort((a, c) => (a.ldaps === 'open' ? 0 : 1) - (c.ldaps === 'open' ? 0 : 1));
+    const open = out.filter((x) => x.ldaps === 'open').length;
+    if (out.length) step(open > 0, open + ' of ' + out.length + ' domain controller(s) answer on LDAPS (' + PORT + ')');
+    const hosts = !platformDns && out.some((x) => x.ip) ? out.filter((x) => x.ip && isName(x.host)).map((x) => x.ip + ' ' + x.host + ' ' + x.host.split('.')[0]) : [];
+    let why = '';
+    if (!domain && !out.length) why = (names.length ? 'no domain controller records for ' + cands.map((c) => c.d).join(', ') + ' in the platform\'s DNS' : 'the platform could not learn the domain') + ' - type a domain controller\'s IP address too: the platform asks it directly';
+    else if (!domain) why = 'the domain controller records were not found, so only the address(es) you typed are offered' + (out.some((x) => !dcName[x.address]) ? ' - an address with no name: type the domain controller\'s full name' : '');
+    else if (!open) why = 'no domain controller answers on LDAPS (' + PORT + '): the domain controllers need a certificate (Active Directory Certificate Services enrols one automatically), and a firewall between the platform server and them must allow TCP ' + PORT;
+    const fix = hosts.length ? { text: 'The platform server\'s DNS does not know your domain. Best: point it at a domain controller (' + (via || servers[0]) + ') as its DNS server. Or add these lines to /etc/hosts:', hosts } : null;
+    audit(who, 'ad_connect.discover', domain || given[0], { found: out.length, ldaps_open: open, via: via ? 'dc-dns' : platformDns ? 'platform-dns' : 'typed' });
+    if (!domain && !out.length) warn('dns', 'AD discovery: no domain controller found', { given: given.length });
+    return { domain, base_dn: domain ? baseOf(domain) : '', servers: out, steps, fix, via_dc: via || '', why };
   }
 
   function info(c) {

@@ -40,7 +40,10 @@ const calls = [];
     if (u === '/api/itam/ad-manage' && req.method === 'GET') return json(200, { connection: { ok: true, servers: ['ldaps://dc1.synthetic.test'], base_dn: 'DC=synthetic,DC=test' }, settings: ADM, delete_days: 30, pending: 0, reviews: 0, requests: [] });
     if (u === '/api/itam/onboarding/ad/test') return body(() => json(200, { ok: true, server: 'ldaps://dc1.synthetic.test:636', ou_found: true }));
     if (u === '/api/itam/ad-manage/settings') return body((b) => { ADM = b; json(200, { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: b, delete_days: 30, pending: 0, reviews: 0, requests: [] }); });
-    if (u === '/api/itam/ad-connect/discover') return body((b) => json(200, { domain: b.domain, base_dn: 'DC=synthetic,DC=test', servers: [{ host: 'dc01.synthetic.test', url: 'ldaps://dc01.synthetic.test:636' }, { host: 'dc02.synthetic.test', url: 'ldaps://dc02.synthetic.test:636' }, { host: 'dc03.synthetic.test', url: 'ldaps://dc03.synthetic.test:636' }], why: '' }));
+    if (u === '/api/itam/ad-connect/discover') return body((b) => /^\d/.test(b.domain) ? json(200, { domain: 'synthetic.test', base_dn: 'DC=synthetic,DC=test', via_dc: '10.20.0.10',
+      servers: [{ host: 'dc01.synthetic.test', url: 'ldaps://dc01.synthetic.test:636', ip: '10.20.0.10', address: '10.20.0.10', resolvable: false, ldaps: 'open' }, { host: 'dc02.synthetic.test', url: 'ldaps://dc02.synthetic.test:636', ip: '10.20.0.11', address: '10.20.0.11', resolvable: false, ldaps: 'refused' }],
+      steps: [{ ok: true, text: '10.20.0.10 is dc01.synthetic.test (the name in its LDAPS certificate)' }, { ok: false, text: 'the platform\'s DNS has no domain controller records for synthetic.test (ENOTFOUND)' }, { ok: true, text: '10.20.0.10 (as DNS server) lists 2 domain controller(s) for synthetic.test' }],
+      fix: { text: 'The platform server\'s DNS does not know your domain. Best: point it at a domain controller (10.20.0.10) as its DNS server. Or add these lines to /etc/hosts:', hosts: ['10.20.0.10 dc01.synthetic.test dc01', '10.20.0.11 dc02.synthetic.test dc02'] }, why: '' }) : json(200, { domain: b.domain, base_dn: 'DC=synthetic,DC=test', servers: [{ host: 'dc01.synthetic.test', url: 'ldaps://dc01.synthetic.test:636' }, { host: 'dc02.synthetic.test', url: 'ldaps://dc02.synthetic.test:636' }, { host: 'dc03.synthetic.test', url: 'ldaps://dc03.synthetic.test:636' }], why: '' }));
     if (u === '/api/itam/ad-connect/certificate') return body((b) => /^dc09\./.test(b.server) && !b.ip ? json(424, { error: 'the platform server cannot resolve dc09.synthetic.test - its DNS server must be one of your domain controllers (or add the name to /etc/hosts) - or give its IP address: the platform connects to the IP and still verifies the certificate as dc09.synthetic.test' })
       : /^dc66\./.test(b.server) ? json(424, { error: 'dc66.synthetic.test refused the connection on that port - LDAPS (636) is off' }) : json(200, { server: 'ldaps://' + b.server + ':636', host: b.server, name_matches: true,
       ip: /^\d+\./.test(b.server) ? b.server : '', verify_as: /^\d+\./.test(b.server) ? 'dc01.synthetic.test' : b.server, by_ip: /^\d+\./.test(b.server) ? 'You typed an IP address. The certificate is for dc01.synthetic.test: the platform connects to ' + b.server + ' and verifies the certificate under that name.' : '', presented: { subject: 'CN=dc01.synthetic.test', issuer: 'CN=Synthetic Root CA', valid_to: '2027-11-12T00:00:00.000Z', names: ['dc01.synthetic.test'], fingerprint256: 'AA:BB' }, chain: [], root: { subject: 'CN=Synthetic Root CA', fingerprint256: '11:22:33:44:SYN', valid_to: '2036-01-01T00:00:00.000Z', pem: ROOTPEM }, why: '', how_to_check: 'On the domain controller: certlm.msc -> Trusted Root (synthetic)' }));
@@ -66,7 +69,9 @@ const calls = [];
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/test$/.test(u)) return body(() => json(200, { zia: { ok: true, counts: { users: 900, url_categories: 41 } }, zpa: { ok: false, error: 'HTTP 401 invalid client secret' } }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/sync$/.test(u)) return body(() => { ZS[0].last = { at: Date.now(), errors: [] }; json(200, { synced: true, errors: [] }); });
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
-    fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
+    fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' });
+      // the hub is tested with every card: the customer's brand (pages_off / connections_off) hides some - e.g. Safari has no VMware / Nutanix (pages_off / connections_off / platforms_off)
+      res.end(/vendor\/zyb-org\.js$/.test(u) ? d.toString().replace(/"pages_off":\[[^\]]*\]/, '"pages_off":[]').replace(/"connections_off":\[[^\]]*\]/, '"connections_off":[]').replace(/"platforms_off":\[[^\]]*\]/, '"platforms_off":[]') : d); });
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const { chromium } = require(process.env.PLAYWRIGHT || 'playwright');
@@ -154,9 +159,18 @@ const calls = [];
     const sw = await page.$$eval('#summary .cn-sum', (els) => els.map((e) => [e.getBoundingClientRect().width, e.querySelector('.small').getBoundingClientRect().height]));
     ok(sw.length >= 15 && sw.every((x) => x[0] >= 200 && x[1] < 30), 'summary: ' + sw.length + ' tiles, each at least 200 px wide with its status on one line: ' + JSON.stringify(sw.slice(0, 3)));
     // Connect Active Directory: domain -> domain controllers -> certificate by fingerprint -> account tested -> import
-    await page.click('#cn-ad [data-act=add]'); await page.waitForSelector('#ad-domain');
-    await page.fill('#ad-domain', 'not a domain'); await page.click('[data-ad=find]'); ok(await toastIs(/Type the domain name/), 'AD: a bad domain name refused');
-    await page.fill('#ad-domain', 'synthetic.test'); await page.click('[data-ad=find]'); await page.waitForSelector('[data-adsrv]');
+    await page.click('#cn-ad [data-act=add]'); await page.waitForSelector('#ad-q');
+    await page.click('[data-ad=find]'); ok(await toastIs(/Type the domain name/), 'AD: nothing typed - what to type');
+    // what the administrator knows is a domain controller's IP address: the domain and every DC are found through it
+    await page.fill('#ad-q', '10.20.0.11'); await page.fill('#ad-manual', '10.20.0.10'); await page.click('[data-ad=find]'); await page.waitForSelector('[data-adsrv]');
+    const dsc = calls.filter((c) => c[1] === '/api/itam/ad-connect/discover').pop()[2]; ok(dsc.domain === '10.20.0.11' && dsc.hints.join() === '10.20.0.10', 'AD by IP: both addresses sent: ' + JSON.stringify(dsc));
+    let am = await txt('#modal'); ok(/Domain: synthetic\.test/.test(am) && /LDAPS answers/.test(am) && /LDAPS off/.test(am) && /by address/.test(am) && /10\.20\.0\.10 dc01\.synthetic\.test dc01/.test(am), 'AD by IP: the domain, each DC with its address and LDAPS state, the /etc/hosts lines: ' + am.slice(0, 300));
+    ok((await page.$$('[data-adsrv]:checked')).length === 1 && await page.$eval('[data-adsrv="dc01.synthetic.test"]', (x) => x.checked) && await page.$eval('#ad-manual', (x) => x.value) === '', 'AD by IP: only the DC answering on LDAPS chosen; the typed address folded into the list');
+    await page.click('#modal details summary'); ok(/as DNS server\) lists 2/.test(await txt('#modal details')), 'AD by IP: how the platform looked');
+    await page.click('[data-ad=next1]'); await wait(() => !!document.querySelector('[data-ad=next2]'));
+    const cb = calls.filter((c) => c[1] === '/api/itam/ad-connect/certificate').pop()[2]; ok(cb.server === 'dc01.synthetic.test' && cb.ip === '10.20.0.10', 'AD by IP: the certificate read at the address, as the name: ' + JSON.stringify(cb));
+    await page.click('[data-ad=close]'); await page.click('#cn-ad [data-act=add]'); await page.waitForSelector('#ad-q');
+    await page.fill('#ad-q', 'synthetic.test'); await page.click('[data-ad=find]'); await page.waitForSelector('[data-adsrv]');
     ok((await page.$$('[data-adsrv]')).length === 3 && (await page.$$('[data-adsrv]:checked')).length === 2, 'AD: domain controllers found in DNS, the first two chosen');
     await page.click('[data-ad=next1]'); ok(await wait(() => /11:22:33:44:SYN/.test(document.getElementById('modal').innerText)), 'AD: the root CA with its SHA-256 fingerprint');
     ok(/certlm\.msc/.test(await txt('#modal')) && /name matches/.test(await txt('#modal')) && await page.$eval('[data-ad=next2]', (b) => b.disabled), 'AD: how to compare it; Next waits for the confirmation');
@@ -176,7 +190,7 @@ const calls = [];
     await page.click('[data-ad=close]');
     // a domain controller typed as an IP address (the certificate is for its name)
     await page.click('#cn-ad [data-act=add]'); await page.waitForSelector('#ad-manual');
-    await page.fill('#ad-domain', 'synthetic.test'); await page.fill('#ad-manual', '192.168.12.51'); await page.click('[data-ad=next1]');
+    await page.fill('#ad-q', 'synthetic.test'); await page.fill('#ad-manual', '192.168.12.51'); await page.click('[data-ad=next1]');
     ok(await wait(() => /You typed an IP address\. The certificate is for dc01\.synthetic\.test/.test(document.getElementById('modal').innerText)), 'AD by IP: the name from the certificate is shown');
     await page.check('#ad-trust'); await page.click('[data-ad=next2]'); await page.waitForSelector('#ad-user');
     await page.fill('#ad-user', 'SYNTHETIC\\svc-read'); await page.fill('#ad-pw', 'Synthetic-AD-Pass'); await page.click('[data-ad=test]');
@@ -186,7 +200,7 @@ const calls = [];
     await page.click('[data-ad=close]');
     // names, IP addresses or both; a name the platform cannot resolve gets its IP; a dead one is removed
     await page.click('#cn-ad [data-act=add]'); await page.waitForSelector('#ad-manual');
-    await page.fill('#ad-domain', 'synthetic.test'); await page.fill('#ad-manual', '192.168.12.51, dc09.synthetic.test dc66.synthetic.test'); await page.click('[data-ad=next1]');
+    await page.fill('#ad-q', 'synthetic.test'); await page.fill('#ad-manual', '192.168.12.51, dc09.synthetic.test dc66.synthetic.test'); await page.click('[data-ad=next1]');
     ok(await wait(() => /dc09\.synthetic\.test - the platform server's DNS cannot resolve this name/.test(document.getElementById('modal').innerText)), 'mixed list: a name that does not resolve asks for its IP');
     ok(/dc66\.synthetic\.test - dc66\.synthetic\.test refused the connection/.test(await txt('#modal')) && await page.$eval('[data-ad=next2]', (b) => b.disabled), 'mixed list: a dead server named, and Next waits');
     await page.click('[data-adrm="dc66.synthetic.test"]'); await page.waitForSelector('[data-ipfor]');

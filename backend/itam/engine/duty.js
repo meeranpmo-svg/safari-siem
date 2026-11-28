@@ -422,7 +422,7 @@ function registerDuty(srv, app, opts = {}) {
   const PINV = optional('./people-inventory');
   if (PINV) PINV.registerPeopleInventory(srv, app, PINV.createPeopleInventory(app, { now: opts.now, noTimer: opts.noTimer, m365: opts.peopleM365 }));
   const ADCN = optional('./ad-connect');
-  if (ADCN) { app.addons.adConnect = ADCN.createAdConnect(app, { ad: opts.adConnectAd, dns: opts.adConnectDns }); ADCN.registerAdConnect(srv, app, app.addons.adConnect); }
+  if (ADCN) { app.addons.adConnect = ADCN.createAdConnect(app, { ad: opts.adConnectAd, dns: opts.adConnectDns, dnsAt: opts.adConnectDnsAt, probe: opts.adConnectProbe, peer: opts.adConnectPeer }); ADCN.registerAdConnect(srv, app, app.addons.adConnect); }
   // Workflow Automation (engine/workflow-auto.js): what CISO, risk, audit, HR, admin, GRC, governance and the DPO need from the IT
   // infrastructure teams, as tracked requests - catalogue and routing, four-eyes approval and acceptance, evidence from the platform's
   // own records, scheduled requests, escalation to Notification & Escalation, ML (routing, breach risk, workload) and an AI draft
