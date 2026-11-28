@@ -59,12 +59,15 @@
     var old = made.get(c); if (old) old.destroy();
     var ch = new window.Chart(c.getContext('2d'), cfg); made.set(c, ch); return ch;
   }
+  function pointer(e, els) { var t = e && e.native && e.native.target; if (t && t.style) t.style.cursor = els && els.length ? 'pointer' : ''; }   // a clickable chart shows the hand over a bar / point
   function area(c, labels, sets, o) {
     o = o || {};
     var ds = sets.map(function (s, i) { var col = s.color ? color(s.color) : pal(i);
       return { type: s.type || 'line', label: s.label, data: s.data, borderColor: col, backgroundColor: s.type === 'bar' ? alpha(col, 0.75) : alpha(col, 0.18), fill: s.fill !== false && s.type !== 'bar',
         tension: 0.35, pointRadius: 0, pointHoverRadius: 4, borderWidth: s.type === 'bar' ? 0 : 2, stack: s.stack, borderRadius: s.type === 'bar' ? 3 : 0, order: s.type === 'bar' ? 2 : 1 }; });
     var opt = base(false); if (o.stacked) { opt.scales.x.stacked = true; opt.scales.y.stacked = true; }
+    // a click gives the point index and the nearest series (dataset) under the pointer
+    if (o.onClick) { opt.onClick = function (e, els, ch) { var n = ch && ch.getElementsAtEventForMode ? ch.getElementsAtEventForMode(e.native || e, 'nearest', { intersect: false }, true) : els; if (n && n.length) o.onClick(n[0].index, n[0].datasetIndex); }; opt.onHover = pointer; }
     return draw(c, { type: 'line', data: { labels: labels, datasets: ds }, options: opt }, (o.title ? o.title + '. ' : '') + describe(labels, sets));
   }
   function bars(c, labels, sets, o) {
@@ -75,7 +78,7 @@
     if (o.stacked) { opt.scales.x.stacked = true; opt.scales.y.stacked = true; }
     if (sets.length < 2) opt.plugins.legend.display = false;
     if (o.horizontal) { opt.scales.x.beginAtZero = true; opt.scales.y.ticks.autoSkip = false; }
-    if (o.onClick) opt.onClick = function (e, els) { if (els && els.length) o.onClick(els[0].index); };
+    if (o.onClick) { opt.onClick = function (e, els) { if (els && els.length) o.onClick(els[0].index, els[0].datasetIndex); }; opt.onHover = pointer; }
     return draw(c, { type: 'bar', data: { labels: labels, datasets: ds }, options: opt }, (o.title ? o.title + '. ' : '') + describe(labels, sets));
   }
   function ring(c, labels, data, colors, centre, o) {

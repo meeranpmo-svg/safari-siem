@@ -2,7 +2,8 @@
 'use strict';
 // Hyper-V Optimization (hyperv-optimize.html) with the REAL engine's answer (backend/itam engine/hyperv-optimize.js) over SYNTHETIC
 // reports: the score and tiles, what the AI noticed, the charts (balance, 48 h CPU and memory, VM fit, give-back, storage, thin
-// provisioning, NICs), the move between two hosts of one site, the recommendations with the filters, the unusual readings; nothing
+// provisioning, NICs), the move between two hosts of one site, the recommendations with the filters, the unusual readings; every
+// chart, tile, reading and the move card clickable (the recommendations behind it, the first fix open, ✕ show all); nothing
 // reported says what to do; a hostile VM name stays text; POC mode with one ribbon; menu entry and installer.
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node hyperv-optimize.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
@@ -41,11 +42,31 @@ function world() {
     await p.click('#rec tr.rx'); await p.waitForSelector('#rec .fx');
     const fx = await p.textContent('#rec .fx');
     ok(/CHECK|Check/.test(fx) && /Confirm/.test(fx) && /Set-VMMemory -VMName 'BIG-SYN'/.test(fx) && (await p.$$('#rec .fx-cp')).length >= 2, 'a row opens how to fix it: checks, the change with the VM filled in, how to confirm, copy buttons');
-    await p.context().grantPermissions(['clipboard-read', 'clipboard-write']); await p.click('#rec .fx-cp'); ok(/Copied|Ctrl\+C/.test(await p.textContent('#rec .fx-cp')), 'a command is copied');
+    await p.context().grantPermissions(['clipboard-read', 'clipboard-write']); await p.click('#rec .fx-cp'); ok(await p.waitForFunction(() => /Copied|Ctrl\+C/.test(document.querySelector('#rec .fx-cp').textContent), null, { timeout: 3000 }).then(() => true, () => false), 'a command is copied');
     await p.click('#rec tr.rx'); ok(!(await p.$('#rec .fx')), 'clicked again, it closes');
     await p.selectOption('#fk', ''); const nr = (await p.$$('#rec tr.rx')).length; for (let i = 0; i < nr; i++) await p.click('#rec tr.rx[data-rx="' + i + '"]'); ok(!(await p.evaluate(() => window.PWN)), 'a hostile VM name in a plan stays text');
     await p.selectOption('#fk', ''); await p.selectOption('#fp', 'high'); ok((await p.$$('#rec tbody tr')).length >= 1, 'filter by priority');
     ok(/CPU %/.test(await p.textContent('#anom')), 'an unusual reading');
+    // every chart, tile and row is clickable: it shows the recommendations behind it, the first one's fix open
+    const hit = async (id, ds, i) => { const pt = await p.evaluate(([id, ds, i]) => { const c = document.getElementById(id); c.scrollIntoView({ block: 'center', behavior: 'instant' }); const ch = window.Chart.getChart(c), el = ch.getDatasetMeta(ds).data[i], r = c.getBoundingClientRect(), hz = ch.options.indexAxis === 'y';
+      const x = el.base != null && hz ? (el.x + el.base) / 2 : el.x, y = el.base != null && !hz && ch.config.type === 'bar' ? (el.y + el.base) / 2 : el.y; return { x: r.left + x, y: r.top + y }; }, [id, ds, i]);
+      await p.mouse.click(pt.x, pt.y); await p.waitForTimeout(800); };
+    const chip = () => p.$eval('#rc', (e) => (e.querySelector('.chipf') || {}).textContent || '');
+    const rows = () => p.$$eval('#rec tr.rx', (L) => L.map((r) => r.textContent));
+    await p.selectOption('#fp', ''); await p.selectOption('#fk', '');
+    await hit('cv-bal', 0, 0); let R = await rows();
+    ok(/host HV-SYN-01/.test(await chip()) && R.length >= 2 && R.every((t) => /HV-SYN-01/.test(t)) && await p.$('#rec .fx'), 'a host bar shows its recommendations, the first fix open');
+    await p.click('#clrf'); ok(!(await chip()) && (await rows()).length === V.recommendations.length, '✕ show all');
+    await hit('cv-back', 0, 0); R = await rows(); ok(/memory of BIG-SYN/.test(await chip()) && R.length === 1 && /Set-VMMemory -VMName 'BIG-SYN'/.test(await p.textContent('#rec .fx')), 'a give-back bar opens that VM\'s fix');
+    await hit('cv-vol', 0, 0); ok(/volume HV-SYN-01 C:\\ClusterStorage\\Volume1/.test(await chip()) && ((await rows()).some((t) => /Volume1|BIG-SYN/.test(t)) || /has no recommendation/.test(await p.textContent('#rec'))), 'a storage bar shows that volume');
+    await hit('cv-over', 0, 0); ok(/volume HV-SYN-01/.test(await chip()), 'a thin-provisioning bar shows that volume');
+    await hit('cv-nic', 0, 0); ok(/NIC HV-SYN-01 NIC1/.test(await chip()), 'a NIC bar shows that NIC');
+    await hit('cv-cpu', 0, 5); ok(/host HV-SYN-01/.test(await chip()), 'a CPU line shows its host');
+    await hit('cv-fit', 0, 0); ok(/VM BIG-SYN/.test(await chip()) && (await rows()).every((t) => /BIG-SYN/.test(t)), 'a VM point shows that VM');
+    await p.click('#kp .t[data-f="memory-down"]'); ok(/give back memory/.test(await chip()) && await p.$eval('#fk', (e) => e.value) === 'memory-down', 'a tile filters by its kind');
+    await p.click('#anom tr.anr'); ok(/host HV-SYN-01/.test(await chip()), 'an unusual reading opens its host');
+    await p.click('#mvc .mv'); ok(/balance/.test(await chip()) && (await rows()).every((t) => /Move /.test(t)), 'the move card shows the balance recommendation');
+    await p.click('#clrf');
     ok(!(await p.evaluate(() => window.PWN)), 'hostile text stays text'); await p.close();
     V = O.analyse({ latest: [] }); p = await open(); ok(/No Hyper-V host reports yet/.test(await p.textContent('#ins')), 'nothing reported: what to do'); await p.close();
     p = await open('?poc=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && /HQPSUPERM/.test(await p.textContent('#rec')), 'POC: illustrative hosts, one ribbon');

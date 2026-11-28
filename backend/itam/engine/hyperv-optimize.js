@@ -48,7 +48,7 @@ function analyse({ latest = [], daily = [], samples = [], now = Date.now() } = {
     for (const v of rep.vms || []) {
       const hist = D.map((d) => (d.vms || {})[v.name]).filter(Boolean), memP = p95(hist.map((h) => h.mem_demand_mb)), cpuP = p95(hist.map((h) => h.cpu_pct));
       const vm = { host: H.name, name: v.name, state: v.state, os: v.os || null, vcpus: v.vcpus, mem_assigned_mb: v.mem_assigned_mb, mem_p95_mb: memP, cpu_p95: r1(cpuP), days: hist.length, dynamic: !!v.dynamic,
-        disk_gb: r1((v.vhds || []).reduce((t, d) => t + (d.size_gb || 0), 0)), net_bps: (v.net_rx_bps || 0) + (v.net_tx_bps || 0), advice: null };
+        disk_gb: r1((v.vhds || []).reduce((t, d) => t + (d.size_gb || 0), 0)), vhd_paths: (v.vhds || []).slice(0, 16).map((d) => String(d.path || '').slice(0, 260)), net_bps: (v.net_rx_bps || 0) + (v.net_tx_bps || 0), advice: null };
       vmsAll.push(vm);
       if (v.state === 'running' && hist.length >= 5) {
         if (v.mem_assigned_mb && memP != null && memP < 0.6 * v.mem_assigned_mb && v.mem_assigned_mb - up512(memP * 1.25) >= 1024) {
