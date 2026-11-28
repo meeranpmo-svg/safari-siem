@@ -74,6 +74,29 @@ test('discover from what the administrator knows: an IP address (named by its LD
   r = await n.call('POST', '/ad-connect/discover', { domain: '10.0.1.10' }, OP); assert.equal(r.status, 403);
 });
 
+test('a domain controller that does not answer on LDAPS: LDAP, Kerberos and DNS are tried too, to say why and what to do', async (t) => {
+  const nf = () => Object.assign(new Error('nf'), { code: 'ENOTFOUND' });
+  // SYNTHETIC: each address behaves differently - port -> state
+  const NET = { '10.9.0.1': { 636: 'open' }, '10.9.0.2': { 636: 'timeout', 389: 'open', 88: 'open', 53: 'open' }, '10.9.0.3': { 636: 'timeout', 389: 'timeout', 88: 'timeout', 53: 'open' },
+    '10.9.0.4': { 636: 'refused', 389: 'refused', 88: 'refused', 53: 'refused' }, '10.9.0.5': { 636: 'timeout', 389: 'refused', 88: 'refused', 53: 'timeout' }, '10.9.0.6': { 636: 'timeout', 389: 'timeout', 88: 'timeout', 53: 'timeout' },
+    '10.9.0.7': { 636: 'unreachable', 389: 'unreachable', 88: 'unreachable', 53: 'unreachable' } };
+  const tried = [];
+  const s = await setup(t, { dns: { resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }, dnsAt: () => ({ resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }),
+    peer: async () => [], probe: async (h, p) => { tried.push(h + ':' + p); return (NET[h] || {})[p] || 'timeout'; } });
+  const r = await s.call('POST', '/ad-connect/discover', { domain: '10.9.0.1', hints: ['10.9.0.2', '10.9.0.3', '10.9.0.4', '10.9.0.5', '10.9.0.6', '10.9.0.7'] }); assert.equal(r.status, 200, r.raw);
+  const by = Object.fromEntries(r.json.servers.map((x) => [x.address, x]));
+  assert.equal(r.json.servers.length, 4, 'four typed addresses at most'); assert.equal(r.json.servers[0].address, '10.9.0.1', 'the one answering first');
+  assert.equal(by['10.9.0.1'].diag, undefined, 'LDAPS answers: nothing to diagnose'); assert.ok(!tried.includes('10.9.0.1:389'), 'and no other port tried');
+  assert.equal(by['10.9.0.2'].diag.code, 'only_636_blocked'); assert.match(by['10.9.0.2'].diag.fix, /Enable-NetFirewallRule -DisplayName "Active Directory Domain Controller - Secure LDAP \(TCP-In\)"/);
+  assert.deepEqual(by['10.9.0.2'].ports, { 636: 'timeout', 389: 'open', 88: 'open', 53: 'open' });
+  assert.equal(by['10.9.0.3'].diag.code, 'ldap_blocked'); assert.match(by['10.9.0.3'].diag.text, /DNS \(53\).*not a domain controller/);
+  assert.equal(by['10.9.0.4'].diag.code, 'ldaps_off'); assert.match(by['10.9.0.4'].diag.fix, /certificate/);
+  assert.ok(r.json.steps.some((x) => !x.ok && /10\.9\.0\.2: answers on LDAP \(389\)/.test(x.text)), 'the reason in the steps');
+  const r2 = await s.call('POST', '/ad-connect/discover', { domain: '10.9.0.5', hints: ['10.9.0.6', '10.9.0.7'] }), b2 = Object.fromEntries(r2.json.servers.map((x) => [x.address, x.diag.code]));
+  assert.deepEqual(b2, { '10.9.0.5': 'not_dc', '10.9.0.6': 'silent', '10.9.0.7': 'no_route' });
+  assert.match(r2.json.servers.find((x) => x.address === '10.9.0.6').diag.fix, /allow TCP 53, 88, 389 and 636/);
+});
+
 test('certificate: the presented certificate and the root CA with fingerprints; no root sent and LDAPS off are explained', async (t) => {
   const s = await setup(t);
   let r = await s.call('POST', '/ad-connect/certificate', { server: s.server }); assert.equal(r.status, 200, r.raw);

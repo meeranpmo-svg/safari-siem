@@ -80,6 +80,19 @@ function createAdConnect(app, opts = {}) {
   const short = (e) => String((e && (e.code || e.message)) || 'no answer').slice(0, 60);
   async function srvAt(R, domain) { const r = await R.resolveSrv('_ldap._tcp.dc._msdcs.' + domain); return r.sort((a, c) => a.priority - c.priority || c.weight - a.weight).map((x) => String(x.name).replace(/\.$/, '').toLowerCase()).filter((x, i, a) => a.indexOf(x) === i).slice(0, 8); }
 
+  // what the four ports say about a domain controller that does not answer on LDAPS - the reason, and what to do
+  const RULE = '"Active Directory Domain Controller - Secure LDAP (TCP-In)"';
+  function diagnose(x, h) {
+    const P = x.ports, up = (p) => P[p] === 'open', all = (st) => [636, 389, 88, 53].every((p) => P[p] === st);
+    if (P[636] === 'refused') return { code: 'ldaps_off', text: 'the server is up but refuses port 636 - LDAPS is not running: the domain controller has no certificate for it', fix: 'Give the domain controller a certificate (Active Directory Certificate Services enrols one automatically; or import one with Server Authentication into its Personal store) - LDAPS starts on its own within minutes.' };
+    if (up(389)) return { code: 'only_636_blocked', text: 'answers on LDAP (389) but port 636 is dropped - a firewall blocks only Secure LDAP', fix: 'On ' + h + ' (PowerShell as administrator): Enable-NetFirewallRule -DisplayName ' + RULE + '. Check Get-NetConnectionProfile shows DomainAuthenticated. A firewall between the platform server and ' + h + ' must allow TCP 636.' };
+    if (up(88) || up(53)) return { code: 'ldap_blocked', text: 'answers on ' + [up(88) ? 'Kerberos (88)' : '', up(53) ? 'DNS (53)' : ''].filter(Boolean).join(' and ') + ' but not on LDAP (389, 636) - a firewall drops LDAP, or this is a DNS server and not a domain controller', fix: 'On ' + h + ': Get-ADDomainController -Identity $env:COMPUTERNAME - if it fails, it is not a domain controller: leave it out. If it is one, enable the firewall rules ' + RULE + ' and "Active Directory Domain Controller - LDAP (TCP-In)".' };
+    if (P[389] === 'refused' && P[88] === 'refused') return { code: 'not_dc', text: 'the server is up but refuses LDAP and Kerberos - it is not a domain controller', fix: 'Leave ' + h + ' out, or check the address: a domain controller always answers on 88 and 389.' };
+    if (all('unreachable') || P[636] === 'unreachable') return { code: 'no_route', text: 'no route from the platform server to ' + h, fix: 'Check the address, and the routing / VLAN between the platform server and ' + h + '.' };
+    if (all('unresolved')) return { code: 'unresolved', text: 'the platform server cannot resolve ' + h, fix: 'Type the domain controller\'s IP address instead of its name.' };
+    return { code: 'silent', text: 'nothing answers on 53, 88, 389 or 636 - the server is off, the address is wrong, or a firewall drops everything from the platform server', fix: 'From the platform server: ping ' + h + '. If it answers, the Windows Firewall on ' + h + ' (or a firewall between) drops the domain controller ports - allow TCP 53, 88, 389 and 636 from the platform server.' };
+  }
+
   async function discover(b0, who) {
     person(who, 'discovers the domain');
     const b = body(b0 || {}).str('domain', { max: 253 }).list('hints', { max: 8, item: 'str', itemMax: 253 }).done();
@@ -117,6 +130,9 @@ function createAdConnect(app, opts = {}) {
     }
     // no records anywhere, but addresses were typed: the addresses themselves, named from their certificate
     if (!out.length) for (const ip of servers) out.push({ host: dcName[ip] || ip, url: 'ldaps://' + (dcName[ip] || ip) + ':' + PORT, ip: dcName[ip] ? ip : '', address: ip, resolvable: false, ldaps: await reach(ip, PORT), typed: true });
+    // a domain controller that does not answer on LDAPS: LDAP (389), Kerberos (88) and DNS (53) are tried too, to say WHY
+    await Promise.all(out.filter((x) => x.ldaps !== 'open').map(async (x) => { const h = x.resolvable ? x.host : x.address || x.host;
+      const [l, k, d] = await Promise.all([reach(h, 389), reach(h, 88), reach(h, 53)]); x.ports = { 636: x.ldaps, 389: l, 88: k, 53: d }; x.diag = diagnose(x, h); step(false, h + ': ' + x.diag.text); }));
     out.sort((a, c) => (a.ldaps === 'open' ? 0 : 1) - (c.ldaps === 'open' ? 0 : 1));
     const open = out.filter((x) => x.ldaps === 'open').length;
     if (out.length) step(open > 0, open + ' of ' + out.length + ' domain controller(s) answer on LDAPS (' + PORT + ')');
