@@ -274,6 +274,9 @@ function registerDuty(srv, app, opts = {}) {
   // Veeam Backup & Replication (engine/veeam-manager.js): jobs, repositories, 3-2-1-1-0, malware events, four-eyes job actions, AI Backup Administrator
   const VBR = optional('./veeam-manager');
   if (VBR) { app.addons.veeam = VBR.createVeeamManager(app, { now: opts.now, sdk: opts.veeamSdk, getKey: opts.veeamKey, request: opts.veeamRequest, read: opts.veeamRead }); VBR.registerVeeam(srv, app, app.addons.veeam, { noTimer: opts.noTimer }); }
+  // CrowdStrike Falcon EDR (engine/falcon-manager.js): hosts, sensor health, alerts, policies, coverage, four-eyes containment / alert actions, AI Endpoint Security Administrator
+  const CSF = optional('./falcon-manager');
+  if (CSF) { app.addons.falcon = CSF.createFalconManager(app, { now: opts.now, sdk: opts.falconSdk, getKey: opts.falconKey, request: opts.falconRequest, read: opts.falconRead }); CSF.registerFalcon(srv, app, app.addons.falcon, { noTimer: opts.noTimer }); }
   const HVN = optional('./hyperv-netmap');
   if (HVN) { app.addons.hypervNetmap = HVN.createHypervNetmap(app, { now: opts.now }); HVN.registerHypervNetmap(srv, app, app.addons.hypervNetmap); }
   if (HVM) { app.addons.hypervManager = HVM.createHypervManager(app, { now: opts.now, netmap: app.addons.hypervNetmap }); HVM.registerHypervManager(srv, app, app.addons.hypervManager); }
