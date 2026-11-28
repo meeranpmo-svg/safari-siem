@@ -275,6 +275,9 @@ function registerDuty(srv, app, opts = {}) {
   const VBR = optional('./veeam-manager');
   if (VBR) { app.addons.veeam = VBR.createVeeamManager(app, { now: opts.now, sdk: opts.veeamSdk, getKey: opts.veeamKey, request: opts.veeamRequest, read: opts.veeamRead }); VBR.registerVeeam(srv, app, app.addons.veeam, { noTimer: opts.noTimer }); }
   // CrowdStrike Falcon EDR (engine/falcon-manager.js): hosts, sensor health, alerts, policies, coverage, four-eyes containment / alert actions, AI Endpoint Security Administrator
+  // Group Policy Editor (engine/gpo-editor.js): GPOs from a read-only read-out, effective settings per OU, conflicts, baseline, explainable ML (duplicates, outliers), four-eyes catalogue changes with impact simulation, AI Group Policy Administrator
+  const GPE = optional('./gpo-editor');
+  if (GPE) { app.addons.gpo = GPE.createGpoEditor(app, { now: opts.now, sdk: opts.gpoSdk, getKey: opts.gpoKey }); GPE.registerGpoEditor(srv, app, app.addons.gpo); }
   const CSF = optional('./falcon-manager');
   if (CSF) { app.addons.falcon = CSF.createFalconManager(app, { now: opts.now, sdk: opts.falconSdk, getKey: opts.falconKey, request: opts.falconRequest, read: opts.falconRead }); CSF.registerFalcon(srv, app, app.addons.falcon, { noTimer: opts.noTimer }); }
   // Agent rollout (engine/agent-rollout.js): Windows computers without an asset agent, deployment keys bound to the computers picked

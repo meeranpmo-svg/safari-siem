@@ -4976,6 +4976,21 @@ window.ZYB_NAV = [
     "g": "People & access"
    },
    {
+    "h": "gpo-editor.html",
+    "s": "Group Policy Editor",
+    "t": "Group Policy Editor - what every GPO sets, what applies to each OU, and safe changes with the AI Group Policy Administrator",
+    "d": "Every GPO from a read-only read-out: what finally applies to each OU (link order, inheritance, block, enforced) and which GPO wins, conflicts, the security baseline with ready fixes, machine learning that finds duplicate GPOs to merge and settings that differ from their peers, changes made outside the platform; catalogue changes simulated first, approved by a second administrator, run from a frozen script and verified",
+    "k": ["group policy", "gpo", "gpmc", "policy editor", "ou", "baseline", "hardening", "ntlm", "smb signing", "ldap signing"],
+    "fw": {
+     "nca": [
+      "2-2",
+      "2-3"
+     ],
+     "pdpl": []
+    },
+    "g": "People & access"
+   },
+   {
     "h": "ldaps-clients.html",
     "s": "LDAPS Clients",
     "t": "LDAPS clients of the domain controllers - who must trust the new certificate before it changes",
