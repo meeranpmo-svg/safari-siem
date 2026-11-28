@@ -1,0 +1,97 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LDAPS Clients</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- LDAPS clients of the domain controllers over /api/soc/ldaps-clients (engine/collect/ldaps-clients.js): every system that talks to the
+     domain controllers over secure LDAP - from traffic in the SIEM, from a read-only read-out run on each domain controller, and added by
+     hand - with its owner, the action and its status, verified by a second person; ready for the certificate switch when none is open.
+     Nothing here changes a domain controller or a client. -->
+<style>
+.mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-f]{cursor:pointer}.k .t[data-f]:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;background:rgba(127,140,160,.18)}.pill.ldaps{background:rgba(255,123,114,.16);color:#ff7b72}.pill.check{background:rgba(227,179,65,.16);color:#e3b341}
+.pill.open{background:rgba(240,136,62,.18);color:#f0883e}.pill.in-progress{background:rgba(88,166,255,.15);color:#58a6ff}.pill.done{background:rgba(47,212,122,.14);color:#2fd47a}.pill.verified{background:rgba(47,212,122,.26);color:#2fd47a}
+.rd{display:flex;gap:12px;align-items:flex-start}.rd .big{font-size:22px;font-weight:800}.rd.ok .big{color:#2fd47a}.rd.no .big{color:#f0883e}.rd ul{margin:4px 0 0;padding-left:18px}
+table.t2{width:100%;border-collapse:collapse;font-size:13px}table.t2 th,table.t2 td{text-align:left;padding:6px 8px;border-bottom:1px solid rgba(127,140,160,.15);vertical-align:top}table.t2 tr.ed td{background:rgba(88,166,255,.06)}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;align-items:end}.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
+.dcs{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.dc{border:1px solid rgba(127,140,160,.22);border-radius:10px;padding:10px}textarea{width:100%;box-sizing:border-box}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Identity · before the domain controller certificate changes</div><h1>LDAPS Clients</h1><div class="mut sm">Every system that talks to the domain controllers over secure LDAP - each trusts today's certificate and fails when it changes, unless it trusts the new one first</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><a class="btn" href="connections.html">Connect Active Directory</a><button type="button" id="scanb" hidden>⟳ Look in the SIEM</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <section class="card"><div class="rd" id="ready"></div></section>
+ <div class="k" id="kp"></div>
+ <section class="card" id="cls"><h2>Clients <span class="c" id="cc"></span></h2>
+  <div class="flt"><select id="fk" aria-label="Kind"><option value="">LDAPS and LDAP</option><option value="ldaps">LDAPS - affected</option><option value="check">LDAP - check StartTLS</option></select><select id="fs" aria-label="Status"><option value="">Every status</option><option value="unsettled">Not settled</option><option value="open">Open</option><option value="in-progress">In progress</option><option value="done">Done</option><option value="verified">Verified</option></select><input id="fq" placeholder="Search address, name, owner" aria-label="Search"></div>
+  <div id="list"></div>
+  <div id="addc" hidden><h3 style="margin-top:14px">Add a client seen nowhere yet</h3><div class="form"><label>IP address<input id="na" dir="ltr" placeholder="10.0.5.20"></label><label>Name<input id="nn" placeholder="Badge system"></label><label>Owner<input id="no" placeholder="Facilities"></label><button type="button" id="addb">Add</button></div></div>
+ </section>
+ <section class="card"><h2>Domain controllers <span class="c">the read-out sees clients on the same subnet, which no firewall or flow log sees</span></h2><div class="dcs" id="dcs"></div>
+  <div id="dcadm" hidden><div class="flt" style="margin-top:10px"><button type="button" id="dls">⬇ Download the read-only read-out script</button><label class="btn">⬆ Upload a read-out (.json)<input type="file" id="upf" accept=".json,application/json" hidden></label><span class="sm mut">Run it on each domain controller in PowerShell; it samples LDAP connections for 24 hours and writes a JSON file. It changes nothing.</span></div></div></section>
+ <section class="card" id="setc" hidden><h2>Settings</h2><div class="form"><label style="grid-column:1/-1">Domain controllers - one per line: full name and IP address<textarea id="sd" rows="4" dir="ltr" placeholder="dc01.corp.local 10.0.1.10"></textarea></label><label>Look back (days)<input id="sy" type="number" min="1" max="30" value="14"></label><button type="button" id="pre">Fill from the directory connection</button><button type="button" id="saves">Save settings</button></div></section>
+ <p class="mut sm">Nothing on this page changes a domain controller or a client. "Verified" is set by a different person than the one who marked a client done.</p>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  var F = { kind: '', status: '', q: '' }, EDIT = '';
+  var ACT = { 'unknown': 'not decided', 'import-root': 'import the new root CA', 'point-elsewhere': 'point it elsewhere', 'retire': 'retire it', 'not-affected': 'not affected' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, /^\/(dashboards|api)\//.test(u) ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 120000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  function flash(t) { $('err').innerHTML = '<div class="card"><div class="ok">' + esc(t) + '</div></div>'; }
+  function d16(s) { return s ? String(s).replace('T', ' ').slice(0, 16) : '–'; }
+  function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + (f && F.status + '|' + F.kind === f ? ' on' : '') + '"' + (f ? ' data-f="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function draw() {
+    var K = V.kpis;
+    $('ready').className = 'rd ' + (V.ready ? 'ok' : 'no');
+    $('ready').innerHTML = '<div><div class="big">' + (V.ready ? '✓ Ready for the certificate switch' : 'Not ready for the certificate switch') + '</div>' + (V.ready ? '<div class="sm mut">Every LDAPS client has an action and is done; every domain controller\'s read-out is in.</div>' : '<ul>' + V.blockers.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>') + '</div>';
+    $('kp').innerHTML = tile('LDAPS clients', K.ldaps, 'affected by the switch', K.open ? 'bad' : 'ok', '|ldaps') + tile('Open', K.open, 'no action done yet', K.open ? 'warn' : 'ok', 'unsettled|ldaps') + tile('LDAP - check', K.check, K.open_check + ' to check for StartTLS', K.open_check ? 'warn' : 'ok', '|check')
+      + tile('Verified', K.verified, 'by a second person', '', 'verified|') + tile('DC read-outs', K.dcs_read + ' / ' + K.dcs, 'domain controllers read', K.dcs && K.dcs_read === K.dcs ? 'ok' : 'warn', '');
+    $('up').textContent = V.scan ? 'SIEM looked ' + d16(V.scan.at) + ' UTC, ' + V.scan.days + ' days, ' + V.scan.events + ' events' : 'not looked yet';
+    list();
+    $('dcs').innerHTML = V.dcs.length ? V.dcs.map(function (d) { return '<div class="dc"><b class="sm" dir="ltr">' + esc(d.name) + '</b> <span class="sm mut">' + esc(d.ip) + '</span><div class="sm" style="margin-top:4px">' + (d.readout_at ? 'Read-out ' + esc(d16(d.readout_at)) + ' UTC · ' + esc(d.readout_hours) + ' h · ' + esc(d.connections) + ' connection(s)' : '<span class="pill open">no read-out yet</span>') + '</div></div>'; }).join('') : '<div class="empty">No domain controllers yet - ' + (can('admin') ? 'add them in the settings below.' : 'an administrator adds them in the settings.') + '</div>';
+    $('scanb').hidden = !can('operator'); $('addc').hidden = !can('operator'); $('dcadm').hidden = !can('admin'); $('setc').hidden = !can('admin');
+    if (can('admin') && !$('sd').dataset.set) { $('sd').value = V.dcs.map(function (d) { return d.name + ' ' + d.ip; }).join('\n'); $('sd').dataset.set = '1'; $('sy').value = (V.scan && V.scan.days) || 14; }
+  }
+  function list() {
+    var q = F.q.toLowerCase(), L = V.clients.filter(function (c) { return (!F.kind || c.kind === F.kind) && (!F.status || (F.status === 'unsettled' ? !c.settled : c.status === F.status)) && (!q || (c.ip + ' ' + c.name + ' ' + c.owner + ' ' + c.note).toLowerCase().indexOf(q) >= 0); });
+    $('cc').textContent = L.length + ' of ' + V.clients.length;
+    if (!V.clients.length) { $('list').innerHTML = '<div class="empty">' + esc(V.scan ? 'No client seen yet. Upload each domain controller\'s read-out - clients on the same subnet are seen only there.' : 'Nothing looked at yet: add the domain controllers, then look in the SIEM and upload the read-outs.') + '</div>'; return; }
+    $('list').innerHTML = '<table class="t2"><thead><tr><th>Client</th><th>Uses</th><th>Domain controllers</th><th>Seen</th><th>Owner</th><th>Action</th><th>Status</th><th></th></tr></thead><tbody>' + L.map(function (c) {
+      var ed = EDIT === c.ip;
+      return '<tr class="' + (ed ? 'ed' : '') + '" data-ip="' + esc(c.ip) + '"><td><b dir="ltr">' + esc(c.ip) + '</b>' + (c.name ? '<div class="sm mut" dir="ltr">' + esc(c.name) + '</div>' : '') + (c.platform ? '<div class="sm mut">this platform</div>' : '') + '</td>'
+        + '<td><span class="pill ' + esc(c.kind) + '">' + (c.kind === 'ldaps' ? 'LDAPS' : 'LDAP - check') + '</span><div class="sm mut">' + esc(c.ports.join(', ') || 'added by hand') + '</div></td>'
+        + '<td class="sm" dir="ltr">' + esc(c.dcs.join(', ') || '–') + '</td><td class="sm">' + esc(c.sources.join(' + ')) + (c.last ? '<div class="mut">last ' + esc(d16(c.last)) + '</div>' : '') + '</td>'
+        + (ed ? '<td><input id="eo" value="' + esc(c.owner) + '" placeholder="team or person" style="width:120px"></td><td><select id="ea">' + V.actions.map(function (a) { return '<option value="' + esc(a) + '"' + (a === c.action ? ' selected' : '') + '>' + esc(ACT[a] || a) + '</option>'; }).join('') + '</select></td><td><select id="es">' + V.statuses.map(function (s) { return '<option value="' + esc(s) + '"' + (s === c.status ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('') + '</select></td><td><input id="en" value="' + esc(c.note) + '" placeholder="what was done" style="width:160px"> <button type="button" class="sm" data-save="' + esc(c.ip) + '">Save</button> <button type="button" class="sm" data-cancel="1">Cancel</button></td>'
+          : '<td class="sm">' + esc(c.owner || '–') + '</td><td class="sm">' + esc(ACT[c.action] || c.action) + (c.note ? '<div class="mut">' + esc(c.note) + '</div>' : '') + '</td><td><span class="pill ' + esc(c.status) + '">' + esc(c.status) + '</span>' + (c.done_by ? '<div class="sm mut">done by ' + esc(c.done_by) + '</div>' : '') + (c.verified_by ? '<div class="sm mut">verified by ' + esc(c.verified_by) + '</div>' : '') + '</td><td>' + (can('operator') ? '<button type="button" class="sm" data-edit="' + esc(c.ip) + '">Edit</button>' : '') + (can('admin') && c.manual && c.sources.length === 1 ? ' <button type="button" class="sm" data-rm="' + esc(c.ip) + '">Remove</button>' : '') + '</td>')
+        + '</tr>' + (!ed && c.kind === 'check' && !c.settled ? '<tr><td></td><td colspan="7" class="sm mut">' + esc(c.why) + '</td></tr>' : ''); }).join('') + '</tbody></table>';
+  }
+  function load() { return req('GET', '/ldaps-clients').then(function (j) { V = j; $('main').hidden = false; if (!$('err').querySelector('.ok')) $('err').innerHTML = ''; draw(); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The LDAPS clients inventory is not on this server yet - run the platform update.' : e.status === 403 ? 'The LDAPS clients inventory is shown to analysts and above.' : e.message) + '</div></div>'; }); }
+  $('fk').addEventListener('change', function () { F.kind = $('fk').value; draw(); });
+  $('fs').addEventListener('change', function () { F.status = $('fs').value; draw(); });
+  $('fq').addEventListener('input', function () { F.q = $('fq').value; list(); });
+  document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-f]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
+  document.addEventListener('change', function (e) { if (!e.target || e.target.id !== 'upf' || !e.target.files[0]) return; var f = e.target.files[0]; if (f.size > 3000000) { say(new Error('The file is larger than 3 MB - it is not the read-out.')); return; }
+    f.text().then(function (txt) { return req('POST', '/ldaps-clients/readout', { readout: txt }); }).then(function (r) { flash('Read-out of ' + r.dc + ' uploaded: ' + r.connections + ' connection(s).'); V = r.view; draw(); }, say).then(function () { e.target.value = ''; }); });
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-f],[data-edit],[data-save],[data-cancel],[data-rm],#addb,#saves,#dls,#pre'); if (!t) return;
+    if (t.hasAttribute('data-f')) { var p = t.getAttribute('data-f').split('|'); var same = F.status === p[0] && F.kind === p[1]; F.status = same ? '' : p[0]; F.kind = same ? '' : p[1]; $('fs').value = F.status; $('fk').value = F.kind; draw(); $('cls').scrollIntoView({ block: 'start' }); }
+    else if (t.hasAttribute('data-edit')) { EDIT = t.getAttribute('data-edit'); list(); }
+    else if (t.hasAttribute('data-cancel')) { EDIT = ''; list(); }
+    else if (t.hasAttribute('data-save')) { var ip = t.getAttribute('data-save'); req('POST', '/ldaps-clients/client', { ip: ip, owner: $('eo').value.trim(), action: $('ea').value, status: $('es').value, note: $('en').value.trim() }).then(function () { EDIT = ''; flash('Saved ' + ip + '.'); return load(); }, say); }
+    else if (t.hasAttribute('data-rm')) { var ri = t.getAttribute('data-rm'); req('POST', '/ldaps-clients/client/remove', { ip: ri }).then(function () { flash('Removed ' + ri + '.'); return load(); }, say); }
+    else if (t.id === 'addb') { var b = { ip: $('na').value.trim() }; if ($('nn').value.trim()) b.name = $('nn').value.trim(); if ($('no').value.trim()) b.owner = $('no').value.trim(); req('POST', '/ldaps-clients/client', b).then(function () { $('na').value = $('nn').value = $('no').value = ''; flash('Added ' + b.ip + '.'); return load(); }, say); }
+    else if (t.id === 'saves') { var bad = 0, dcs = $('sd').value.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).map(function (l) { var m = l.split(/[\s,;]+/); if (m.length < 2) bad++; return { name: m[0], ip: m[1] || '' }; });
+      if (bad) { say(new Error('Each line: the domain controller\'s full name, then its IP address.')); return; }
+      req('PUT', '/ldaps-clients/settings', { dcs: dcs, days: Number($('sy').value) || 14 }).then(function () { $('sd').dataset.set = ''; flash('Settings saved - now look in the SIEM and upload the read-outs.'); return load(); }, say); }
+    else if (t.id === 'pre') req('GET', '/api/itam/onboarding/ad').then(function (o) { var ips = o.server_ips || {}, L = (o.servers || []).map(function (u) { var h = String(u).replace(/^ldaps?:\/\/|:\d+\/?$/g, '').toLowerCase(); return h + ' ' + (ips[h] || ''); });
+      if (!L.length) { say(new Error('The directory connection has no domain controllers yet - type them.')); return; } $('sd').value = L.join('\n'); flash('Filled from the directory connection - add any IP address that is missing, then save.'); }, function () { say(new Error('The directory connection could not be read - type the domain controllers.')); });
+    else if (t.id === 'dls') req('GET', '/ldaps-clients/script').then(function (r) { var bl = new Blob([r.script], { type: 'text/plain' }), a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = r.file; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }, say);
+  });
+  $('scanb').addEventListener('click', function () { $('scanb').disabled = true; req('POST', '/ldaps-clients/scan').then(function (v) { V = v; flash(v.scan && v.scan.error ? 'The SIEM search failed: ' + v.scan.error : 'Looked in the SIEM: ' + v.kpis.clients + ' client(s).'); draw(); }, say).then(function () { $('scanb').disabled = false; }); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(load);
+})();
+</script></body></html>

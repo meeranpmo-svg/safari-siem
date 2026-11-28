@@ -257,7 +257,8 @@ async function main({ configPath, installSignals = true } = {}) {
   routeModules.push('collect/m365-insights.js'); // Microsoft 365, Users & Endpoints insights (licences, identities, devices, sign-ins, AI analyst)
   routeModules.push('collect/m365-security.js'); // Microsoft 365 Security: Secure Score, MFA, identity risk, Conditional Access, Defender alerts
   routeModules.push('collect/m365-mailadmin.js'); // Microsoft 365 email administration + the AI M365 Administrator (mailboxes, inbox rules, four-eyes actions)
-  routeModules.push('collect/mail-config.js');   // Email Configuration Assistant: DNS (MX / SPF / DMARC / DKIM), Exchange Online read-out, Mimecast evidence; read-only
+  routeModules.push('collect/mail-config.js');
+  routeModules.push('collect/ldaps-clients.js');   // LDAPS clients of the domain controllers: SIEM traffic + a read-only DC read-out + manual; owner, action, four-eyes verified
   routeModules.push('collect/m365-autoconfig.js'); // Microsoft Security Auto-Configuration: permissions granted (token roles), consent link, grant script, report-only CA templates, AI plan
   routeModules.push('compliance/routes.js'); // SAMA CSF coverage + evidence pack (+ optional push to AI GRC)
   routeModules.push('compliance/sama-intel-routes.js'); // SAMA coverage intelligence: history, regressions, leverage, forecast, AI advisor

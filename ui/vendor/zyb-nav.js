@@ -4975,6 +4975,20 @@ window.ZYB_NAV = [
     "g": "People & access"
    },
    {
+    "h": "ldaps-clients.html",
+    "s": "LDAPS Clients",
+    "t": "LDAPS clients of the domain controllers - who must trust the new certificate before it changes",
+    "d": "Every system that talks to the domain controllers over secure LDAP, from traffic in the SIEM, a read-only read-out run on each domain controller and entries added by hand; owner, action and status for each, verified by a second person; ready for the certificate switch when none is open",
+    "k": ["ldaps", "ldap clients", "domain controller certificate", "636", "starttls", "certificate change"],
+    "fw": {
+     "nca": [
+      "2-8"
+     ],
+     "pdpl": []
+    },
+    "g": "People & access"
+   },
+   {
     "h": "roles.html",
     "s": "Roles & Functions",
     "t": "Roles & Functions",
