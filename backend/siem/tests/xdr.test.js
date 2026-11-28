@@ -129,6 +129,24 @@ test('routes: incidents list + detail with playbook recommendations, promote to 
   } finally { s.done(); }
 });
 
+test('every hunt can match: a synthetic event that should hit it does, and no list of values is ANDed (a space inside ( ) is AND)', () => {
+  const Q = require('../engine/api/query'), H = Object.fromEntries(require('../engine/xdr/xdr').HUNTS.map((h) => [h.id, h]));
+  // no AND of two different equal-values on the same field anywhere in a hunt: no event can meet it
+  const walk = (n, id) => { if (!n || typeof n !== 'object') return; if (n.type === 'and') { const eq = n.items.filter((x) => x.type === 'term' && (x.op === 'eq' || x.op === undefined)), f = {};
+      for (const x of eq) { const k = x.field; if (f[k] !== undefined && f[k] !== JSON.stringify(x.value)) assert.fail(id + ': ' + k + ' must equal two values at once - write field:(a OR b)'); f[k] = JSON.stringify(x.value); } }
+    for (const v of Object.values(n)) if (v && typeof v === 'object') walk(v, id); };
+  for (const h of Object.values(H)) walk(Q.parse(h.q), h.id);
+  const hit = { 'H-PS-ENC': { cmdline: 'powershell -enc SQBFAFgA' }, 'H-LOLBIN': { process: 'C:\\Windows\\System32\\certutil.exe' }, 'H-ADMINSHARE': { process: 'C:\\tools\\PsExec64.exe' },
+    'H-PERSIST': { action: 'scheduled-task-created' }, 'H-PRIV': { action: 'user-created' }, 'H-TAMPER': { action: 'audit-disabled' },
+    'H-RDP-EXT': { action: 'logon', fields: { logon_type: 10 }, src_ip: '203.0.113.7' }, 'H-C2-PORTS': { dst_port: 31337, dst_ip: '198.51.100.9' }, 'H-FAIL-OK': { action: 'logon-failed' } };
+  for (const id of Object.keys(H)) { assert.ok(hit[id], 'a synthetic hit for every hunt: ' + id); assert.equal(Q.compileJS(H[id].q)(hit[id]), true, id + ' matches its synthetic event'); }
+  // and the lists still exclude what they should
+  assert.equal(Q.compileJS(H['H-C2-PORTS'].q)({ dst_port: 31337, dst_ip: '10.1.2.3' }), false, 'internal destinations left out');
+  assert.equal(Q.compileJS(H['H-C2-PORTS'].q)({ dst_port: 443, dst_ip: '198.51.100.9' }), false, 'other ports left out');
+  assert.equal(Q.compileJS(H['H-LOLBIN'].q)({ process: 'C:\\Windows\\notepad.exe' }), false);
+  assert.equal(Q.compileJS(H['H-PRIV'].q)({ action: 'logon' }), false);
+});
+
 test('hunt search queries parse in the engine search language', () => {
   const { parse } = require('../engine/api/query');
   for (const h of require('../engine/xdr/xdr').HUNTS) assert.doesNotThrow(() => parse(h.q), h.id);

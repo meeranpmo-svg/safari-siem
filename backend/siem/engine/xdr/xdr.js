@@ -212,16 +212,17 @@ function buildIncident(g, tactics, riskOf, hubs) {
 
 // ---------------------------------------------------------------- hunting
 // Each hunt is a query in the engine's own search language (engine/api/query.js), run over the event store - never
+// (a list of values is written field:(a OR b): a space inside ( ) means AND, which no single event can meet)
 // a new parser, never a write. A hit is a lead to look at, not a detection.
 const HUNTS = [
   { id: 'H-PS-ENC', name: 'Encoded or obfuscated PowerShell', tactic: 'execution', mitre: ['T1059.001', 'T1027'], q: 'cmdline:"-enc" OR cmdline:"-encodedcommand" OR cmdline:"FromBase64String" OR cmdline:"IEX"', why: 'Attackers hide PowerShell payloads in base64. Admin scripts rarely need it.' },
-  { id: 'H-LOLBIN', name: 'Living-off-the-land binaries', tactic: 'stealth', mitre: ['T1218'], q: 'process:(*certutil.exe *mshta.exe *regsvr32.exe *rundll32.exe *bitsadmin.exe *wmic.exe)', why: 'Signed Windows tools abused to download or run code without dropping malware.' },
+  { id: 'H-LOLBIN', name: 'Living-off-the-land binaries', tactic: 'stealth', mitre: ['T1218'], q: 'process:(*certutil.exe OR *mshta.exe OR *regsvr32.exe OR *rundll32.exe OR *bitsadmin.exe OR *wmic.exe)', why: 'Signed Windows tools abused to download or run code without dropping malware.' },
   { id: 'H-ADMINSHARE', name: 'Remote execution over admin shares (PsExec style)', tactic: 'lateral-movement', mitre: ['T1021.002', 'T1569.002'], q: 'process:*psexec* OR cmdline:"admin$" OR cmdline:"\\\\c$"', why: 'Lateral movement from one server to another with administrator credentials.' },
-  { id: 'H-PERSIST', name: 'New services and scheduled tasks', tactic: 'persistence', mitre: ['T1543.003', 'T1053.005'], q: 'action:(service-installed scheduled-task-created)', why: 'How malware survives a reboot. Expected after a planned installation only.' },
-  { id: 'H-PRIV', name: 'Privileged group and privilege changes', tactic: 'privilege-escalation', mitre: ['T1098'], q: 'action:(group-member-added privilege-granted user-created)', why: 'Every change should match a change ticket.' },
-  { id: 'H-TAMPER', name: 'Audit log cleared or auditing disabled', tactic: 'defense-impairment', mitre: ['T1685.005', 'T1685.001'], q: 'action:(audit-log-cleared audit-disabled)', why: 'An attacker covering tracks. Almost never legitimate.' },
+  { id: 'H-PERSIST', name: 'New services and scheduled tasks', tactic: 'persistence', mitre: ['T1543.003', 'T1053.005'], q: 'action:(service-installed OR scheduled-task-created)', why: 'How malware survives a reboot. Expected after a planned installation only.' },
+  { id: 'H-PRIV', name: 'Privileged group and privilege changes', tactic: 'privilege-escalation', mitre: ['T1098'], q: 'action:(group-member-added OR privilege-granted OR user-created)', why: 'Every change should match a change ticket.' },
+  { id: 'H-TAMPER', name: 'Audit log cleared or auditing disabled', tactic: 'defense-impairment', mitre: ['T1685.005', 'T1685.001'], q: 'action:(audit-log-cleared OR audit-disabled)', why: 'An attacker covering tracks. Almost never legitimate.' },
   { id: 'H-RDP-EXT', name: 'Remote desktop logons from outside the network', tactic: 'initial-access', mitre: ['T1133', 'T1021.001'], q: 'action:logon fields.logon_type:10 NOT src_ip:10.0.0.0/8 NOT src_ip:172.16.0.0/12 NOT src_ip:192.168.0.0/16 NOT src_ip:127.0.0.1', why: 'RDP should arrive through the VPN, from an internal address.' },
-  { id: 'H-C2-PORTS', name: 'Outbound traffic to common backdoor ports', tactic: 'command-and-control', mitre: ['T1571'], q: 'dst_port:(4444 1337 6667 6697 8081 9001 31337) NOT dst_ip:10.0.0.0/8 NOT dst_ip:172.16.0.0/12 NOT dst_ip:192.168.0.0/16', why: 'Ports used by default by Metasploit, IRC bots and Tor.' },
+  { id: 'H-C2-PORTS', name: 'Outbound traffic to common backdoor ports', tactic: 'command-and-control', mitre: ['T1571'], q: 'dst_port:(4444 OR 1337 OR 6667 OR 6697 OR 8081 OR 9001 OR 31337) NOT dst_ip:10.0.0.0/8 NOT dst_ip:172.16.0.0/12 NOT dst_ip:192.168.0.0/16', why: 'Ports used by default by Metasploit, IRC bots and Tor.' },
   { id: 'H-FAIL-OK', name: 'Failed logons followed by success (all accounts)', tactic: 'credential-access', mitre: ['T1110'], q: 'action:logon-failed', why: 'Below the brute-force threshold, but worth pivoting by user to see who then got in.' },
 ];
 
