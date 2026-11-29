@@ -18,6 +18,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .st small{display:block;color:var(--mute)}.st .err{color:var(--bad)}.st .fix{color:var(--warn)}
 .kv{display:grid;grid-template-columns:170px 1fr;gap:6px 12px;font-size:13.5px}.kv span:nth-child(odd){color:var(--mute)}
 .mono{font-family:Consolas,monospace;font-size:12.5px;word-break:break-all}.muted{color:var(--mute)}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+pre.cmd{background:rgba(127,140,160,.1);border-radius:8px;padding:10px;font-size:12px;margin:4px 0 10px}
 .pill{display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:9px;background:rgba(255,255,255,.08)}.pill.ok{background:rgba(63,185,80,.16);color:#56d364}.pill.warn{background:rgba(227,179,65,.16);color:var(--warn)}.pill.bad{background:rgba(248,81,73,.18);color:var(--bad)}
 .box{border:1px solid var(--warn);background:rgba(227,179,65,.07);border-radius:10px;padding:12px;margin:10px 0}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1f242d;border:1px solid #2e3440;border-radius:9px;padding:9px 14px;z-index:9999}
@@ -266,10 +267,35 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
         S.done.read=true;set('read','ok',o.dvend==='h3c-comware'?(r.ports||0)+' ports, '+(r.vlans||0)+' VLANs'+(r.macs!=null?', '+r.macs+' MAC addresses':''):esc([r.model,r.version].filter(Boolean).join(' · ')||'read'));}
       catch(e){fail('read',e);throw e;}}
     set('show','ok');
-    $('act').innerHTML='<div class="card"><h2>'+esc(o.name||id)+' is added - read over SSH</h2><p class="sub">It is in the network inventory on the SIEM and is read every 30 minutes; IT Asset Management picks it up within a few minutes (the network-device sync). Optional, from the switch\'s Set up tab: syslog and sFlow to the SIEM, SNMP.</p><div class="row">'
-      +(o.dvend==='h3c-comware'?'<a class="btn pri" href="h3c-switches.html#'+encodeURIComponent(id)+'">Open it in H3C Switch Manager</a>':'')+'<a class="btn" href="network-engineer.html">AI Network Engineer</a></div></div>';
+    $('act').innerHTML='<div class="card"><h2>'+esc(o.name||id)+' is added - read over SSH</h2><p class="sub">It is in the network inventory on the SIEM and is read every 30 minutes; IT Asset Management picks it up within a few minutes (the network-device sync).'+(o.dvend==='h3c-comware'?' Next, optional: its events (syslog) and its traffic (sFlow) to the SIEM.':'')+'</p><div class="row">'
+      +(o.dvend==='h3c-comware'?'<button type="button" id="ss-syslog" data-sw="'+esc(id)+'" data-ip="'+esc(o.ip)+'" data-nm="'+esc(o.name||id)+'">Syslog to the SIEM</button><button type="button" id="ss-sflow" data-sw="'+esc(id)+'" data-ip="'+esc(o.ip)+'" data-nm="'+esc(o.name||id)+'">sFlow to the SIEM</button><a class="btn pri" href="h3c-switches.html#'+encodeURIComponent(id)+'">Open it in H3C Switch Manager</a>':'')+'<a class="btn" href="network-engineer.html">AI Network Engineer</a></div><div id="ss-panel"></div></div>';
     $('go').disabled=false;
   }
+  // syslog / sFlow of a switch just added: its state on the SIEM, the commands for its Comware version (the SIEM's address and ports
+  // filled in, from its set-up) and the rollback, and the SIEM side in one click - a log source for its IP, a flow exporter
+  async function sideOf(ip){var q=async function(p){try{return await req('GET',p);}catch(e){return null; /* that module is not answering: shown as unknown */}};
+    var ob=await q(NET.replace('/netops','')+'/onboard/sources'),nf=await q(NET.replace('/netops','')+'/netflow/status');
+    var src=ob&&(ob.sources||[]).filter(function(x){return x.match_ip===ip;})[0],ex=nf&&(nf.exporters||[]).filter(function(x){return x.ip===ip;})[0],on=!!(nf&&nf.settings&&nf.settings.enabled);
+    return {ob:ob,nf:nf,src:src,ex:ex,on:on,log:!ob?'unknown':!src?'not set up':src.state==='receiving'?'receiving':src.state==='silent'?'registered, silent':'registered, waiting for the first event',
+      flow:!nf?'unknown':!on?'flow collection is off':ex?(ex.last_seen&&Date.now()-ex.last_seen<600000?'receiving':'allowed, nothing yet'):'not set up'};}
+  function pre(lines){return '<pre class="cmd" style="white-space:pre;overflow-x:auto">'+esc((lines||[]).join('\n'))+'</pre>';}
+  async function sideShow(kind,b){var id=b.getAttribute('data-sw'),ip=b.getAttribute('data-ip'),nm=b.getAttribute('data-nm'),P=$('ss-panel');P.innerHTML='<p class="muted">Loading…</p>';
+    try{var su=await req('GET',NET+'/h3c/switches/'+encodeURIComponent(id)+'/setup'),x=(su.sets&&(su.sets[su.detected]||su.sets[7]))||{},S=await sideOf(ip),h;
+      if(kind==='syslog'){var sites=(S.ob&&S.ob.sites)||[],mine=String($('site').value||'').toLowerCase(),pick=(sites.filter(function(t){return String(t.name||'').toLowerCase()===mine||t.id===mine;})[0]||sites[0]||{}).id||'';
+        h='<h3>Syslog from '+esc(nm)+' <span class="pill" id="ss-state">'+esc(S.log)+'</span></h3><p class="sub">Logins, failed logins, every command typed, configuration saves, link and spanning-tree changes, power / fan alarms - as they happen.</p><b>On the switch (system view):</b>'+pre(x.syslog)
+          +'<ul class="sub">'+(x.syslog_notes||[]).map(function(n){return '<li>'+esc(n)+'</li>';}).join('')+'</ul><b>Rollback:</b>'+pre(x.rollback_syslog)
+          +(S.src?'':S.ob?'<div class="row"><label>Site on the SIEM<select id="ss-site">'+sites.map(function(t){return '<option value="'+esc(t.id)+'"'+(t.id===pick?' selected':'')+'>'+esc(t.name||t.id)+'</option>';}).join('')+'</select></label><button type="button" class="pri" id="ss-reg">Register it as a log source</button></div>':'<p class="err">Log Sources & Agents is not answering - register it there later.</p>')+'<p id="ss-msg" class="muted"></p>';}
+      else{h='<h3>sFlow from '+esc(nm)+' <span class="pill" id="ss-state">'+esc(S.flow)+'</span></h3><p class="sub">Who talks to whom, applications and traffic per port, from the switch\'s uplinks - 1 in 4096 packets.</p><b>On the switch (system view):</b>'+pre(x.sflow)
+          +'<ul class="sub">'+(x.sflow_notes||[]).map(function(n){return '<li>'+esc(n)+'</li>';}).join('')+'</ul><b>Rollback:</b>'+pre(x.rollback_sflow)
+          +(S.ex&&S.on?'':S.nf?'<div class="row">'+(S.on?'':'<label class="chk"><input type="checkbox" id="ss-on"> <span>Turn the flow listeners on (flow collection is off)</span></label>')+(S.ex?'':'<button type="button" class="pri" id="ss-allow">Allow it as a flow exporter</button>')+(S.ex&&!S.on?'<button type="button" class="pri" id="ss-allow">Turn the listeners on</button>':'')+'</div>':'<p class="err">NetFlow Analytics is not answering - allow it there later.</p>')+'<p id="ss-msg" class="muted"></p>';}
+      P.innerHTML='<div class="card" style="margin-top:12px">'+h+'</div>';
+      if($('ss-reg'))$('ss-reg').onclick=async function(){this.disabled=true;try{var sid=('sw-'+id).replace(/[^a-z0-9-]/g,'-').slice(0,40);await req('POST',NET.replace('/netops','')+'/onboard/sources',{id:sid,kind:'h3c-comware',match_ip:ip,label:nm,site:$('ss-site').value});
+          $('ss-msg').textContent='Registered as '+sid+' - now paste the commands on the switch.';$('ss-state').textContent='registered, waiting for the first event';}catch(e){$('ss-msg').textContent=e.message;this.disabled=false;}};
+      if($('ss-allow'))$('ss-allow').onclick=async function(){this.disabled=true;try{var done=[];if(!S.ex){await req('POST',NET.replace('/netops','')+'/netflow/exporters',{ip:ip,name:nm,sampling:4096});done.push('allowed as a flow exporter');}
+          if(!S.on&&(($('ss-on')&&$('ss-on').checked)||S.ex)){await req('POST',NET.replace('/netops','')+'/netflow/settings',{enabled:true});done.push('flow listeners on');}
+          $('ss-msg').textContent=(done.length?done.join(', '):'nothing changed')+' - now paste the commands on the switch.';$('ss-state').textContent=S.on||done.indexOf('flow listeners on')>=0?'allowed, nothing yet':'flow collection is off';}catch(e){$('ss-msg').textContent=e.message;this.disabled=false;}};
+    }catch(e){P.innerHTML='<p class="err">'+esc(e.message)+'</p>';}}
+  document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('#ss-syslog,#ss-sflow');if(b)sideShow(b.id==='ss-syslog'?'syslog':'sflow',b);});
   async function go(){
     var o=S.o;$('go').disabled=true;$('act').innerHTML='';$('prog').hidden=false;
     // 1 credentials (created once; Retry reuses them)

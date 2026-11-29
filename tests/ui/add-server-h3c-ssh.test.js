@@ -15,9 +15,16 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
 (async () => {
   const e = await H.startApp({ noAi: true }), WHO = { user: 'admin.syn', role: 'admin' }, soc = [], itam = [];
-  const DEV = { 'other-sw': { id: 'other-sw', ip: '10.99.9.9' } };
+  const DEV = { 'other-sw': { id: 'other-sw', ip: '10.99.9.9' } }, SIDE = { ob: [], ex: [], on: false };
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (/^\/api\/soc\/(onboard|netflow)\//.test(u.pathname)) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : null; soc.push({ m: req.method, p: u.pathname, body });
+      if (u.pathname === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: SIDE.ob, sites: [{ id: 'riyadh-hq', name: 'Riyadh HQ' }, { id: 'jeddah', name: 'Jeddah DR' }] });
+      if (u.pathname === '/api/soc/onboard/sources') { SIDE.ob.push({ id: body.id, match_ip: body.match_ip, state: 'waiting' }); return json(200, { source: body }); }
+      if (u.pathname === '/api/soc/netflow/status') return json(200, { settings: { enabled: SIDE.on }, exporters: SIDE.ex, unknown_senders: [] });
+      if (u.pathname === '/api/soc/netflow/exporters') { SIDE.ex.push({ ip: body.ip }); return json(200, { exporter: body }); }
+      if (u.pathname === '/api/soc/netflow/settings') { SIDE.on = !!body.enabled; return json(200, {}); }
+      return json(404, { error: 'not in this test' }); }); return; }
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : null; soc.push({ m: req.method, p: u.pathname, body });
       let m = /^\/api\/soc\/netops\/devices\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return DEV[m[1]] ? json(200, { device: DEV[m[1]] }) : json(404, { error: 'device not found' });
       if (u.pathname === '/api/soc/netops/devices' && req.method === 'POST') { DEV[body.id] = body; return json(200, body); }
@@ -25,6 +32,7 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
       if (/\/ssh\/hostkey$/.test(u.pathname)) return json(200, { fingerprint: FP, matches: null });
       if (/\/ssh\/trust$/.test(u.pathname)) return json(200, { fingerprint: body.fingerprint });
       if (/\/h3c\/switches\/[a-z0-9-]+\/read$/.test(u.pathname)) return json(200, { ports: 96, vlans: 14, macs: 1210 });
+      if (/\/h3c\/switches\/[a-z0-9-]+\/setup$/.test(u.pathname)) return json(200, { detected: 7, sets: { 7: { syslog: ['system-view', 'info-center loghost 10.0.0.50 port 5514 facility local7', 'save force'], syslog_notes: ['to 10.0.0.50 UDP 5514 (synthetic)'], rollback_syslog: ['undo info-center loghost 10.0.0.50'], sflow: ['system-view', 'sflow collector 1 ip 10.0.0.50 port 6343 description ZYBERON-FLOWS', 'save force'], sflow_notes: ['1 in 4096 (synthetic)'], rollback_sflow: ['undo sflow collector 1'] } } });
       return json(404, { error: 'not in this test' }); }); return; }
     if (u.pathname.startsWith('/api/itam/')) { if (req.method !== 'GET') itam.push(req.method + ' ' + u.pathname); const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); }); req.pipe(up); return; }
@@ -49,7 +57,19 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
     const cr = soc.find((x) => /\/credentials$/.test(x.p)).body; ok(cr.ssh.username === 'zyb-ro' && !cr.snmp, 'only the SSH login is saved');
     await p.click('#hkyes'); await p.waitForTimeout(800); if (process.env.DBG) console.log(await p.textContent('#steps'), '|', await p.innerHTML('#act')); await p.waitForSelector('a[href="h3c-switches.html#hq-core-syn"]', { timeout: 5000 });
     ok(soc.find((x) => /ssh\/trust$/.test(x.p)).body.fingerprint === FP && /96 ports, 14 VLANs, 1210 MAC addresses/.test(await p.textContent('#steps')), 'trusted the key shown, then read: ports, VLANs, MACs');
-    ok(!itam.some((x) => /credential/.test(x)), 'no login stored in IT Asset Management'); await p.close();
+    ok(!itam.some((x) => /credential/.test(x)), 'no login stored in IT Asset Management');
+    // syslog and sFlow from the result: the state, the commands, the SIEM side in one click
+    await p.click('#ss-syslog'); await p.waitForSelector('#ss-reg');
+    ok(/not set up/.test(await p.textContent('#ss-state')) && /info-center loghost 10\.0\.0\.50 port 5514/.test(await p.textContent('#ss-panel')) && /undo info-center loghost/.test(await p.textContent('#ss-panel')), 'syslog: state, commands, rollback');
+    ok(await p.inputValue('#ss-site') === 'riyadh-hq', 'the SIEM site matching the site chosen above');
+    await p.click('#ss-reg'); await p.waitForFunction(() => /Registered as/.test(document.getElementById('ss-msg').textContent));
+    const ob = soc.find((x) => x.p === '/api/soc/onboard/sources' && x.m === 'POST').body; ok(ob.kind === 'h3c-comware' && ob.match_ip === '10.99.0.10' && ob.site === 'riyadh-hq' && ob.id === 'sw-hq-core-syn', 'syslog: an H3C log source for its IP and site');
+    await p.click('#ss-sflow'); await p.waitForSelector('#ss-allow');
+    ok(/flow collection is off/.test(await p.textContent('#ss-state')) && /sflow collector 1 ip 10\.0\.0\.50 port 6343/.test(await p.textContent('#ss-panel')), 'sFlow: state and commands');
+    await p.check('#ss-on'); await p.click('#ss-allow'); await p.waitForFunction(() => /allowed as a flow exporter, flow listeners on/.test(document.getElementById('ss-msg').textContent));
+    ok(soc.some((x) => x.p === '/api/soc/netflow/exporters' && x.body.ip === '10.99.0.10' && x.body.sampling === 4096) && soc.some((x) => x.p === '/api/soc/netflow/settings' && x.body.enabled === true), 'sFlow: allowed as an exporter, listeners on');
+    await p.click('#ss-syslog'); await p.waitForFunction(() => /registered, waiting/.test((document.getElementById('ss-state') || {}).textContent || '')); ok(!(await p.$('#ss-reg')), 'syslog: once registered, only the commands');
+    await p.close();
     // the key does not match: nothing trusted, nothing read
     soc.length = 0; p = await open(); await fill(p, 'HQ Access SYN', '10.99.0.11'); await p.click('#go'); await p.waitForSelector('#hkno'); await p.click('#hkno'); await p.waitForTimeout(300);
     ok(!soc.some((x) => /ssh\/trust|\/read$/.test(x.p)) && /key not trusted/.test(await p.textContent('#steps')), 'It does not match: nothing trusted or read'); await p.close();
