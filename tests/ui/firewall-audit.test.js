@@ -22,10 +22,15 @@ const S1 = { global: { admintimeout: 480, 'strong-crypto': 'disable' }, admins: 
   const configAudit = { list: () => [{ id: 'sw1', name: 'SW-SYN-CORE', vendor: 'h3c-comware', site: 'Riyadh', text: 'telnet server enable\nsnmp-agent community read cipher x', at: new Date().toISOString() }] };
   FA.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { config: {}, state, log: { error() {} }, fmgApi, netopsInstance: { configAudit }, noTimers: true });
   const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
-  let WHO = { user: 'op.syn', role: 'operator' };
+  let WHO = { user: 'op.syn', role: 'operator' }, AION = true; const asked = [], duty = [];
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x');
     const json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    // the AI Security Administrator (stubbed here; its engine and adversarial tests are in the SIEM suite)
+    if (u.pathname === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
+    if (u.pathname === '/api/soc/duty/items') { duty.push({ engineer: u.searchParams.get('engineer'), status: u.searchParams.get('status') });
+      return json(200, { total: 1, items: [{ id: 'DI-7', engineer: 'fortigate', severity: 'high', title: 'FW-SYN-HQ admin access from any address ' + XSS, target: 'FW-SYN-HQ', status: 'open' }] }); }
+    if (u.pathname === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'FW-13 fails on 2 devices: restrict trusthost ' + XSS, proposed: ['FGCH-000077'] }); }); return; }
     if (u.pathname.startsWith('/api/soc/')) { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', async () => {
       const h = R[req.method + ' ' + u.pathname]; if (!h) return json(404, { error: 'not here' });
       const o = {}, ctx = { role: WHO.role, user: WHO.user, body: raw ? JSON.parse(raw) : undefined, params: {}, audit() {}, ok(x) { o.s = 200; o.b = x; }, fail(c, m) { o.s = c; o.b = { error: m }; }, need(r) { if ((RANK[WHO.role] || 0) >= (RANK[r] || 0)) return true; this.fail(403, 'forbidden'); return false; } };
@@ -54,6 +59,13 @@ const S1 = { global: { admintimeout: 480, 'strong-crypto': 'disable' }, admins: 
     await p.click('[data-sf="critical"]'); ok((await p.$$eval('#finds tbody tr', (r) => r.every((x) => /critical/.test(x.innerText)))), 'filter: critical');
     ok(!(await p.$('[data-acc]')), 'an operator does not accept risk');
     ok(/another person signs off/.test(await p.textContent('#runs')), 'the runner cannot sign off');
+    // the AI Security Administrator on the audit
+    await p.waitForFunction(() => /admin access from any address/.test(document.getElementById('aiw').innerText));
+    ok(/AI on/.test(await p.textContent('#aistat')) && duty.some((d) => d.engineer === 'fortigate' && d.status === 'open') && /ai-team\.html#engineer=AI%20Firewall%20Engineer%20\(FortiGate\)/.test(await p.$eval('#aiw a', (a) => a.getAttribute('href'))), 'AI: status, its open work, the link to all of it');
+    await p.click('[data-aiq="Which failed tests are on every device, and what single change fixes them?"]'); await p.click('#aib'); await p.waitForFunction(() => /FW-13 fails/.test(document.getElementById('aians').innerText));
+    ok(asked.length === 1 && asked[0].question === 'About the firewall audit: Which failed tests are on every device, and what single change fixes them?', 'AI: the question, about the audit: ' + JSON.stringify(asked[0]));
+    ok(/FGCH-000077/.test(await p.textContent('#aians')) && /different person approves/.test(await p.textContent('#aians')) && (await p.$eval('#aians a', (a) => a.getAttribute('href'))) === 'fortigate-admin.html', 'AI: the proposal named, where it is approved');
+    ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#aians')) && /<img/.test(await p.textContent('#aiw')), 'AI: answer and work stay text');
     const dl = p.waitForEvent('download'); await p.click('#csv'); const f = await dl; ok(/firewall-audit-.*\.csv/.test(f.suggestedFilename()), 'CSV export');
     await p.close();
     WHO = { user: 'sec.syn', role: 'admin' }; p = await open('#main:not([hidden])');
@@ -63,7 +75,10 @@ const S1 = { global: { admintimeout: 480, 'strong-crypto': 'disable' }, admins: 
     PROMPTS = ['reviewed (synthetic)']; await p.click('[data-sign]'); await p.waitForFunction(() => /signed by sec\.syn/.test(document.getElementById('runs').textContent), null, { timeout: 8000 }).catch(() => {});
     ok(/signed by sec\.syn/.test(await p.textContent('#runs')), 'another administrator signs off');
     await p.close();
-    WHO = { user: 'vera.syn', role: 'viewer' }; p = await open('#err .err'); ok(/analysts and above/.test(await p.textContent('#err')), 'a viewer is refused'); await p.close();
+    WHO = { user: 'vera.syn', role: 'viewer' }; p = await open('#err .err'); ok(/analysts and above/.test(await p.textContent('#err')), 'a viewer is refused');
+    ok(await p.$eval('#aiask', (e) => e.hidden) && !(await p.$eval('#aiview', (e) => e.hidden)), 'a viewer cannot ask the AI'); await p.close();
+    WHO = { user: 'op.syn', role: 'operator' }; AION = false; p = await open('#main:not([hidden])'); await p.waitForFunction(() => /AI off/.test(document.getElementById('aistat').textContent));
+    ok(/switched off in config/.test(await p.textContent('#aistat')) && await p.$eval('#aib', (b) => b.disabled), 'AI off: said, Ask disabled'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "firewall-audit.html"') && / firewall-audit\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); }
