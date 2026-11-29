@@ -15,7 +15,7 @@ const P = [
   { id: 'vp_stale', kind: 'nutanix', label: 'Prism-DR (synthetic)', base_url: 'https://prism-dr.synthetic.test:9440', credentials_set: true, interval_min: 60, last_test: { at: iso(30 * H), ok: true }, last_sync: { at: iso(10 * H), ok: true, hosts: 4, vms: 60 } },
   { id: 'vp_bad', kind: 'esxi', label: 'ESXi-LAB (synthetic)', base_url: 'https://10.0.0.9', credentials_set: true, interval_min: 60, last_test: { at: iso(H), ok: false, error_class: 'auth', message: 'login refused' } },
 ];
-let NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
+let FMGERR = null, NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
 const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] }, FGD = [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }, { name: 'FGT-NOKEY-SYN', host: 'nokey.fortiddns.example', port: 8443, api_key_set: false, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }];
@@ -78,7 +78,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/test$/.test(u)) return body(() => json(200, { zia: { ok: true, counts: { users: 900, url_categories: 41 } }, zpa: { ok: false, error: 'HTTP 401 invalid client secret' } }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/sync$/.test(u)) return body(() => { ZS[0].last = { at: Date.now(), errors: [] }; json(200, { synced: true, errors: [] }); });
     if (u === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: NET });
-    if (u === '/api/soc/fortimanager/settings' && req.method === 'GET') return json(200, { enabled: true, api_key_set: true, base_url: 'https://10.0.100.2', status: { devices: 2, last_poll_at: new Date().toISOString() } });
+    if (u === '/api/soc/fortimanager/settings' && req.method === 'GET') return json(200, { enabled: true, api_key_set: true, base_url: 'https://10.0.100.2', status: FMGERR ? { devices: 0, last_error: FMGERR } : { devices: 2, last_poll_at: new Date().toISOString() } });
     if (u === '/api/soc/fortimanager/fleet') return json(200, { devices: [{ name: 'FGT-HQ-SYN', ip: '10.20.0.1', site: 'HQ', via: 'fmg' }, { name: 'FGT-JED-SYN', ip: '10.30.0.1', site: 'JED', via: 'fmg' }, { name: 'FGT-BR-SYN', ip: 'br.fortiddns.example', via: 'direct' }] });
     if (u === '/api/soc/fortimanager/direct') return json(200, { devices: FGD });
     if (u === '/api/soc/fortimanager/direct/peek') return body((b) => { const d = b.name ? FGD.find((x) => x.name === b.name) : null, fp = b.name === 'FGT-BR-SYN' ? 'CD:'.repeat(31) + 'CD' : 'AB:'.repeat(31) + 'AB';
@@ -455,6 +455,11 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     const v = await browser.newPage(); await v.route('**/dashboards/whoami.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"user":"vera","role":"viewer"}' }));
     await v.goto('http://127.0.0.1:' + srv.address().port + '/dashboards/connections.html?standalone=1'); await v.waitForSelector('#cn-virt');
     ok(!(await v.$('#cn-virt [data-act=add]')), 'a viewer cannot add');
+    // a long error (the FortiManager reachability checks) is not cut off: the rest is under "more", escaped
+    FMGERR = 'no answer from 10.0.100.2:443 - the connection is dropped on the way or by FortiManager. Check: (1) a firewall policy allows the SIEM server to 10.0.100.2 TCP 443; (2) on FortiManager, the interface has HTTPS in its administrative access; (3) FortiManager\'s HTTPS port is 443 & <b>end</b>';
+    await v.reload(); await v.waitForSelector('#cn-fmg .cn-more');
+    await v.click('#cn-fmg .cn-more summary'); const fe = await v.$eval('#cn-fmg .cn-err', (e) => e.innerText);
+    ok(/[.;]…\s*more\s*\S/.test(fe) && /TCP 443; \(2\) on FortiManager/.test(fe) && /HTTPS port is 443 & <b>end<\/b>/.test(fe) && !(await v.$('#cn-fmg .cn-err b')), 'a long error shown in full under "more", escaped: ' + JSON.stringify(fe)); FMGERR = null;
   } finally { await browser.close(); srv.close(); }
   ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
