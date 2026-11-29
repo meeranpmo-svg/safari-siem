@@ -7,7 +7,8 @@
 // pop-up) and trusts it only on "It matches", then reads it and links to H3C Switch Manager; "It does not match" trusts and reads
 // nothing; a name whose device id belongs to another IP is refused; SNMP stays available; nothing about SNMP or SSH reaches IT
 // Asset Management's own credentials.
-// Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node add-server-h3c-ssh.test.js
+// Also: a FortiGate (SNMP, a firewall) and its Syslog / Flows buttons (the FortiOS lines, a FortiGate log source, a flow exporter).
+// Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node add-server-network.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui'), ITAM = path.resolve(__dirname, '../../backend/itam');
 const H = require(path.join(ITAM, 'tests/helpers'));
@@ -18,9 +19,11 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
   const DEV = { 'other-sw': { id: 'other-sw', ip: '10.99.9.9' } }, SIDE = { ob: [], ex: [], on: false };
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
-    if (/^\/api\/soc\/(onboard|netflow)\//.test(u.pathname)) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : null; soc.push({ m: req.method, p: u.pathname, body });
+    if (/^\/api\/soc\/(onboard|netflow|fortimanager)\//.test(u.pathname)) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : null; soc.push({ m: req.method, p: u.pathname, body });
       if (u.pathname === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: SIDE.ob, sites: [{ id: 'riyadh-hq', name: 'Riyadh HQ' }, { id: 'jeddah', name: 'Jeddah DR' }] });
       if (u.pathname === '/api/soc/onboard/sources') { SIDE.ob.push({ id: body.id, match_ip: body.match_ip, state: 'waiting' }); return json(200, { source: body }); }
+      if (u.pathname === '/api/soc/fortimanager/setup') { soc.push({ m: 'GET', p: u.pathname, body: { ip: u.searchParams.get('ip') } }); return json(200, { siem_ip: '10.0.0.50', notes: ['syslogd2 (synthetic)'], syslog: ['config log syslogd2 setting', '    set server "10.0.0.50"', '    set mode reliable', 'end'], rollback_syslog: ['config log syslogd2 setting', '    set status disable', 'end'],
+        netflow: ['config system netflow', '    config collectors', '        edit 1', '            set collector-ip 10.0.0.50', 'end'], netflow_old: ['config system netflow', '    set collector-ip 10.0.0.50', 'end'], interfaces: { netflow: ['config system interface', '    edit "<WAN_PORT>"', '        set netflow-sampler both', 'end'], sflow: ['config system interface', 'end'] }, sflow: ['config system sflow', 'end'], rollback_netflow: ['config system netflow', 'end'] }); }
       if (u.pathname === '/api/soc/netflow/status') return json(200, { settings: { enabled: SIDE.on }, exporters: SIDE.ex, unknown_senders: [] });
       if (u.pathname === '/api/soc/netflow/exporters') { SIDE.ex.push({ ip: body.ip }); return json(200, { exporter: body }); }
       if (u.pathname === '/api/soc/netflow/settings') { SIDE.on = !!body.enabled; return json(200, {}); }
@@ -78,7 +81,20 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
     ok(/already used by 10\.99\.9\.9/.test(await p.textContent('#steps')) && !soc.some((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices'), 'another switch\'s id is not overwritten');
     // SNMP stays available
     await p.selectOption('#nread', 'snmp'); ok(await p.isVisible('#nver') && !(await p.isVisible('#nsu')), 'Read with SNMP: the SNMP block back'); await p.close();
+    // a FortiGate: read by SNMP discovery (no SSH choice), a firewall; after the scan its Syslog / Flows buttons give the FortiOS lines
+    p = await open(); await p.selectOption('#dvend', 'fortigate'); await p.dispatchEvent('#dvend', 'change');
+    ok(await p.inputValue('#drole') === 'firewall' && !(await p.isVisible('#nread')) && await p.isVisible('#nver') && !(await p.isVisible('#nsu')), 'FortiGate: a firewall read by SNMP, no SSH choice');
+    await p.selectOption('#site', { index: 1 });
+    await p.evaluate(() => { document.getElementById('f').insertAdjacentHTML('afterend', '<button type="button" id="ss-syslog" data-kind="fgt" data-sw="FGT-HQ-SYN" data-ip="10.20.0.1" data-nm="FGT-HQ-SYN">s</button><button type="button" id="ss-sflow" data-kind="fgt" data-sw="FGT-HQ-SYN" data-ip="10.20.0.1" data-nm="FGT-HQ-SYN">f</button><div id="ss-panel"></div>'); });
+    await p.click('#ss-syslog'); await p.waitForSelector('#ss-reg'); let t = await p.textContent('#ss-panel');
+    ok(/config log syslogd2 setting/.test(t) && /On the FortiGate/.test(t) && /NewEvol/.test(t) && soc.some((x) => x.p === '/api/soc/fortimanager/setup' && x.body && x.body.ip === '10.20.0.1'), 'FortiGate syslog: the FortiOS lines for its IP');
+    await p.click('#ss-reg'); await p.waitForFunction(() => /Registered as fgt-fgt-hq-syn - now paste the commands on the FortiGate/.test(document.getElementById('ss-msg').textContent));
+    ok(soc.some((x) => x.p === '/api/soc/onboard/sources' && x.m === 'POST' && x.body && x.body.kind === 'fortigate' && x.body.match_ip === '10.20.0.1'), 'FortiGate syslog: a FortiGate log source for its IP');
+    await p.click('#ss-sflow'); await p.waitForSelector('#ss-panel h3'); t = await p.textContent('#ss-panel');
+    ok(/NetFlow v9 - FortiOS 7\.2 and later/.test(t) && /Older FortiOS/.test(t) && /set netflow-sampler both/.test(t) && /sFlow instead/.test(t), 'FortiGate flows: NetFlow v9 in both forms, the interfaces, sFlow as the alternative');
+    if (await p.$('#ss-allow')) { await p.click('#ss-allow'); await p.waitForTimeout(300); }
+    ok(soc.some((x) => x.p === '/api/soc/netflow/exporters' && x.body && x.body.ip === '10.20.0.1' && x.body.sampling === undefined), 'FortiGate flows: allowed as an exporter (NetFlow is not sampled)'); await p.close();
     ok(!dialogs, 'no browser pop-ups'); ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); await e.close(); }
-  console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' add-server H3C SSH checks'); process.exit(bad ? 1 : 0);
+  console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' add-server network checks'); process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });

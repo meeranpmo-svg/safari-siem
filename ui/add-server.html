@@ -22,7 +22,7 @@ pre.cmd{background:rgba(127,140,160,.1);border-radius:8px;padding:10px;font-size
 .pill{display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:9px;background:rgba(255,255,255,.08)}.pill.ok{background:rgba(63,185,80,.16);color:#56d364}.pill.warn{background:rgba(227,179,65,.16);color:var(--warn)}.pill.bad{background:rgba(248,81,73,.18);color:var(--bad)}
 .box{border:1px solid var(--warn);background:rgba(227,179,65,.07);border-radius:10px;padding:12px;margin:10px 0}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1f242d;border:1px solid #2e3440;border-radius:9px;padding:9px 14px;z-index:9999}
-body:not(.netssh) .netssh-only,body.netssh #snmpsec,body:not(.net) .netv-only,body.netssh .snmp-note,body:not(.netssh) .layer-only{display:none!important}
+body:not(.netssh) .netssh-only,body.netssh #snmpsec,body:not(.netsw) .netv-only,body.netssh .snmp-note,body:not(.netssh) .layer-only{display:none!important}
 body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net) .net-only,body.v3 .v2c,body:not(.v3) .v3,body.nopriv .v3priv{display:none!important}
 @media (max-width:600px){.kv{grid-template-columns:1fr}}
 </style></head><body><main>
@@ -35,8 +35,8 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
   <div class="grid trow" style="margin-bottom:10px">
     <label><b>Device</b><select id="dtype"><option value="windows">Windows server or PC (agent / Active Directory)</option><option value="server">Server - Linux, Solaris, AIX (SSH login)</option><option value="network">Firewall, switch or router</option></select></label>
     <label class="net-only"><b>Role</b><select id="drole"><option value="firewall">Firewall</option><option value="switch">Switch</option><option value="router">Router</option><option value="wireless">Wireless controller / access point</option><option value="load-balancer">Load balancer</option><option value="network">Other network device</option></select></label>
-    <label class="net-only"><b>Vendor</b><select id="dvend"><option value="other">Any vendor - SNMP discovery</option><option value="h3c-comware">H3C / HPE Comware</option><option value="cisco-ios">Cisco IOS switch or router</option></select></label>
-    <label class="netv-only" id="nreadl" hidden><b>Read with</b><select id="nread"><option value="ssh">SSH - read-only user (no SNMP needed)</option><option value="snmp">SNMP</option></select></label>
+    <label class="net-only"><b>Vendor</b><select id="dvend"><option value="other">Any vendor - SNMP discovery</option><option value="h3c-comware">H3C / HPE Comware</option><option value="cisco-ios">Cisco IOS switch or router</option><option value="fortigate">FortiGate firewall</option></select></label>
+    <label class="netv-only" id="nreadl"><b>Read with</b><select id="nread"><option value="ssh">SSH - read-only user (no SNMP needed)</option><option value="snmp">SNMP</option></select></label>
     <label class="layer-only"><b>Place in the network</b><select id="nlayer"><option value="access">Access switch</option><option value="distribution">Distribution switch</option><option value="core">Core switch</option><option value="router">Router</option><option value="branch-router">Branch router</option></select></label>
   </div>
   <p class="sub srv-only">Nothing is installed on the server; discovery only reads.</p><p class="sub net-only" style="margin:0 0 6px">Adding many devices? Use <a href="network-discovery.html" style="color:var(--info)">Network Discovery</a> (IP range, subnets or a CSV list).</p><p class="sub net-only">Discovery reads the device over SNMP (read-only): name, model, serial, firmware, location and its LLDP / CDP neighbours. Nothing is changed on the device.</p>
@@ -192,7 +192,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     var miss=[];
     if(!IPV4.test(o.ip))miss.push('a valid server IP address');
     if(!o.site)miss.push('the site');
-    o.dvend=$('dvend').value;o.netssh=o.dtype==='network'&&o.dvend!=='other'&&$('nread').value==='ssh';o.nlayer=$('nlayer').value;o.nsu=$('nsu').value.trim();o.nsp=$('nsp').value;
+    o.dvend=$('dvend').value;o.netssh=o.dtype==='network'&&/^(h3c-comware|cisco-ios)$/.test(o.dvend)&&$('nread').value==='ssh';o.nlayer=$('nlayer').value;o.nsu=$('nsu').value.trim();o.nsp=$('nsp').value;
     if(o.netssh){if(!/^[A-Za-z0-9._@\\-]{1,64}$/.test(o.nsu))miss.push('the SSH user (letters, digits . _ @ -)');if(!o.nsp)miss.push('the SSH password');
       if(o.dvend==='h3c-comware'&&!/^(access|distribution|core|router|branch-router)$/.test(o.nlayer))miss.push('the place in the network');}
     else if(o.dtype==='network'){
@@ -279,21 +279,25 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     return {ob:ob,nf:nf,src:src,ex:ex,on:on,log:!ob?'unknown':!src?'not set up':src.state==='receiving'?'receiving':src.state==='silent'?'registered, silent':'registered, waiting for the first event',
       flow:!nf?'unknown':!on?'flow collection is off':ex?(ex.last_seen&&Date.now()-ex.last_seen<600000?'receiving':'allowed, nothing yet'):'not set up'};}
   function pre(lines){return '<pre class="cmd" style="white-space:pre;overflow-x:auto">'+esc((lines||[]).join('\n'))+'</pre>';}
-  async function sideShow(kind,b){var id=b.getAttribute('data-sw'),ip=b.getAttribute('data-ip'),nm=b.getAttribute('data-nm'),P=$('ss-panel');P.innerHTML='<p class="muted">Loading…</p>';
-    try{var su=await req('GET',NET+'/h3c/switches/'+encodeURIComponent(id)+'/setup'),x=(su.sets&&(su.sets[su.detected]||su.sets[7]))||{},S=await sideOf(ip),h;
+  async function sideShow(kind,b){var id=b.getAttribute('data-sw'),ip=b.getAttribute('data-ip'),nm=b.getAttribute('data-nm'),fgt=b.getAttribute('data-kind')==='fgt',P=$('ss-panel');P.innerHTML='<p class="muted">Loading…</p>';
+    try{var x,S=await sideOf(ip),h;
+      if(fgt){var f=await req('GET',NET.replace('/netops','')+'/fortimanager/setup?ip='+encodeURIComponent(ip));   // the FortiOS lines, in the switch's shape
+        x={syslog:f.syslog,syslog_notes:f.notes,rollback_syslog:f.rollback_syslog,sflow:f.netflow,sflow_old:f.netflow_old,sflow_if:f.interfaces&&f.interfaces.netflow,sflow_alt:(f.sflow||[]).concat(['']).concat((f.interfaces&&f.interfaces.sflow)||[]),sflow_notes:f.notes,rollback_sflow:f.rollback_netflow};}
+      else{var su=await req('GET',NET+'/h3c/switches/'+encodeURIComponent(id)+'/setup');x=(su.sets&&(su.sets[su.detected]||su.sets[7]))||{};}
       if(kind==='syslog'){var sites=(S.ob&&S.ob.sites)||[],mine=String($('site').value||'').toLowerCase(),pick=(sites.filter(function(t){return String(t.name||'').toLowerCase()===mine||t.id===mine;})[0]||sites[0]||{}).id||'';
-        h='<h3>Syslog from '+esc(nm)+' <span class="pill" id="ss-state">'+esc(S.log)+'</span></h3><p class="sub">Logins, failed logins, every command typed, configuration saves, link and spanning-tree changes, power / fan alarms - as they happen.</p><b>On the switch (system view):</b>'+pre(x.syslog)
+        h='<h3>Syslog from '+esc(nm)+' <span class="pill" id="ss-state">'+esc(S.log)+'</span></h3><p class="sub">'+(fgt?'Traffic, UTM, VPN, admin logins and configuration changes - as they happen; through syslogd2, so an existing syslog destination (e.g. NewEvol) is left as it is.':'Logins, failed logins, every command typed, configuration saves, link and spanning-tree changes, power / fan alarms - as they happen.')+'</p><b>'+(fgt?'On the FortiGate (CLI):':'On the switch (system view):')+'</b>'+pre(x.syslog)
           +'<ul class="sub">'+(x.syslog_notes||[]).map(function(n){return '<li>'+esc(n)+'</li>';}).join('')+'</ul><b>Rollback:</b>'+pre(x.rollback_syslog)
           +(S.src?'':S.ob?'<div class="row"><label>Site on the SIEM<select id="ss-site">'+sites.map(function(t){return '<option value="'+esc(t.id)+'"'+(t.id===pick?' selected':'')+'>'+esc(t.name||t.id)+'</option>';}).join('')+'</select></label><button type="button" class="pri" id="ss-reg">Register it as a log source</button></div>':'<p class="err">Log Sources & Agents is not answering - register it there later.</p>')+'<p id="ss-msg" class="muted"></p>';}
-      else{h='<h3>sFlow from '+esc(nm)+' <span class="pill" id="ss-state">'+esc(S.flow)+'</span></h3><p class="sub">Who talks to whom, applications and traffic per port, from the switch\'s uplinks - 1 in 4096 packets.</p><b>On the switch (system view):</b>'+pre(x.sflow)
+      else{h='<h3>'+(fgt?'Flows':'sFlow')+' from '+esc(nm)+' <span class="pill" id="ss-state">'+esc(S.flow)+'</span></h3><p class="sub">'+(fgt?'Who talks to whom, applications and traffic per interface - NetFlow v9, recommended on a FortiGate (sFlow only samples what the CPU handles).':'Who talks to whom, applications and traffic per port, from the switch\'s uplinks - 1 in 4096 packets.')+'</p><b>'+(fgt?'NetFlow v9 - FortiOS 7.2 and later:':'On the switch (system view):')+'</b>'+pre(x.sflow)
+          +(fgt?'<b>Older FortiOS:</b>'+pre(x.sflow_old)+'<b>On the interfaces to sample:</b>'+pre(x.sflow_if)+'<details><summary>sFlow instead</summary>'+pre(x.sflow_alt)+'</details>':'')
           +'<ul class="sub">'+(x.sflow_notes||[]).map(function(n){return '<li>'+esc(n)+'</li>';}).join('')+'</ul><b>Rollback:</b>'+pre(x.rollback_sflow)
           +(S.ex&&S.on?'':S.nf?'<div class="row">'+(S.on?'':'<label class="chk"><input type="checkbox" id="ss-on"> <span>Turn the flow listeners on (flow collection is off)</span></label>')+(S.ex?'':'<button type="button" class="pri" id="ss-allow">Allow it as a flow exporter</button>')+(S.ex&&!S.on?'<button type="button" class="pri" id="ss-allow">Turn the listeners on</button>':'')+'</div>':'<p class="err">NetFlow Analytics is not answering - allow it there later.</p>')+'<p id="ss-msg" class="muted"></p>';}
       P.innerHTML='<div class="card" style="margin-top:12px">'+h+'</div>';
-      if($('ss-reg'))$('ss-reg').onclick=async function(){this.disabled=true;try{var sid=('sw-'+id).replace(/[^a-z0-9-]/g,'-').slice(0,40);await req('POST',NET.replace('/netops','')+'/onboard/sources',{id:sid,kind:'h3c-comware',match_ip:ip,label:nm,site:$('ss-site').value});
-          $('ss-msg').textContent='Registered as '+sid+' - now paste the commands on the switch.';$('ss-state').textContent='registered, waiting for the first event';}catch(e){$('ss-msg').textContent=e.message;this.disabled=false;}};
-      if($('ss-allow'))$('ss-allow').onclick=async function(){this.disabled=true;try{var done=[];if(!S.ex){await req('POST',NET.replace('/netops','')+'/netflow/exporters',{ip:ip,name:nm,sampling:4096});done.push('allowed as a flow exporter');}
+      if($('ss-reg'))$('ss-reg').onclick=async function(){this.disabled=true;try{var sid=((fgt?'fgt-':'sw-')+String(id).toLowerCase()).replace(/[^a-z0-9-]+/g,'-').replace(/-+$/,'').slice(0,40);await req('POST',NET.replace('/netops','')+'/onboard/sources',{id:sid,kind:fgt?'fortigate':'h3c-comware',match_ip:ip,label:nm,site:$('ss-site').value});
+          $('ss-msg').textContent='Registered as '+sid+' - now paste the commands on the '+(fgt?'FortiGate':'switch')+'.';$('ss-state').textContent='registered, waiting for the first event';}catch(e){$('ss-msg').textContent=e.message;this.disabled=false;}};
+      if($('ss-allow'))$('ss-allow').onclick=async function(){this.disabled=true;try{var done=[];if(!S.ex){await req('POST',NET.replace('/netops','')+'/netflow/exporters',fgt?{ip:ip,name:nm}:{ip:ip,name:nm,sampling:4096});done.push('allowed as a flow exporter');}
           if(!S.on&&(($('ss-on')&&$('ss-on').checked)||S.ex)){await req('POST',NET.replace('/netops','')+'/netflow/settings',{enabled:true});done.push('flow listeners on');}
-          $('ss-msg').textContent=(done.length?done.join(', '):'nothing changed')+' - now paste the commands on the switch.';$('ss-state').textContent=S.on||done.indexOf('flow listeners on')>=0?'allowed, nothing yet':'flow collection is off';}catch(e){$('ss-msg').textContent=e.message;this.disabled=false;}};
+          $('ss-msg').textContent=(done.length?done.join(', '):'nothing changed')+' - now paste the commands on the '+(fgt?'FortiGate':'switch')+'.';$('ss-state').textContent=S.on||done.indexOf('flow listeners on')>=0?'allowed, nothing yet':'flow collection is off';}catch(e){$('ss-msg').textContent=e.message;this.disabled=false;}};
     }catch(e){P.innerHTML='<p class="err">'+esc(e.message)+'</p>';}}
   document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('#ss-syslog,#ss-sflow');if(b)sideShow(b.id==='ss-syslog'?'syslog':'sflow',b);});
   async function go(){
@@ -396,6 +400,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
       +(lt?'<p style="margin:10px 0 0"><span class="pill '+lt[0]+'">'+(lt[0]==='ok'?(S.o.dtype==='network'?'SNMP OK':'login OK'):(S.o.dtype==='network'?'SNMP problem':'login problem'))+'</span> '+esc(lt[1])+'</p>':'')
       +(db&&db.partial&&db.partial.length?'<p class="muted">Oracle: '+esc(db.partial.join('; '))+'</p>':'')
       +'<div id="lnk"></div>'
+      +(S.o.dvend==='fortigate'?'<div class="row" style="margin-top:10px"><button type="button" id="ss-syslog" data-kind="fgt" data-sw="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'">Syslog to the SIEM</button><button type="button" id="ss-sflow" data-kind="fgt" data-sw="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'">Flows to the SIEM</button></div><div id="ss-panel"></div>':'')
       +(d.status==='new'?'<div class="row"><button type="button" class="pri" id="appr-go">Add to IT Asset Management</button><span class="muted">Licences (sockets, cores, Oracle edition) fill in automatically within the hour.</span></div>':'');
     links(d);
     if($('appr-go'))$('appr-go').onclick=async function(){this.disabled=true;try{var ap=await req('POST','/results/'+encodeURIComponent(d.id)+'/approve',{});if(S.o.dtype==='network'&&ap&&ap.asset_id)await roleTag(ap.asset_id);toast('Added to IT Asset Management');showDevice(await device());}catch(e){this.disabled=false;toast(e.message);}};
@@ -433,7 +438,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
 
   // ---- wiring
   function dview(){var n=$('dtype').value==='network';document.body.classList.toggle('win',$('dtype').value==='windows');document.body.classList.toggle('net',n);document.body.classList.toggle('v3',$('nver').value==='v3');document.body.classList.toggle('nopriv',$('npriv').value==='none');
-    var v=$('dvend').value,sw=n&&v!=='other';$('nreadl').hidden=!sw;document.body.classList.toggle('netssh',sw&&$('nread').value==='ssh');
+    var v=$('dvend').value,sw=n&&/^(h3c-comware|cisco-ios)$/.test(v);document.body.classList.toggle('netsw',sw);document.body.classList.toggle('netssh',sw&&$('nread').value==='ssh');
     document.querySelector('.top h1').textContent=n?'Add a network device':'Add a server';}
   // Windows: register the computer in IT Asset Management now (the agent and Active Directory keep it current)
   $('wgo').onclick=async function(ev,anyway){var b=$('wgo'),nm=$('wname').value.trim(),ip=$('wip').value.trim(),role=$('wrole').value,os=$('wos').value.trim(),site=$('wsite').value.trim();
@@ -445,7 +450,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     catch(e){if(e.code==='duplicate_asset'){var m=/\(([A-Za-z0-9_-]+)\)/.exec(e.message);$('wmsg').innerHTML='<b style="color:#f5b544">Already in the register:</b> '+esc0(e.message)+(m?' - <a href="inventory.html#asset='+encodeURIComponent(m[1])+'" style="color:var(--info)">open it</a>':'')+' <button type="button" class="btn sm" id="wany">Add anyway - it is a different machine</button>';$('wany').onclick=function(){$('wgo').onclick(null,true);};}else $('wmsg').textContent=e.message;}b.disabled=false;};
   function esc0(t){return String(t==null?'':t).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
   $('dtype').onchange=dview;$('nver').onchange=dview;$('npriv').onchange=dview;$('nread').onchange=dview;
-  $('dvend').onchange=function(){if(this.value==='h3c-comware')$('nread').value='ssh';if($('drole').value==='firewall'&&this.value!=='other')$('drole').value='switch';dview();};
+  $('dvend').onchange=function(){if(this.value==='h3c-comware')$('nread').value='ssh';if(this.value==='fortigate')$('drole').value='firewall';else if($('drole').value==='firewall'&&this.value!=='other')$('drole').value='switch';dview();};
   $('sshuse').onchange=function(){var nw=this.value==='new';[].forEach.call(document.querySelectorAll('.ssh-new'),function(el){el.style.display=nw?'':'none';});};
   $('f').onsubmit=function(ev){ev.preventDefault();var r=form();if(r.miss.length){$('hint').textContent='Still needed: '+r.miss.join(', ')+'.';return;}$('hint').textContent='';
     // same server again (Retry, or a corrected login): every step is repeated, nothing is duplicated - logins are reused or
@@ -459,7 +464,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
   function start(){
     if(ROLE&&ROLE!=='admin'){$('noadmin').hidden=false;$('f').hidden=true;return;}
     if(USER&&!$('appr').value)$('appr').value=USER;
-    if(/[?&]type=network/.test(location.search))$('dtype').value='network';var vq=/[?&]vendor=(h3c-comware|cisco-ios)/.exec(location.search);if(vq){$('dtype').value='network';$('dvend').value=vq[1];$('drole').value='switch';}dview();
+    if(/[?&]type=network/.test(location.search))$('dtype').value='network';var vq=/[?&]vendor=(h3c-comware|cisco-ios|fortigate)/.exec(location.search);if(vq){$('dtype').value='network';$('dvend').value=vq[1];$('drole').value=vq[1]==='fortigate'?'firewall':'switch';}dview();
     var q=/[?&]ip=([0-9.]+)/.exec(location.search);if(q&&IPV4.test(q[1]))$('ip').value=q[1];
     // the name behind the IP, from the domain DNS (reverse lookup confirmed by a forward lookup on the platform server): filled
     // while the name is empty or still the one filled here - never over what a person typed
