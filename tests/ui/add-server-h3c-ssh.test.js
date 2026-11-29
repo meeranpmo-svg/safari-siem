@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE.
+'use strict';
+// Add a network device - an H3C switch read over SSH (add-server.html) against the REAL IT Asset Management engine (sites) and a stub
+// SIEM network inventory, SYNTHETIC names: choosing H3C offers "Read with" SSH by default and hides the SNMP block; the SSH user and
+// password and the approval fields are required on the page; Add puts the switch in the network inventory (vendor H3C, SNMP poll
+// off, the approval in its notes), saves only the SSH login, shows the switch's SSH key for the person to compare (no browser
+// pop-up) and trusts it only on "It matches", then reads it and links to H3C Switch Manager; "It does not match" trusts and reads
+// nothing; a name whose device id belongs to another IP is refused; SNMP stays available; nothing about SNMP or SSH reaches IT
+// Asset Management's own credentials.
+// Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node add-server-h3c-ssh.test.js
+const http = require('http'), fs = require('fs'), path = require('path');
+const DASH = path.resolve(__dirname, '../../ui'), ITAM = path.resolve(__dirname, '../../backend/itam');
+const H = require(path.join(ITAM, 'tests/helpers'));
+let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
+const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
+(async () => {
+  const e = await H.startApp({ noAi: true }), WHO = { user: 'admin.syn', role: 'admin' }, soc = [], itam = [];
+  const DEV = { 'other-sw': { id: 'other-sw', ip: '10.99.9.9' } };
+  const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : null; soc.push({ m: req.method, p: u.pathname, body });
+      let m = /^\/api\/soc\/netops\/devices\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return DEV[m[1]] ? json(200, { device: DEV[m[1]] }) : json(404, { error: 'device not found' });
+      if (u.pathname === '/api/soc/netops/devices' && req.method === 'POST') { DEV[body.id] = body; return json(200, body); }
+      if (/\/credentials$/.test(u.pathname)) return json(200, { credentials: { ssh: 'user ' + body.ssh.username } });
+      if (/\/ssh\/hostkey$/.test(u.pathname)) return json(200, { fingerprint: FP, matches: null });
+      if (/\/ssh\/trust$/.test(u.pathname)) return json(200, { fingerprint: body.fingerprint });
+      if (/\/h3c\/switches\/[a-z0-9-]+\/read$/.test(u.pathname)) return json(200, { ports: 96, vlans: 14, macs: 1210 });
+      return json(404, { error: 'not in this test' }); }); return; }
+    if (u.pathname.startsWith('/api/itam/')) { if (req.method !== 'GET') itam.push(req.method + ' ' + u.pathname); const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
+      const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); }); req.pipe(up); return; }
+    if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
+    fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { chromium } = require(process.env.PLAYWRIGHT || 'playwright'); const browser = await chromium.launch(), errs = []; let dialogs = 0;
+  const open = async () => { const p = await browser.newPage({ viewport: { width: 1300, height: 1100 } }); p.on('pageerror', (x) => errs.push(x.message)); p.on('dialog', (d) => { dialogs++; d.dismiss(); });
+    await p.goto('http://127.0.0.1:' + srv.address().port + '/dashboards/add-server.html?standalone=1&type=network&vendor=h3c-comware'); await p.waitForSelector('#dtype'); await p.waitForFunction(() => document.querySelectorAll('#site option').length > 1); return p; };
+  const fill = async (p, name, ip) => { await p.fill('#ip', ip); await p.fill('#nm', name); await p.selectOption('#site', { index: 1 }); await p.selectOption('#nlayer', 'core');
+    await p.fill('#nsu', 'zyb-ro'); await p.fill('#nsp', 'Synthetic-Ssh-1'); await p.check('#fw'); await p.fill('#soc', 'soc.lead.syn'); await p.fill('#appr', 'it.manager.syn'); };
+  try {
+    let p = await open();
+    ok(await p.inputValue('#dvend') === 'h3c-comware' && await p.inputValue('#nread') === 'ssh' && await p.isVisible('#nsu') && !(await p.isVisible('#nver')), 'H3C: read with SSH by default, the SNMP block hidden');
+    ok(/Add a network device/.test(await p.textContent('.top h1')), 'the title');
+    await p.click('#go'); ok(/SSH user/.test(await p.textContent('#hint')) && /SSH password/.test(await p.textContent('#hint')) && !soc.length, 'the SSH login is required; nothing sent');
+    await fill(p, 'HQ Core SYN', '10.99.0.10'); await p.click('#go');
+    await p.waitForSelector('#hkfp'); ok(await p.textContent('#hkfp') === FP && /display public-key local rsa public/.test(await p.textContent('#hk')), 'the switch\'s SSH key shown to compare, in the page');
+    ok(!soc.some((x) => /ssh\/trust|\/read$/.test(x.p)), 'nothing trusted or read before the person compares');
+    const dv = soc.find((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices').body;
+    ok(dv.id === 'hq-core-syn' && dv.vendor === 'h3c-comware' && dv.ip === '10.99.0.10' && dv.role === 'core' && dv.poll.snmp === false && /Approved by it\.manager\.syn; soc\.lead\.syn/.test(dv.notes), 'the switch in the network inventory: H3C, core, no SNMP poll, the approval in its notes');
+    const cr = soc.find((x) => /\/credentials$/.test(x.p)).body; ok(cr.ssh.username === 'zyb-ro' && !cr.snmp, 'only the SSH login is saved');
+    await p.click('#hkyes'); await p.waitForTimeout(800); if (process.env.DBG) console.log(await p.textContent('#steps'), '|', await p.innerHTML('#act')); await p.waitForSelector('a[href="h3c-switches.html#hq-core-syn"]', { timeout: 5000 });
+    ok(soc.find((x) => /ssh\/trust$/.test(x.p)).body.fingerprint === FP && /96 ports, 14 VLANs, 1210 MAC addresses/.test(await p.textContent('#steps')), 'trusted the key shown, then read: ports, VLANs, MACs');
+    ok(!itam.some((x) => /credential/.test(x)), 'no login stored in IT Asset Management'); await p.close();
+    // the key does not match: nothing trusted, nothing read
+    soc.length = 0; p = await open(); await fill(p, 'HQ Access SYN', '10.99.0.11'); await p.click('#go'); await p.waitForSelector('#hkno'); await p.click('#hkno'); await p.waitForTimeout(300);
+    ok(!soc.some((x) => /ssh\/trust|\/read$/.test(x.p)) && /key not trusted/.test(await p.textContent('#steps')), 'It does not match: nothing trusted or read'); await p.close();
+    // a name that gives another switch's id
+    soc.length = 0; p = await open(); await fill(p, 'Other SW', '10.99.0.12'); await p.click('#go'); await p.waitForTimeout(500);
+    ok(/already used by 10\.99\.9\.9/.test(await p.textContent('#steps')) && !soc.some((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices'), 'another switch\'s id is not overwritten');
+    // SNMP stays available
+    await p.selectOption('#nread', 'snmp'); ok(await p.isVisible('#nver') && !(await p.isVisible('#nsu')), 'Read with SNMP: the SNMP block back'); await p.close();
+    ok(!dialogs, 'no browser pop-ups'); ok(!errs.length, 'no page errors: ' + errs.join(' | '));
+  } finally { await browser.close(); srv.close(); await e.close(); }
+  console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' add-server H3C SSH checks'); process.exit(bad ? 1 : 0);
+})().catch((x) => { console.error(x); process.exit(1); });

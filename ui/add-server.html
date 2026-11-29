@@ -21,6 +21,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .pill{display:inline-block;font-size:11px;font-weight:600;padding:1px 8px;border-radius:9px;background:rgba(255,255,255,.08)}.pill.ok{background:rgba(63,185,80,.16);color:#56d364}.pill.warn{background:rgba(227,179,65,.16);color:var(--warn)}.pill.bad{background:rgba(248,81,73,.18);color:var(--bad)}
 .box{border:1px solid var(--warn);background:rgba(227,179,65,.07);border-radius:10px;padding:12px;margin:10px 0}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1f242d;border:1px solid #2e3440;border-radius:9px;padding:9px 14px;z-index:9999}
+body:not(.netssh) .netssh-only,body.netssh #snmpsec,body:not(.net) .netv-only,body.netssh .snmp-note,body:not(.netssh) .layer-only{display:none!important}
 body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net) .net-only,body.v3 .v2c,body:not(.v3) .v3,body.nopriv .v3priv{display:none!important}
 @media (max-width:600px){.kv{grid-template-columns:1fr}}
 </style></head><body><main>
@@ -31,8 +32,11 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
 <form id="f" class="card" autocomplete="off">
   <h2 class="trow">1 · What are you adding?</h2>
   <div class="grid trow" style="margin-bottom:10px">
-    <label><b>Device</b><select id="dtype"><option value="windows">Windows server or PC (agent / Active Directory)</option><option value="server">Server - Linux, Solaris, AIX (SSH login)</option><option value="network">Firewall, switch or router (SNMP)</option></select></label>
+    <label><b>Device</b><select id="dtype"><option value="windows">Windows server or PC (agent / Active Directory)</option><option value="server">Server - Linux, Solaris, AIX (SSH login)</option><option value="network">Firewall, switch or router</option></select></label>
     <label class="net-only"><b>Role</b><select id="drole"><option value="firewall">Firewall</option><option value="switch">Switch</option><option value="router">Router</option><option value="wireless">Wireless controller / access point</option><option value="load-balancer">Load balancer</option><option value="network">Other network device</option></select></label>
+    <label class="net-only"><b>Vendor</b><select id="dvend"><option value="other">Any vendor - SNMP discovery</option><option value="h3c-comware">H3C / HPE Comware</option><option value="cisco-ios">Cisco IOS switch or router</option></select></label>
+    <label class="netv-only" id="nreadl" hidden><b>Read with</b><select id="nread"><option value="ssh">SSH - read-only user (no SNMP needed)</option><option value="snmp">SNMP</option></select></label>
+    <label class="layer-only"><b>Place in the network</b><select id="nlayer"><option value="access">Access switch</option><option value="distribution">Distribution switch</option><option value="core">Core switch</option><option value="router">Router</option><option value="branch-router">Branch router</option></select></label>
   </div>
   <p class="sub srv-only">Nothing is installed on the server; discovery only reads.</p><p class="sub net-only" style="margin:0 0 6px">Adding many devices? Use <a href="network-discovery.html" style="color:var(--info)">Network Discovery</a> (IP range, subnets or a CSV list).</p><p class="sub net-only">Discovery reads the device over SNMP (read-only): name, model, serial, firmware, location and its LLDP / CDP neighbours. Nothing is changed on the device.</p>
   <div class="grid">
@@ -41,7 +45,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     <label><b>Site *</b><select id="site"><option value="">Loading…</option></select></label>
   </div>
 
-  <div class="net-only">
+  <div class="net-only" id="snmpsec">
   <h2 style="margin-top:16px">2 · SNMP (read-only)</h2><p class="sub">Use a read-only community or a read-only SNMP v3 user. The secret is stored encrypted and never shown again. UDP 161 must be open from the platform server ({{org.platform_addr}}) to the device.</p>
   <div class="grid">
     <label><b>SNMP version</b><select id="nver"><option value="v2c">v2c (community)</option><option value="v3">v3 (user + passwords, recommended)</option></select></label>
@@ -52,6 +56,12 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     <label class="v3"><b>Privacy (encryption)</b><select id="npriv"><option value="aes">AES</option><option value="none">None</option></select></label>
     <label class="v3 v3priv"><b>Privacy password * (8+)</b><input id="nppw" type="password" autocomplete="new-password"></label>
     <label><b>SNMP port</b><input id="nport" type="number" value="161" min="1" max="65535"></label>
+  </div></div>
+  <div class="netssh-only">
+  <h2 style="margin-top:16px">2 · Read-only SSH login</h2><p class="sub">The platform only ever sends <code>display</code> / <code>show</code> commands from a fixed list: ports, VLANs, MAC tables, neighbours, CPU, memory, power, fans, configuration backup. H3C: a local user with <code>authorization-attribute user-role network-operator</code> (Comware 5: level 1). The password is stored encrypted on the SIEM and never shown again. TCP 22 must be open from the platform server ({{org.platform_addr}}) to the switch. You confirm the switch's SSH key before anything is read.</p>
+  <div class="grid">
+    <label><b>SSH user *</b><input id="nsu" placeholder="zyb-ro" autocomplete="off"></label>
+    <label><b>SSH password *</b><input id="nsp" type="password" autocomplete="new-password"></label>
   </div></div>
   <div class="srv-only">
   <h2 style="margin-top:16px">2 · How to log in (read-only)</h2><p class="sub">A normal user is enough; never root. The password is stored encrypted, only used for this scan and never shown again.</p>
@@ -165,9 +175,11 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
 
   // ---- steps
   var STEPS=[['cred','Save the login (encrypted)'],['scope','Create the scan for this server'],['gate','Record the approval'],['run1','Scan the server'],['trust','Confirm the server\'s SSH key'],['run2','Scan again with the login'],['show','Show the result']];
+  // a switch read over SSH: added to the network inventory on the SIEM (the asset record follows from there automatically)
+  var STEPS_SSH=[['dev','Add the switch to the network inventory'],['cred','Save the read-only SSH login (encrypted)'],['trust','Confirm the switch\'s SSH key'],['read','Read the switch over SSH'],['show','Show the result']];
   function paint(){
     var net=S&&S.o&&S.o.dtype==='network';
-    $('steps').innerHTML=STEPS.map(function(s){var x=S.st[s[0]]||{};if(net)s=[s[0],s[1].replace("the server's SSH key",'the SSH key').replace('this server','this device').replace('the server','the device')];var ic={ok:'✔',bad:'✖',run:'…',warn:'!',skip:'–'}[x.s]||'○';var cls={ok:'ok',bad:'bad',run:'run',warn:'warn'}[x.s]||'wait';
+    $('steps').innerHTML=(S&&S.o&&S.o.netssh?STEPS_SSH:STEPS).map(function(s){var x=S.st[s[0]]||{};if(net)s=[s[0],s[1].replace("the server's SSH key",'the SSH key').replace('this server','this device').replace('the server','the device')];var ic={ok:'✔',bad:'✖',run:'…',warn:'!',skip:'–'}[x.s]||'○';var cls={ok:'ok',bad:'bad',run:'run',warn:'warn'}[x.s]||'wait';
       return '<li><span class="ic '+cls+'">'+ic+'</span><span class="st">'+esc(s[1])+(x.t?'<small>'+x.t+'</small>':'')+(x.err?'<small class="err">'+esc(x.err)+'</small>':'')+(x.fix?'<small class="fix">→ '+esc(x.fix)+'</small>':'')+'</span></li>';}).join('');
   }
   function set(k,s,t,err){S.st[k]={s:s,t:t||'',err:err||'',fix:err?plain(err):''};paint();}
@@ -179,7 +191,10 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     var miss=[];
     if(!IPV4.test(o.ip))miss.push('a valid server IP address');
     if(!o.site)miss.push('the site');
-    if(o.dtype==='network'){
+    o.dvend=$('dvend').value;o.netssh=o.dtype==='network'&&o.dvend!=='other'&&$('nread').value==='ssh';o.nlayer=$('nlayer').value;o.nsu=$('nsu').value.trim();o.nsp=$('nsp').value;
+    if(o.netssh){if(!/^[A-Za-z0-9._@\\-]{1,64}$/.test(o.nsu))miss.push('the SSH user (letters, digits . _ @ -)');if(!o.nsp)miss.push('the SSH password');
+      if(o.dvend==='h3c-comware'&&!/^(access|distribution|core|router|branch-router)$/.test(o.nlayer))miss.push('the place in the network');}
+    else if(o.dtype==='network'){
       if(o.nver==='v2c'){if(!o.ncomm)miss.push('the SNMP community');}
       else{if(!o.nuser)miss.push('the SNMP v3 user');if(o.napw.length<8)miss.push('the SNMP v3 authentication password (8 characters or more)');if(o.npriv==='aes'&&o.nppw.length<8)miss.push('the SNMP v3 privacy password (8 characters or more)');}
     }else if(o.sshuse==='new'){if(!o.su)miss.push('the SSH user name');if(!o.sp&&!o.sk)miss.push('the SSH password (or a private key)');}
@@ -226,6 +241,34 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     if(S.ids.ora){ids.push(S.ids.ora);eng.push('oracle');ports.oracle=[o.oport];}
     if(S.ids.sql){ids.push(S.ids.sql);eng.push('mssql');ports.mssql=[o.mport];}
     return ids.length?{enabled:true,engines:eng,credential_ids:ids,ports:ports}:{enabled:false};
+  }
+  var NET='/api/soc/netops';
+  function devId(o){var b=String(o.name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);return b.length>=2&&/^[a-z0-9]/.test(b)?b:'sw-'+o.ip.replace(/\./g,'-');}
+  async function goSsh(){
+    var o=S.o,id=S.devid||(S.devid=devId(o));$('go').disabled=true;$('act').innerHTML='';$('prog').hidden=false;
+    var who='Approved by '+o.appr+'; '+o.soc+' (security / SOC) told on '+o.socd+'; added from Add Server / Device';
+    if(!S.done.dev){set('dev','run');try{var ex=null;try{ex=await req('GET',NET+'/devices/'+encodeURIComponent(id));}catch(e0){if(e0.status!==404)throw e0;/* 404: the id is free */}
+        var exd=ex&&(ex.device||ex);if(exd&&exd.ip&&exd.ip!==o.ip)throw new Error('the name gives the device id "'+id+'", already used by '+exd.ip+' - give this switch another name');
+        await req('POST',NET+'/devices',{id:id,name:o.name||id,vendor:o.dvend,ip:o.ip,site:o.site,role:o.nlayer,poll:{ping:true,snmp:false,api:false},notes:who});S.done.dev=true;set('dev','ok',esc(id)+' · '+esc(o.dvend)+' · '+esc(o.ip));}
+      catch(e){fail('dev',e);throw e;}}
+    if(!S.done.cred){set('cred','run');try{await req('PUT',NET+'/devices/'+encodeURIComponent(id)+'/credentials',{ssh:{username:o.nsu,password:o.nsp}});S.done.cred=true;set('cred','ok','SSH user '+esc(o.nsu)+' (no SNMP)');}
+      catch(e){fail('cred',e);throw e;}}
+    if(!S.done.trust){set('trust','run');var k;try{k=await req('POST',NET+'/devices/'+encodeURIComponent(id)+'/ssh/hostkey',{});}catch(e){fail('trust',e);throw e;}
+      if(!k||!k.fingerprint){fail('trust',new Error('the switch did not show an SSH key - check that TCP 22 is open from the platform server to '+o.ip));throw new Error('no key');}
+      set('trust','warn','the switch presented '+esc(k.fingerprint));
+      $('act').innerHTML='<div class="card" id="hk"><p>Compare this key with the switch itself before anything is read (H3C: <code>display public-key local rsa public</code>; Cisco: <code>show crypto key mypubkey rsa</code>), or with the fingerprint your team recorded:</p><p><code id="hkfp">'+esc(k.fingerprint)+'</code></p><div class="row"><button type="button" class="pri" id="hkyes">It matches - trust it</button><button type="button" id="hkno">It does not match</button></div></div>';
+      var ok=await new Promise(function(res){$('hkyes').onclick=function(){res(true);};$('hkno').onclick=function(){res(false);};});
+      $('act').innerHTML='';
+      if(!ok){set('trust','bad','','key not trusted: nothing was read. Find out why the switch shows a different key, then Retry.');$('go').disabled=false;return;}
+      try{await req('POST',NET+'/devices/'+encodeURIComponent(id)+'/ssh/trust',{fingerprint:k.fingerprint});S.done.trust=true;set('trust','ok','trusted '+esc(k.fingerprint));}catch(e){fail('trust',e);throw e;}}
+    if(!S.done.read){set('read','run');var r=null;
+      try{if(o.dvend==='h3c-comware')r=await req('POST',NET+'/h3c/switches/'+encodeURIComponent(id)+'/read',{});else r=await req('POST',NET+'/devices/'+encodeURIComponent(id)+'/cli/facts',{});
+        S.done.read=true;set('read','ok',o.dvend==='h3c-comware'?(r.ports||0)+' ports, '+(r.vlans||0)+' VLANs'+(r.macs!=null?', '+r.macs+' MAC addresses':''):esc([r.model,r.version].filter(Boolean).join(' · ')||'read'));}
+      catch(e){fail('read',e);throw e;}}
+    set('show','ok');
+    $('act').innerHTML='<div class="card"><h2>'+esc(o.name||id)+' is added - read over SSH</h2><p class="sub">It is in the network inventory on the SIEM and is read every 30 minutes; IT Asset Management picks it up within a few minutes (the network-device sync). Optional, from the switch\'s Set up tab: syslog and sFlow to the SIEM, SNMP.</p><div class="row">'
+      +(o.dvend==='h3c-comware'?'<a class="btn pri" href="h3c-switches.html#'+encodeURIComponent(id)+'">Open it in H3C Switch Manager</a>':'')+'<a class="btn" href="network-engineer.html">AI Network Engineer</a></div></div>';
+    $('go').disabled=false;
   }
   async function go(){
     var o=S.o;$('go').disabled=true;$('act').innerHTML='';$('prog').hidden=false;
@@ -364,6 +407,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
 
   // ---- wiring
   function dview(){var n=$('dtype').value==='network';document.body.classList.toggle('win',$('dtype').value==='windows');document.body.classList.toggle('net',n);document.body.classList.toggle('v3',$('nver').value==='v3');document.body.classList.toggle('nopriv',$('npriv').value==='none');
+    var v=$('dvend').value,sw=n&&v!=='other';$('nreadl').hidden=!sw;document.body.classList.toggle('netssh',sw&&$('nread').value==='ssh');
     document.querySelector('.top h1').textContent=n?'Add a network device':'Add a server';}
   // Windows: register the computer in IT Asset Management now (the agent and Active Directory keep it current)
   $('wgo').onclick=async function(ev,anyway){var b=$('wgo'),nm=$('wname').value.trim(),ip=$('wip').value.trim(),role=$('wrole').value,os=$('wos').value.trim(),site=$('wsite').value.trim();
@@ -374,13 +418,14 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
       var id=(r.asset&&r.asset.id)||r.id;$('wmsg').innerHTML='Added'+(id?' - <a href="inventory.html#asset='+encodeURIComponent(id)+'" style="color:var(--info)">open the record</a>':'')+'. Next: install the asset agent on it.';}
     catch(e){if(e.code==='duplicate_asset'){var m=/\(([A-Za-z0-9_-]+)\)/.exec(e.message);$('wmsg').innerHTML='<b style="color:#f5b544">Already in the register:</b> '+esc0(e.message)+(m?' - <a href="inventory.html#asset='+encodeURIComponent(m[1])+'" style="color:var(--info)">open it</a>':'')+' <button type="button" class="btn sm" id="wany">Add anyway - it is a different machine</button>';$('wany').onclick=function(){$('wgo').onclick(null,true);};}else $('wmsg').textContent=e.message;}b.disabled=false;};
   function esc0(t){return String(t==null?'':t).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-  $('dtype').onchange=dview;$('nver').onchange=dview;$('npriv').onchange=dview;
+  $('dtype').onchange=dview;$('nver').onchange=dview;$('npriv').onchange=dview;$('nread').onchange=dview;
+  $('dvend').onchange=function(){if(this.value==='h3c-comware')$('nread').value='ssh';if($('drole').value==='firewall'&&this.value!=='other')$('drole').value='switch';dview();};
   $('sshuse').onchange=function(){var nw=this.value==='new';[].forEach.call(document.querySelectorAll('.ssh-new'),function(el){el.style.display=nw?'':'none';});};
   $('f').onsubmit=function(ev){ev.preventDefault();var r=form();if(r.miss.length){$('hint').textContent='Still needed: '+r.miss.join(', ')+'.';return;}$('hint').textContent='';
     // same server again (Retry, or a corrected login): every step is repeated, nothing is duplicated - logins are reused or
     // updated, the server's scan is updated, and it is scanned again
     if(!S||S.o.ip!==r.o.ip){S={o:r.o,st:{},done:{},ids:{},sig:{},scope:null};}else{S.o=r.o;S.done={};S.st={};}
-    go().catch(function(){ /* every step reports its own failure on the progress list */ });};
+    (S.o.netssh?goSsh:go)().catch(function(){ /* every step reports its own failure on the progress list */ });};
   document.addEventListener('click',function(e){if(e.target&&e.target.id==='retry'){e.preventDefault();$('f').requestSubmit?$('f').requestSubmit():$('f').onsubmit({preventDefault:function(){}});}});
   $('back').onclick=function(e){e.preventDefault();try{if(window.top&&window.top.setView){window.top.setView('discovery');return;}}catch(x){ /* not inside the portal (or another origin): stay on this page */ }location.href='/#discovery';};
   $('socd').value=new Date().toISOString().slice(0,10);
@@ -388,7 +433,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
   function start(){
     if(ROLE&&ROLE!=='admin'){$('noadmin').hidden=false;$('f').hidden=true;return;}
     if(USER&&!$('appr').value)$('appr').value=USER;
-    if(/[?&]type=network/.test(location.search))$('dtype').value='network';dview();
+    if(/[?&]type=network/.test(location.search))$('dtype').value='network';var vq=/[?&]vendor=(h3c-comware|cisco-ios)/.exec(location.search);if(vq){$('dtype').value='network';$('dvend').value=vq[1];$('drole').value='switch';}dview();
     var q=/[?&]ip=([0-9.]+)/.exec(location.search);if(q&&IPV4.test(q[1]))$('ip').value=q[1];
     // the name behind the IP, from the domain DNS (reverse lookup confirmed by a forward lookup on the platform server): filled
     // while the name is empty or still the one filled here - never over what a person typed
