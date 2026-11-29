@@ -132,6 +132,20 @@ test('a handshake refused at TLS 1.2: one thing changed at a time says which - S
   assert.ok(s.audits('ad_connect.certificate').length >= 1);
 });
 
+test('a SHA-1 certificate means a SHA-1 CA: the fix starts at the CA (or the pin), not with a template on that CA; a SHA-256 certificate on a SHA-1-only key gets the template fix', async (t) => {
+  const nf = () => Object.assign(new Error('nf'), { code: 'ENOTFOUND' });
+  const W = (sig, bits, s1) => ({ state: 'weak', detail: { protocol: 'TLSv1.2', cipher: 'TLS_DHE_RSA_WITH_AES_256_GCM_SHA384', bits, sig, sha1_handshake: s1 } });
+  const d = await setup(t, { probe: async () => 'open', peer: async () => [], dns: { resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }, dnsAt: () => ({ resolveSrv: async () => { throw nf(); }, reverse: async () => { throw nf(); } }),
+    tlsProbe: async (h) => ({ '10.8.0.1': W('sha1', 1024, true), '10.8.0.2': W('sha256', 2048, true), '10.8.0.3': W('sha256', 1024, false) })[h] || 'ok' });
+  const r = await d.call('POST', '/ad-connect/discover', { domain: '10.8.0.1', hints: ['10.8.0.2', '10.8.0.3'] }); assert.equal(r.status, 200, r.raw);
+  const by = Object.fromEntries(r.json.servers.map((x) => [x.address, x]));
+  const a = by['10.8.0.1'].diag; assert.equal(a.code, 'weak_tls'); assert.match(a.text, /SHA-1 only.*1024-bit key and a SHA1 signature/);
+  assert.match(a.fix, /signed by your CA with SHA1, so the CA itself signs with SHA1/); assert.match(a.fix, /1\) The CA: a new Enterprise CA/); assert.match(a.fix, /pin a self-signed certificate/);
+  assert.ok(a.fix.indexOf('1) The CA') < a.fix.indexOf('Kerberos Authentication'), 'the CA before the template'); assert.match(a.fix, /SChannel Cryptographic Provider/);
+  const b = by['10.8.0.2'].diag; assert.doesNotMatch(b.fix, /CA itself signs/); assert.match(b.fix, /^The certificate LDAPS uses .*Key Storage Provider/);
+  const c = by['10.8.0.3'].diag; assert.doesNotMatch(c.fix, /CA itself signs/); assert.match(c.fix, /^Issue .* RSA 2048-bit/);
+});
+
 test('STOPGAP pin: a DC\'s own self-signed certificate read, pinned by its fingerprint, tested, saved with an end date; the import reads through the pin; a wrong pin sends nothing', async (t) => {
   const { X509Certificate } = require('node:crypto'), DC = 'dc01.corp-hq.com', UPN = 'svc-read-syn@corp-hq.com';
   const s = await setup(t, { selfSigned: DC }), fp = new X509Certificate(s.leaf.cert).fingerprint256;
