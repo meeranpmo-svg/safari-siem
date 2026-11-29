@@ -16,11 +16,13 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
   const ADM = { user: 'admin.syn', role: 'admin' };
   const mk = (label, client, secret) => { const x = e.app.discovery.createCredential({ kind: 'azure', label, target: { tenant_id: AZ.TEN, client_id: client, subscriptions: [AZ.SUB] }, secret: { client_secret: secret } }, ADM); return x.credential ? x.credential.id : x.id; };
   const readId = mk('Azure reader <b>(synthetic)</b>', AZ.APP, 'Synthetic-Read-1'), actId = mk('Azure VM operator (synthetic)', AZ.APP2, 'Synthetic-Act-1');
-  let WHO = ADM;
+  let WHO = ADM; const siemQ = [];
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x');
     if (u.pathname === '/dashboards/whoami.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(WHO)); }
     if (u.pathname.startsWith('/api/itam/')) { const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); }); req.pipe(up); return; }
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q); res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'web-syn' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 800 } : x.name === 'app-syn' ? { state: 'silent', last_log: Date.now() - 30 * 3600000, why: 'no log for 30 h <b>x</b>' } : { state: 'none', why: 'no log in 30 days' })) })); }); return; }
     if (u.pathname.startsWith('/api/')) { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end('{}'); }
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -37,6 +39,12 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     const kp = (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ');
     ok(/Servers 3/.test(kp) && /Exposed to the internet 1/.test(kp) && /Secure score 70%/.test(kp) && /Advisor savings 413 USD/.test(kp), 'tiles: ' + kp);
     ok((await p.$$('.g3 canvas')).length === 3, 'three charts');
+    // SIEM: does each Azure server send its logs - a column, a tile
+    await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    const sz = await p.$$eval('#vms tbody tr', (L) => L.map((r) => r.querySelector('b').textContent + '|' + r.querySelector('[data-siem]').textContent));
+    ok(sz.includes('web-syn|SIEM ✓') && sz.includes('app-syn|SIEM silent') && sz.includes('db-syn|not in SIEM'), 'each Azure server: its logs in the SIEM or not: ' + JSON.stringify(sz));
+    ok(/1 \/ 3/.test(await p.textContent('#siemt')) && /2 not sending logs/.test(await p.textContent('#siemt')) && siemQ.length >= 1 && siemQ[0].servers.length === 3, 'the tile; asked for the servers by name and private IP: ' + JSON.stringify(siemQ[0]));
+    ok(/no log for 30 h <b>x<\/b>/.test(await p.$eval('#vms [data-siem] .pill[title*="30 h"]', (e) => e.title)) && !(await p.$('#vms [data-siem] b')), 'why on hover, escaped');
     ok(/management port/.test(await p.textContent('#ins')) && /stopped but still billed/.test(await p.textContent('#ins')), 'what the AI noticed');
     const first = (await p.$eval('#vms tbody tr', (x) => x.innerText)).replace(/\s+/g, ' ');
     ok(/web-syn/.test(first) && /RDP open to the internet/.test(first) && /3 critical/.test(first) && /owner a\.syn/.test(first), 'the riskiest first with its reasons: ' + first);

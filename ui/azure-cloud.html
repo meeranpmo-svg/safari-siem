@@ -62,6 +62,25 @@
       + '<p class="mut sm">Two separate app registrations: the read one stays Reader-only; the action one is used only after a second administrator approves a change.</p>';
   }
 
+  /* SIEM: does each Azure server send its logs to the SIEM - the same state as the on-premises server pages (POST
+     /api/soc/netops/siem-presence by name and private IP: an agent or a forwarder on the VNet). A server should, so "none" is "not in SIEM";
+     "?" when the SIEM does not answer. */
+  var SP = {}, SPAT = 0, SPC = { receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' }, SPL = { receiving: 'SIEM ✓', silent: 'SIEM silent', registered: 'set up, no logs', none: 'not in SIEM', unknown: 'SIEM ?' };
+  function siemTip(x) { if (!x) return 'checking the SIEM…'; if (x.state === 'receiving') { var a = Math.round((Date.now() - x.last_log) / 60000); return 'logs arriving - last ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h'; } return x.why || (x.state === 'unknown' ? 'the SIEM did not answer' : ''); }
+  function siemHtml(x) { return pill(x ? SPL[x.state] || 'SIEM ?' : 'SIEM …', x ? ({ receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' })[x.state] || '' : '').replace('<span ', '<span title="' + esc(siemTip(x)) + '" '); }
+  function siemPaint() { [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { el.innerHTML = siemHtml(SP[el.getAttribute('data-siem')]); });
+    var all = ((V && V.vms) || []).map(function (x) { return SP[x.id]; }).filter(Boolean), okn = all.filter(function (x) { return x.state === 'receiving'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.className = 't ' + (!known ? '' : okn === all.length ? 'ok' : 'warn'); t.querySelector('.v').textContent = known ? okn + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? (all.length - okn ? (all.length - okn) + ' not sending logs' : 'Azure servers') : 'the SIEM did not answer'; } }
+  function siemLoad() { var L2 = ((V && V.vms) || []).slice(0, 500); if (!L2.length) return;
+    if (Date.now() - SPAT < 120000 && L2.every(function (x) { return SP[x.id]; })) { siemPaint(); return; }
+    var keys = L2.map(function (x) { return x.id; });
+    var r = new XMLHttpRequest(); r.open('POST', '/api/soc/netops/siem-presence'); r.withCredentials = true; r.timeout = 60000; r.zybQuiet = true; r.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    r.onload = function () { var j = null; try { j = JSON.parse(r.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (r.status >= 200 && r.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (o, i) { if (keys[i]) SP[keys[i]] = o; }); siemPaint(); }
+      else fail(r.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + r.status); };
+    r.onerror = r.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    r.send(JSON.stringify({ servers: L2.map(function (x) { var ip = (x.ips || []).filter(function (a) { return /^\d{1,3}(\.\d{1,3}){3}$/.test(a); })[0] || ''; return { name: String(x.name || '').slice(0, 253), ip: ip }; }) })); }
   function draw() {
     var v = V, C = window.zybCharts; settings();
     $('up').textContent = v.at ? 'read ' + String(v.at).replace('T', ' ').slice(0, 16) + ' UTC' : ''; $('rf').hidden = !can('operator') || !v.configured;
@@ -71,7 +90,7 @@
     $('kp').innerHTML = tile('Servers', T.vms, T.subscriptions + ' subscription(s) · ' + T.regions + ' region(s)') + tile('Running', T.running, T.deallocated + ' deallocated')
       + tile('Exposed to the internet', T.exposed, 'management port on a public IP', T.exposed ? 'crit' : 'ok') + tile('No backup', T.no_backup, 'not in Azure Backup', T.no_backup ? 'warn' : 'ok')
       + tile('Critical patches', T.critical_patches, 'servers waiting', T.critical_patches ? 'crit' : 'ok') + tile('Secure score', T.secure_score == null ? '–' : T.secure_score + '%', 'Defender for Cloud', T.secure_score != null && T.secure_score < 60 ? 'warn' : '')
-      + tile('Advisor savings', T.advisor_savings ? T.advisor_savings + ' ' + cur : '0', 'a month') + tile('Paid for nothing', T.orphan_disks + T.orphan_ips, T.orphan_disk_gb + ' GB of disks, ' + T.orphan_ips + ' IP(s)', T.orphan_disks + T.orphan_ips ? 'warn' : '');
+      + tile('Advisor savings', T.advisor_savings ? T.advisor_savings + ' ' + cur : '0', 'a month') + tile('Paid for nothing', T.orphan_disks + T.orphan_ips, T.orphan_disk_gb + ' GB of disks, ' + T.orphan_ips + ' IP(s)', T.orphan_disks + T.orphan_ips ? 'warn' : '') + '<div class="t" id="siemt"><div class="l">Logs in the SIEM</div><div class="v">…</div><div class="s">Azure servers</div></div>'; setTimeout(siemLoad, 0);
     if (C) {
       C.ring($('cv-power'), v.by_power.map(function (x) { return x.name; }), v.by_power.map(function (x) { return x.n; }), v.by_power.map(function (x) { return x.name === 'running' ? 'ok' : x.name === 'stopped' ? 'warn' : 'mute'; }), { v: T.vms, l: 'servers' }, { title: 'Power state' });
       var RD = [['Exposed', T.exposed, 'crit'], ['No backup', T.no_backup, 'warn'], ['Critical patches', T.critical_patches, 'crit'], ['Defender high', T.defender_high, 'pink'], ['Stopped, billed', T.stopped_billed, 'purple'], ['Not in register', T.not_in_register, 'acc']];
@@ -81,12 +100,12 @@
     $('ins').innerHTML = v.insights.length ? v.insights.map(function (i) { return '<li><span class="dot ' + esc(i.level) + '"></span><div><b>' + esc(i.title) + '</b><div class="mut sm">' + esc(i.detail) + '</div>' + (i.servers.length ? '<div class="sm">' + i.servers.map(function (s) { return pill(s); }).join(' ') + '</div>' : '') + '</div></li>'; }).join('') : '<li><span class="dot info"></span><div>Nothing stands out.</div></li>';
     $('chips').innerHTML = Object.keys(FL).map(function (k) { return '<button type="button" data-f="' + k + '" aria-pressed="' + (F === k) + '">' + esc(FL[k][0]) + ' (' + v.vms.filter(FL[k][1]).length + ')</button>'; }).join('');
     var L = v.vms.filter(FL[F][1]), op = can('operator'); $('vc').textContent = L.length + ' of ' + v.vms.length;
-    $('vms').innerHTML = L.length ? '<table><thead><tr>' + (op ? '<th><input type="checkbox" id="all" aria-label="select all not in the register"></th>' : '') + '<th>Risk</th><th>Server</th><th>Power</th><th>Size</th><th>OS</th><th>IPs</th><th>Backup</th><th>Patches</th><th>Why</th>' + (op ? '<th></th>' : '') + '</tr></thead><tbody>'
+    $('vms').innerHTML = L.length ? '<table><thead><tr>' + (op ? '<th><input type="checkbox" id="all" aria-label="select all not in the register"></th>' : '') + '<th>Risk</th><th>Server</th><th>Power</th><th>Size</th><th>OS</th><th>IPs</th><th>SIEM</th><th>Backup</th><th>Patches</th><th>Why</th>' + (op ? '<th></th>' : '') + '</tr></thead><tbody>'
       + L.map(function (x) { var rc = x.risk >= 40 ? 'h' : x.risk >= 15 ? 'm' : 'l';
         return '<tr>' + (op ? '<td>' + (x.in_register ? '' : '<input type="checkbox" data-reg="' + esc(x.id) + '" aria-label="add ' + esc(x.name) + ' to the register">') + '</td>' : '')
           + '<td><span class="risk ' + rc + '">' + esc(x.risk) + '</span></td><td><b>' + esc(x.name) + '</b><div class="mut sm">' + esc(x.subscription_name || x.subscription) + ' · ' + esc(x.resource_group) + ' · ' + esc(x.location) + '</div>' + (x.in_register ? '' : pill('not in register', 'warn')) + (op && x.owner ? ' ' + pill('owner ' + x.owner) : '') + '</td>'
           + '<td>' + pill(x.power, PW[x.power] || '') + '</td><td>' + esc(x.size || '–') + '</td><td>' + esc(x.os || x.os_type || '–') + (x.hybrid_benefit ? ' ' + pill('AHB', 'ok') : '') + '</td>'
-          + '<td>' + esc(x.ips.join(', ') || '–') + (x.public_ips.length ? '<div>' + pill('public ' + x.public_ips.join(', '), x.open_ports.length ? 'bad' : 'warn') + '</div>' : '') + '</td>'
+          + '<td>' + esc(x.ips.join(', ') || '–') + (x.public_ips.length ? '<div>' + pill('public ' + x.public_ips.join(', '), x.open_ports.length ? 'bad' : 'warn') + '</div>' : '') + '</td><td data-siem="' + esc(x.id) + '">' + siemHtml(SP[x.id]) + '</td>'
           + '<td>' + (x.backup ? pill(x.backup.age_days != null ? x.backup.age_days + ' d' : (x.backup.health || 'yes'), x.backup.age_days != null && x.backup.age_days <= 2 ? 'ok' : 'warn') : pill('none', 'bad')) + '</td>'
           + '<td>' + (x.patches ? (x.patches.critical ? pill(x.patches.critical + ' critical', 'bad') + ' ' : '') + (x.patches.security ? pill(x.patches.security + ' security', 'warn') : '') + (!x.patches.critical && !x.patches.security ? pill('up to date', 'ok') : '') : '<span class="mut">not assessed</span>') + '</td>'
           + '<td class="why">' + esc(x.reasons.join('; ') || '–') + '</td>'
