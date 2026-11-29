@@ -1,11 +1,22 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security Operations Overview</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-ksa-map.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-secops.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/zyb-copilot.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
-<style>.so-map{width:100%;height:auto;max-height:470px;display:block}.so-site{display:flex;gap:8px;align-items:center;cursor:pointer}.so-site .b{flex:1;height:8px;border-radius:5px;background:rgba(127,140,160,.18);overflow:hidden}.so-site .b i{display:block;height:100%;border-radius:5px}</style></head><body><main class="so">
+<style>.so-map{width:100%;height:auto;max-height:470px;display:block}
+.so-mseg{display:inline-flex;gap:0;border:1px solid var(--so-line);border-radius:999px;overflow:hidden;margin-left:auto}.so-mseg button{background:transparent;color:var(--so-mute);border:0;padding:4px 12px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer}
+.so-mseg button[aria-pressed="true"]{background:linear-gradient(135deg,#7c4dff,#3d8bff);color:#fff}.so-mseg button:hover{color:var(--so-ink)}
+.so-mstat{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0 0}.so-mstat div{border-radius:10px;padding:8px 10px;border:1px solid var(--so-line);background:var(--so-panel2,#1d2129)}
+.so-mstat b{display:block;font-size:20px;line-height:1.1}.so-mstat span{font-size:11px;color:var(--so-mute)}
+.so-mstat .c1{border-color:rgba(255,92,108,.45);background:rgba(255,92,108,.1)}.so-mstat .c1 b{color:#ff7a88}.so-mstat .c2{border-color:rgba(255,176,32,.45);background:rgba(255,176,32,.1)}.so-mstat .c2 b{color:#ffc04d}
+.so-mstat .c3{border-color:rgba(47,212,122,.45);background:rgba(47,212,122,.1)}.so-mstat .c3 b{color:#4fe08f}.so-mstat .c4{border-color:rgba(79,163,255,.45);background:rgba(79,163,255,.1)}.so-mstat .c4 b{color:#76b7ff}
+.so-site2{display:block;padding:8px 10px;border-radius:10px;border:1px solid var(--so-line);border-left:4px solid var(--lv,#4fa3ff);margin-bottom:7px;cursor:pointer;background:linear-gradient(90deg,color-mix(in srgb,var(--lv,#4fa3ff) 12%,transparent),transparent 70%)}
+.so-site2:hover,.so-site2:focus{border-color:var(--lv,#4fa3ff);outline:none}.so-site2 .t{display:flex;gap:8px;align-items:center}.so-site2 .t b{flex:1;min-width:0;overflow-wrap:anywhere}
+.so-pills{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}.so-pills span{font-size:11px;font-weight:700;padding:1px 8px;border-radius:999px}
+.p-crit{background:rgba(255,92,108,.18);color:#ff8a96}.p-high{background:rgba(255,140,50,.18);color:#ffab6b}.p-med{background:rgba(255,200,40,.16);color:#ffd45c}.p-ok{background:rgba(47,212,122,.16);color:#5ee39a}.p-sil{background:rgba(255,176,32,.16);color:#ffc04d}.p-wait{background:rgba(140,150,170,.18);color:#b9c3d3}.p-ev{background:rgba(79,163,255,.16);color:#8cc3ff}
+@media(max-width:640px){.so-mstat{grid-template-columns:repeat(2,minmax(0,1fr))}}.so-site{display:flex;gap:8px;align-items:center;cursor:pointer}.so-site .b{flex:1;height:8px;border-radius:5px;background:rgba(127,140,160,.18);overflow:hidden}.so-site .b i{display:block;height:100%;border-radius:5px}</style></head><body><main class="so">
 <div class="so-head"><div><div class="eb">Security Operations · Overview</div><h1>Security Operations Centre</h1></div><span class="sp"></span>
  <span id="srcs"></span><span class="so-chip" id="up">loading…</span><button type="button" class="so-btn" id="refresh" aria-label="Refresh">⟳ Refresh</button><a class="so-btn pri" href="soc-alerts.html">Open the Alert Queue →</a></div>
 <div id="err"></div>
 <div class="so-kpis" id="kpis"></div>
 <div class="so-grid">
- <section class="so-p w8"><h2>Open alerts by location <span class="c">head office, branches and project sites · from the alert addresses and the IP address plan</span></h2><svg id="ksa" class="so-map" role="img" aria-label="Map of Saudi Arabia with open alerts per site"></svg></section>
+ <section class="so-p w8"><h2 style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">Security by location <span class="c" id="mapsub">head office, branches and project sites</span><span class="so-mseg" role="group" aria-label="What the map shows"><button type="button" data-mm="alerts" aria-pressed="true">Open alerts</button><button type="button" data-mm="sources" aria-pressed="false">Log sources</button><button type="button" data-mm="events" aria-pressed="false">Events 24 h</button></span></h2><svg id="ksa" class="so-map" role="img" aria-label="Map of Saudi Arabia: security per site"></svg><div class="so-mstat" id="mstat"></div></section>
  <section class="so-p"><h2>By site <span class="c" id="mapc"></span></h2><ul class="so-list" id="bysite"></ul><p class="so-note" id="mapn"></p></section>
 </div>
 <div class="so-grid">
@@ -100,21 +111,47 @@
   function ip2n(ip){var m=V4.exec(ip);return m?(((+m[1])<<24)>>>0)+((+m[2])<<16)+((+m[3])<<8)+(+m[4]):null;}
   function inCidr(n,c){var p=String(c).split('/'),b=ip2n(p[0]),k=Number(p[1]);if(b==null||!(k>=0&&k<=32))return false;var mask=k?((0xffffffff<<(32-k))>>>0):0;return ((n&mask)>>>0)===((b&mask)>>>0);}
   function ireq(u){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open('GET','/api/itam'+u);x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: treated as not available */}if(x.status===200&&j)ok(j);else bad(new Error('HTTP '+x.status));};x.onerror=x.ontimeout=function(){bad(new Error('not reachable'));};x.send();});}
+  // the map: every site the SIEM knows (its configured sites, the sites of its log sources, the IP address plan), with
+  //   open alerts - placed by the log source that raised them (its site), else by an address in a site's subnet;
+  //   log sources - receiving / silent / waiting; events in the last 24 h. Nothing is invented: a site with nothing shows 0.
+  var MM='alerts',MD=null,LVC={crit:'#ff5c6c',warn:'#ffb020',ok:'#2fd47a',info:'#4fa3ff'};
+  function siteKey(x){return String(x||'').trim().toLowerCase();}
   function loadMap(){
     if(!window.zybKsaMap)return;
-    Promise.all([S.req('GET','/alerts?status=open&limit=500'),ireq('/ipam').catch(function(){return {subnets:[]};/* no address plan: alerts stay unplaced and the note says what to add */})]).then(function(r){
-      var A=r[0].items||[],SN=(r[1].subnets||[]).filter(function(x){return x.site;}),by={},un=0;
-      A.forEach(function(a){var vals=[];[a.group||{},a.fields||{}].forEach(function(o){for(var k in o)if(typeof o[k]==='string'&&V4.test(o[k]))vals.push(o[k]);});
-        var site=null;for(var i=0;i<vals.length&&!site;i++){var n=ip2n(vals[i]);for(var j=0;j<SN.length;j++)if(inCidr(n,SN[j].cidr)){site=SN[j].site;break;}}
-        if(!site){un++;return;}var s=by[site]=by[site]||{name:site,value:0,max:0,crit:0};s.value++;s.max=Math.max(s.max,a.severity||0);if((a.severity||0)>=3)s.crit++;});
-      var pts=Object.keys(by).map(function(k){var s=by[k];return {name:s.name,label:s.name.replace(/\s*(head ?office|branch|project site|site|office)\s*$/i,''),value:s.value,level:s.max>=4||s.crit>=3?'crit':s.max>=3?'warn':'info',sub:s.crit+' high or critical'};}).sort(function(a,b){return b.value-a.value;});
-      var placed=zybKsaMap.draw($('ksa'),pts,{empty:SN.length?'No open alert at a known site.':'Add the subnets of each site in IP Address Management to place alerts on the map.',onClick:function(p){location.href='soc-alerts.html';}});
-      var mx=Math.max.apply(null,pts.map(function(p){return p.value;}).concat([1]));
-      $('mapc').textContent=pts.length+' site(s)';
-      $('bysite').innerHTML=pts.length?pts.map(function(p){var c={crit:'#ff5c5c',warn:'#f5a623',info:'#4f9be9'}[p.level];return '<li class="so-site" data-site="'+esc(p.name)+'"><b style="min-width:150px">'+esc(p.name)+'</b><span class="b"><i style="width:'+Math.round(100*p.value/mx)+'%;background:'+c+'"></i></span><span>'+esc(p.value)+'</span></li>';}).join(''):'<li class="so-note">No open alert placed at a site.</li>';
-      $('mapn').textContent=(un?un+' open alert(s) have no address in a registered subnet. ':'')+(pts.length>placed?(pts.length-placed)+' site(s) have no Saudi city in their name and are listed but not drawn. ':'')+(SN.length?'':'No subnet has a site yet: IP Address Management.');
+    Promise.all([S.req('GET','/alerts?status=open&limit=500'),S.req('GET','/onboard/sources').catch(function(){return {sources:[],sites:[]};/* onboarding not readable: alerts by address only */}),
+      ireq('/ipam').catch(function(){return {subnets:[]};/* no address plan: alerts placed by their log source only */})]).then(function(r){
+      var A=r[0].items||[],OB=r[1]||{},SRC=OB.sources||[],SITES=OB.sites||[],SN=(r[2].subnets||[]).filter(function(x){return x.site;}),by={},un=0;
+      var nameOf={};SITES.forEach(function(t){nameOf[siteKey(t.id)]=t.name||t.id;});
+      function site(k){var key=siteKey(k);if(!key)return null;var nm=nameOf[key]||k;key=siteKey(nm);return by[key]=by[key]||{name:nm,alerts:0,crit:0,high:0,med:0,low:0,max:0,src:0,rec:0,sil:0,wait:0,ev:0};}
+      SITES.forEach(function(t){site(t.id);});
+      var srcSite={};SRC.forEach(function(x){if(!x.site)return;var st=site(x.site);srcSite[x.id]=st;st.src++;if(x.state==='receiving')st.rec++;else if(x.state==='silent')st.sil++;else st.wait++;st.ev+=Number(x.events_24h)||0;});
+      A.forEach(function(a){var st=a.src_id&&srcSite[a.src_id];
+        if(!st){var vals=[];[a.group||{},a.fields||{}].forEach(function(o){for(var k in o)if(typeof o[k]==='string'&&V4.test(o[k]))vals.push(o[k]);});
+          for(var i=0;i<vals.length&&!st;i++){var n=ip2n(vals[i]);for(var j=0;j<SN.length;j++)if(inCidr(n,SN[j].cidr)){st=site(SN[j].site);break;}}}
+        if(!st){un++;return;}var sv=a.severity||0;st.alerts++;st.max=Math.max(st.max,sv);if(sv>=4)st.crit++;else if(sv===3)st.high++;else if(sv===2)st.med++;else st.low++;});
+      MD={sites:Object.keys(by).map(function(k){return by[k];}),un:un,alerts:A.length,subnets:SN.length,sources:SRC.length};drawMap();
     },function(e){$('bysite').innerHTML='<li class="so-note">'+esc(e.message)+'</li>';});
   }
+  function lvOf(st){if(MM==='alerts')return st.crit||st.max>=4?'crit':st.high||st.max>=3?'warn':st.alerts?'info':'ok';
+    return st.sil?'warn':st.rec?'ok':st.src?'info':'info';}
+  function drawMap(){if(!MD)return;var L=MD.sites,val=function(st){return MM==='alerts'?st.alerts:MM==='sources'?st.src:st.ev;};
+    var unit={alerts:'open alerts',sources:'log sources',events:'events in 24 h'}[MM];
+    var pts=L.map(function(st){var v=val(st);return {name:st.name,label:st.name.replace(/\s*(head ?office|branch|project site|site|office)\s*$/i,''),value:v,level:lvOf(st),
+      sub:st.alerts+' open ('+st.crit+' critical, '+st.high+' high) · '+st.rec+' of '+st.src+' log sources receiving'+(st.sil?', '+st.sil+' silent':'')+' · '+st.ev.toLocaleString()+' events in 24 h'};}).sort(function(a,b){return b.value-a.value;});
+    var placed=zybKsaMap.draw($('ksa'),pts,{unit:unit,empty:L.length?'No site with a Saudi city in its name.':'No site yet: add the sites (brand setting) and register log sources under them, or add the subnets of each site in IP Address Management.',
+      onClick:function(p){location.href=MM==='alerts'?'soc-alerts.html':'soc-sources.html';}});
+    var T=L.reduce(function(o,st){o.crit+=st.crit;o.high+=st.high;o.rec+=st.rec;o.src+=st.src;o.sil+=st.sil;o.ev+=st.ev;o.alerts+=st.alerts;return o;},{crit:0,high:0,rec:0,src:0,sil:0,ev:0,alerts:0});
+    $('mstat').innerHTML='<div class="c1"><b>'+esc(T.crit)+'</b><span>critical open</span></div><div class="c2"><b>'+esc(T.high)+'</b><span>high open</span></div><div class="c3"><b>'+esc(T.rec)+' / '+esc(T.src)+'</b><span>log sources receiving'+(T.sil?' · '+esc(T.sil)+' silent':'')+'</span></div><div class="c4"><b>'+esc(T.ev.toLocaleString())+'</b><span>events in 24 h</span></div>';
+    $('mapsub').textContent=L.length+' site(s) · bubble = '+unit;
+    $('mapc').textContent=L.length+' site(s)';
+    var LS=L.slice().sort(function(a,b){return val(b)-val(a)||b.alerts-a.alerts||a.name.localeCompare(b.name);});
+    $('bysite').innerHTML=LS.length?LS.map(function(st){var lv=lvOf(st);return '<li class="so-site2" tabindex="0" data-site="'+esc(st.name)+'" style="--lv:'+LVC[lv]+'"><div class="t"><b>'+esc(st.name)+'</b><span style="font-weight:800;color:'+LVC[lv]+'">'+esc(val(st).toLocaleString())+'</span></div><div class="so-pills">'
+      +(st.crit?'<span class="p-crit">'+esc(st.crit)+' critical</span>':'')+(st.high?'<span class="p-high">'+esc(st.high)+' high</span>':'')+(st.med?'<span class="p-med">'+esc(st.med)+' medium</span>':'')+(!st.alerts?'<span class="p-ok">no open alert</span>':'')
+      +(st.src?'<span class="p-ok">'+esc(st.rec)+'/'+esc(st.src)+' receiving</span>':'<span class="p-wait">no log source</span>')+(st.sil?'<span class="p-sil">'+esc(st.sil)+' silent</span>':'')+(st.wait?'<span class="p-wait">'+esc(st.wait)+' waiting</span>':'')
+      +'<span class="p-ev">'+esc(st.ev.toLocaleString())+' events 24 h</span></div></li>';}).join(''):'<li class="so-note">No site yet.</li>';
+    $('mapn').textContent=(MD.un?MD.un+' open alert(s) are not linked to a site (their log source has no site and no address is in a site\'s subnet). ':'')+(pts.length>placed?(pts.length-placed)+' site(s) have no Saudi city in their name and are listed but not drawn. ':'');}
+  document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-mm]');if(b){MM=b.getAttribute('data-mm');[].forEach.call(document.querySelectorAll('[data-mm]'),function(x){x.setAttribute('aria-pressed',String(x===b));});drawMap();return;}
+    var li=ev.target.closest&&ev.target.closest('.so-site2');if(li)location.href=MM==='alerts'?'soc-alerts.html':'soc-sources.html';});
   function load(){loadWf();loadMl();loadMap();
     return S.req('GET','/soc/overview').then(function(o){$('err').innerHTML='';draw(o);}).catch(function(e){$('err').innerHTML=S.errHtml(e,'the Security Operations overview');$('up').textContent='not loaded';});
   }
