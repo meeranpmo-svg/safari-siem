@@ -15,10 +15,10 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-hw.js'), 'utf8'))(win);
 const BASE = win.ZYB_POC[0].data();
-let WHO = { user: 'nora.poc', role: 'operator' }, posted = [];
+let WHO = { user: 'nora.poc', role: 'operator' }, posted = [], SIEMUP = true, NOHOST = false; const siemAsked = [];
 const SRC = [{ id: 'hw-010', kind: 'idrac', label: 'R740-01 (POC)', host: 'idrac-r740-01.safari.poc', pinned: false, presented: { fingerprint256: 'ab'.repeat(32), subject: 'CN=idrac' }, action_login: false, read_at: null, error: null },
   { id: 'hw-001', kind: 'oneview', label: 'OneView HQ (POC)', host: 'oneview.safari.poc', pinned: true, action_login: true, read_at: new Date().toISOString(), error: null }];
-function view() { const v = JSON.parse(JSON.stringify(BASE)); v.findings[0].title += ' ' + XSS; v.blades[0].events.unshift({ at: new Date().toISOString(), severity: 'Warning', text: 'IML ' + XSS }); if (WHO.role === 'admin') v.sources = SRC; return v; }
+function view() { const v = JSON.parse(JSON.stringify(BASE)); if (NOHOST) v.blades[0].hostname = ''; v.findings[0].title += ' ' + XSS; v.blades[0].events.unshift({ at: new Date().toISOString(), severity: 'Warning', text: 'IML ' + XSS }); if (WHO.role === 'admin') v.sources = SRC; return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -29,6 +29,9 @@ function view() { const v = JSON.parse(JSON.stringify(BASE)); v.findings[0].titl
       if (/\/test$/.test(u.pathname)) return json(200, { ok: false, message: 'certificate not trusted (synthetic)', presented: SRC[0].presented });
       if (/\/sync$/.test(u.pathname)) return json(200, { sources: [{ id: 'hw-010', label: 'R740-01 (POC)', ok: false, error: 'iDRAC rejected the login (HTTP 401)' }] });
       return json(200, { ok: true }); }); return; }
+    // connected to the SIEM or not, by the host name each controller reports: HQHV01 sends logs, HQHV02 is silent, the rest not (synthetic)
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { if (!SIEMUP) return json(502, { error: 'down' }); let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemAsked.push(q);
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, /^HQHV01\./.test(x.name) ? { state: 'receiving', last_log: Date.now() - 120000, events_24h: 3100 } : /^HQHV02\./.test(x.name) ? { state: 'silent', last_log: Date.now() - 50 * 3600000, why: 'no log for 50 h <b>x</b>' } : { state: 'none', why: 'no log from this server in 30 days' })) }); }); return; }
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -72,6 +75,17 @@ function view() { const v = JSON.parse(JSON.stringify(BASE)); v.findings[0].titl
     await p.click('#sync'); await p.waitForTimeout(300); ok(/not read: R740-01 \(POC\) \(iDRAC rejected the login/.test(await p.textContent('#err')), 'read now: who could not be read');
     await p.close();
     // an administrator: approve, the sources
+    // connected to the SIEM or not: each server's operating system, by the host name its controller reports
+    p = await open('?view=servers&standalone=1'); await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    const sq = siemAsked[siemAsked.length - 1].servers; ok(sq.length === BASE.blades.filter((b) => b.hostname).length && sq.some((x) => x.name === 'HQHV01.safari.poc'), 'one question, by the reported host names: ' + sq.length);
+    ok(/SIEM connected/.test(await p.textContent('#cards')) && /SIEM silent/.test(await p.textContent('#cards')) && /not in SIEM/.test(await p.textContent('#cards')), 'each card: its SIEM state');
+    ok(/1 \/ \d+/.test(await txt(p, '#siemt .v')) && /not sending logs/.test(await txt(p, '#siemt')), 'the tile: ' + await txt(p, '#siemt'));
+    await p.click('#cards .sv[data-b="' + BASE.blades.find((b) => /^HQHV02\./.test(b.hostname)).id + '"]'); await p.waitForSelector('#det:not([hidden])');
+    ok(/SIEM silent no log for 50 h <b>x<\/b>/.test(await txt(p, '#det')) && !(await p.$('#det p b')), 'the server: the state and why, escaped'); await p.close();
+    NOHOST = true; p = await open('?view=servers&standalone=1'); await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    ok(/SIEM: host name not known/.test(await p.textContent('#cards')) && /1 without a host name/.test(await txt(p, '#siemt')), 'a controller that reports no host name: said, not "not in SIEM"'); await p.close(); NOHOST = false;
+    SIEMUP = false; p = await open('?view=servers&standalone=1'); await p.waitForFunction(() => /SIEM unknown/.test(document.getElementById('cards').textContent));
+    ok(!/not in SIEM/.test(await p.textContent('#cards')), 'the SIEM not answering: unknown, never "not in SIEM"'); await p.close(); SIEMUP = true;
     WHO = { user: 'sara.poc', role: 'admin' }; p = await open('?view=servers&standalone=1');
     await p.click('[data-dec="approved"][data-id="HPA-00001"]'); await p.waitForTimeout(300); ok(posted.some((x) => /HPA-00001\/decide$/.test(x.url) && x.body.decision === 'approved'), 'an administrator approves');
     ok(!(await p.$eval('#srcc', (e) => e.hidden)) && /idrac-r740-01\.safari\.poc/.test(await txt(p, '#srcs')), 'the sources for an administrator');

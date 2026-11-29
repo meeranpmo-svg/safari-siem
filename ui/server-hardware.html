@@ -19,6 +19,7 @@
 .dg{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}.dg>div{border:1px solid rgba(127,140,160,.18);border-radius:10px;padding:10px}.dg h3{font-size:13px;margin:0 0 6px}
 .trend svg{width:100%;height:70px}.tw{max-height:460px;overflow:auto}.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}
 .pbar{height:12px;border-radius:6px;background:rgba(127,140,160,.2);overflow:hidden;position:relative}.pbar i{display:block;height:100%}textarea{width:100%;min-height:70px;box-sizing:border-box}
+.siemp{display:inline-block;font-size:10.5px;font-weight:600;padding:0 6px;border-radius:8px;background:rgba(127,140,160,.15);white-space:nowrap}.siemp.ok{background:rgba(47,179,68,.18);color:#6fdd8b}.siemp.warn{background:rgba(245,159,0,.18);color:#ffc14d}.siemp.bad{background:rgba(229,72,77,.18);color:#ff8a8e}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Servers & VMs · hardware</div><h1 id="ttl">Server Hardware</h1><div class="mut sm" id="sub">HPE blades, iLO, iDRAC and Supermicro servers - health, power, temperatures, memory and firmware, with what the ML noticed</div></div><span class="sp"></span>
  <span class="muted" id="up"></span><a class="btn" href="connections.html">Integration Hub</a><button type="button" id="sync">⟳ Read now</button></div>
@@ -103,7 +104,7 @@
       .sort(function (a, b) { return (a.score == null ? -1 : a.score) - (b.score == null ? -1 : b.score) || a.name.localeCompare(b.name); });
     $('cards').innerHTML = L.length ? L.map(function (b) { return '<div class="sv' + (SEL === b.id ? ' on' : '') + '" data-b="' + esc(b.id) + '" tabindex="0" role="button" aria-label="' + esc(b.name) + '"><div class="hd">' + ring(b.score, 20, 5) + '<div style="min-width:0"><div class="nm">' + esc(b.name) + '</div><div class="sm mut">' + esc((b.model || '') + (b.gen && String(b.model || '').indexOf(b.gen) < 0 ? ' · ' + b.gen : '')) + '</div><span class="vb ' + esc(b.vendor) + '">' + esc(b.vendor) + '</span> <span class="sm mut">' + esc(b.ilo && b.ilo.gen || '') + (b.enclosure_name ? ' · ' + esc(b.enclosure_name) + ' bay ' + esc(b.bay || '?') : b.location ? ' · ' + esc(b.location) : '') + '</span></div></div>'
       + '<div class="mt"><div><span class="mut">Health</span><b style="color:' + (COL[b.health] || COL.Unknown) + '">' + esc(b.power === 'Off' ? 'Off' : b.health) + '</b></div><div><span class="mut">Inlet / CPU</span><b>' + esc(b.inlet_c != null ? b.inlet_c + '°' : '–') + ' / ' + esc(b.cpu_c != null ? b.cpu_c + '°' : '–') + '</b></div><div><span class="mut">Power</span><b>' + esc(b.power_w != null ? Math.round(b.power_w) + ' W' : '–') + '</b></div></div>'
-      + '<div class="dots">' + ((b.psus || []).length ? 'PSU ' + dots(b.psus) + ' ' : '') + ((b.fans || []).length ? 'Fans ' + dots(b.fans) + ' ' : '') + (b.dimms.length ? 'DIMMs ' + b.dimms.filter(function (d) { return d.health === 'OK'; }).length + '/' + b.dimms.length : '') + (b.hyperv ? ' · <span style="color:#79c0ff">' + b.hyperv.running.length + ' VM</span>' : '') + (b.stale ? ' · <span style="color:#ff7b72">not read ' + esc(ago(b.read_at)) + '</span>' : '') + '</div></div>'; }).join('')
+      + '<div class="dots">' + ((b.psus || []).length ? 'PSU ' + dots(b.psus) + ' ' : '') + ((b.fans || []).length ? 'Fans ' + dots(b.fans) + ' ' : '') + (b.dimms.length ? 'DIMMs ' + b.dimms.filter(function (d) { return d.health === 'OK'; }).length + '/' + b.dimms.length : '') + (b.hyperv ? ' · <span style="color:#79c0ff">' + b.hyperv.running.length + ' VM</span>' : '') + (b.stale ? ' · <span style="color:#ff7b72">not read ' + esc(ago(b.read_at)) + '</span>' : '') + '</div><div class="sm" style="margin-top:4px">' + siemMark(b) + '</div></div>'; }).join('')
       : '<div class="empty">' + (V.blades.length ? 'Nothing matches the filter.' : 'No server read yet. In the Integration Hub add each server\'s iLO, iDRAC or Supermicro BMC (a read-only account), or HPE OneView for the blade enclosures.') + '</div>'; }
   // ---- one server in detail
   function spark(pts, key, col, unit) { var v = pts.map(function (p) { return p[key]; }).filter(function (x) { return x != null; }); if (v.length < 2) return '<div class="sm mut">' + esc(key) + ': not enough readings yet</div>';
@@ -113,6 +114,7 @@
     var tr = b.trend || [], acts = can('operator') ? Object.keys(V.action_names).filter(function (k) { return !(k === 'power_on' && b.power === 'On') && !((k === 'shutdown' || k === 'reset') && b.power === 'Off') && !(k === 'uid_on' && b.uid === 'On') && !(k === 'uid_off' && b.uid !== 'On'); }) : [];
     var vms = b.hyperv ? b.hyperv.running : [];
     d.innerHTML = '<div class="flt" style="justify-content:space-between"><h2 style="margin:0">' + esc(b.name) + ' <span class="vb ' + esc(b.vendor) + '">' + esc(b.vendor) + '</span></h2><button type="button" id="detx" aria-label="Close">✕</button></div>'
+      + '<p class="sm">' + siemMark(b) + ' <span class="mut">' + esc(siemWhy(b)) + '</span></p>'
       + '<p class="sm mut">' + esc([b.model, b.gen, b.serial && 'S/N ' + b.serial, b.service_tag && 'service tag ' + b.service_tag, b.cpus && b.cpus + ' × ' + (b.cpu_model || 'CPU'), b.mem_gb && b.mem_gb + ' GB', b.ilo && (b.ilo.gen + ' ' + (b.ilo.fw || '')), b.enclosure_name && b.enclosure_name + ' bay ' + b.bay, b.location, b.hostname].filter(Boolean).join(' · ')) + '</p>'
       + '<div class="dg"><div><h3>Why the score is ' + esc(b.score == null ? '–' : b.score) + '</h3>' + (b.deductions.length ? '<ul class="sm" style="margin:0;padding-left:16px">' + b.deductions.map(function (x) { return '<li>−' + x.pts + ' ' + esc(x.why) + '</li>'; }).join('') + '</ul>' : '<div class="sm mut">nothing deducted</div>') + '</div>'
       + '<div><h3>Trends (hourly, last 4 days)</h3>' + spark(tr, 'inlet_c', '#58a6ff', '°C') + spark(tr, 'cpu_c', '#ffa657', '°C') + spark(tr, 'power_w', '#2fd47a', 'W') + '</div>'
@@ -135,9 +137,38 @@
     $('srcs').innerHTML = table(['Source', 'Address', 'Certificate', 'Read', 'Action login', ''], (V.sources || []).map(function (x) { var p = x.presented && x.presented.fingerprint256;
       return '<tr><td><b>' + esc(x.label) + '</b><div class="sm mut">' + esc({ oneview: 'HPE OneView', ilo: 'HPE iLO', idrac: 'Dell iDRAC', supermicro: 'Supermicro BMC' }[x.kind] || x.kind) + '</div></td><td class="sm">' + esc(x.host || '') + '</td><td class="sm">' + (x.pinned ? 'pinned' : p ? '<div>shown: <code>' + esc(p) + '</code></div><button type="button" data-pin="' + esc(x.id) + '" data-fp="' + esc(p) + '">Pin this certificate</button>' : 'not pinned - press Test') + '</td>'
         + '<td class="sm">' + (x.error ? '<span style="color:#ff7b72">' + esc(x.error) + '</span>' : esc(ago(x.read_at))) + (x.last_test ? '<div class="mut">test: ' + esc(x.last_test.message) + '</div>' : '') + '</td><td class="sm">' + (x.action_login ? 'set <button type="button" data-rmact="' + esc(x.id) + '">Remove</button>' : '<input data-u="' + esc(x.id) + '" placeholder="action account" aria-label="Action account" style="width:120px"> <input data-p="' + esc(x.id) + '" type="password" placeholder="password" aria-label="Action password" style="width:110px"> <button type="button" data-setact="' + esc(x.id) + '">Set</button>') + '</td><td><button type="button" data-test="' + esc(x.id) + '">Test</button></td></tr>'; }), 'No source yet - add one in the Integration Hub.'); }
+  /* connected to the SIEM or not - each server's operating system, by the host name its iLO / iDRAC / BMC reports, asked of the SIEM
+     (POST /api/soc/netops/siem-presence) - the same state as Server Availability, Hyper-V Servers, Add Server and the Command Center.
+     The controller itself sends no logs; a server whose controller reports no host name says so; a SIEM that does not answer is said. */
+  var SP = {}, SPAT = 0, SPC = { receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' };
+  var SPL = { receiving: 'SIEM connected', silent: 'SIEM silent', registered: 'SIEM set up, no logs', none: 'not in SIEM', unknown: 'SIEM unknown' };
+  function spName(b) { return String(b.hostname || '').trim(); }
+  function siemWhy(b) { var x = SP[spName(b).toLowerCase()]; if (!spName(b)) return 'its controller reports no host name - the SIEM cannot be asked about its operating system';
+    if (!x) return 'checking the SIEM…'; var a = x.last_log ? Math.round((Date.now() - x.last_log) / 60000) : null;
+    return x.state === 'receiving' ? 'last log ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h' : (x.why || ''); }
+  function siemMark(b) { var n = spName(b), x = n ? SP[n.toLowerCase()] : null;
+    return '<span class="siemp ' + (x ? SPC[x.state] || '' : '') + '" data-siem="' + esc(n.toLowerCase()) + '" title="' + esc(siemWhy(b)) + '">' + esc(!n ? 'SIEM: host name not known' : x ? SPL[x.state] || 'SIEM ?' : 'SIEM …') + '</span>'; }
+  function siemPaint() {
+    [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { var k = el.getAttribute('data-siem'); if (!k) return; var x = SP[k]; el.className = 'siemp ' + (x ? SPC[x.state] || '' : ''); el.textContent = x ? SPL[x.state] || 'SIEM ?' : 'SIEM …'; el.title = x ? (x.state === 'receiving' ? 'last log ' + new Date(x.last_log).toLocaleString() + ', ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h' : x.why || '') : ''; });
+    if (SEL && byId(SEL) && !$('det').hidden) { var w = $('det').querySelector('[data-siem]'); if (w && w.nextElementSibling) w.nextElementSibling.textContent = siemWhy(byId(SEL)); }
+    var names = V.blades.map(spName).filter(Boolean), all = names.map(function (n) { return SP[n.toLowerCase()]; }).filter(Boolean), okn = all.filter(function (x) { return x.state === 'receiving'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.className = 't ' + (!known ? '' : okn === all.length ? 'ok' : 'warn'); t.querySelector('.v').textContent = known ? okn + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? (all.length - okn) + ' not sending logs' + (V.blades.length > names.length ? ' · ' + (V.blades.length - names.length) + ' without a host name' : '') : 'the SIEM did not answer'; }
+  }
+  function siemLoad() {
+    if (!V) return; if (Date.now() - SPAT < 60000 && Object.keys(SP).length) { siemPaint(); return; }
+    var keys = [], list = []; V.blades.forEach(function (b) { var n = spName(b); if (n && keys.indexOf(n.toLowerCase()) < 0) { keys.push(n.toLowerCase()); list.push({ name: n, ip: '' }); } });
+    list = list.slice(0, 500); keys = keys.slice(0, 500); if (!list.length) { siemPaint(); return; }
+    var x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (x.status >= 200 && x.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (r, i) { if (keys[i]) SP[keys[i]] = r; }); siemPaint(); }
+      else fail(x.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + x.status); };
+    x.onerror = x.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    x.send(JSON.stringify({ servers: list }));
+  }
   function draw() { var v = V, K = v.kpis;
     $('gauge').innerHTML = ring(v.score, 54, 12);
-    $('kp').innerHTML = tile('Servers', K.blades, K.on + ' on · ' + K.off + ' off', '', 'svc') + tile('Enclosures', K.enclosures, '', '', 'encc') + tile('Critical', K.critical, 'health', K.critical ? 'bad' : 'ok', 'fic') + tile('Warning', K.warning, 'health', K.warning ? 'warn' : 'ok', 'fic')
+    $('kp').innerHTML = '<div class="t" id="siemt"><div class="l">Sending to SIEM</div><div class="v">…</div><div class="s">their operating systems</div></div>' + tile('Servers', K.blades, K.on + ' on · ' + K.off + ' off', '', 'svc') + tile('Enclosures', K.enclosures, '', '', 'encc') + tile('Critical', K.critical, 'health', K.critical ? 'bad' : 'ok', 'fic') + tile('Warning', K.warning, 'health', K.warning ? 'warn' : 'ok', 'fic')
       + tile('Power', (K.power_w / 1000).toFixed(1) + ' kW', 'drawn now') + tile('Unusual', K.anomalies, 'ML readings', K.anomalies ? 'warn' : 'ok', 'anc') + tile('Firmware behind', K.fw_behind, 'servers', K.fw_behind ? 'warn' : 'ok', 'fw') + tile('Hyper-V VMs', K.vms, 'on ' + K.hyperv + ' host(s)');
     $('ins').innerHTML = v.insights.map(function (s) { return '<li><i></i><span>' + esc(s) + '</span></li>'; }).join('');
     encs(); cards(); anomalies(); firmware(); acts(); sources();
@@ -145,7 +176,7 @@
     $('fi').innerHTML = table(['', 'What', 'Why', 'How to fix'], v.findings.map(function (f) { return '<tr' + (f.ref && byId(f.ref) ? ' data-b="' + esc(f.ref) + '" style="cursor:pointer"' : '') + '><td><span class="pill ' + esc(f.severity) + '">' + esc(f.severity) + '</span></td><td><b>' + esc(f.title) + '</b></td><td class="sm">' + esc(f.why) + '</td><td class="sm">' + esc(f.fix) + '</td></tr>'; }), 'Nothing needs attention.');
     $('askc').hidden = !can('operator'); $('aist').textContent = v.ai && v.ai.enabled ? '' : 'AI not available: ' + ((v.ai && v.ai.reason) || '');
     var last = (v.sources || []).map(function (x) { return x.read_at; }).filter(Boolean).sort().pop(); $('up').textContent = 'read ' + ago(last);
-    if (SEL && byId(SEL)) detail(SEL); else $('det').hidden = true; pane(VIEW);
+    if (SEL && byId(SEL)) detail(SEL); else $('det').hidden = true; pane(VIEW); siemLoad();
   }
   function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
   function note(t) { $('err').innerHTML = '<div class="card"><div class="sm">' + esc(t) + '</div></div>'; }
