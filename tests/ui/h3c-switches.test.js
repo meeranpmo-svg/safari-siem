@@ -78,7 +78,10 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     // the set-up commands: for this switch's Comware, the platform address filled in, passwords as placeholders; both versions when not read yet
     p = await open('?standalone=1#hq-core-01', '#sw:not([hidden])'); await p.click('#tabs [data-tab="setup"]'); await p.waitForSelector('#cp-snmp');
     let st = await p.textContent('#tab'); ok(/rule 5 permit source 10\.20\.0\.250 0/.test(st) && /acl basic 2090/.test(st) && /privacy-mode aes128 <PRIV_PASS>/.test(st) && /user-role network-operator/.test(st) && /undo acl basic 2090/.test(st), 'set-up: SNMPv3 and SSH for this switch, the platform address filled in');
-    ok(!(await p.$('#cwpick')) && /SNMP: not set · SSH: reading/.test(await p.textContent('#setst')), 'set-up: the version known, what is set up already');
+    ok(!(await p.$('#cwpick')) && /SSH: reading/.test(await p.textContent('#setst')) && /SNMP: not set/.test(await p.textContent('#setst')) && /Flows: flow collection is off/.test(await p.textContent('#setst')), 'set-up: the version known, what is set up already');
+    ok(/info-center loghost 10\.20\.0\.250 port 5514 facility local7/.test(st) && /sflow collector 1 ip 10\.20\.0\.250 port 6343/.test(st) && /sflow agent ip 10\.20\.0\.1/.test(st) && /undo sflow collector 1/.test(st), 'set-up: syslog and sFlow to the SIEM, the addresses filled in');
+    ok(st.indexOf('2. Read-only SSH user') < st.indexOf('3. Syslog') && st.indexOf('3. Syslog') < st.indexOf('5. SNMPv3') && /\(optional\)/.test(st), 'set-up: SSH first, SNMP optional');
+    ok(/Log Sources & Agents/.test(await p.textContent('#tab')) && /NetFlow Analytics/.test(await p.textContent('#sf-notes')), 'set-up: where to register the switch in the platform');
     ok(/\nsnmp-agent sys-info version v3\n/.test(await p.getAttribute('#cp-snmp', 'data-copy')), 'set-up: the whole block copied'); await p.close();
     p = await open('?standalone=1#nm-site-acc', '#sw:not([hidden])'); await p.click('#tabs [data-tab="setup"]'); await p.waitForSelector('#cwpick');
     ok(/user-role network-operator/.test(await p.textContent('#tab')), 'not read yet: Comware 7 first'); await p.click('#cwpick [data-cw="5"]'); await p.waitForTimeout(100);

@@ -12,8 +12,8 @@
  *   GET  {P}/netops/h3c/switches/:id                 viewer   one switch: ports (front panel), VLANs, neighbours, IRF,
  *                                                             power / fans / temperature, findings, change plans
  *                                                             (MAC and ARP entries for analyst and above)
- *   GET  {P}/netops/h3c/switches/:id/setup           operator the SNMPv3 read-only and read-only SSH commands for this switch's Comware
- *                                                             version, the platform's address towards it filled in; checks, rollback
+ *   GET  {P}/netops/h3c/switches/:id/setup           operator the commands for this switch's Comware version - read-only SSH, syslog and sFlow
+ *                                                             to the SIEM, SNMPv3 read only (optional) - the addresses filled in; checks, rollback
  *   POST {P}/netops/h3c/switches/:id/read            operator read the switch now (fixed display commands)       audited
  *   POST {P}/netops/h3c/switches/:id/port            operator {port} one port's counters + optical levels         audited
  *   POST {P}/netops/h3c/switches/:id/troubleshoot    analyst  {kind: port-down|slow|errors|loop, port?}
@@ -33,7 +33,7 @@ const SHORT = Object.fromEntries(Object.entries(LONG).filter(([k]) => k !== 'MGE
 const PORT_RE = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|Bridge-Aggregation|Ethernet|GE|XGE|WGE|FGE|HGE|BAGG|Eth)(\d+(?:\/\d+){0,3})$/i;   // up to 4 numbers: member/slot/subslot/port on an IRF of chassis (S7500X)
 const MAC_RE = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/;
 const READ_A = ['display interface brief', 'display vlan brief', 'display lldp neighbor-information list', 'display mac-address', 'display stp brief', 'display link-aggregation summary', 'display arp', 'display irf'];
-const READ_B = ['display stp tc', 'display power', 'display fan', 'display environment', 'display version'];
+const READ_B = ['display stp tc', 'display power', 'display fan', 'display environment', 'display version', 'display cpu-usage', 'display memory'];   // CPU / memory: so SNMP is optional
 const ACTIONS = { enable: 'cw-port-enable', disable: 'cw-port-shutdown', bounce: 'cw-port-bounce', description: 'cw-port-description', vlan: 'cw-port-access-vlan', 'vlan-create': 'cw-vlan-create' };
 const KINDS = ['port-down', 'slow', 'errors', 'loop'];
 const DAY = 86400000;
@@ -139,6 +139,29 @@ function parseTemps(t) {   // display environment
   }
   return out;
 }
+function parseCpu(t) {   // display cpu-usage: "N% in last 1 minute" per slot / CPU (Comware 5 and 7); the busiest one counts
+  const slots = []; let slot = null;
+  for (const l of lines(t)) { const h = /^\s*(?:Slot\s+(\d+)(?:\s+CPU\s+(\d+))?|Unit)\s+CPU usage/i.exec(l) || /^\s*Slot\s+(\d+)/i.exec(l); if (h) { slot = h[1] ? 'slot ' + h[1] + (h[2] ? ' CPU ' + h[2] : '') : 'unit'; continue; }
+    const m = /^\s*(\d{1,3})%\s+in last 1 minute/i.exec(l); if (m) slots.push({ slot: slot || 'unit', pct: Math.min(100, +m[1]) }); }
+  return slots.length ? { pct: Math.max(...slots.map((x) => x.pct)), slots } : null;
+}
+function parseMem(t) {   // display memory: Comware 7 "Mem: total used free ... FreeRatio" per slot; Comware 5 "Used Rate: N%"
+  const slots = []; let slot = null;
+  for (const l of lines(t)) { const h = /^\s*Slot\s+(\d+)/i.exec(l); if (h) { slot = 'slot ' + h[1]; continue; }
+    let m = /^\s*Mem:\s+(\d+)\s+(\d+)\s+(\d+).*?(\d+(?:\.\d+)?)%\s*$/.exec(l);
+    if (m) { slots.push({ slot: slot || 'unit', pct: Math.round((100 - +m[4]) * 10) / 10 }); continue; }
+    m = /^\s*Mem:\s+(\d+)\s+(\d+)\s+(\d+)/.exec(l); if (m && +m[1] > 0) { slots.push({ slot: slot || 'unit', pct: Math.round(1000 * +m[2] / +m[1]) / 10 }); continue; }
+    m = /Used Rate:\s*(\d{1,3})%/i.exec(l); if (m) slots.push({ slot: slot || 'unit', pct: +m[1] }); }
+  return slots.length ? { pct: Math.max(...slots.map((x) => x.pct)), slots } : null;
+}
+// CPU / memory / temperature / uptime: SNMP when it answers, otherwise the last SSH read (at most 2 hours old) - SNMP is optional
+function sysOf(snap, rd, now) {
+  const sys = Object.assign({}, (snap && snap.system) || {}), fresh = rd && rd.at && (now || Date.now()) - rd.at < 2 * 3600000;
+  sys.source = sys.cpu_pct != null || sys.mem_pct != null ? 'snmp' : null;
+  if (fresh && sys.cpu_pct == null && rd.cpu) { sys.cpu_pct = rd.cpu.pct; sys.source = 'ssh'; }
+  if (fresh && sys.mem_pct == null && rd.mem) { sys.mem_pct = rd.mem.pct; sys.source = sys.source || 'ssh'; }
+  return sys;
+}
 function parseVersion(t) {
   const s = String(t || '');
   return { version: ((/Comware Software, Version ([^\r\n]+)/.exec(s) || [])[1] || '').trim(), model: ((/^(?:H3C|HPE|HP)\s+(\S+)\s+uptime is/m.exec(s) || [])[1] || ''), uptime: ((/uptime is ([^\r\n]+)/.exec(s) || [])[1] || '').trim() };
@@ -206,7 +229,7 @@ function portsOf(d, snap, rd) {
 }
 function fix(sev, title, detail, next, action) { return Object.assign({ severity: sev, title, detail, next: next || [] }, action ? { action } : {}); }
 function findingsOf(d, snap, rd, ports, ctx) {
-  const F = [], sys = (snap && snap.system) || {}, r = rd || {}, t = ctx.now;
+  const F = [], sys = sysOf(snap, rd, ctx.now), r = rd || {}, t = ctx.now;
   if (!snap) F.push(fix('medium', 'Not polled yet', 'No SNMP / ping poll of this switch since the engine started.', [], null));
   else if (snap.ok === false) F.push(fix('critical', 'Switch not reachable', String((snap.errors || [])[0] || 'no reply to ping or SNMP').slice(0, 200), ['ping ' + d.ip + ' from the SIEM server', 'check the uplink of the switch on its upstream switch']));
   if (sys.cpu_pct != null && sys.cpu_pct >= 80) F.push(fix('high', `CPU ${Math.round(sys.cpu_pct)}%`, 'A busy CPU on a switch is usually a loop, a broadcast storm or many STP topology changes.', ['display cpu-usage', 'display stp tc', 'display logbuffer']));
@@ -298,8 +321,11 @@ function troubleshoot(view, kind, portName) {
 /* ---------- the manager ---------- */
 /* ---------- set-up commands (pure): SNMPv3 read-only and a read-only SSH user for one switch ----------
    Only placeholders for the passwords - they are typed on the switch and in the Integration Hub, never shown or stored here. */
-function setupCommands({ comware, release, chassis, platformIp, acl = 2090 } = {}) {
-  const v = comware === 5 ? 5 : 7, ip = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(platformIp || '')) ? platformIp : '<PLATFORM_IP>';
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+function setupCommands({ comware, release, chassis, platformIp, acl = 2090, siemIp, syslogPort = 5514, sflowPort = 6343, agentIp, uplinks } = {}) {
+  const v = comware === 5 ? 5 : 7, ip = IPV4.test(String(platformIp || '')) ? platformIp : '<PLATFORM_IP>', siem = IPV4.test(String(siemIp || '')) ? siemIp : ip === '<PLATFORM_IP>' ? '<SIEM_IP>' : ip;
+  const agent = IPV4.test(String(agentIp || '')) ? agentIp : '<SWITCH_IP>', ups = (uplinks || []).filter((x) => PORT_RE.test(x)).slice(0, 8), upl = ups.length ? ups : ['<UPLINK_PORT>'];
+  const sp = Number.isInteger(+syslogPort) && +syslogPort > 0 && +syslogPort < 65536 ? +syslogPort : 5514, fp = Number.isInteger(+sflowPort) && +sflowPort > 0 && +sflowPort < 65536 ? +sflowPort : 6343;
   const basic = v === 7 && (chassis || (release || 0) >= 6000), aclLine = (basic ? 'acl basic ' : 'acl number ') + acl;
   const snmp = ['system-view', aclLine, ' description ZYBERON-SNMP-READ', ' rule 5 permit source ' + ip + ' 0', ' rule 100 deny', ' quit', 'snmp-agent', 'snmp-agent sys-info version v3', 'undo snmp-agent sys-info version v1 v2c',
     'snmp-agent mib-view included ZYB-RO iso', 'snmp-agent mib-view excluded ZYB-RO 1.3.6.1.6.3.15', 'snmp-agent mib-view excluded ZYB-RO 1.3.6.1.6.3.16', 'snmp-agent group v3 ZYB-RO privacy read-view ZYB-RO acl ' + acl,
@@ -308,8 +334,19 @@ function setupCommands({ comware, release, chassis, platformIp, acl = 2090 } = {
     ? ['system-view', 'public-key local create rsa', 'ssh server enable', 'local-user zyb-ro class manage', ' password simple <SSH_PASS>', ' service-type ssh', ' authorization-attribute user-role network-operator', ' undo authorization-attribute user-role network-admin', ' quit', 'quit', 'save force']
     : ['system-view', 'public-key local create rsa', 'ssh server enable', 'local-user zyb-ro', ' password cipher <SSH_PASS>', ' service-type ssh', ' authorization-attribute level 1', ' quit', 'quit', 'save force'];
   const rollback = ['system-view', 'undo snmp-agent usm-user v3 zyb-snmp ZYB-RO', 'undo snmp-agent group v3 ZYB-RO privacy', 'undo snmp-agent mib-view ZYB-RO', 'undo ' + aclLine, v === 7 ? 'undo local-user zyb-ro class manage' : 'undo local-user zyb-ro', 'quit', 'save force'];
-  const before = ['display version', 'display snmp-agent community', 'display acl ' + acl, 'display current-configuration | include authentication-mode'];
-  const check = ['display snmp-agent usm-user', 'display snmp-agent group', 'display acl ' + acl, 'display local-user user-name zyb-ro'];
+  // syslog to the SIEM (the information center); the time stamp the SIEM's H3C parser reads; the switch clock must be right (NTP)
+  const syslog = ['system-view', 'info-center enable', 'info-center loghost ' + siem + ' port ' + sp + ' facility local7', v === 7 ? 'info-center source default loghost level informational' : 'info-center source default channel loghost log level informational',
+    'info-center timestamp loghost date', 'quit', 'save force'];
+  // sFlow to the SIEM's flow collector, on the uplinks (traffic in and out of the switch); 1 in 4096 packets, counters every 60 s
+  const sflow = ['system-view', 'sflow agent ip ' + agent, 'sflow collector 1 ip ' + siem + ' port ' + fp + ' description ZYBERON-FLOWS'];
+  for (const u of upl) sflow.push('interface ' + u, ' sflow sampling-rate 4096', ' sflow flow collector 1', ' sflow counter interval 60', ' sflow counter collector 1', ' quit');
+  sflow.push('quit', 'save force');
+  const rollback_syslog = ['system-view', 'undo info-center loghost ' + siem, 'quit', 'save force'];
+  const rollback_sflow = ['system-view'];
+  for (const u of upl) rollback_sflow.push('interface ' + u, ' undo sflow flow collector', ' undo sflow sampling-rate', ' undo sflow counter collector', ' undo sflow counter interval', ' quit');
+  rollback_sflow.push('undo sflow collector 1', 'undo sflow agent ip', 'quit', 'save force');
+  const before = ['display version', 'display ntp-service status', 'display snmp-agent community', 'display acl ' + acl, 'display current-configuration | include authentication-mode', 'display info-center', 'display sflow'];
+  const check = ['display local-user user-name zyb-ro', 'display info-center', 'display sflow', 'display snmp-agent usm-user', 'display snmp-agent group', 'display acl ' + acl];
   const notes = [
     'Replace <AUTH_PASS>, <PRIV_PASS> and <SSH_PASS> with your own passwords (8+ characters, all different). Type them on the switch and in the Integration Hub only - never in chat or e-mail.',
     'Before: "display snmp-agent community" - the set-up switches SNMP v1 / v2c off, so anything still polling with a community stops. "display acl ' + acl + '" must be empty; otherwise use a free number from 2000 to 2999 (all four places).',
@@ -321,11 +358,18 @@ function setupCommands({ comware, release, chassis, platformIp, acl = 2090 } = {
     'Rollback switches SNMP v1 / v2c back on only if you add "snmp-agent sys-info version v2c" - do it if something still needs a community.',
     ip === '<PLATFORM_IP>' ? 'Replace <PLATFORM_IP> with the platform server\'s address as the switch sees it.' : 'The ACL allows ' + ip + ' - the platform server\'s address towards this switch.',
   ].filter(Boolean);
-  const hub = ['Vendor: H3C / HPE Comware', 'SNMPv3 user: zyb-snmp (SHA authentication, AES privacy) with the two SNMP passwords', 'SSH read-only user: zyb-ro with the SSH password', 'Then confirm the SSH host key the hub shows (compare: display public-key local rsa public)'];
-  return { comware: v, acl: aclLine, platform_ip: ip, before, snmp, ssh, check, rollback, notes, hub };
+  const hub = ['Integration Hub → Firewalls & network devices: vendor H3C / HPE Comware, the SSH read-only user zyb-ro with its password, then confirm the SSH host key it shows (compare: display public-key local rsa public).', 'If you set up SNMP: the SNMPv3 user zyb-snmp (SHA authentication, AES privacy) with its two passwords, on the same device.', 'Log Sources & Agents: add the switch as H3C / HPE Comware with its IP (needed on Comware 5, recommended on Comware 7).', 'If you set up sFlow: NetFlow Analytics → Settings - flow collection on, the switch added as an exporter.'];
+  const syslog_notes = ['The switch sends its log to ' + siem + ' UDP ' + sp + ': logins and failed logins, every command typed, configuration saves, link up / down, spanning-tree changes, power supply and fan alarms - as they happen.',
+    'The switch clock must be right (display ntp-service status shows "synchronized"); otherwise events land at the wrong time.',
+    v === 5 ? 'Comware 5 logs are recognised only from a registered source: add this switch in Log Sources & Agents (H3C / HPE Comware, its IP ' + agent + ').' : 'Comware 7 logs are recognised on their own; register the switch in Log Sources & Agents (H3C / HPE Comware) to see it by name and get an alarm when it goes silent.'];
+  const sflow_notes = ['sFlow sends 1 in 4096 packets and the port counters every 60 s from ' + (ups.length ? ups.join(', ') : 'the uplinks') + ' to ' + siem + ' UDP ' + fp + ' - who talks to whom, applications, traffic per port. It adds no load worth noting on the switch.',
+    ups.length ? 'The ports are this switch\'s uplinks from its last read; add or remove interface blocks as you need.' : 'Replace <UPLINK_PORT> with the uplink ports (one interface block each) - read the switch once and they are filled in.',
+    agent === '<SWITCH_IP>' ? 'Replace <SWITCH_IP> with the switch\'s management address.' : 'sflow agent ip is the switch\'s own address ' + agent + ' - the address its flows are known by.',
+    'In NetFlow Analytics → Settings: flow collection on, and ' + agent + ' added as an exporter (only listed exporters are read).'];
+  return { comware: v, acl: aclLine, platform_ip: ip, siem_ip: siem, syslog_port: sp, sflow_port: fp, uplinks: ups, before, snmp, ssh, syslog, sflow, check, rollback, rollback_syslog, rollback_sflow, notes, syslog_notes, sflow_notes, hub };
 }
 
-function createH3c({ N, state, log, now, localIp, platformIp }) {
+function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cfg }) {
   const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads'), errs = state.collection('h3c_read_errors');
   const { inventory, poller, cli, tasks, changes } = N;
   const switches = () => inventory.list().filter((d) => d.vendor === VENDOR);
@@ -349,7 +393,7 @@ function createH3c({ N, state, log, now, localIp, platformIp }) {
     for (const m of macs) { const p0 = was.get(m.mac + '|' + m.vlan); if (p0 && p0 !== m.port && !up.has(p0) && !up.has(m.port)) moves.push({ mac: m.mac, vlan: m.vlan, from: p0, to: m.port }); }
     const rec = { id: d.id, at: clock(), by: by || '', ports, vlans: parseVlans(o(a, 1)), lldp: parseLldp(o(a, 2)), macs: macs.slice(0, 8000), stp: parseStp(o(a, 4)), agg,
       agg_members: (o(a, 5).match(/\b(?:GE|XGE|WGE|FGE|HGE)\d+(?:\/\d+){2,3}/g) || []).map(longName), arp: parseArp(o(a, 6)).slice(0, 8000), irf: parseIrf(o(a, 7)), irf_prev: prev.irf && prev.irf.length ? prev.irf : null,
-      tc: parseTc(o(b, 0)), power: parseUnits(o(b, 1), 'PSU|Power(?:ID)?'), fans: parseUnits(o(b, 2), 'Fan(?:ID)?'), temps: parseTemps(o(b, 3)), version: parseVersion(o(b, 4)),
+      tc: parseTc(o(b, 0)), power: parseUnits(o(b, 1), 'PSU|Power(?:ID)?'), fans: parseUnits(o(b, 2), 'Fan(?:ID)?'), temps: parseTemps(o(b, 3)), version: parseVersion(o(b, 4)), cpu: parseCpu(o(b, 5)), mem: parseMem(o(b, 6)),
       moves: moves.slice(0, 50), mac_ports: macs.map((m) => ({ mac: m.mac, vlan: m.vlan, port: m.port })).slice(0, 8000), diag: ports.length ? null : briefDiag(briefOut) };
     col.put(rec); errs.remove(d.id);
     if (rec.diag) L.warn('h3c read: no port in the answer', { device: d.id, code: rec.diag.code });
@@ -393,14 +437,14 @@ function createH3c({ N, state, log, now, localIp, platformIp }) {
     const byModel = {}; for (const d of list) { const f = facts(d); if (f.model && f.version) ((byModel[f.model] = byModel[f.model] || {})[f.version] = (byModel[f.model][f.version] || 0) + 1); }
     const majority = (m) => { const v = byModel[m]; if (!v) return ''; const e = Object.entries(v).sort((a, b) => b[1] - a[1]); return e.length > 1 && e[0][1] > e[1][1] ? e[0][0] : ''; };
     const rows = list.map((d) => {
-      const snap = poller.snapshot(d.id), rd = col.get(d.id) || null, ports = portsOf(d, snap, rd), f = facts(d), sys = (snap && snap.system) || {};
+      const snap = poller.snapshot(d.id), rd = col.get(d.id) || null, ports = portsOf(d, snap, rd), f = facts(d), sys = sysOf(snap, rd, t);
       const F = findingsOf(d, snap, rd, ports, { now: t, backup: bk.get(d.id) || null, version: f.version, model: f.model, majority: majority(f.model), canRead: canRead(d) });
       const reach = !snap ? 'unknown' : snap.ok === false ? 'down' : 'up', c = (s) => ports.filter((p) => p.state === s).length;
       const uplinkUtil = ports.filter((p) => p.uplink && p.util != null).reduce((m, p) => Math.max(m, p.util), null);
       const temp = sys.temp_c != null ? sys.temp_c : rd && rd.temps && rd.temps.length ? Math.max(...rd.temps.map((x) => x.temp)) : null;
       return { id: d.id, name: d.name, ip: d.ip, site: d.site || 'Unassigned', role: d.role || '', criticality: d.criticality || 2, model: f.model, version: f.version, serials: (d.cli_facts && d.cli_facts.serials) || [],
         reach, polled_at: snap ? snap.at : null, read_at: rd ? rd.at : null, can_read: canRead(d), backup: bk.get(d.id) || 'never',
-        system: { cpu_pct: sys.cpu_pct == null ? null : Math.round(sys.cpu_pct), mem_pct: sys.mem_pct == null ? null : Math.round(sys.mem_pct), temp_c: temp, uptime_s: sys.uptime_s == null ? null : sys.uptime_s },
+        system: { cpu_pct: sys.cpu_pct == null ? null : Math.round(sys.cpu_pct), mem_pct: sys.mem_pct == null ? null : Math.round(sys.mem_pct), temp_c: temp, uptime_s: sys.uptime_s == null ? null : sys.uptime_s, source: sys.source },
         counts: { ports: ports.length, up: c('up') + c('err') + c('hot'), down: c('down'), adm: c('adm'), err: c('err'), hot: c('hot'), uplinks: ports.filter((p) => p.uplink).length },
         uplink_util: uplinkUtil, irf_members: rd && rd.irf ? rd.irf.length : null, vlans: rd && rd.vlans ? rd.vlans.length : null,
         psu_bad: rd ? (rd.power || []).filter((x) => !x.ok).length : 0, fan_bad: rd ? (rd.fans || []).filter((x) => !x.ok).length : 0,
@@ -467,7 +511,13 @@ function createH3c({ N, state, log, now, localIp, platformIp }) {
     let pip = platformIp || null; if (!pip && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(d.ip || ''))) pip = await Promise.race([srcIp(d.ip), new Promise((r) => setTimeout(() => r(null), 1500))]);
     const c = inventory.credentialSummary(d.id) || {}, snap = poller.snapshot(d.id);
     const status = { snmp: c.snmp ? (snap && snap.ok !== false && (snap.sources || []).includes('snmp') ? 'answering' : 'set, not answering yet') : 'not set', ssh: c.ssh ? (cli && cli.hostKey(d.id) ? (rd && rd.at ? 'reading' : 'set, host key trusted') : 'set, host key not trusted') : 'not set' };
-    const one = (v) => setupCommands({ comware: v, release: rel, chassis, platformIp: pip });
+    const sl = (cfg && cfg.syslog) || {}, nf = (cfg && cfg.netflow) || {}, fs = (state.collection('netflow_cfg').get('settings') || {});
+    const flowOn = fs.enabled !== undefined ? !!fs.enabled : !!nf.enabled, sflowPort = ((fs.ports || {}).sflow) || ((nf.ports || {}).sflow) || 6343;
+    const exp = state.collection('netflow_exporters').all().map((x) => String(x.ip)).concat((nf.exporters || []).map((x) => String(x && x.ip))).includes(String(d.ip).toLowerCase());
+    status.syslog = sl.udp && sl.udp.enabled === false ? 'the SIEM does not listen on UDP syslog' : 'SIEM listening on UDP ' + ((sl.udp && sl.udp.port) || 5514);
+    status.flows = !flowOn ? 'flow collection is off in NetFlow Analytics' : exp ? 'exporter allowed' : 'not on the exporter list yet';
+    const uplinks = portsOf(d, snap, rd).filter((p) => p.uplink && !/^Bridge/i.test(p.name)).map((p) => p.name);
+    const one = (v) => setupCommands({ comware: v, release: rel, chassis, platformIp: pip, siemIp: siemIp || pip, syslogPort: (sl.udp && sl.udp.port) || 5514, sflowPort, agentIp: d.ip, uplinks });
     return { switch: d.id, name: d.name, ip: d.ip, model: model || null, version: vs || null, detected: comware, chassis, status, sets: comware ? { [comware]: one(comware) } : { 7: one(7), 5: one(5) } };
   }
   return { fleet, view, read, portDetail, setup, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead };
@@ -476,7 +526,7 @@ function createH3c({ N, state, log, now, localIp, platformIp }) {
 function register(api, deps) {
   const P = prefixOf(deps), N = deps.netopsInstance || null;
   if (!N || !deps.state) return;
-  const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now, localIp: deps.h3cLocalIp, platformIp: ((deps.config || {}).netops || {}).platform_ip });
+  const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now, localIp: deps.h3cLocalIp, platformIp: ((deps.config || {}).netops || {}).platform_ip, siemIp: ((deps.config || {}).onboard || {}).siem_ip, config: deps.config });
   deps.h3cInstance = H;
   if (deps.config && deps.config.netops && deps.config.netops.enabled !== false && !deps.netops && !deps.h3c) {
     const run = guard('netops.h3c.autoRead', () => H.autoRead());
@@ -517,4 +567,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };

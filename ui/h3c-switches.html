@@ -146,7 +146,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
     $('h1').textContent = s.name; $('sub').textContent = s.site + ' · ' + s.ip + (s.model ? ' · ' + s.model : '') + (s.version ? ' · Comware ' + s.version : '') + (s.serials && s.serials.length ? ' · S/N ' + s.serials.join(', ') : '');
     $('sgauge').innerHTML = gauge(s.reach === 'down' ? 0 : s.score, 'switch health');
     var bad = function (L) { return (L || []).filter(function (x) { return !x.ok; }).length; };
-    $('skp').innerHTML = tile('State', s.reach, s.polled_at ? 'polled ' + ago(s.polled_at) : 'not polled', s.reach === 'up' ? 'ok' : s.reach === 'down' ? 'bad' : '') + tile('CPU', sys.cpu_pct == null ? '–' : sys.cpu_pct + '%', '', sys.cpu_pct >= 80 ? 'bad' : '') + tile('Memory', sys.mem_pct == null ? '–' : sys.mem_pct + '%', '', sys.mem_pct >= 85 ? 'warn' : '')
+    $('skp').innerHTML = tile('State', s.reach, s.polled_at ? 'polled ' + ago(s.polled_at) : 'not polled', s.reach === 'up' ? 'ok' : s.reach === 'down' ? 'bad' : '') + tile('CPU', sys.cpu_pct == null ? '–' : sys.cpu_pct + '%', sys.source === 'ssh' ? 'from the SSH read' : sys.source === 'snmp' ? 'SNMP' : '', sys.cpu_pct >= 80 ? 'bad' : '') + tile('Memory', sys.mem_pct == null ? '–' : sys.mem_pct + '%', '', sys.mem_pct >= 85 ? 'warn' : '')
       + tile('Temperature', sys.temp_c == null ? '–' : sys.temp_c + '°C', '', sys.temp_c >= 65 ? 'warn' : '') + tile('Ports', s.counts.up + ' / ' + s.counts.ports, s.counts.err + ' with errors', s.counts.err ? 'warn' : 'ok')
       + tile('Power / fans', !rd.power ? '–' : bad(rd.power) || bad(rd.fans) ? 'fault' : 'ok', !rd.power ? 'not read' : (rd.power || []).length + ' PSU · ' + (rd.fans || []).length + ' fans' + (bad(rd.power) ? ' · ' + bad(rd.power) + ' PSU failed' : '') + (bad(rd.fans) ? ' · ' + bad(rd.fans) + ' fan failed' : ''), bad(rd.power) || bad(rd.fans) ? 'bad' : 'ok')
       + tile('IRF members', s.irf_members == null ? '–' : s.irf_members, '', '') + tile('VLANs', s.vlans == null ? '–' : s.vlans, '', '') + tile('Backup', s.backup, '', s.backup === 'ok' ? 'ok' : 'warn');
@@ -169,17 +169,23 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   }
   // the set-up commands for this switch (operator and above): SNMPv3 read-only, read-only SSH, checks, rollback - passwords stay placeholders
   var SET = null, CW = null;
+  function notes(list, id) { return '<ul class="sm" id="' + id + '">' + (list || []).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'; }
   function block(title, lines, id) { var t = lines.join('\n'); return '<h3>' + esc(title) + ' <button type="button" class="sm" data-copy="' + esc(t) + '" id="' + id + '">Copy</button></h3><pre class="cfg">' + esc(t) + '</pre>'; }
   function setupTab(T) {
     if (!SET || SET.switch !== S.id) { T.innerHTML = '<div class="empty">Loading the commands…</div>'; req('GET', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/setup').then(function (j) { SET = j; CW = j.detected || 7; if (TAB === 'setup') tab(); }, function (e) { T.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }); return; }
     var x = SET.sets[CW] || SET.sets[Object.keys(SET.sets)[0]], st = SET.status;
     T.innerHTML = '<p class="sm">' + esc(SET.name + ' · ' + (SET.model || 'model not read yet') + ' · ' + (SET.version ? 'Comware ' + SET.version : 'Comware version not read yet')) + (SET.chassis ? ' · chassis' : '') + '</p>'
-      + '<p class="sm" id="setst">SNMP: <b>' + esc(st.snmp) + '</b> · SSH: <b>' + esc(st.ssh) + '</b></p>'
+      + '<p class="sm" id="setst">SSH: <b>' + esc(st.ssh) + '</b> · Syslog: <b>' + esc(st.syslog || '') + '</b> · Flows: <b>' + esc(st.flows || '') + '</b> · SNMP: <b>' + esc(st.snmp) + '</b></p>'
       + (SET.detected ? '' : '<div class="flt" id="cwpick"><span class="sm">Which Comware? (display version)</span> <button type="button" data-cw="7"' + (CW === 7 ? ' class="on"' : '') + '>Comware 7</button> <button type="button" data-cw="5"' + (CW === 5 ? ' class="on"' : '') + '>Comware 5</button></div>')
       + '<ul class="sm">' + x.notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'
-      + block('1. Before - read only', x.before, 'cp-before') + block('2. SNMPv3, read only, from ' + x.platform_ip + ' only', x.snmp, 'cp-snmp') + block('3. Read-only SSH user (ports, VLANs, MAC tables)', x.ssh, 'cp-ssh')
-      + block('4. Check', x.check, 'cp-check') + '<h3>5. In the Integration Hub → Firewalls & network devices</h3><ul class="sm">' + x.hub.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'
-      + block('Rollback', x.rollback, 'cp-rollback') + '<p class="sm mut">These change the switch: record them as a change with a named approver.</p>';
+      + block('1. Before - read only', x.before, 'cp-before')
+      + block('2. Read-only SSH user - ports, VLANs, MAC tables, neighbours, CPU and memory (needed)', x.ssh, 'cp-ssh')
+      + block('3. Syslog to the SIEM - events as they happen', x.syslog, 'cp-syslog') + notes(x.syslog_notes, 'sl-notes')
+      + block('4. sFlow to the SIEM - traffic and applications (optional)', x.sflow, 'cp-sflow') + notes(x.sflow_notes, 'sf-notes')
+      + block('5. SNMPv3, read only, from ' + x.platform_ip + ' only - per-minute port use and errors (optional)', x.snmp, 'cp-snmp')
+      + block('6. Check', x.check, 'cp-check') + '<h3>7. In the platform</h3><ul class="sm">' + x.hub.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'
+      + block('Rollback - syslog', x.rollback_syslog, 'cp-rb-syslog') + block('Rollback - sFlow', x.rollback_sflow, 'cp-rb-sflow')
+      + block('Rollback - SNMP and the SSH user', x.rollback, 'cp-rollback') + '<p class="sm mut">These change the switch: record them as a change with a named approver.</p>';
   }
   function tab() {
     document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === TAB); });

@@ -51,6 +51,8 @@ function fakeComware() {
     if (c === 'display power') return ' Slot 1:\n PowerID State    Mode   Current(A)  Voltage(V)  Power(W)\n 1       Normal   AC     --          --          --\n 2       Fault    AC     --          --          --';
     if (c === 'display fan') return ' Slot 1:\n FanID   Status      Direction\n 1       Normal      Back-to-front';
     if (c === 'display environment') return ' System temperature information (degree centigrade):\n Slot  Sensor    Temperature  Lower  Warning  Alarm  Shutdown\n 1     hotspot 1  41           0      80       95     NA';
+    if (c === 'display cpu-usage') return 'Slot 1 CPU 0 CPU usage:\n       6% in last 5 seconds\n      ' + (S.cpu || 12) + '% in last 1 minute\n       8% in last 5 minutes';
+    if (c === 'display memory') return 'Memory statistics are measured in KB:\nSlot 1:\n             Total      Used      Free    Shared   Buffers    Cached   FreeRatio\nMem:       1007636    603868    403768         0      2216    144880       ' + (S.free || 40.3) + '%';
     if (c === 'display version') return 'H3C Comware Software, Version 7.1.070, Release 6616P01\nH3C S5130S-28S-EI uptime is 0 weeks, 3 days, 2 hours, 1 minute';
     if ((m = /^display current-configuration interface (\S+)$/.exec(c))) return ifs[m[1]] ? cfg(m[1]) : '% Wrong parameter found at \'^\' position.';
     if (c === 'display current-configuration') return '#\n sysname ACC-SW-SYN\n#\nlocal-user admin class manage\n password hash $h$6$SYNTHETICHASH\n#\nreturn';
@@ -102,7 +104,7 @@ async function setup() {
   N.inventory.put({ id: 'cisco-syn', name: 'CISCO-SYN', vendor: 'cisco-ios', ip: '10.9.0.3' }, 'admin');
   N.inventory.setCredentials('acc-sw-syn', { ssh: { username: 'ro-syn', password: 'Read-only-1' } }, 'admin');
   await N.cli.fetchHostKey('acc-sw-syn'); N.cli.trustHostKey('acc-sw-syn', 'SHA256:h3c', 'admin');
-  return { api, N, sw };
+  return { api, N, sw, state };
 }
 const U = '/api/soc/netops/h3c';
 
@@ -249,6 +251,41 @@ test('h3c set-up commands: SNMPv3 read only from the platform address, read-only
   assert.equal(H3C.setupCommands({ comware: 7, release: 3115 }).acl, 'acl number 2090', 'an older fixed switch: acl number');
   assert.equal(H3C.setupCommands({ comware: 7, platformIp: '10.0.0.1; reboot' }).platform_ip, '<PLATFORM_IP>', 'only an IP address is ever filled in');
   sw.S.override = null;
+});
+
+test('h3c without SNMP: CPU and memory from the SSH read (Comware 7 and 5, every slot), shown as from SSH, high CPU still found; syslog and sFlow set-up', async () => {
+  assert.deepEqual(H3C.parseCpu('Unit CPU usage:\n       6% in last 5 seconds\n       7% in last 1 minute\n       7% in last 5 minutes'), { pct: 7, slots: [{ slot: 'unit', pct: 7 }] });
+  assert.equal(H3C.parseCpu('Slot 1 CPU 0 CPU usage:\n      10% in last 1 minute\nSlot 2 CPU 0 CPU usage:\n      41% in last 1 minute').pct, 41, 'a chassis: the busiest card');
+  assert.equal(H3C.parseMem('System Total Memory(bytes): 108437584\nTotal Used Memory(bytes): 66209784\nUsed Rate: 61%').pct, 61);
+  assert.equal(H3C.parseMem('Slot 1:\n  Total Used Free Shared Buffers Cached FreeRatio\nMem:  1007636  603868  403768  0  2216  144880  40.3%').pct, 59.7);
+  assert.equal(H3C.parseCpu(''), null); assert.equal(H3C.parseMem('% Unrecognized command found'), null);
+  const { api, N, sw, state } = await setup();
+  N.inventory.put({ id: 'nosnmp-syn', name: 'NOSNMP-SYN', vendor: 'h3c-comware', ip: '10.9.5.2', role: 'access' }, 'admin'); N.inventory.setCredentials('nosnmp-syn', { ssh: { username: 'ro-syn', password: 'Read-only-1' } }, 'admin');
+  await N.cli.fetchHostKey('nosnmp-syn'); N.cli.trustHostKey('nosnmp-syn', 'SHA256:h3c', 'admin');
+  sw.S.cpu = 91; sw.S.free = 12;
+  const r = await api.call('POST', U + '/switches/nosnmp-syn/read', { role: 'operator', user: 'nora.syn' }); assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(sw.calls.filter((c) => c.op === 'run').every((c) => c.commands.length <= 8), 'at most 8 commands a session');
+  const v = await api.call('GET', U + '/switches/nosnmp-syn', { role: 'viewer' });
+  assert.equal(v.body.system.cpu_pct, 91); assert.equal(v.body.system.mem_pct, 88); assert.equal(v.body.system.source, 'ssh');
+  assert.ok(v.body.findings.some((f) => /^CPU 91%/.test(f.title)) && v.body.findings.some((f) => /^Memory 88%/.test(f.title)), 'the findings work without SNMP');
+  const a = await api.call('GET', U + '/switches/acc-sw-syn', { role: 'viewer' }); assert.equal(a.body.system.cpu_pct, 35); assert.equal(a.body.system.source, 'snmp', 'SNMP first when it answers');
+  sw.S.cpu = null; sw.S.free = null;
+  // syslog and sFlow: the SIEM address, its ports, the uplinks from the read; flow collection state and the exporter list
+  await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  let s = (await api.call('GET', U + '/switches/acc-sw-syn/setup', { role: 'operator', user: 'nora.syn' })).body, x = s.sets[7];
+  assert.ok(x.syslog.some((l) => /^info-center loghost \S+ port 5514 facility local7$/.test(l)) && x.syslog.includes('info-center source default loghost level informational') && x.syslog.includes('info-center timestamp loghost date'));
+  assert.deepEqual(x.uplinks, ['Ten-GigabitEthernet1/0/49'], 'sFlow on the uplink from the read'); assert.ok(x.sflow.includes('sflow agent ip 10.9.0.2') && x.sflow.includes('interface Ten-GigabitEthernet1/0/49') && x.sflow.includes(' sflow sampling-rate 4096'));
+  assert.ok(x.sflow.some((l) => /^sflow collector 1 ip \S+ port 6343 description ZYBERON-FLOWS$/.test(l))); assert.ok(x.rollback_sflow.includes('undo sflow collector 1') && x.rollback_syslog.some((l) => /^undo info-center loghost /.test(l)));
+  assert.equal(s.status.flows, 'flow collection is off in NetFlow Analytics'); assert.match(s.status.syslog, /UDP 5514/);
+  // flow collection on (NetFlow Analytics settings) and the switch on the exporter list
+  state.collection('netflow_cfg').put({ id: 'settings', enabled: true, ports: { sflow: 6400 } }); state.collection('netflow_exporters').put({ id: 'e1', ip: '10.9.0.2', name: 'ACC-SW-SYN' });
+  s = (await api.call('GET', U + '/switches/acc-sw-syn/setup', { role: 'operator', user: 'nora.syn' })).body;
+  assert.equal(s.status.flows, 'exporter allowed'); assert.ok(s.sets[7].sflow.some((l) => / port 6400 description ZYBERON-FLOWS$/.test(l)), 'the collector port from the settings');
+  const c5 = H3C.setupCommands({ comware: 5, platformIp: '10.0.9.9', agentIp: '10.9.9.9', syslogPort: 5514 });
+  assert.ok(c5.syslog.includes('info-center source default channel loghost log level informational'), 'Comware 5 wording'); assert.ok(c5.syslog_notes.some((n) => /registered source/.test(n)));
+  assert.deepEqual(c5.uplinks, []); assert.ok(c5.sflow.includes('interface <UPLINK_PORT>'));
+  const bad = H3C.setupCommands({ comware: 7, platformIp: '10.0.0.1', siemIp: '10.0.0.2; reboot', agentIp: 'x\nreboot', uplinks: ['GE1/0/1\nsave', 'Ten-GigabitEthernet1/0/49'], syslogPort: '514; reboot' });
+  assert.equal(bad.siem_ip, '10.0.0.1'); assert.ok(bad.sflow.includes('sflow agent ip <SWITCH_IP>')); assert.deepEqual(bad.uplinks, ['Ten-GigabitEthernet1/0/49']); assert.equal(bad.syslog_port, 5514, 'only checked values are ever filled in');
 });
 
 test('h3c read refused without the read-only SSH login / trusted host key (409 with what to do)', async () => {
