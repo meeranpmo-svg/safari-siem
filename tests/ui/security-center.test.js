@@ -28,6 +28,10 @@ const A = {
   '/api/itam/falcon': () => falcon(true),
   '/api/soc/m365/security': () => ({ configured: true, score: { current: 61.5, max: 100, pct: 62 }, mfa: { users: 400, registered: 380, pct: 95, not_registered: 20 }, actions: [{ title: '20 user(s) without MFA' }], coverage: [{ label: 'Risky users', ok: false, perm: 'IdentityRiskyUser.Read.All' }] }),
   '/api/soc/netops/rogue': () => ({ kpis: { devices: 140, rogue: 2, suspicious: 5, trusted: 120, unverified: 13, guest: 0, expired_guests: 0, unmanaged_ports: 1 } }),
+  '/api/soc/netops/avail': () => ({ items: [{ name: 'SRV-SYN-01', siem: { state: 'receiving' } }, { name: 'SRV-SYN-02', siem: { state: 'silent' } }, { name: 'SRV-SYN-03 <img src=x onerror=window.PWN=1>', siem: { state: 'none' } }] }),
+  '/api/soc/fortimanager/fleet': () => ({ devices: [{ name: 'FGT-SYN-01', ip: '10.20.0.1' }, { name: 'FGT-SYN-02', ip: '10.20.0.2' }] }),
+  '/api/soc/netops/h3c': () => ({ switches: [{ id: 'sw1', name: 'SW-SYN-01', ip: '10.30.0.1' }] }),
+  '/api/soc/netops/siem-presence': (b) => ({ servers: b.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'FGT-SYN-01' || x.name === 'SW-SYN-01' ? { state: 'receiving' } : { state: 'none' })) }),
   '/api/soc/sources': () => ({ sources: [{ src_id: 'fw-hq', src_type: 'fortigate', status: 'ok' }, { src_id: 'dc01', src_type: 'windows', status: 'ok' }, { src_id: 'falcon-connector', src_type: 'crowdstrike-falcon', status: 'silent', last_seen: NOW - 5 * H }] }),
 };
 (async () => {
@@ -67,6 +71,11 @@ const A = {
     ok(await p.$('#act a.li[href="soc-alerts.html?id=ALR-1&status=all"]') && await p.$('#ent a.bar[href*="soc-alerts.html?q=pc-9"]') && await p.$('#bysrc a.bar[href*="q=fortigate"]') && await p.$('#ent a[href*="Command%20and%20Control"]'), 'act-now rows, entities, tactics and sources open the alert queue');
     ok(await p.$('#blk a.bar[href^="soc-hunt.html?q="][href*="src_type%3Aedr-cef"]') && await p.$('#blk svg a rect') && await p.$('#blk a.bar[href*="host%3A%2210.0.5.77%22"]'), 'blocked bars and the chart open the hunt');
     ok(await p.$('#ep a.fig[href="crowdstrike.html#alerts:not_prevented"]') && await p.$('#ep a.fig[href="crowdstrike.html#hosts:contained"]') && await p.$('#ep a.li[href^="crowdstrike.html#alert="]'), 'Falcon figures and alert rows open crowdstrike.html filtered');
+    // the devices and servers sending their own logs: servers, FortiGates, H3C switches - each opens its page; what does not send is named
+    ok(await p.waitForFunction(() => /Servers: 1 of 3 sending/.test((document.getElementById('devcov') || {}).innerText || '')).then(() => true, () => false), 'servers in the SIEM: ' + await p.$eval('#devcov', (e) => e.innerText));
+    const dc = await p.$eval('#devcov', (e) => e.innerText);
+    ok(/SRV-SYN-02 \(stopped\)/.test(dc) && /FortiGates: 1 of 2 sending - FGT-SYN-02/.test(dc) && /H3C switches: 1 of 1 sending/.test(dc), 'FortiGates and switches, what does not send named: ' + dc);
+    ok(JSON.stringify(await p.$$eval('#devcov a', (L) => L.map((a) => a.getAttribute('href')))) === JSON.stringify(['server-availability.html', 'fortigate-fleet.html', 'h3c-switches.html']) && !(await p.evaluate(() => window.PWN)), 'each line opens its page; names stay text');
     ok(await p.$('#m365 a.fig[href="m365-security.html"]') && await p.$('#rg a.fig[href="rogue-detection.html"]') && await p.$('#src a.li[href="soc-sources.html"]'), 'M365, rogue and source figures open their pages');
     await Promise.all([p.waitForNavigation(), p.click('#ep a.fig[href="crowdstrike.html#alerts:not_prevented"]')]);
     ok(await wait(p, () => document.getElementById('af') && document.getElementById('af').value === 'not_prevented' && document.querySelectorAll('#tab tbody tr').length === 1), 'the Falcon page opens with the not-blocked alerts');

@@ -35,7 +35,7 @@ svg.h{width:100%;height:120px;display:block}
  <section class="card"><h2><i class="ti ti-device-desktop-check"></i>Endpoint protection <span class="c">CrowdStrike Falcon EDR</span><a href="crowdstrike.html">Falcon EDR →</a></h2><div id="ep"></div></section>
  <section class="card"><h2><i class="ti ti-brand-office"></i>Microsoft 365 <span class="c">Secure Score and MFA</span><a href="m365-security.html">M365 security →</a></h2><div id="m365"></div></section>
  <section class="card"><h2><i class="ti ti-spy"></i>Rogue devices <span class="c">on the LANs</span><a href="rogue-detection.html">Rogue detection →</a></h2><div id="rg"></div></section>
- <section class="card"><h2><i class="ti ti-database"></i>Log source coverage <span class="c">is every source reporting</span><a href="soc-sources.html">Log sources →</a></h2><div id="src"></div></section>
+ <section class="card"><h2><i class="ti ti-database"></i>Log source coverage <span class="c">is every source reporting</span><a href="soc-sources.html">Log sources →</a></h2><div id="src"></div><div id="devcov" style="margin-top:10px"></div></section>
  <section class="card"><h2><i class="ti ti-target"></i>Most alerted <span class="c">entities and ATT&amp;CK tactics in recent alerts</span><a href="soc-overview.html">SOC overview →</a></h2><div id="ent"></div></section>
  <section class="card"><h2><i class="ti ti-chart-bar"></i>Alerts by source <span class="c">recent alerts</span><a href="soc-alerts.html">Alert queue →</a></h2><div id="bysrc"></div></section>
 </div>
@@ -45,6 +45,22 @@ svg.h{width:100%;height:120px;display:block}
   'use strict';
   var esc=window.zybDetail.esc,$=function(id){return document.getElementById(id);};
   var SEV=['info','low','medium','high','critical'],D={};
+  /* the devices and servers in the SIEM - the same state as Server Availability, FortiGate Fleet and H3C Switches (what the SIEM received,
+     by name or IP, and its log sources): servers from Server Availability; FortiGates and H3C switches asked with POST
+     /netops/siem-presence. Each line opens its page; what stopped or never sent is named. */
+  function devCov(){var el=$('devcov');if(!el)return;el.innerHTML='<div class="sm mute">Devices and servers in the SIEM: checking…</div>';
+    var line=function(label,page,rs){if(!rs)return '<div class="sm"><a href="'+page+'">'+esc(label)+'</a>: <span class="mute">not read</span></div>';if(!rs.length)return '';
+      var unk=rs.every(function(r){return r.state==='unknown';}),okn=rs.filter(function(r){return r.state==='receiving';}).length,bad=rs.filter(function(r){return /^(silent|registered|none)$/.test(r.state);});
+      return '<div class="sm" style="margin:3px 0"><a href="'+page+'"><b>'+esc(label)+'</b></a>: '+(unk?'<span class="mute">the SIEM log store did not answer</span>':'<span style="color:'+(okn===rs.length?'#56d364':'#f5b544')+'">'+okn+' of '+rs.length+' sending</span>'
+        +(bad.length?' <span class="mute">- '+esc(bad.slice(0,5).map(function(r){return r.name+(r.state==='silent'?' (stopped)':'');}).join(', ')+(bad.length>5?' +'+(bad.length-5):''))+'</span>':''))+'</div>';};
+    var pres=function(list){if(!list.length)return Promise.resolve([]);return req('POST','/netops/siem-presence',{servers:list.slice(0,500)}).then(function(j){return j.servers||[];},function(){return null;});};
+    var ip4=function(x){return /^\d{1,3}(\.\d{1,3}){3}$/.test(x||'')?x:'';};
+    Promise.all([
+      req('GET','/netops/avail').then(function(v){return (v.items||[]).map(function(h){return Object.assign({name:h.name},h.siem||{state:'unknown'});});},function(){return null;}),
+      req('GET','/fortimanager/fleet').then(function(f){return pres((f.devices||[]).map(function(d){return {name:String(d.name||''),ip:ip4(d.ip)};}));},function(){return [];}),
+      req('GET','/netops/h3c').then(function(h){return pres((h.switches||[]).map(function(x){return {name:String(x.name||x.id),ip:ip4(x.ip)};}));},function(){return [];})
+    ]).then(function(R3){var h=line('Servers','server-availability.html',R3[0])+line('FortiGates','fortigate-fleet.html',R3[1])+line('H3C switches','h3c-switches.html',R3[2]);
+      el.innerHTML='<div class="sm mute" style="margin-bottom:2px">Devices and servers sending their own logs</div>'+(h||'<div class="sm mute">No server or network device to check yet.</div>');});}
   function req(m,u,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/soc'+u);x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;if(b)x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: shown as the HTTP status */}if(x.status>=200&&x.status<300&&j)return ok(j);bad(Object.assign(new Error((j&&j.error)||('HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(Object.assign(new Error('The SIEM is not reachable'),{status:0}));};x.send(b?JSON.stringify(b):null);});}
@@ -108,6 +124,7 @@ svg.h{width:100%;height:120px;display:block}
           $('src').innerHTML=L.length?'<div class="big">'+fig(L.length,'sources','soc-sources.html')+fig(by.ok||0,'reporting','soc-sources.html','#56d364')+fig(D.src.silent,'silent','soc-sources.html',D.src.silent?'#f5b544':'')+fig(by.errors||0,'with errors','soc-sources.html',by.errors?'#ff8a8e':'')+'</div>'
             +L.filter(function(x){return x.status==='silent'||x.status==='never';}).slice(0,5).map(function(x){return '<a class="li sm mute" href="soc-sources.html">'+esc((x.src_id||'')+' ('+(x.src_type||'')+') - last seen '+(x.last_seen?new Date(x.last_seen).toLocaleString():'never'))+'</a>';}).join(''):note('No log source configured yet.');})
         .catch(function(e){$('src').innerHTML=fail(e,'Log sources');})];
+      devCov();
     return Promise.all(jobs).then(function(){kpis();$('up').innerHTML='<span>Updated</span> <span class="mono">'+esc(new Date().toLocaleTimeString())+'</span>';});}
   $('refresh').addEventListener('click',load);
   load();
