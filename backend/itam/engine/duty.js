@@ -270,7 +270,7 @@ function registerDuty(srv, app, opts = {}) {
   // Hyper-V Virtual Network Map (engine/hyperv-netmap.js): switches, uplinks, VLANs and VM adapters from the same reports
   // Hyper-V Optimization (engine/hyperv-optimize.js): rightsizing, idle VMs, storage, balance, network, anomalies from the same reports
   const HVO = optional('./hyperv-optimize');
-  if (HVO) HVO.registerHypervOptimize(srv, app, HVO.createHypervOptimize(app, { now: opts.now }));
+  if (HVO) { app.addons.hypervOptimize = HVO.createHypervOptimize(app, { now: opts.now }); HVO.registerHypervOptimize(srv, app, app.addons.hypervOptimize); }
   // Veeam Backup & Replication (engine/veeam-manager.js): jobs, repositories, 3-2-1-1-0, malware events, four-eyes job actions, AI Backup Administrator
   const VBR = optional('./veeam-manager');
   if (VBR) { app.addons.veeam = VBR.createVeeamManager(app, { now: opts.now, sdk: opts.veeamSdk, getKey: opts.veeamKey, request: opts.veeamRequest, read: opts.veeamRead }); VBR.registerVeeam(srv, app, app.addons.veeam, { noTimer: opts.noTimer }); }
@@ -304,6 +304,10 @@ function registerDuty(srv, app, opts = {}) {
   // cost - with start / stop / deallocate / restart as four-eyes changes sent with a separate action credential
   const AZC = optional('./azure-cloud');
   if (AZC) { app.addons.azureCloud = AZC.createAzureCloud(app, { now: opts.now, request: opts.azureRequest, login_base: opts.azureLogin, arm_base: opts.azureArm }); AZC.registerAzureCloud(srv, app, app.addons.azureCloud, { noTimer: opts.noTimer }); }
+  // Servers & Hyper-V Command Center (engine/infra-unified.js): physical servers, Hyper-V hosts and VMs, Hyper-V optimisation and Azure in one
+  // view - risk to running work, N+1 failover, evacuation plans, the ML of each layer together, the AI Infrastructure Engineer
+  const IFU = optional('./infra-unified');
+  if (IFU) { app.addons.infraUnified = IFU.createInfraUnified(app, { now: opts.now, sdk: opts.infraSdk, getKey: opts.infraKey }); IFU.registerInfraUnified(srv, app, app.addons.infraUnified); }
   // Capacity Planning (engine/capacity-plan.js): Hyper-V host groups with N+1 and Azure right-sizing, from the two modules above
   const CAPP = optional('./capacity-plan');
   if (CAPP) { app.addons.capacityPlan = CAPP.createCapacityPlan(app); CAPP.registerCapacityPlan(srv, app, app.addons.capacityPlan); }

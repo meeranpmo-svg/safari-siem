@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE.
+'use strict';
+// Servers, Hyper-V & Azure Command Center (infra-command.html) with the REAL composition (generated POC data over SYNTHETIC sources)
+// behind a stub server: the score and tiles, the sources; the stack (server → host → VMs, riskiest first, Azure copies marked), its
+// filters; hosts without hardware; a server's detail (why the risk, findings, its evacuation plan, where actions are); failover per
+// group; unusual readings from both layers; evacuation plans with the Hyper-V lines; attention filtered by layer; Azure; optimisation;
+// a hostile name stays text; the AI answer stays text; a viewer reads (no AI); a source not connected is said; POC mode; menu,
+// installer.   Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node infra-command.test.js
+const http = require('http'), fs = require('fs'), path = require('path');
+const DASH = path.resolve(__dirname, '../../ui');
+let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
+const XSS = '<img src=x onerror=window.PWN=1>';
+const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-infra.js'), 'utf8'))(win);
+const BASE = win.ZYB_POC[0].data();
+let WHO = { user: 'nora.poc', role: 'operator' }, posted = [], NOAZ = false;
+function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].title += ' ' + XSS; v.stack[0].host.vms[0].name += ' ' + XSS; if (NOAZ) { v.sources.azure = false; v.cloud = []; } return v; }
+(async () => {
+  const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (u.pathname === '/api/itam/infra/unified') return json(200, view());
+    if (u.pathname === '/api/itam/infra/unified/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { posted.push(JSON.parse(b)); json(200, { answer: 'HQ-ENC-01 bay 5 is at risk: ' + XSS, proposed: ['HPA-00042'] }); }); return; }
+    if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
+    fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + srv.address().port + '/dashboards/infra-command.html';
+  const { chromium } = require(process.env.PLAYWRIGHT || 'playwright'); const browser = await chromium.launch(), errs = [];
+  const open = async (q, sel) => { const p = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); p.on('pageerror', (x) => errs.push(x.message)); await p.goto(base + (q || '?standalone=1')); await p.waitForSelector(sel || '#main:not([hidden])', { timeout: 15000 }); await p.waitForTimeout(300); return p; };
+  const txt = (p, s) => p.$eval(s, (e) => e.innerText.replace(/\s+/g, ' '));
+  try {
+    let p = await open();
+    const K = BASE.kpis, kp = await txt(p, '#kp');
+    ok(new RegExp('Physical servers ' + K.physical).test(kp) && new RegExp('Hyper-V hosts ' + K.hosts).test(kp) && new RegExp('VMs running ' + K.running).test(kp) && new RegExp('Azure VMs ' + K.azure_vms).test(kp) && new RegExp('At risk ' + K.at_risk).test(kp), 'tiles: ' + kp);
+    ok(new RegExp('\\b' + BASE.score + '\\b').test(await p.textContent('#gauge')), 'the overall score'); ok(/Server Hardware ✓.*Hyper-V ✓.*Hyper-V Optimization ✓.*Azure ✓/.test(await p.textContent('#src')), 'the sources');
+    const rows = await p.$$('#lanes .row[data-s]'); ok(rows.length === BASE.stack.length, 'a row per physical server');
+    ok((await p.$eval('#lanes .row[data-s]', (r) => r.getAttribute('data-s'))) === BASE.stack[0].id, 'the riskiest first');
+    ok(/HQHV05/.test(await txt(p, '#lanes')) && (await p.$$('#lanes .vm')).length > 50 && (await p.$$('#lanes .vm .az')).length >= 1, 'hosts and VMs on their servers, an Azure copy marked');
+    ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await txt(p, '#lanes')), 'a hostile VM name stays text');
+    await p.selectOption('#fs', 'risk'); ok((await p.$$('#lanes .row[data-s]')).length === BASE.stack.filter((x) => x.risk >= 35).length, 'filter: at risk');
+    await p.selectOption('#fs', ''); await p.fill('#fq', 'HQSQL02'); ok((await p.$$('#lanes .row[data-s]')).length === 1, 'search by server / host / VM'); await p.fill('#fq', '');
+    ok(/JEDHV01/.test(await txt(p, '#orph')) && /hardware is not connected/.test(await txt(p, '#orph')), 'Hyper-V hosts whose hardware is not connected');
+    await p.click('#lanes .row[data-s="' + BASE.stack[0].id + '"] > div'); await p.waitForSelector('#det:not([hidden]) h2');
+    let det = await txt(p, '#det'); ok(/Why the risk is \d+/.test(det) && /its enclosure: power supply 3/.test(det) && /Evacuation plan/.test(det) && /Power \/ UID actions \(Server Hardware, four-eyes\)/.test(det), 'a server: why the risk, findings, its plan, where actions are: ' + det.slice(0, 200));
+    ok(/Move-ClusterVirtualMachineRole/.test(await p.$eval('#det', (e) => e.textContent)), 'the Hyper-V lines in the plan');
+    const fo = await txt(p, '#fo'); ok(/enclosure HQ-ENC-02/.test(fo) && /single host/.test(fo) && /can take its running VMs/.test(fo), 'failover per group: ' + fo.slice(0, 160));
+    const ln = await txt(p, '#ln'); ok(/hardware/.test(ln) && /Theil-Sen|robust z|own history|neighbours|hot for its load/.test(ln), 'unusual readings with why');
+    const pl = await txt(p, '#pl'); ok(/HQSQL02/.test(pl) && /outside enclosure HQ-ENC-02/.test(pl) && /% memory after/.test(pl), 'evacuation plans, cross-group moves said');
+    await p.selectOption('#fl', 'azure'); ok(/HQ-ERP-01/.test(await txt(p, '#at')) && !/power supply 3 Critical/.test(await txt(p, '#at')), 'attention filtered by layer'); await p.selectOption('#fl', '');
+    ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await txt(p, '#at')), 'a hostile title stays text');
+    const az = await txt(p, '#az'); ok(/RDP 3389 open to the internet/.test(az) && /on-premises copy/.test(az), 'Azure with reasons and the on-premises copy');
+    ok((await p.$$('#rec tbody tr')).length >= 1, 'Hyper-V optimisation');
+    await p.click('#kp [data-go="foc"]'); ok(true, 'a tile scrolls');
+    await p.fill('#q', 'which server puts running VMs at risk?'); await p.click('#askb'); await p.waitForFunction(() => /is at risk/.test(document.getElementById('ans').textContent));
+    ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#ans')) && /HPA-00042/.test(await p.textContent('#ans')) && posted[0].question === 'which server puts running VMs at risk?', 'the AI answer stays text, the proposal named'); await p.close();
+    WHO = { user: 'vera.poc', role: 'viewer' }; p = await open(); ok(await p.$eval('#askc', (e) => e.hidden), 'a viewer reads, no AI'); await p.close();
+    WHO = { user: 'nora.poc', role: 'operator' }; NOAZ = true; p = await open(); ok(/Azure is not connected/.test(await txt(p, '#az')) && /Azure - not connected/.test(await p.textContent('#src')), 'a source not connected is said'); await p.close(); NOAZ = false;
+    p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1, 'POC mode, one ribbon'); await p.close();
+    ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "infra-command.html"') && / infra-command\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
+    ok(!errs.length, 'no page errors: ' + errs.join(' | '));
+  } finally { await browser.close(); srv.close(); }
+  console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' infra-command checks'); process.exit(bad ? 1 : 0);
+})().catch((x) => { console.error(x); process.exit(1); });
