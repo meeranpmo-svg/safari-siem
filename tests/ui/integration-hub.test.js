@@ -15,7 +15,7 @@ const P = [
   { id: 'vp_stale', kind: 'nutanix', label: 'Prism-DR (synthetic)', base_url: 'https://prism-dr.synthetic.test:9440', credentials_set: true, interval_min: 60, last_test: { at: iso(30 * H), ok: true }, last_sync: { at: iso(10 * H), ok: true, hosts: 4, vms: 60 } },
   { id: 'vp_bad', kind: 'esxi', label: 'ESXi-LAB (synthetic)', base_url: 'https://10.0.0.9', credentials_set: true, interval_min: 60, last_test: { at: iso(H), ok: false, error_class: 'auth', message: 'login refused' } },
 ];
-let FMGERR = null, NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
+let FMGERR = null, FMGCHK = null, chkN = 0, NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
 const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] }, FGD = [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }, { name: 'FGT-NOKEY-SYN', host: 'nokey.fortiddns.example', port: 8443, api_key_set: false, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }];
@@ -78,7 +78,11 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/test$/.test(u)) return body(() => json(200, { zia: { ok: true, counts: { users: 900, url_categories: 41 } }, zpa: { ok: false, error: 'HTTP 401 invalid client secret' } }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/sync$/.test(u)) return body(() => { ZS[0].last = { at: Date.now(), errors: [] }; json(200, { synced: true, errors: [] }); });
     if (u === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: NET });
-    if (u === '/api/soc/fortimanager/settings' && req.method === 'GET') return json(200, { enabled: true, api_key_set: true, base_url: 'https://10.0.100.2', status: FMGERR ? { devices: 0, last_error: FMGERR } : { devices: 2, last_poll_at: new Date().toISOString() } });
+    if (u === '/api/soc/fortimanager/settings' && req.method === 'GET') return json(200, { enabled: true, api_key_set: true, base_url: 'https://10.0.100.2', status: Object.assign(FMGERR ? { devices: 0, last_error: FMGERR } : { devices: 2, last_poll_at: FMGCHK ? new Date(Date.now() - 3600e3).toISOString() : new Date().toISOString() }, FMGCHK ? { last_check: FMGCHK } : {}) });
+    if (u === '/api/soc/fortimanager/check' && req.method === 'POST') return body(() => { chkN++; const T = '10.0.100.2', at = new Date().toISOString(), nt = { ok: null, text: 'not tried - an earlier step failed' };
+      const steps = chkN === 1 ? [{ key: 'address', label: 'FortiManager address', ok: true, text: T + ':443' }, { key: 'dns', label: 'Name resolves', ok: true, text: 'an IP address - no DNS needed' }, { key: 'tcp', label: 'HTTPS port answers', ok: false, text: 'no answer from ' + T + ':443 - the connection is dropped (synthetic) <b>x</b>' }, Object.assign({ key: 'tls', label: 'Certificate' }, nt), Object.assign({ key: 'key', label: 'Read API key' }, nt), Object.assign({ key: 'api', label: 'API sign-in' }, nt), Object.assign({ key: 'fleet', label: 'ADOMs and FortiGates' }, nt)]
+        : ['address', 'dns', 'tcp', 'tls', 'key', 'api', 'fleet'].map((k) => ({ key: k, label: k, ok: true, text: k + ' fine (synthetic)' }));
+      FMGCHK = { ok: chkN > 1, at, failed: chkN > 1 ? null : 'tcp', steps }; json(200, { ok: chkN > 1, at, steps }); });
     if (u === '/api/soc/fortimanager/fleet') return json(200, { devices: [{ name: 'FGT-HQ-SYN', ip: '10.20.0.1', site: 'HQ', via: 'fmg' }, { name: 'FGT-JED-SYN', ip: '10.30.0.1', site: 'JED', via: 'fmg' }, { name: 'FGT-BR-SYN', ip: 'br.fortiddns.example', via: 'direct' }] });
     if (u === '/api/soc/fortimanager/direct') return json(200, { devices: FGD });
     if (u === '/api/soc/fortimanager/direct/peek') return body((b) => { const d = b.name ? FGD.find((x) => x.name === b.name) : null, fp = b.name === 'FGT-BR-SYN' ? 'CD:'.repeat(31) + 'CD' : 'AB:'.repeat(31) + 'AB';
@@ -451,6 +455,15 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     ok(await wait(() => /certificate pinned/.test(document.getElementById('cn-srvhw').innerText)), 'pinned, shown on the card');
     ok(calls.find((c) => c[1] === '/api/itam/hw/sources')[2].kind === 'idrac' && calls.find((c) => /hw-001\/pin$/.test(c[1]))[2].fingerprint === 'cd'.repeat(32), 'iDRAC registered; the fingerprint shown is the one pinned');
     ok(!dialogs, 'no browser pop-ups for either');
+    // the connection check: every layer in the hub's own window, where it stopped; the result kept on the card; 'Check again'
+    await page.click('#cn-fmg [data-act="x-check"]'); await page.waitForSelector('#modal .fmg-chk li');
+    const ck = await page.$$eval('#modal .fmg-chk li', (L) => L.map((l) => l.getAttribute('data-k') + ':' + l.getAttribute('data-ok')).join(' '));
+    ok(ck === 'address:1 dns:1 tcp:0 tls:- key:- api:- fleet:-', 'the check: each layer, stopped at TCP, the rest not tried: ' + ck);
+    ok(/Stopped at "HTTPS port answers"/.test(await page.textContent('#modal')) && /<b>x<\/b>/.test(await page.textContent('#modal .fmg-chk')) && !(await page.$('#modal .fmg-chk b')), 'where it stopped said; the text escaped');
+    ok(await wait(() => /last check stopped at HTTPS port answers/.test(document.getElementById('cn-fmg').innerText) && /connection check: HTTPS port answers - no answer from 10\.0\.100\.2:443/.test(document.getElementById('cn-fmg').innerText)), 'the result kept on the card');
+    await page.click('#msave'); ok(await wait(() => !!document.querySelector('#modal .fmg-chk li[data-k="fleet"][data-ok="1"]')) && /Every layer answers/.test(await page.textContent('#modal')), 'Check again: every layer answers');
+    await page.click('#mcancel'); ok(await wait(() => /last check passed/.test(document.getElementById('cn-fmg').innerText)), 'the card says the last check passed'); ok(chkN === 2 && !dialogs, 'two checks, no browser pop-ups');
+    FMGCHK = null;
     // a viewer
     const v = await browser.newPage(); await v.route('**/dashboards/whoami.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"user":"vera","role":"viewer"}' }));
     await v.goto('http://127.0.0.1:' + srv.address().port + '/dashboards/connections.html?standalone=1'); await v.waitForSelector('#cn-virt');

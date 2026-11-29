@@ -5,6 +5,7 @@
  *   GET  {P}/fortimanager/settings           settings; keys only as set / not set; poll status                        admin
  *   PUT  {P}/fortimanager/settings           {enabled, base_url, adoms[], poll_min, tls_fingerprint, firmware_targets[],
  *                                             write_enabled, api_key?, write_key?}                                      admin
+ *   POST {P}/fortimanager/check              the connection layer by layer: address, DNS, TCP, certificate, key, sign-in, fleet; kept  admin
  *   POST {P}/fortimanager/test               sign in, list ADOMs and devices (read key)                                admin
  *   POST {P}/fortimanager/poll               poll now                                                                 operator
  *   GET  {P}/fortimanager/fleet              KPIs, devices with health + findings, models / firmware, SD-WAN links     viewer
@@ -33,7 +34,7 @@ function register(api, deps) {
   const P = prefixOf(deps), cfg = deps.config, writeJson = require('../onboard/store').writeJsonAtomic, log = deps.log || { info() {}, warn() {}, error() {} };
   if (!deps.state) throw new Error('fortimanager needs deps.state');
   const secretsObj = () => { if (!cfg.secrets) Object.defineProperty(cfg, 'secrets', { value: {}, writable: true, configurable: true }); return cfg.secrets; };
-  const F = deps.fmg || createFmg({ config: cfg, secrets: secretsObj(), state: deps.state, log, transport: deps.fmgTransport, directTransport: deps.fortigateTransport, now: deps.now, tcpProbe: deps.fmgTcpProbe });
+  const F = deps.fmg || createFmg({ config: cfg, secrets: secretsObj(), state: deps.state, log, transport: deps.fmgTransport, directTransport: deps.fortigateTransport, now: deps.now, tcpProbe: deps.fmgTcpProbe, tlsPeek: deps.fmgTlsPeek, resolve: deps.fmgResolve });
   deps.fmgApi = F;   // the route map and NAC read the fleet from here (netops/routemap.js)
   const sec = () => secretsObj().fortimanager || {};
   const read = (p) => { try { if (SF.isSecretsPath(p)) return SF.read(p) || {}; return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return {}; throw new HttpError(500, `cannot read ${p}`); } };
@@ -110,6 +111,10 @@ function register(api, deps) {
     const s2 = read(paths.secrets), m = Object.assign({}, s2.fortimanager || {}); if (m.direct) { delete m.direct[name]; s2.fortimanager = m; writeJson(paths.secrets, s2); if (secretsObj().fortimanager && secretsObj().fortimanager.direct) delete secretsObj().fortimanager.direct[name]; }
     audit(ctx, 'netops.fortigate.direct.remove', name, {}); return { devices: dview() };
   }));
+  // the connection check from the SIEM server, layer by layer (address, DNS, TCP, certificate vs the pin, key, sign-in, ADOMs / FortiGates);
+  // the last result is kept in the status the settings show
+  api.route('POST', `${P}/fortimanager/check`, wrap(deps, 'admin', async (ctx) => { body(ctx.body).done(); const r = await F.check(); const bad = r.steps.find((x) => x.ok === false);
+    audit(ctx, 'netops.fortimanager.check', '', { ok: r.ok, failed: bad ? bad.key : null }); return r; }));
   api.route('POST', `${P}/fortimanager/test`, wrap(deps, 'admin', async (ctx) => { body(ctx.body).done(); const r = await F.testConnection(); audit(ctx, 'netops.fortimanager.test', '', { ok: r.ok }); return r; }));
   api.route('POST', `${P}/fortimanager/poll`, wrap(deps, 'operator', async (ctx) => {
     body(ctx.body).done(); if (!(sec().api_key && (cfg.fortimanager || {}).base_url) && !((cfg.fortimanager || {}).direct || []).length) throw new HttpError(409, 'neither FortiManager nor a standalone FortiGate is connected - an administrator adds them in the Integration Hub');

@@ -233,6 +233,49 @@ test('a FortiManager that does not answer: the test and the poll say why (droppe
   assert.match(M.netExplain('unresolved', 'fmg.corp.example', 443), /does not resolve/);
 });
 
+test('the connection check: layer by layer from the SIEM, stops at the first failure, the certificate against the pin, the result kept', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmg-chk-')), state = createState({ dir });
+  const FP = 'AB:'.repeat(31) + 'AB', OTHER = 'CD:'.repeat(31) + 'CD';
+  const config = { fortimanager: { enabled: true, base_url: 'https://10.0.100.2', tls_fingerprint: FP } }, secrets = { fortimanager: { api_key: 'fmg-read-syn' } };
+  let probe = 'timeout', cert = FP, dns = null; const seen = { probe: 0, tls: 0 };
+  const fk = fakeFmg();
+  const F = M.createFmg({ config, secrets, state, transport: fk.transport, now: () => NOW, tcpProbe: async () => { seen.probe++; return probe; },
+    tlsPeek: async (h, p) => { seen.tls++; return { fingerprint256: cert, subject: 'FMG-SYN', issuer: 'FMG-SYN', self_signed: true, valid_to: 'Nov 29 00:00:00 2030 GMT', host: h, port: p }; },
+    resolve: async (h) => { if (!dns) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }); return dns; } });
+  const keys = (r) => r.steps.map((x) => x.key + ':' + (x.ok === true ? 'ok' : x.ok === false ? 'FAIL' : '-')).join(' ');
+  // the case on the screenshot: TCP 443 dropped - stops there, says what to check, the later layers not tried
+  let r = await F.check();
+  assert.equal(r.ok, false); assert.equal(keys(r), 'address:ok dns:ok tcp:FAIL tls:- key:- api:- fleet:-');
+  assert.match(r.steps[1].text, /no DNS needed/); assert.match(r.steps[2].text, /^no answer from 10\.0\.100\.2:443 .*TCP 443.*Administrative Access/); assert.match(r.steps[3].text, /not tried/);
+  assert.equal(seen.tls, 0, 'no TLS attempt after TCP failed'); assert.equal(fk.calls.length, 0, 'no API call after TCP failed');
+  assert.equal(F.status().last_check.failed, 'tcp', 'the result is kept for the card'); assert.equal(F.status().last_check.at, new Date(NOW).toISOString());
+  // TCP open but another certificate: stops at the certificate, both fingerprints named, no key sent
+  probe = 'open'; cert = OTHER; r = await F.check();
+  assert.equal(keys(r), 'address:ok dns:ok tcp:ok tls:FAIL key:- api:- fleet:-'); assert.ok(r.steps[3].text.includes(OTHER) && /NOT the pinned certificate/.test(r.steps[3].text)); assert.equal(fk.calls.length, 0, 'the API key is never sent to a certificate that is not pinned');
+  // all good
+  cert = FP; r = await F.check();
+  assert.equal(r.ok, true, keys(r)); assert.match(r.steps[3].text, /FMG-SYN \(self-signed\).*matches the pinned fingerprint/); assert.match(r.steps[5].text, /^signed in/); assert.match(r.steps[6].text, /ADOM/);
+  assert.equal(F.status().last_check.ok, true); assert.equal(F.status().last_check.failed, null);
+  // not pinned: passes, recommends the pin with the fingerprint seen
+  delete config.fortimanager.tls_fingerprint; r = await F.check(); assert.match(r.steps[3].text, /not pinned \(recommended: Edit → Certificate fingerprint AB:AB/);
+  // a name that does not resolve; no key stored
+  config.fortimanager.base_url = 'https://fmg.corp.example:8443'; r = await F.check(); assert.equal(keys(r), 'address:ok dns:FAIL tcp:- tls:- key:- api:- fleet:-'); assert.match(r.steps[1].text, /does not resolve from the SIEM server/); assert.match(r.steps[0].text, /fmg\.corp\.example:8443/);
+  dns = '10.0.100.2'; delete secrets.fortimanager.api_key; r = await F.check(); assert.equal(keys(r), 'address:ok dns:ok tcp:ok tls:ok key:FAIL api:- fleet:-'); assert.match(r.steps[1].text, /fmg\.corp\.example → 10\.0\.100\.2/); assert.match(r.steps[4].text, /no read API key/);
+  config.fortimanager.base_url = ''; r = await F.check(); assert.equal(keys(r), 'address:FAIL dns:- tcp:- tls:- key:- api:- fleet:-');
+  // the route: admin only, no body fields, audited with the failed layer and never a key
+  const rd = fs.mkdtempSync(path.join(os.tmpdir(), 'fmgc-')), cf = path.join(rd, 'config.json'), sf = path.join(rd, 'secrets.json'); fs.writeFileSync(cf, JSON.stringify({})); fs.writeFileSync(sf, '{}');
+  const cfg = { fortimanager: { enabled: true, base_url: 'https://10.0.100.2' } }; Object.defineProperty(cfg, '_paths', { value: { config: cf, secrets: sf } }); Object.defineProperty(cfg, 'secrets', { value: { fortimanager: { api_key: 'fmg-read-syn' } }, writable: true });
+  const probed = [], R = {}; require('../engine/netops/fmg-routes').register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { config: cfg, state, log: { error() {}, info() {}, warn() {} }, fmgTransport: fk.transport, noTimer: true, now: () => NOW,
+    fmgTcpProbe: async (h) => { probed.push(h); return 'timeout'; }, fmgTlsPeek: async () => { throw new Error('not reached'); }, fmgResolve: async () => '10.0.100.2' });
+  const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 }, audits = [];
+  const call = async (role, b) => { const o = {}; const ctx = { role, user: role + '.syn', body: b, params: {}, audit: (a, t, d) => audits.push({ a, t, d }), ok(x) { o.s = 200; o.b = x; }, fail(c, m) { o.s = c; o.e = m; }, need(x) { if ((RANK[role] || 0) >= (RANK[x] || 0)) return true; this.fail(403, 'forbidden'); return false; } };
+    const rv = await R['POST /api/soc/fortimanager/check'](ctx); if (o.s === undefined) { o.s = 200; o.b = rv; } return o; };
+  for (const role of ['viewer', 'analyst', 'operator']) assert.equal((await call(role, {})).s, 403, role + ' refused');
+  assert.equal(audits.length, 0, 'a refused call is not audited as a check');
+  let o = await call('admin', { host: '203.0.113.9', port: 22 }); assert.equal(o.s, 200); assert.deepEqual(probed, ['10.0.100.2'], 'undeclared fields dropped - the check only ever reaches the stored address, never one from the request'); assert.equal(o.s, 200); assert.equal(o.b.ok, false); assert.equal(o.b.steps[2].key, 'tcp');
+  const a = audits.find((x) => x.a === 'netops.fortimanager.check'); assert.deepEqual(a && a.d, { ok: false, failed: 'tcp' }); assert.ok(!JSON.stringify(audits).includes('fmg-read-syn'), 'never the key');
+});
+
 test('FortiGate set-up commands: syslogd2 over TCP, NetFlow v9 (recommended) and sFlow in both FortiOS forms, rollbacks; the SIEM address and ports filled in; operator only', async () => {
   const S = require('../engine/netops/fgt-setup');
   const x = S.fortigateCommands({ siemIp: '10.0.0.50', syslogPort: 5514, netflowPort: 2055, sflowPort: 6343, sourceIp: '10.20.0.1' });

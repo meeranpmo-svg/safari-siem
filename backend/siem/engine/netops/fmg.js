@@ -189,7 +189,13 @@ function netExplain(r, host, port) {
   return 'could not reach ' + hp + ' (' + r + ')';
 }
 
-function createFmg({ config, secrets, state, log, transport, directTransport, now, tcpProbe } = {}) {
+// the connection check, layer by layer from the SIEM server: address → name → TCP → TLS certificate (against the pin) → key → API sign-in →
+// ADOMs and FortiGates; it stops at the first layer that fails (the later ones are 'not tried') and the message names what to fix
+async function resolveDefault(host) { const r = await require('node:dns').promises.lookup(host); return r.address; }
+async function tlsPeekDefault(host, port) { const T = require('./tls-peek'); return T.describe(await T.peek(host, port), host, port); }
+const fpNorm = (x) => String(x || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+
+function createFmg({ config, secrets, state, log, transport, directTransport, now, tcpProbe, tlsPeek, resolve } = {}) {
   const opts = { directTransport };
   const NOW = now || Date.now, L = log || { info() {}, warn() {}, error() {} };
   const C = () => (config && config.fortimanager) || {};
@@ -396,6 +402,31 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     return { ok: steps.every((s) => s.ok), steps };
   }
 
+  async function check() {
+    const steps = [], t0 = NOW(); let stop = false, host, port;
+    const step = async (key, label, fn) => { if (stop) { steps.push({ key, label, ok: null, text: 'not tried - an earlier step failed' }); return null; }
+      const s0 = Date.now(); let r; try { r = await fn(); } catch (e) { r = { ok: false, text: String((e && e.message) || e).slice(0, 600) }; }
+      steps.push({ key, label, ok: r.ok, text: r.text, ms: Date.now() - s0 }); if (!r.ok) stop = true; return r; };
+    await step('address', 'FortiManager address', () => { const u = new URL(baseUrl()); host = u.hostname; port = Number(u.port) || 443; return { ok: true, text: host + ':' + port + ' - the SIEM calls https://' + host + (port !== 443 ? ':' + port : '') + '/jsonrpc' }; });
+    await step('dns', 'Name resolves', async () => { if (require('node:net').isIP(host)) return { ok: true, text: 'an IP address - no DNS needed' };
+      let ip; try { ip = await (resolve || resolveDefault)(host); } catch (e) { return { ok: false, text: netExplain('unresolved', host, port) }; } return { ok: true, text: host + ' → ' + ip }; });
+    await step('tcp', 'HTTPS port answers', async () => { const r = await (tcpProbe || tcpProbeDefault)(host, port); return r === 'open' ? { ok: true, text: 'TCP ' + port + ' on ' + host + ' accepts the connection' } : { ok: false, text: netExplain(r, host, port) }; });
+    await step('tls', 'Certificate', async () => { const c = await (tlsPeek || tlsPeekDefault)(host, port), pin = fpNorm(C().tls_fingerprint), fp = fpNorm(c.fingerprint256);
+      const who = (c.subject || 'a certificate') + (c.self_signed ? ' (self-signed)' : c.issuer ? ' issued by ' + c.issuer : '') + (c.valid_to ? ', valid to ' + c.valid_to : '');
+      if (pin && pin !== fp) return { ok: false, text: 'FortiManager presented ' + who + ', SHA-256 ' + c.fingerprint256 + ' - NOT the pinned certificate. The address may point at another device, or FortiManager\'s certificate was renewed: compare it with FortiManager (the padlock on its admin page) and, if it is FortiManager\'s, put it in Edit → Certificate fingerprint' };
+      const expired = c.valid_to && Date.parse(c.valid_to) < NOW();
+      return { ok: true, text: who + (pin ? ' - matches the pinned fingerprint' : ' - not pinned (recommended: Edit → Certificate fingerprint ' + c.fingerprint256 + ')') + (expired ? ' - EXPIRED: renew it on FortiManager' : '') }; });
+    await step('key', 'Read API key', () => (S().api_key ? { ok: true, text: 'stored, sealed on the SIEM' } : { ok: false, text: 'no read API key is stored - press Edit and paste the REST API admin\'s key' }));
+    let t = null;
+    await step('api', 'API sign-in', async () => { t = await testConnection(); const a = t.steps[0] || { ok: false, text: 'no answer' }; return { ok: a.ok, text: a.text }; });
+    await step('fleet', 'ADOMs and FortiGates', () => { const r = (t && t.steps.slice(1)) || []; return { ok: r.length > 0 && r.every((x) => x.ok), text: r.map((x) => x.text).join(' · ') || 'not read' }; });
+    const res = { ok: steps.every((x) => x.ok), at: new Date(t0).toISOString(), steps };
+    const bad = steps.find((x) => x.ok === false);
+    st.last_check = { ok: res.ok, at: res.at, failed: bad ? bad.key : null, steps };
+    if (bad) L.warn('fortimanager: connection check stopped', { step: bad.key, host });
+    return res;
+  }
+
   /* ---------- four-eyes changes ---------- */
   function nextId() { let max = 0; for (const c of chg.all()) { const n = Number(String(c.id).slice(5)); if (n > max) max = n; } return 'FGCH-' + String(max + 1).padStart(6, '0'); }
   function must(id) { const c = chg.get(id); if (!c) throw new FmgError(404, 'change not found'); return c; }
@@ -494,7 +525,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     return chg.patch(id, (x) => { x.status = 'done'; x.done_by = by; x.done_at = new Date(NOW()).toISOString(); x.note = String(note || '').slice(0, 400); x.history.push({ at: x.done_at, by, what: 'done in FortiManager' }); return x; });
   }
   const changes = () => chg.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
-  return { poll, readAudit, status, fleet, device, testConnection, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS };
+  return { poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS };
 }
 
 module.exports = { POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
