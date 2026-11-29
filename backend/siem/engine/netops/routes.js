@@ -562,6 +562,18 @@ function register(api, deps) {
   // ---------------- server / IT device availability (SAMA business continuity + patching evidence)
   const AV = N.availability;
   api.route('GET', `${P}/netops/avail`, wrap(deps, null, () => AV.view()));
+  // is a server connected to the SIEM: the same state as the availability list, for servers another page lists (Hyper-V hosts and
+  // their VMs, by name and IP). A read: any signed-in role - names the page already shows, an answer per name, nothing else.
+  api.route('POST', `${P}/netops/siem-presence`, wrap(deps, null, async (ctx) => {
+    const b = check(body(ctx)).list('servers', { required: true, max: 500 }).done();
+    const servers = b.servers.map((x, i) => { if (!x || typeof x !== 'object') throw new HttpError(400, 'servers[' + i + ']: {name, ip}');
+      const name = String(x.name || ''), ip = String(x.ip || '');
+      if (name.length > 253 || /[\u0000-\u001f]/.test(name)) throw new HttpError(400, 'servers[' + i + '].name: a server name');
+      if (ip && !net.isIP(ip)) throw new HttpError(400, 'servers[' + i + '].ip: an IP address');
+      if (!name && !ip) throw new HttpError(400, 'servers[' + i + ']: a name or an IP');
+      return { name, ip }; });
+    return { servers: await AV.presence(servers) };
+  }), { anyRole: 'a read sent as POST (up to 500 names): returns only the SIEM state of the servers named' });
   // Application Audit (Applications -> Application Audit): per application - availability, resilience, changes with who
   // approved / applied them, logon and account activity and log coverage on its servers (netops/app-audit.js). Analyst+.
   const APPA = require('./app-audit').createAppAudit({ av: AV, state: deps.state, ch: deps.ch });

@@ -7,7 +7,7 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
-let USER = 'nora.syn', ROLE = 'operator', HOSTS = false, ACTS = [], INVITED = [];
+let USER = 'nora.syn', ROLE = 'operator', HOSTS = false, ACTS = [], INVITED = [], SIEMUP = true; const siemAsked = [];
 const VERBS = { start: 'Start', shutdown: 'Shut down (guest)', 'turn-off': 'Turn off', restart: 'Restart (reset)', checkpoint: 'Take a checkpoint' };
 const VIEW = () => (HOSTS ? { kpis: { hosts: 1, vms: 2, running: 2, high: 1, stale_hosts: 0 }, verbs: VERBS, actions: ACTS, note: '',
   findings: [{ severity: 'high', code: 'heartbeat', host: 'HV-SYN-01', target: 'DB-SYN-01', title: 'DB-SYN-01: heartbeat LostCommunication <img src=x onerror=alert(1)>', fix: 'Check it from the console' }],
@@ -33,6 +33,10 @@ const posts = [];
         if (m[2]) INVITED.splice(i, 1); else INVITED[i].host = b.host; json(200, { invited: INVITED }); }); }
     if (u === '/api/itam/hyperv/actions') return body((b) => { const a = Object.assign({ id: 'HVAC-00001', status: 'proposed', proposed_by: USER }, b); ACTS = [a]; json(200, a); });
     if (/\/decide$/.test(u)) return body((b) => { ACTS[0].status = b.decision; ACTS[0].decided_by = USER; json(200, ACTS[0]); });
+    // is each host / VM connected to the SIEM (the SIEM answers by name or IP)
+    if (u === '/api/soc/netops/siem-presence' && req.method === 'POST') { if (!SIEMUP) return json(502, { error: 'down (synthetic)' }); let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemAsked.push(q);
+      const st = { 'HV-SYN-01': { state: 'receiving', last_log: Date.now() - 120000, events_24h: 4200, source: { id: 'win-hv-syn-01' } }, 'DB-SYN-01': { state: 'none', why: 'no log from this server in 30 days <b>x</b>' }, 'APP-SYN-01': { state: 'silent', last_log: Date.now() - 2 * 86400000, why: 'no log for 48 h' } };
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, st[x.name] || { state: 'none' })) }); }); return; }
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
   });
@@ -45,6 +49,19 @@ const posts = [];
   let p = await open(); await p.waitForFunction(() => /hyperv-report/.test(document.body.innerText));
   ok(/EnrolToken/.test(await p.textContent('#body')), 'setup steps shown'); await p.close();
   HOSTS = true; p = await open(); await p.waitForSelector('.host');
+  // connected to the SIEM or not: the host, each VM, a tile
+  await p.waitForFunction(() => /SIEM connected/.test(document.querySelector('#hvhost-hv-syn-01 h3').innerText));
+  ok(/2 min ago · 4,200 in 24 h/.test(await p.textContent('#hvhost-hv-syn-01 h3')), 'the host: SIEM connected, last log and the 24 h count');
+  const vmSiem = await p.$$eval('#hvhost-hv-syn-01 tbody tr', (L) => L.filter((r) => r.querySelector(':scope > td[data-siem]')).map((r) => r.cells[0].querySelector('b').textContent + '|' + r.querySelector(':scope > td[data-siem]').textContent.trim()));
+  ok(vmSiem.some((x) => /^DB-SYN-01\|● Not in SIEM$/.test(x)) && vmSiem.some((x) => /^APP-SYN-01\|● SIEM silent last log 2 d ago$/.test(x)), 'each VM in its own SIEM column: ' + JSON.stringify(vmSiem));
+  ok((await p.$$eval('#hvhost-hv-syn-01 thead tr', (L) => L.map((r) => [...r.cells].map((c) => c.textContent)).find((h) => h[0] === 'VM') || [])).slice(3, 5).join() === 'IP,SIEM', 'the SIEM column after IP');
+  ok(/1 \/ 3/.test(await p.textContent('#siemt')) && /2 not sending logs/.test(await p.textContent('#siemt')), 'the tile: hosts and VMs sending to the SIEM');
+  ok(siemAsked.length === 1 && siemAsked[0].servers.length === 3 && siemAsked[0].servers[0].name === 'HV-SYN-01', 'one question for the host and its VMs');
+  ok(!(await p.$('[data-siem] b')) && /why|30 days/.test(await p.$eval('[data-siem="vm|db-syn-01"] .pill', (e) => e.title)), 'why on hover, escaped');
+  await p.close();
+  SIEMUP = false; p = await open(); await p.waitForSelector('.host'); await p.waitForFunction(() => /SIEM unknown/.test(document.querySelector('#hvhost-hv-syn-01 h3').innerText));
+  ok(!/Not in SIEM/.test(await p.textContent('.host')) && /\?/.test(await p.textContent('#siemt')), 'the SIEM not answering: unknown, never "not in SIEM"'); await p.close(); SIEMUP = true;
+  p = await open(); await p.waitForSelector('.host');
   ok(!(await p.$('img[src="x"]')), 'hostile text stays text');
   const t = await p.textContent('#body');
   ok(/1 Gbps/.test(t) && /capped 1 Gbps/.test(t) && /2 × 10 Gbps team/.test(t) && /VLAN 20/.test(t), 'each VM\'s network card: speed, team, cap, VLAN');

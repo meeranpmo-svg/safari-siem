@@ -221,26 +221,40 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
 
   /* is the server connected to the SIEM: its last event and the count in 24 h (matched by IP or name, as the restart and CPU columns),
      joined with the log source registry (config.sources, match_ip) - a source set up but silent is said, not taken for connected */
-  let cacheLogs = { at: 0, data: null };
+  let cacheLogs = { at: 0, data: null }, cacheLook = new Map();
+  async function logsFor(hosts) {   // hosts: [{id, name, ip}] → {id: {last, n24}}; throws when the store does not answer
+    const ips = hosts.map((h) => h.ip).filter(Boolean), names = hosts.map((h) => String(h.name || '').toLowerCase()).filter(Boolean), shorts = names.map((n) => n.split('.')[0]);
+    const rows = await ch.query(`SELECT host_ip, lower(host) AS h, max(ts) AS last, countIf(ts >= now() - INTERVAL 1 DAY) AS n24
+      FROM ${db}.events WHERE ts >= now() - INTERVAL 30 DAY AND (host_ip IN {ips:Array(String)} OR lower(host) IN {names:Array(String)} OR lower(host) IN {shorts:Array(String)} OR splitByChar('.', lower(host))[1] IN {shorts:Array(String)})
+      GROUP BY host_ip, h`, { ips: { type: 'Array(String)', value: ips }, names: { type: 'Array(String)', value: names }, shorts: { type: 'Array(String)', value: shorts } }, { readonly: true, timeout_ms: 20000 });
+    const m = {}, t = (v) => { const x = Date.parse(String(v).replace(' ', 'T') + 'Z'); return x > 86400000 ? x : 0; };
+    for (const h of hosts) {
+      const nm = String(h.name || '').toLowerCase(), sh = nm.split('.')[0];
+      for (const r of rows.filter((x) => (h.ip && x.host_ip === h.ip) || (nm && (x.h === nm || x.h === sh || x.h.split('.')[0] === sh)))) {
+        const cur = m[h.id] || { last: 0, n24: 0 }; m[h.id] = { last: Math.max(cur.last, t(r.last)), n24: cur.n24 + Number(r.n24 || 0) };
+      }
+    }
+    return m;
+  }
   async function siemLogs() {
     if (!ch) return null;
     if (clock() - cacheLogs.at < 300000) return cacheLogs.data;
     const hosts = hostsCol.all(); if (!hosts.length) return {};
-    try {
-      const ips = hosts.map((h) => h.ip), names = hosts.map((h) => h.name.toLowerCase()), shorts = hosts.map((h) => h.name.toLowerCase().split('.')[0]);
-      const rows = await ch.query(`SELECT host_ip, lower(host) AS h, max(ts) AS last, countIf(ts >= now() - INTERVAL 1 DAY) AS n24
-        FROM ${db}.events WHERE ts >= now() - INTERVAL 30 DAY AND (host_ip IN {ips:Array(String)} OR lower(host) IN {names:Array(String)} OR lower(host) IN {shorts:Array(String)} OR splitByChar('.', lower(host))[1] IN {shorts:Array(String)})
-        GROUP BY host_ip, h`, { ips: { type: 'Array(String)', value: ips }, names: { type: 'Array(String)', value: names }, shorts: { type: 'Array(String)', value: shorts } }, { readonly: true, timeout_ms: 20000 });
-      const m = {}, t = (v) => { const x = Date.parse(String(v).replace(' ', 'T') + 'Z'); return x > 86400000 ? x : 0; };
-      for (const h of hosts) {
-        const nm = h.name.toLowerCase(), sh = nm.split('.')[0];
-        for (const r of rows.filter((x) => x.host_ip === h.ip || x.h === nm || x.h === sh || x.h.split('.')[0] === sh)) {
-          const cur = m[h.id] || { last: 0, n24: 0 }; m[h.id] = { last: Math.max(cur.last, t(r.last)), n24: cur.n24 + Number(r.n24 || 0) };
-        }
-      }
-      cacheLogs = { at: clock(), data: m };
-    } catch (e) { L.warn('SIEM log presence query failed', { err: e.message }); return cacheLogs.data; }
+    try { cacheLogs = { at: clock(), data: await logsFor(hosts) }; } catch (e) { L.warn('SIEM log presence query failed', { err: e.message }); return cacheLogs.data; }
     return cacheLogs.data;
+  }
+  // the same state for servers another page lists (Hyper-V hosts and their VMs): [{name, ip?}] → [{name, ip, state, ...}], cached 5 min
+  async function presence(list) {
+    const hosts = (list || []).slice(0, 500).map((x, i) => ({ id: 'q' + i, name: String(x.name || '').slice(0, 253), ip: String(x.ip || '').slice(0, 45) })).filter((h) => h.name || h.ip);
+    if (!hosts.length) return [];
+    let logs = null;
+    if (ch) {
+      const key = hosts.map((h) => h.name.toLowerCase() + '|' + h.ip).sort().join(','), c = cacheLook.get(key);
+      if (c && clock() - c.at < 300000) logs = c.data;
+      else { try { logs = await logsFor(hosts); cacheLook.set(key, { at: clock(), data: logs }); if (cacheLook.size > 50) cacheLook.delete(cacheLook.keys().next().value); } catch (e) { L.warn('SIEM log presence query failed', { err: e.message }); logs = c ? c.data : null; } }
+    }
+    const t = clock();
+    return hosts.map((h) => Object.assign({ name: h.name, ip: h.ip }, siemOf(h, logs, t)));
   }
   function siemOf(h, logs, t) {
     const src = ((config && config.sources) || []).find((x) => x && x.match_ip === h.ip && !x.revoked);
@@ -287,7 +301,7 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
     return { host: h, events, group: g ? Object.assign({}, g, { member_hosts: g.members.map((m) => v.items.find((x) => x.id === m)).filter(Boolean).map((x) => ({ id: x.id, name: x.name, ip: x.ip, status: x.status, role: x.role, dr_site: x.dr_site, site: x.site })) }) : null };
   }
 
-  const api = {
+  const api = { presence,
     start() {
       restore(); if (timer) return;
       setTimeout(guardJob('netops.availability.scan', () => scan()), 20000).unref(); timer = setInterval(guardJob('netops.availability.scan', () => scan()), Math.max(30, settings().interval_s) * 1000); timer.unref();

@@ -337,6 +337,32 @@ test('availability: connected to the SIEM or not - receiving (last log, count in
   assert.ok(!v.items.some((i) => i.flags.includes('no-siem-logs')));
 });
 
+test('SIEM presence for servers another page lists (Hyper-V hosts and VMs): by name or IP, the same states; the route validates and answers any role', async () => {
+  const av = require('../engine/netops/availability'), state = await createState({ dir: tmp() });
+  const t = Date.parse('2026-11-29T12:00:00Z'), fmt = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19); let queries = 0;
+  const ch = { insertRows: async () => {}, query: async (sql) => { if (!/AS n24/.test(sql)) return []; queries++;
+    return [{ host_ip: '', h: 'hqhv01.safari.example', last: fmt(t - 60000), n24: '900' }, { host_ip: '10.0.2.20', h: 'app-vm-01', last: fmt(t - 2 * 86400000), n24: '0' }]; } };
+  const A = av.createAvailability({ state, config: { clickhouse: { database: 'siem' }, sources: [{ id: 'win-hqhv02', match_ip: '10.0.2.12' }] }, ch, probe: async () => ({ up: true }), now: () => t });
+  const r = await A.presence([{ name: 'HQHV01' }, { name: 'HQHV02', ip: '10.0.2.12' }, { name: 'APP-VM-01', ip: '10.0.2.20' }, { name: 'DEV-VM-09' }]);
+  assert.deepEqual(r.map((x) => x.name + ':' + x.state), ['HQHV01:receiving', 'HQHV02:registered', 'APP-VM-01:silent', 'DEV-VM-09:none']);
+  assert.equal(r[0].events_24h, 900); assert.equal(r[1].source.id, 'win-hqhv02');
+  await A.presence([{ name: 'HQHV01' }, { name: 'HQHV02', ip: '10.0.2.12' }, { name: 'APP-VM-01', ip: '10.0.2.20' }, { name: 'DEV-VM-09' }]); assert.equal(queries, 1, 'the same list is answered from the cache for 5 minutes');
+  const B = av.createAvailability({ state, config: {}, probe: async () => ({ up: true }), now: () => t });
+  assert.equal((await B.presence([{ name: 'x' }]))[0].state, 'unknown', 'no log store: unknown, never "not connected"');
+  // the route
+  const config = { netops: { enabled: false } }; Object.defineProperty(config, 'secrets', { value: {}, enumerable: false });
+  const N = routes.createNetops({ state, config, log: { info() {}, warn() {}, error() {} }, poller: { snapshot: () => null, snapshots: () => ({}), stats: () => ({}), forget() {}, start() {} }, availability: A });
+  const R = {}, opts = {}; routes.register({ route: (m, p, h, o) => { R[m + ' ' + p] = h; if (o) opts[m + ' ' + p] = o; } }, { state, config, log: { error() {}, info() {} }, netops: N });
+  const call = async (b, role = 'viewer') => { const o = {}; const ctx = { role, user: 'u', body: b, params: {}, query: {}, need() { return true; }, audit() {}, ok(x) { o.s = 200; o.b = x; }, fail(c, msg) { o.s = c; o.e = msg; } };
+    const rv = await R['POST /api/soc/netops/siem-presence'](ctx); if (o.s === undefined) { o.s = 200; o.b = rv; } return o; };
+  assert.ok(opts['POST /api/soc/netops/siem-presence'] && /read/.test(opts['POST /api/soc/netops/siem-presence'].anyRole), 'a read open to every role, said why');
+  let o = await call({ servers: [{ name: 'HQHV01' }] }); assert.equal(o.s, 200); assert.equal(o.b.servers[0].state, 'receiving');
+  o = await call({}); assert.equal(o.s, 400); assert.match(o.e, /servers/);
+  o = await call({ servers: [{ name: 'x', ip: 'not-an-ip' }] }); assert.equal(o.s, 400); assert.match(o.e, /ip/);
+  o = await call({ servers: ['HQHV01'] }); assert.equal(o.s, 400); assert.match(o.e, /name, ip/);
+  o = await call({ servers: Array.from({ length: 501 }, () => ({ name: 'x' })) }); assert.equal(o.s, 400);
+});
+
 test('availability: status durations, 2-failure rule, HA / single point of failure / DR, restarts from logs, import, roles', async () => {
   const av = require('../engine/netops/availability');
   assert.equal(av.stem(('irisdbnp2.' + 'corp-hq.com')), 'irisdbnp'); assert.equal(av.stem('app-a'), 'app'); assert.equal(av.stem('erp-dr'), 'erp'); assert.equal(av.stem('as-datac'), 'as-datac'); assert.equal(av.stem('as-sme-aggdb'), 'as-sme-aggdb');
