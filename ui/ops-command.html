@@ -57,6 +57,24 @@
   }
   function note(id, title, text, page) { return '<div class="card oc-p" id="p-' + id + '" data-go="' + esc(page) + '" tabindex="0" role="link" aria-label="Open ' + esc(title) + '"><h2><span class="oc-st"></span>' + esc(title) + '</h2><div class="oc-note">' + esc(text) + '</div><div class="ft"><span></span><a href="' + esc(page) + '">Open →</a></div></div>'; }
   var SEVR = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+  /* the FortiGates' own logs in the SIEM - the same state as FortiGate Fleet (POST /api/soc/netops/siem-presence by name and IP), shown
+     on the fleet panel; a FortiGate that stopped or never sent goes on the attention list (a firewall should always send) */
+  function fwSiem(devs) {
+    var p = $('p-fw'); if (!p || !devs.length || p.querySelector('.cv') === null) return;
+    var L2 = devs.slice(0, 500), x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var line = document.createElement('div'); line.className = 'sm'; line.id = 'fw-siem'; line.style.marginTop = '6px'; line.textContent = 'FortiGate logs in the SIEM: checking…'; p.insertBefore(line, p.querySelector('.ft'));
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (!(x.status >= 200 && x.status < 300 && j && j.servers)) { line.textContent = 'FortiGate logs in the SIEM: ' + (x.status === 404 ? 'not on this SIEM yet - run the platform update' : 'the SIEM did not answer'); return; }
+      var rs = j.servers, okn = rs.filter(function (r) { return r.state === 'receiving'; }).length, unk = rs.every(function (r) { return r.state === 'unknown'; });
+      line.textContent = 'FortiGate logs in the SIEM: ' + (unk ? 'the SIEM log store did not answer' : okn + ' of ' + rs.length + ' sending');
+      line.style.color = unk ? '' : okn === rs.length ? '#2fb344' : '#f59f00';
+      if (unk) return;
+      var add = rs.filter(function (r) { return /^(silent|registered|none)$/.test(r.state); }).slice(0, 10).map(function (r) { var stop = r.state === 'silent';
+        return '<div class="act bad" data-go="fortigate-fleet.html" tabindex="0" role="link">' + S.sev('high') + ' <b>SIEM</b> · ' + esc('FortiGate ' + r.name + (stop ? ' stopped sending its logs' : ' sends no logs to the SIEM')) + '<div class="sm mut">' + esc(r.why || '') + '</div> <a class="sm" href="fortigate-fleet.html">open</a></div>'; }).join('');
+      if (add) { var at = $('att'); if (!at.querySelector('.act')) at.innerHTML = ''; at.insertAdjacentHTML('afterbegin', add); } };
+    x.onerror = x.ontimeout = function () { line.textContent = 'FortiGate logs in the SIEM: the SIEM is not reachable from this page'; };
+    x.send(JSON.stringify({ servers: L2.map(function (d) { return { name: String(d.name || '').slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(d.ip || '') ? d.ip : '' }; }) }));
+  }
   // an AI engineer's name for a chart axis: without "AI " and the bracketed scope, at most 30 characters (the whole name is on its page)
   function shortEng(n) { n = String(n || '').replace(/^AI\s+/, '').replace(/\s*\(.*\)\s*$/, ''); return n.length > 30 ? n.slice(0, 29) + '…' : n; }
   // only pages of this dashboard set (a relative .html, optional #fragment) - never a URL from a module's data
@@ -140,6 +158,7 @@
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });
     att.sort(function (a, b) { return (SEVR[b.sev] || 0) - (SEVR[a.sev] || 0); });
     $('att').innerHTML = att.length ? att.slice(0, 25).map(function (a) { var c = SEVR[a.sev] >= 3 ? 'bad' : SEVR[a.sev] === 2 ? 'warn' : ''; return '<div class="act ' + c + '" data-go="' + esc(a.page) + '" tabindex="0" role="link">' + S.sev(a.sev) + ' <b>' + esc(a.src) + '</b> · ' + esc(a.t) +
+    fwSiem(R.fw && R.fw.ok && R.fw.v ? (R.fw.v.devices || []) : []);
       (a.fix ? '<div class="sm mut">' + esc(a.fix) + '</div>' : '') + ' <a class="sm" href="' + esc(a.page) + '">open</a></div>'; }).join('') : '<p class="oc-note">Nothing needs attention from the connected modules.</p>';
     $('up').textContent = 'updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   }

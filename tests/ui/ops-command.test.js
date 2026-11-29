@@ -10,7 +10,7 @@ const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const NOW = new Date().toISOString();
 const API = {
-  '/api/soc/fortimanager/fleet': { status: { last_poll_at: NOW }, kpis: { devices: 4, ok: 2, watch: 0, attention: 1, down: 1, links_down: 1, firmware_behind: 2 },
+  '/api/soc/fortimanager/fleet': { devices: [{ name: 'FGT-SYN-01', ip: '10.20.0.1' }, { name: 'FGT-SYN-02', ip: '10.20.0.2' }], status: { last_poll_at: NOW }, kpis: { devices: 4, ok: 2, watch: 0, attention: 1, down: 1, links_down: 1, firmware_behind: 2 },
     findings: [{ severity: 'critical', device: 'FGT-SYN-01', title: 'offline <img src=x onerror=alert(1)>', fix: 'Check power and the uplink' }, { severity: 'medium', device: 'FGT-SYN-02', title: 'firmware behind target', fix: 'Plan an upgrade' }] },
   '/api/soc/nac/endpoints': { total: 3, learning: false, endpoints: [{ mac: '02:00:00:00:00:01', host: 'PC-SYN-1', risk: 70, reasons: [{ why: 'cloned MAC' }] }, { mac: '02:00:00:00:00:02', risk: 10, reasons: [] }, { mac: '02:00:00:00:00:03', risk: 40, reasons: [] }],
     sites: [{ site: 'Site SYN-A', endpoints: 2, risky: 1 }, { site: 'Site SYN-B', endpoints: 1, risky: 1 }] },
@@ -27,12 +27,14 @@ const API = {
   '/api/itam/duty/reports': { reports: [] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
-let WHOROLE = 'operator'; const asked = [], dutyQ = [];
+let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0]; const json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u === '/dashboards/whoami.json') return json(200, { user: 'nora.syn', role: WHOROLE });
     if (u === '/api/soc/duty/items') dutyQ.push(new URL(req.url, 'http://x').searchParams.get('engineer'));
+    if (u === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); fwQ.push(q);
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'FGT-SYN-01' ? { state: 'receiving', last_log: Date.now(), events_24h: 9 } : { state: 'silent', why: 'no log for 12 h <b>x</b>' })) }); }); return; }
     if (u === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'Start with FGT-SYN-01 <img src=x onerror=alert(5)>', proposed: ['FGCH-000005', 'NAC-00002', 'SUP-00003'] }); }); return; }
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (API[u]) return json(200, API[u]);
@@ -75,6 +77,10 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [];
   await lands(async () => { const b = await barAt('c-wk', 0, 0); await p.mouse.click(b.x, b.y); }, /\/ai-team\.html#(engineer=AI%20Firewall%20Engineer%20\(FortiGate\)|view=eng)$/, 'an engineer bar opens that engineer (then its card on the Engineers view)', () => { const c = document.querySelector('#team [data-engid="fw-eng-syn"]'); return c && /solid/.test(c.style.outline) && document.getElementById('team').classList.contains('at-on'); });
   await lands(() => p.click('#att .act'), /\/fortigate-fleet\.html$/, 'a finding opens its module');
   await lands(async () => { await p.focus('#p-cc'); await p.keyboard.press('Enter'); }, /\/aramco-ccc\.html$/, 'Enter on a focused panel');
+  // the FortiGates' own logs: on the fleet panel; one that stopped goes on the attention list
+  ok(await p.waitForFunction(() => /1 of 2 sending/.test((document.getElementById('fw-siem') || {}).textContent || '')).then(() => true, () => false), 'fleet panel: FortiGate logs in the SIEM');
+  ok(await p.waitForFunction(() => /FortiGate FGT-SYN-02 stopped sending its logs/.test(document.getElementById('att').textContent)).then(() => true, () => false) && /<b>x<\/b>/.test(await p.textContent('#att')), 'attention: the FortiGate that stopped, why escaped');
+  ok(fwQ.length >= 1 && fwQ[0].servers.some((x) => x.ip === '10.20.0.1'), 'asked by name and IP');
   // servers in the SIEM: a ring of the states, a tile, what stopped or never sent on the attention list
   ok(await p.$eval('#c-siem', (c) => c.getAttribute('role') === 'img') && /3 not sending logs · 1 stopped/.test(await p.textContent('#p-siem')), 'SIEM panel: the states drawn, what is not sending');
   ok(/Servers in SIEM\s*1\/4/.test(await p.$eval('#kp', (e) => e.innerText.replace(/\s+/g, ' '))), 'the tile: servers sending logs');
