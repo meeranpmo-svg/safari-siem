@@ -680,9 +680,6 @@ window.ZYB_NAV = [
   "hd": "security",
   "icon": "<path d=\"M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z\"/><path d=\"m9 12 2 2 4-4\"/>",
   "pages": [
-   {"h": "ndr.html", "s": "Network Detection (NDR)", "t": "Network Detection & Response - beaconing, unusual outbound volume, lateral movement and new countries from the firewalls' traffic logs", "d": "Hosts ranked by an itemised risk from machine-learning detections over the FortiGate traffic logs, each against the organisation's own history: regular check-ins to the same outside address, outbound volume above a host's usual, admin-port reach inside, first traffic to a country; four-eyes suppressions", "fw": {"nca": ["2-12", "2-13"], "iso": ["8.16", "8.20"]}, "k": ["ndr", "network detection", "beacon", "c2", "exfiltration", "lateral movement", "machine learning", "linkshadow"]},
-   {"h": "agent-workspace.html", "s": "Agent Workspace", "t": "Agent Workspace - build and govern AI-agent workflows", "d": "Build AI-agent workflows from a fixed catalogue: a trigger (schedule, new alerts, by hand), data steps, conditions, AI agents (triage, detection tuning, intelligence, summary) that write but never act, a named person who approves, and governed actions (case, note, report); test runs change nothing, a second administrator publishes, every run kept step by step", "fw": {"nca": ["2-12", "2-13"], "iso": ["8.16", "5.24"]}, "k": ["agent workspace", "agentic soar", "workflow", "automation", "ai agent", "playbook", "orchestration", "approval"]},
-   {"h": "sentra-nextgen.html", "s": "Sentra Next-Gen SIEM", "t": "Sentra Next-Gen SIEM - unify, hunt & detect, respond", "d": "The platform at a glance as one wheel: first and third-party data, the real-time pipeline, agents and collectors; search, threat intelligence and detections; case management, agentic investigations and governed SOAR - each with its live figure and what to do next, and the headline figures measured on this installation (noise removed, time to resolve, false-positive share, events per second)", "fw": {"nca": ["2-12"], "iso": ["8.16"]}, "k": ["next-gen siem", "nextgen", "sentra", "agentic soc", "platform", "unify", "hunt", "detect", "respond", "soar"]},
    {
     "h": "soc-overview.html",
     "s": "SOC Overview",
@@ -816,6 +813,8 @@ window.ZYB_NAV = [
     },
     "g": "Monitor"
    },
+   {"h": "ndr.html", "s": "Network Detection (NDR)", "t": "Network Detection & Response - beaconing, unusual outbound volume, lateral movement and new countries from the firewalls' traffic logs", "d": "Hosts ranked by an itemised risk from machine-learning detections over the FortiGate traffic logs, each against the organisation's own history: regular check-ins to the same outside address, outbound volume above a host's usual, admin-port reach inside, first traffic to a country; four-eyes suppressions", "fw": {"nca": ["2-12", "2-13"], "iso": ["8.16", "8.20"]}, "k": ["ndr", "network detection", "beacon", "c2", "exfiltration", "lateral movement", "machine learning", "linkshadow"], "g": "Monitor"},
+   {"h": "sentra-nextgen.html", "s": "Sentra Next-Gen SIEM", "t": "Sentra Next-Gen SIEM - unify, hunt & detect, respond", "d": "The platform at a glance as one wheel: first and third-party data, the real-time pipeline, agents and collectors; search, threat intelligence and detections; case management, agentic investigations and governed SOAR - each with its live figure and what to do next, and the headline figures measured on this installation (noise removed, time to resolve, false-positive share, events per second)", "fw": {"nca": ["2-12"], "iso": ["8.16"]}, "k": ["next-gen siem", "nextgen", "sentra", "agentic soc", "platform", "unify", "hunt", "detect", "respond", "soar"], "g": "Monitor"},
    {
     "h": "soc-intel.html",
     "s": "After-hours monitoring",
@@ -961,6 +960,7 @@ window.ZYB_NAV = [
     },
     "g": "Respond"
    },
+   {"h": "agent-workspace.html", "s": "Agent Workspace", "t": "Agent Workspace - build and govern AI-agent workflows", "d": "Build AI-agent workflows from a fixed catalogue: a trigger (schedule, new alerts, by hand), data steps, conditions, AI agents (triage, detection tuning, intelligence, summary) that write but never act, a named person who approves, and governed actions (case, note, report); test runs change nothing, a second administrator publishes, every run kept step by step", "fw": {"nca": ["2-12", "2-13"], "iso": ["8.16", "5.24"]}, "k": ["agent workspace", "agentic soar", "workflow", "automation", "ai agent", "playbook", "orchestration", "approval"], "g": "Respond"},
    {
     "h": "soar.html",
     "s": "SOAR - Automated Response",
@@ -1072,7 +1072,8 @@ window.ZYB_NAV = [
      "nca": [
       "2-12"
      ]
-    }
+    },
+    "g": "SIEM platform"
    },
    {
     "h": "soc-lr.html",
