@@ -37,6 +37,9 @@ const SNAP = { configured: true, updated: iso(0), signinsOk: true,
     const r = R.find((x) => x.m === req.method && x.p === u.pathname);
     if (r) { const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, out = {}; const ctx = { role: ROLE, user: 'nora.syn', body: {}, params: {}, query: {}, need(x) { if (RANK[ROLE] < RANK[x]) { out.c = 403; return false; } return true; }, audit() {}, fail(c, m) { out.c = c; out.e = m; }, ok: (x) => x };
       Promise.resolve(r.h(ctx)).then((rv) => (out.c ? json(out.c, { error: out.e }) : json(200, rv))); return; }
+    if (u.pathname === '/api/soc/netops/avail') return json(200, { items: [{ id: 'a', name: 'HQ-DC01', ip: '10.0.1.10', kind: 'dc', siem: { state: 'receiving', last_log: Date.now() - 60000, events_24h: 90000 } },
+      { id: 'b', name: 'HQ-AADC01', ip: '10.0.1.40', siem: { state: 'none', why: 'no log from this server in 30 days <b>x</b>' } }, { id: 'c', name: 'HQ-ADFS01', ip: '10.0.1.41', siem: { state: 'silent', last_log: Date.now() - 30 * 3600000, why: 'no log for 30 h' } },
+      { id: 'd', name: 'HQ-FILE01', ip: '10.0.1.50', siem: { state: 'none', why: 'x' } }] });
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not found' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -50,6 +53,10 @@ const SNAP = { configured: true, updated: iso(0), signinsOk: true,
     let p = await ctx.newPage(); p.on('pageerror', (x) => errs.push(x.message));
     await p.goto(base);
     ok(await wait(p, () => !document.getElementById('main').hidden), 'page loads');
+    // hybrid identity in the SIEM: the domain controllers, Entra Connect and ADFS servers with their SIEM state; a file server is not one
+    ok(await wait(p, () => /1 of 3 send their logs/.test(document.getElementById('hyb-sub').textContent)), 'hybrid identity: how many send their logs');
+    const hy = await p.$eval('#hyb-b', (e) => e.innerText.replace(/\s+/g, ' '));
+    ok(/HQ-DC01 Domain controller 10\.0\.1\.10 SIEM ✓/.test(hy) && /HQ-AADC01 Entra Connect \(AD sync\) .* not in SIEM no log from this server in 30 days <b>x<\/b>/.test(hy) && /HQ-ADFS01 ADFS \/ federation .* SIEM silent/.test(hy) && !/HQ-FILE01/.test(hy), 'each with its role and state, why escaped; not the file server: ' + hy);
     ok(/administrator account\(s\) without MFA/.test(await p.$eval('#acts .act', (x) => x.textContent)), 'admins without MFA is the first action');
     ok(await p.$eval('#acts .act a', (a) => a.href.startsWith('https://entra.microsoft.com/') && a.rel.includes('noopener')), 'the action opens the Microsoft page');
     ok(/41\.5%/.test(await p.textContent('#score')) && /MFARegistrationV2/.test(await p.textContent('#score')), 'Secure Score ring and weakest controls');
