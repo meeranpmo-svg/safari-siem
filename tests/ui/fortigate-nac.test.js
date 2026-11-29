@@ -9,7 +9,7 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
-let USER = 'op.syn', ROLE = 'operator', EMPTY = true, DEC = [], AION = true;
+let USER = 'op.syn', ROLE = 'operator', EMPTY = true, DEC = [], AION = true, SIEMUP = true; const siemQ = [];
 const E = (mac, risk, reasons, o) => Object.assign({ mac, ip: '10.7.0.5', host: 'PC-' + mac.slice(-2), os: 'Windows', hw: 'Dell', user: '', site: 'Site 7', fortigate: 'FGT-S7', last_seen: '2026-11-25T11:00:00Z', risk, reasons, notes: [], authorised: false, quarantine: null }, o);
 const VIEW = () => ({ connected: true, learning: false, sources: { fortigate: 2, switch_ports: 3, switches: 1 }, total: EMPTY ? 0 : 3, sites: [{ site: 'Site 7', endpoints: 3, risky: 1, exposure: 33 }], decisions: DEC,
   endpoints: EMPTY ? [] : [E('aa:00:00:00:00:01', 65, [{ points: 35, code: 'two-sites', why: 'at FGT-S7 and FGT-S8 within 30 min <img src=x onerror=alert(1)>' }, { points: 30, code: 'identity', why: 'reported as windows and then linux' }], { sw: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vlan: '20', desc: 'PRINTER', shared: 1 }, quarantine_steps: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vendor: 'H3C Comware', lines: ['system-view', 'interface GE1/0/4', 'port access vlan 999', 'quit', 'save'], note: 'moves the port to quarantine VLAN 999' } }), E('aa:00:00:00:00:02', 10, [{ points: 10, code: 'unauthorised', why: 'seen for 20 days' }]), E('aa:00:00:00:00:03', 0, [], { authorised: true, host: 'PRINTER' })] });
@@ -23,6 +23,8 @@ const posts = [];
     if (u === '/api/soc/nac/decisions') return body((b) => { const d = Object.assign({ id: 'NAC-0000' + (DEC.length + 1), status: 'proposed', proposed_by: USER }, b); DEC.unshift(d); json(200, d); });
     if (/\/decide$/.test(u)) return body((b) => { DEC[0].status = b.decision; json(200, DEC[0]); });
     if (/\/done$/.test(u)) return body(() => { DEC[0].status = 'done'; json(200, DEC[0]); });
+    if (u === '/api/soc/netops/siem-presence' && req.method === 'POST') return body((b) => { siemQ.push(b); if (!SIEMUP) return json(502, { error: 'down' });
+      json(200, { servers: b.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'PC-01' ? { state: 'receiving', last_log: Date.now() - 300000, events_24h: 120 } : x.name === 'PC-02' ? { state: 'silent', last_log: Date.now() - 3 * 86400000, why: 'no log for 72 h <b>x</b>' } : { state: 'none', why: 'no log from this server in 30 days' })) }); });
     if (u === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
     if (u === '/api/soc/duty/items') { const q = new URL(req.url, 'http://x').searchParams; posts.push(['GET', u, { engineer: q.get('engineer'), status: q.get('status') }]);
       return json(200, { total: 1, items: [{ id: 'DI-9', engineer: 'nac', severity: 'high', title: 'aa:00:00:00:00:01 at two sites at once <img src=x onerror=alert(3)>', target: 'aa:00:00:00:00:01', status: 'open' }] }); }
@@ -39,6 +41,18 @@ const posts = [];
   const toast = async (p) => { await p.waitForSelector('.toast', { timeout: 8000 }); const t = await p.$$eval('.toast', (x) => x.map((e) => e.textContent).join(' | ')); await p.$$eval('.toast', (x) => x.forEach((e) => e.remove())); return t; };
   let p = await open(); await p.waitForFunction(() => /Device detection/.test(document.body.innerText)); ok(true, 'empty state says what to switch on'); await p.close();
   EMPTY = false; p = await open(); await p.waitForSelector('#body table');
+  // SIEM: does each endpoint send logs - sending, stopped, or a neutral "no logs" (most endpoints are not expected to)
+  await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+  const sc = await p.$$eval('#body tbody tr', (L) => L.map((r) => r.cells[0].querySelector('b').textContent + '|' + r.cells[1].innerText.replace(/\s+/g, ' ').trim()));
+  ok(sc.some((x) => /^PC-01\|sending 5 min ago$/.test(x)) && sc.some((x) => /^PC-02\|stopped last 3 d ago$/.test(x)) && sc.some((x) => /^PRINTER\|no logs$/.test(x)), 'the SIEM column: sending, stopped, a neutral no logs: ' + JSON.stringify(sc));
+  ok((await p.$$eval('#body thead th', (L) => L.map((t) => t.textContent))).slice(0, 2).join() === 'Endpoint,SIEM', 'the SIEM column after the endpoint');
+  ok(/1 \/ 3/.test(await p.textContent('#siemt')) && /1 stopped or set up without logs/.test(await p.textContent('#siemt')), 'the tile');
+  ok(siemQ.length === 1 && siemQ[0].servers.length === 3 && siemQ[0].servers[0].name === 'PC-01' && siemQ[0].servers[0].ip === '10.7.0.5', 'asked once, by host name and IP');
+  ok(!(await p.$('[data-siem] b')) && /no log for 72 h <b>x<\/b>/.test(await p.getAttribute('[data-siem="aa:00:00:00:00:02"] .pill', 'title')), 'why on hover, escaped');
+  await p.fill('#q', 'PC-0'); ok(/sending/.test(await p.textContent('#body tbody')), 'a search redraw keeps the SIEM state'); await p.fill('#q', '');
+  await p.close(); SIEMUP = false; p = await open(); await p.waitForFunction(() => /\?/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+  ok(!/sending|stopped|no logs/.test(await p.$$eval('#body tbody tr', (L) => L.map((r) => r.cells[1].textContent).join(' '))), 'the SIEM not answering: "?" - never "no logs"'); await p.close(); SIEMUP = true;
+  p = await open(); await p.waitForSelector('#body table');
   ok(!(await p.$('img[src="x"]')), 'hostile text stays text');
   ok(/\+35 at FGT-S7 and FGT-S8/.test(await p.textContent('#body')), 'reasons itemised');
   ok(/SW-2F-SYN GE1\/0\/4/.test(await p.textContent('#body')) && /not on a read switch/.test(await p.textContent('#body')), 'switch port column');

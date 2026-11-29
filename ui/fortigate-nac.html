@@ -19,7 +19,7 @@
   'use strict';
   var S = window.zybSoc, esc = S.esc, $ = function (i) { return document.getElementById(i); }, V = null, Q = '', MIN = 0;
   function load() {
-    S.req('GET', '/nac/endpoints').then(function (v) { V = v; $('up').textContent = v.total + ' endpoint(s)'; draw(); })
+    S.req('GET', '/nac/endpoints').then(function (v) { V = v; $('up').textContent = v.total + ' endpoint(s)'; draw(); SPAT = 0; siemLoad(); })
       .catch(function (e) { $('kp').innerHTML = ''; $('body').innerHTML = '<div class="card">' + (e.status === 404 ? '<div class="empty">Network Access Control is not on this SIEM yet - run the platform update.</div>' : e.status === 403 ? '<div class="empty">This page names devices and users: an analyst or above opens it.</div>' : S.errHtml(e, 'Network Access Control')) + '</div>'; });
   }
   function draw() {
@@ -29,11 +29,11 @@
     var so = v.sources || {};
     $('kp').innerHTML = S.tile('Endpoints', v.total, (so.switches || 0) + ' switch(es) · ' + (so.fortigate || 0) + ' seen by FortiGates', '') + S.tile('Shared ports', E.filter(function (e) { return e.reasons.some(function (r) { return r.code === 'shared-port'; }); }).length, 'hub or unmanaged switch', '') + S.tile('At risk', risky.length, '30 or more', risky.length ? 'bad' : 'ok')
       + S.tile('Two sites at once', E.filter(function (e) { return e.reasons.some(function (r) { return r.code === 'two-sites'; }); }).length, 'cloned MAC?', '') + S.tile('Identity changed', E.filter(function (e) { return e.reasons.some(function (r) { return r.code === 'identity'; }); }).length, 'OS under one MAC', '')
-      + S.tile('Waiting for approval', v.decisions.filter(function (d) { return d.status === 'proposed'; }).length, 'authorise / quarantine', '') + (v.learning ? S.tile('Learning', 'until ' + v.learning_until, 'new devices are not judged yet', 'warn') : '');
+      + '<div class="t" id="siemt"><div class="l">Sending to SIEM</div><div class="v">…</div><div class="s">endpoints with logs</div></div>' + S.tile('Waiting for approval', v.decisions.filter(function (d) { return d.status === 'proposed'; }).length, 'authorise / quarantine', '') + (v.learning ? S.tile('Learning', 'until ' + v.learning_until, 'new devices are not judged yet', 'warn') : '');
     var L = E.filter(function (e) { var q = Q.toLowerCase(); return e.risk >= MIN && (!q || (e.mac + ' ' + e.ip + ' ' + e.host + ' ' + e.user + ' ' + e.site + ' ' + e.os).toLowerCase().indexOf(q) >= 0); });
     var tbl = '<div class="flt"><input id="q" type="search" placeholder="MAC, IP, host, user, site" value="' + esc(Q) + '" aria-label="Search endpoints"><select id="min" aria-label="Minimum risk"><option value="0">Any risk</option><option value="10"' + (MIN === 10 ? ' selected' : '') + '>10+</option><option value="30"' + (MIN === 30 ? ' selected' : '') + '>30+</option></select></div>'
-      + (L.length ? '<div class="tw"><table><thead><tr><th>Endpoint</th><th>Seen</th><th>Switch port</th><th>Risk</th><th>Why</th><th></th></tr></thead><tbody>' + L.slice(0, 500).map(function (e) {
-        return '<tr><td><b>' + esc(e.host || e.mac) + '</b><div class="mut sm">' + esc([e.mac, e.ip, e.os, e.hw, e.user].filter(Boolean).join(' · ')) + '</div>' + (e.authorised ? S.pill('authorised', 'ok') : '') + (e.quarantine ? S.pill('quarantine ' + e.quarantine, 'bad') : '') + '</td><td class="sm">' + esc(e.site) + '<div class="mut">' + esc(e.fortigate) + ' · ' + esc(S.ago(e.last_seen)) + '</div></td><td class="sm">' + (e.sw ? esc(e.sw.switch) + ' <b>' + esc(e.sw.port) + '</b><div class="mut">VLAN ' + esc(e.sw.vlan || '?') + (e.sw.desc ? ' · ' + esc(e.sw.desc) : '') + '</div>' : '<span class="mut">not on a read switch</span>') + '</td><td>' + esc(e.risk) + '</td>'
+      + (L.length ? '<div class="tw"><table><thead><tr><th>Endpoint</th><th>SIEM</th><th>Seen</th><th>Switch port</th><th>Risk</th><th>Why</th><th></th></tr></thead><tbody>' + L.slice(0, 500).map(function (e) {
+        return '<tr><td><b>' + esc(e.host || e.mac) + '</b><div class="mut sm">' + esc([e.mac, e.ip, e.os, e.hw, e.user].filter(Boolean).join(' · ')) + '</div>' + (e.authorised ? S.pill('authorised', 'ok') : '') + (e.quarantine ? S.pill('quarantine ' + e.quarantine, 'bad') : '') + '</td>' + siemCell(e) + '<td class="sm">' + esc(e.site) + '<div class="mut">' + esc(e.fortigate) + ' · ' + esc(S.ago(e.last_seen)) + '</div></td><td class="sm">' + (e.sw ? esc(e.sw.switch) + ' <b>' + esc(e.sw.port) + '</b><div class="mut">VLAN ' + esc(e.sw.vlan || '?') + (e.sw.desc ? ' · ' + esc(e.sw.desc) : '') + '</div>' : '<span class="mut">not on a read switch</span>') + '</td><td>' + esc(e.risk) + '</td>'
           + '<td class="sm">' + (e.reasons.length ? e.reasons.map(function (r) { return esc('+' + r.points + ' ' + r.why); }).join('<br>') : '<span class="mut">–</span>') + (e.notes.length ? '<div class="mut">' + esc(e.notes.join('; ')) + '</div>' : '') + '</td>'
           + '<td class="text-nowrap">' + (S.can('operator') ? '<button type="button" class="btn" data-aimac="' + esc(e.mac) + '" title="Ask the AI Security Administrator about this device">Ask AI</button> ' : '') + (S.can('operator') ? (e.authorised ? '' : '<button type="button" class="btn" data-auth="' + esc(e.mac) + '">Authorise…</button> ') + (e.quarantine ? '' : '<button type="button" class="btn" data-quar="' + esc(e.mac) + '">Quarantine…</button>') : '') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<div class="empty">No endpoint matches.</div>');
     var sites = v.sites.map(function (s) { return '<div class="sm" style="padding:3px 0">' + esc(s.site) + ' <span class="mut">' + esc(s.endpoints) + ' endpoints · ' + esc(s.risky) + ' at risk</span> ' + S.pill(s.exposure + ' %', s.exposure >= 10 ? 'warn' : 'ok') + '</div>'; }).join('');
@@ -44,6 +44,36 @@
       return '<div class="act ' + (d.action === 'quarantine' ? 'bad' : '') + '"><b>' + esc(d.id) + '</b> ' + esc(d.action) + ' ' + esc(d.mac) + ' ' + S.pill(d.status, d.status === 'done' || d.status === 'approved' ? 'ok' : d.status === 'rejected' ? 'bad' : 'warn') + '<div class="mut sm">' + esc(d.reason) + (d.owner ? ' · owner ' + esc(d.owner) : '') + ' · by ' + esc(d.proposed_by) + '</div>' + b + '</div>'; }).join('') : '<div class="empty">No decision yet.</div>';
     $('body').innerHTML = '<div class="grid2"><div class="card"><h2>💻 Endpoints <span class="c">ranked by an itemised risk</span></h2>' + tbl + '</div><div><div class="card"><h2>📍 Sites</h2>' + sites + '</div><div class="card"><h2>🤝 Decisions <span class="c">four-eyes</span></h2>' + dec + '</div></div></div>'
       + '<p class="mut sm">Joined from the switch port map (Cisco IOS and H3C, read-only) and the FortiGates\' device detection. Nothing is pushed to a switch or firewall: an approved quarantine shows the exact commands, a person runs them, then marks it here.</p>';
+  }
+  /* SIEM: does the endpoint send logs - the same state as Server Availability and the server pages (POST /api/soc/netops/siem-presence by
+     host name and IP). Most endpoints (phones, printers, PCs without the agent) are not expected to, so "none" is a neutral "no logs" here,
+     not a red "not connected"; sending, stopped and set-up-but-silent mean what they mean everywhere. */
+  var SP = {}, SPAT = 0;
+  function spAgo(t) { var a = Math.max(0, (Date.now() - t) / 60000); return a < 90 ? Math.round(a) + ' min ago' : a < 2880 ? Math.round(a / 60) + ' h ago' : Math.round(a / 1440) + ' d ago'; }
+  function siemHtml(x) { if (!x) return '<span class="mut sm">…</span>';
+    var p2 = function (c, t, tip) { return S.pill(t, c).replace('<span ', '<span title="' + esc(tip || '') + '" '); };
+    if (x.state === 'receiving') return p2('ok', 'sending', 'last log ' + new Date(x.last_log).toLocaleString() + ', ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h') + '<div class="mut sm">' + esc(spAgo(x.last_log)) + '</div>';
+    if (x.state === 'silent') return p2('warn', 'stopped', x.why) + '<div class="mut sm">last ' + esc(spAgo(x.last_log)) + '</div>';
+    if (x.state === 'registered') return p2('warn', 'set up, no logs', x.why);
+    if (x.state === 'none') return '<span class="mut sm" title="' + esc(x.why || '') + '">no logs</span>';
+    return '<span class="mut sm" title="' + esc(x.why || 'the SIEM did not answer') + '">?</span>'; }
+  function siemCell(e) { return '<td data-siem="' + esc(e.mac) + '">' + siemHtml(SP[e.mac]) + '</td>'; }
+  function siemPaint() {
+    [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { el.innerHTML = siemHtml(SP[el.getAttribute('data-siem')]); });
+    var all = Object.keys(SP).map(function (k) { return SP[k]; }), ok2 = all.filter(function (x) { return x.state === 'receiving'; }).length, stop = all.filter(function (x) { return x.state === 'silent' || x.state === 'registered'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.className = 't ' + (stop ? 'warn' : ''); t.querySelector('.v').textContent = known ? ok2 + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? (stop ? stop + ' stopped or set up without logs' : 'endpoints with logs') : 'the SIEM did not answer'; }
+  }
+  function siemLoad() {
+    if (!V || !V.endpoints) return; if (Date.now() - SPAT < 120000 && Object.keys(SP).length) { siemPaint(); return; }
+    var E2 = V.endpoints.filter(function (e) { return e.host || e.ip; }).slice(0, 500), keys = E2.map(function (e) { return e.mac; });
+    if (!E2.length) return;
+    var x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (er) { j = null; /* the status says it */ }
+      if (x.status >= 200 && x.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (r, i) { if (keys[i]) SP[keys[i]] = r; }); siemPaint(); }
+      else fail(x.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + x.status); };
+    x.onerror = x.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    x.send(JSON.stringify({ servers: E2.map(function (e) { return { name: String(e.host || '').slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(e.ip || '') ? e.ip : '' }; }).map(function (o, i) { return o.name || o.ip ? o : { name: keys[i] }; }) }));
   }
   function post(u, b, ok) { S.req('POST', u, b).then(function (x) { S.toast(ok(x)); load(); }).catch(function (e) { S.toast(e.message); }); }
   document.addEventListener('click', function (ev) {
