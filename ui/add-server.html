@@ -428,6 +428,22 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
     $('go').disabled=false;
   }
 
+  /* is it connected to the SIEM: the same state as Server Availability and Hyper-V Servers (POST /api/soc/netops/siem-presence -
+     what the SIEM received by name or IP, and its log sources). The SIEM not answering is said, never shown as "not connected". */
+  function siemAgo(t){var s2=Math.max(0,(Date.now()-t)/1000);return s2<90?'just now':s2<5400?Math.round(s2/60)+' min ago':s2<172800?Math.round(s2/3600)+' h ago':Math.round(s2/86400)+' d ago';}
+  function siemCheck(name,ip,net){var el=$('siemst');if(!el)return;
+    var how=net?'use <b>Syslog to the SIEM</b> below (or point the device\'s syslog at the SIEM)':'install the SIEM agent - <a href="agents.html">Agents &amp; Downloads</a>';
+    var x=new XMLHttpRequest();x.open('POST','/api/soc/netops/siem-presence');x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;x.setRequestHeader('Content-Type','application/json');
+    var show=function(r){var p2=function(c,t,tip){return '<span class="pill '+c+'" title="'+esc(tip||'')+'">'+esc(t)+'</span>';};
+      el.innerHTML=r.state==='receiving'?p2('ok','● Connected',(r.source?'log source '+r.source.id+' · ':'')+'last log '+new Date(r.last_log).toLocaleString())+' <span class="muted">last log '+esc(siemAgo(r.last_log))+' · '+esc(Number(r.events_24h||0).toLocaleString())+' in 24 h</span>'
+        :r.state==='silent'?p2('warn','● Silent',r.why)+' <span class="muted">last log '+esc(siemAgo(r.last_log))+' - check the agent / syslog on it</span>'
+        :r.state==='registered'?p2('warn','● Set up, no logs yet',r.why)+' <span class="muted">'+esc(r.why||'')+'</span>'
+        :r.state==='none'?p2('bad','● Not connected',r.why)+' <span class="muted">it sends no logs to the SIEM - </span>'+how
+        :p2('','? Unknown',r.why)+' <span class="muted">'+esc(r.why||'the SIEM did not answer')+'</span>';};
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* the status says it */}
+      if(x.status>=200&&x.status<300&&j&&j.servers&&j.servers[0])show(j.servers[0]);else show({state:'unknown',why:x.status===404?'the SIEM on this platform does not have this check yet - run the platform update':'the SIEM answered '+x.status});};
+    x.onerror=x.ontimeout=function(){show({state:'unknown',why:'the SIEM is not reachable from this page'});};
+    x.send(JSON.stringify({servers:[{name:String(name||'').slice(0,253),ip:ip||''}]}));}
   function showDevice(d){
     $('res').hidden=false;
     if(!d){$('found').innerHTML='<p class="muted">Nothing answered at '+esc(S.o.ip)+'.</p>';return;}
@@ -445,14 +461,14 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
       if((d.neighbours||[]).length)rows.push(['Neighbours (LLDP / CDP)',d.neighbours.slice(0,8).map(function(n){return (n.remote_name||n.remote_ip||'?')+(n.local_port?' on '+n.local_port:'');}).join(', ')+(d.neighbours.length>8?' …':'')]);}
     rows.push(['Found by',(d.methods_seen||[]).join(', ')||'–']);
     var st=d.status==='approved'||d.asset_id?'<span class="pill ok">in IT Asset Management</span>':d.status==='ignored'?'<span class="pill warn">ignored</span>':'<span class="pill">new - not in IT Asset Management yet</span>';
-    $('found').innerHTML='<div class="kv">'+rows.map(function(r){return '<span>'+esc(r[0])+'</span><span>'+esc(r[1])+'</span>';}).join('')+'<span>Status</span><span>'+st+'</span></div>'
+    $('found').innerHTML='<div class="kv">'+rows.map(function(r){return '<span>'+esc(r[0])+'</span><span>'+esc(r[1])+'</span>';}).join('')+'<span>Status</span><span>'+st+'</span><span>SIEM</span><span id="siemst"><span class="muted">checking…</span></span></div>'
       +(lt?'<p style="margin:10px 0 0"><span class="pill '+lt[0]+'">'+(lt[0]==='ok'?(S.o.dtype==='network'?'SNMP OK':'login OK'):(S.o.dtype==='network'?'SNMP problem':'login problem'))+'</span> '+esc(lt[1])+'</p>':'')
       +(db&&db.partial&&db.partial.length?'<p class="muted">Oracle: '+esc(db.partial.join('; '))+'</p>':'')
       +'<div id="lnk"></div>'
       +((/^(h3c-comware|cisco-ios)$/.test(S.o.dvend)||(S.o.dvend==='other'&&/h3c|comware/i.test((d.vendor||'')+' '+((d.sys||{}).descr||''))))?'<div class="row" style="margin-top:10px"><button type="button" class="pri" id="ss-login" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-vend="'+esc(S.o.dvend==='cisco-ios'?'cisco-ios':'h3c-comware')+'">Add SSH login</button><span class="muted">ports, VLANs, MAC tables, CPU and memory are read over SSH - SNMP alone gives health only</span></div><div id="ss-panel"></div>':'')
       +(S.o.dvend==='fortigate'?'<div class="row" style="margin-top:10px"><button type="button" class="pri" id="ss-apikey" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'">Add API key</button><button type="button" id="ss-syslog" data-kind="fgt" data-sw="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'">Syslog to the SIEM</button><button type="button" id="ss-sflow" data-kind="fgt" data-sw="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'">Flows to the SIEM</button></div><div id="ss-panel"></div>':'')
       +(d.status==='new'?'<div class="row"><button type="button" class="pri" id="appr-go">Add to IT Asset Management</button><span class="muted">Licences (sockets, cores, Oracle edition) fill in automatically within the hour.</span></div>':'');
-    links(d);
+    links(d);siemCheck(S.o.name||d.hostname||'',S.o.ip,S.o.dtype==='network');
     if($('appr-go'))$('appr-go').onclick=async function(){this.disabled=true;try{var ap=await req('POST','/results/'+encodeURIComponent(d.id)+'/approve',{});if(S.o.dtype==='network'&&ap&&ap.asset_id)await roleTag(ap.asset_id);toast('Added to IT Asset Management');showDevice(await device());}catch(e){this.disabled=false;toast(e.message);}};
   }
 
