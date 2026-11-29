@@ -45,6 +45,8 @@
     { id: 'cc', name: 'Aramco CCC', page: 'aramco-ccc.html', get: function () { return itam('/aramco-ccc'); } },
     { id: 'dsoc', name: 'AI engineers (security and network)', page: 'ai-team.html', get: function () { return S.req('GET', '/duty/items?status=open&limit=500'); } },
     { id: 'ditam', name: 'AI engineers (IT)', page: 'ai-team.html', get: function () { return itam('/duty/items?status=open&limit=500'); } },
+    // servers sending logs to the SIEM: the SIEM state of every monitored server (Server Availability - what the SIEM received, by name or IP)
+    { id: 'siem', name: 'Servers in the SIEM', page: 'server-availability.html', get: function () { return S.req('GET', '/netops/avail'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   function on(s) { return OFF.indexOf(s.page.replace(/\.html$/, '')) < 0; }
@@ -64,8 +66,8 @@
   document.addEventListener('click', goFrom);
   document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-go]')) goFrom(e); });
   function draw(R) {
-    var g = [], att = [], k = { fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok' }, later = [];
-    var r = R.fw, src = SRC[0], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
+    var g = [], att = [], k = { fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '' }, later = [];
+    var r = R.fw, src = SRC[0], src8 = SRC[8], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
     if (!on(src)) { /* not used by this organisation: no panel */ } else if (!r.ok) g.push(note('fw', src.name, why(r.e), src.page));
     else if (!r.v.kpis || !r.v.kpis.devices) g.push(note('fw', src.name, 'No FortiGate polled yet - connect FortiManager or a standalone FortiGate in the Integration Hub.', src.page));
     else { var f = r.v.kpis; k.fw = f.ok + '/' + f.devices; k.fwc = f.down ? 'bad' : f.attention ? 'warn' : 'ok';
@@ -111,6 +113,17 @@
       g.push(panel('cc', src.name, k.ccc, stg.filter(function (s) { return s.done; }).length + '/' + stg.length + ' stages done · ' + cv.assessed + '/' + cv.applicable + ' assessed', src.page));
       later.push(function () { C.ring($('c-cc'), ['Implemented (weighted)', 'Gap'], [sc, 100 - sc], ['ok', 'mute'], { v: sc + '%', l: 'ready' }, { onClick: function () { go(src5.page); } }); });
       stg.filter(function (s) { return !s.done; }).slice(0, 3).forEach(function (s) { att.push({ sev: 'medium', src: 'Aramco CCC', t: s.name + ': ' + s.why, fix: s.next, page: src.page }); }); }
+    r = R.siem; src = SRC[8];
+    if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('siem', src.name, why(r.e), src.page));
+    else if (!(r.v.items || []).length) g.push(note('siem', src.name, 'No server monitored yet - import them in Server Availability (Settings & import).', src.page));
+    else { var SI = r.v.items, cnt = { receiving: 0, silent: 0, registered: 0, none: 0, unknown: 0 }; SI.forEach(function (h) { var st = (h.siem && h.siem.state) || 'unknown'; cnt[st] = (cnt[st] || 0) + 1; });
+      var notN = cnt.silent + cnt.registered + cnt.none; k.siem = cnt.unknown === SI.length ? '?' : cnt.receiving + '/' + SI.length; k.sc = cnt.unknown === SI.length ? '' : notN ? (cnt.none + cnt.silent > SI.length / 4 ? 'bad' : 'warn') : 'ok';
+      g.push(panel('siem', src.name, k.sc, cnt.unknown === SI.length ? 'the SIEM log store did not answer' : notN + ' not sending logs · ' + cnt.silent + ' stopped', src.page));
+      var SL = ['Connected', 'Silent', 'Set up, no logs', 'Not connected', 'Unknown'], SK = ['receiving', 'silent', 'registered', 'none', 'unknown'];
+      later.push(function () { C.ring($('c-siem'), SL, SK.map(function (x) { return cnt[x]; }), ['ok', 'warn', 'acc', 'crit', 'mute'], { v: cnt.receiving + '/' + SI.length, l: 'sending' }, { onClick: function () { go(src8.page); } }); });
+      // a server that stopped sending matters most (it did before); then critical servers that never did
+      SI.filter(function (h) { return h.siem && h.siem.state === 'silent'; }).slice(0, 10).forEach(function (h) { att.push({ sev: h.critical ? 'high' : 'medium', src: 'SIEM', t: h.name + ' stopped sending logs', fix: h.siem.why, page: src.page }); });
+      SI.filter(function (h) { return h.siem && (h.siem.state === 'none' || h.siem.state === 'registered') && h.critical; }).slice(0, 10).forEach(function (h) { att.push({ sev: 'medium', src: 'SIEM', t: h.name + ' (critical) sends no logs to the SIEM', fix: h.siem.why, page: src.page }); }); }
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -120,8 +133,8 @@
       later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
-      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc);
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html'];
+      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc);
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page];
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });

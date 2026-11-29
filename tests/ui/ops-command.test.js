@@ -21,6 +21,8 @@ const API = {
   '/api/soc/duty/engineers': { engineers: [{ id: 'fw-eng-syn', name: 'AI Firewall Engineer (FortiGate)', on_duty: true, open: 2, critical: 0, by_status: {}, resolved_24h: 0 }] },
   '/api/soc/duty/reports': { reports: [] },
   '/api/soc/netops/fortigate-admin': { ai: { enabled: true } },
+  '/api/soc/netops/avail': { summary: { total: 4 }, items: [{ id: 'a', name: 'SRV-SYN-01', critical: true, siem: { state: 'receiving', last_log: Date.now() - 60000, events_24h: 900 } }, { id: 'b', name: 'SRV-SYN-02 <img src=x onerror=alert(9)>', siem: { state: 'silent', why: 'no log for 30 h' } },
+    { id: 'c', name: 'SRV-SYN-03', critical: true, siem: { state: 'none', why: 'no log from this server in 30 days' } }, { id: 'd', name: 'SRV-SYN-04', siem: { state: 'none', why: 'x' } }] },
   '/api/itam/duty/engineers': { engineers: [{ id: 'hv-adm-syn', name: 'AI Hyper-V Administrator', on_duty: true, open: 1, critical: 0, by_status: {}, resolved_24h: 0 }] },
   '/api/itam/duty/reports': { reports: [] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
@@ -62,7 +64,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html', 'every tile names its module');
   ok((await p.$$eval('.oc-p', (L) => L.filter((x) => !x.getAttribute('data-go')).length)) === 0 && (await p.$$eval('#att .act', (L) => L.every((x) => x.getAttribute('data-go')))), 'every panel and finding names its module');
   ok(JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-wk')).data.labels)) === JSON.stringify(['Firewall Engineer', 'Hyper-V Administrator']), 'AI engineer names short on the axis, never cut off');
   const barAt = (id, ds, i) => p.evaluate(([id, ds, i]) => { const c = document.getElementById(id); c.scrollIntoView({ block: 'center' }); const ch = Chart.getChart(c), b = ch.getDatasetMeta(ds).data[i], r = c.getBoundingClientRect(); return b.horizontal ? { x: r.left + (b.x + b.base) / 2, y: r.top + b.y } : { x: r.left + b.x, y: r.top + (b.y + b.base) / 2 }; }, [id, ds, i]);
@@ -73,6 +75,10 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [];
   await lands(async () => { const b = await barAt('c-wk', 0, 0); await p.mouse.click(b.x, b.y); }, /\/ai-team\.html#(engineer=AI%20Firewall%20Engineer%20\(FortiGate\)|view=eng)$/, 'an engineer bar opens that engineer (then its card on the Engineers view)', () => { const c = document.querySelector('#team [data-engid="fw-eng-syn"]'); return c && /solid/.test(c.style.outline) && document.getElementById('team').classList.contains('at-on'); });
   await lands(() => p.click('#att .act'), /\/fortigate-fleet\.html$/, 'a finding opens its module');
   await lands(async () => { await p.focus('#p-cc'); await p.keyboard.press('Enter'); }, /\/aramco-ccc\.html$/, 'Enter on a focused panel');
+  // servers in the SIEM: a ring of the states, a tile, what stopped or never sent on the attention list
+  ok(await p.$eval('#c-siem', (c) => c.getAttribute('role') === 'img') && /3 not sending logs · 1 stopped/.test(await p.textContent('#p-siem')), 'SIEM panel: the states drawn, what is not sending');
+  ok(/Servers in SIEM\s*1\/4/.test(await p.$eval('#kp', (e) => e.innerText.replace(/\s+/g, ' '))), 'the tile: servers sending logs');
+  const at2 = await p.textContent('#att'); ok(/SRV-SYN-02 <img src=x onerror=alert\(9\)> stopped sending logs/.test(at2) && /SRV-SYN-03 \(critical\) sends no logs/.test(at2) && !/SRV-SYN-04/.test(at2), 'attention: the server that stopped, the critical one that never sent - not every non-critical one');
   // the AI Security Administrator: the three security engineers' work, a question, each proposal with where it is approved
   await p.waitForFunction(() => /Firewall/.test(document.getElementById('aiw').innerText) && /AI on/.test(document.getElementById('aistat').textContent));
   ok(['fortigate', 'nac', 'ndr'].every((e) => dutyQ.includes(e)) && /<b>Firewall<\/b>/.test(await p.$eval('#aiw', (e) => e.innerHTML)) && (await p.$$('#aiw a')).length === 3, 'AI: the firewall, NAC and NDR engineers\' work, linked');
