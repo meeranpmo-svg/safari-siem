@@ -12,7 +12,7 @@
 .sbar{display:inline-block;width:110px;height:9px;border-radius:5px;background:rgba(127,140,160,.18);vertical-align:middle;margin-right:6px;overflow:hidden}.sbar>i{display:block;height:100%;border-radius:5px}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}.chips button{border-radius:999px;padding:4px 11px;font-size:12px}.chips button[aria-pressed="true"]{background:var(--v-acc,#1f6feb);border-color:var(--v-acc,#1f6feb);color:#fff}
 .sev{display:inline-block;border-radius:6px;padding:1px 7px;font-size:11.5px;font-weight:600}.sev.critical{background:rgba(255,123,114,.2);color:#ff7b72}.sev.high{background:rgba(255,166,87,.2);color:#ffa657}.sev.medium{background:rgba(227,179,65,.2);color:#e3b341}.sev.low{background:rgba(88,166,255,.18);color:#58a6ff}
-.res{display:inline-block;border-radius:999px;padding:1px 9px;font-size:11.5px;font-weight:600}.res.pass{background:rgba(63,185,80,.18);color:#3fb950}.res.fail{background:rgba(255,123,114,.2);color:#ff7b72}.res.not_checked{background:rgba(139,147,164,.2);color:#8b93a4}.res.na{background:rgba(139,147,164,.12);color:#8b93a4}.res.accepted{background:rgba(188,140,255,.2);color:#bc8cff}
+.res{display:inline-block;border-radius:999px;padding:1px 9px;font-size:11.5px;font-weight:600}.res.pass{background:rgba(63,185,80,.18);color:#3fb950}.res.fail{background:rgba(255,123,114,.2);color:#ff7b72}.res.siemw{background:rgba(245,159,0,.18);color:#ffc14d}.res.not_checked{background:rgba(139,147,164,.2);color:#8b93a4}.res.na{background:rgba(139,147,164,.12);color:#8b93a4}.res.accepted{background:rgba(188,140,255,.2);color:#bc8cff}
 .fix{white-space:pre-wrap;font:12px ui-monospace,Consolas,monospace;background:rgba(127,140,160,.1);border-radius:6px;padding:6px 8px;margin:4px 0}
 .ev{margin:2px 0 0;padding-left:16px;font-size:12px}.refs{font-size:11px;color:#8b93a4}
 tr[data-dev]{cursor:pointer}tr[data-dev]:hover td{background:rgba(127,140,160,.06)}
@@ -59,6 +59,27 @@ tr[data-dev]{cursor:pointer}tr[data-dev]:hover td{background:rgba(127,140,160,.0
   function refs(r) { return '<div class="refs">NCA ECC ' + esc(r.nca) + ' · ISO 27001 ' + esc(r.iso) + ' · Aramco CCC: ' + esc(r.aramco) + ' · CIS: ' + esc(r.cis) + '</div>'; }
   var approver = function () { return can('admin'); };
 
+  /* SIEM: does each audited FortiGate and switch send its logs to the SIEM - the same state as FortiGate Fleet, H3C Switches and the
+     other pages (POST /api/soc/netops/siem-presence by name and IP). These devices should, so "none" is "not in SIEM"; the SIEM not
+     answering is "?". An audit without logs to compare against is weaker evidence - said in the tile. */
+  var SP = {}, SPAT = 0, SPC = { receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' }, SPL = { receiving: 'SIEM ✓', silent: 'SIEM silent', registered: 'set up, no logs', none: 'not in SIEM', unknown: 'SIEM ?' };
+  function siemTip(x) { if (!x) return 'checking the SIEM…'; if (x.state === 'receiving') { var a = Math.round((Date.now() - x.last_log) / 60000); return 'logs arriving - last ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h'; } return x.why || (x.state === 'unknown' ? 'the SIEM did not answer' : ''); }
+  function siemHtml(x) { return '<span class="res ' + (x ? ({ receiving: 'pass', silent: 'siemw', registered: 'siemw', none: 'fail' })[x.state] || '' : '') + '" title="' + esc(siemTip(x)) + '">' + esc(x ? SPL[x.state] || 'SIEM ?' : 'SIEM …') + '</span>'; }
+  function siemPaint() { [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { el.innerHTML = siemHtml(SP[el.getAttribute('data-siem')]); });
+    var devs = (V && V.last && V.last.devices) || [], all = devs.map(function (d) { return SP[d.id]; }).filter(Boolean), okn = all.filter(function (x) { return x.state === 'receiving'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.className = 't ' + (!known ? '' : okn === all.length ? 'ok' : 'warn'); t.querySelector('.v').textContent = known ? okn + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? (all.length - okn ? (all.length - okn) + ' not sending logs' : 'devices sending') : 'the SIEM did not answer'; } }
+  function siemLoad() {
+    var devs = (V && V.last && V.last.devices) || []; if (!devs.length) return;
+    if (Date.now() - SPAT < 120000 && Object.keys(SP).length) { siemPaint(); return; }
+    var L2 = devs.slice(0, 500), keys = L2.map(function (d) { return d.id; });
+    var x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (x.status >= 200 && x.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (r, i) { if (keys[i]) SP[keys[i]] = r; }); siemPaint(); }
+      else fail(x.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + x.status); };
+    x.onerror = x.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    x.send(JSON.stringify({ servers: L2.map(function (d) { return { name: String(d.name || d.id || '').slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(d.ip || '') ? d.ip : '' }; }) }));
+  }
   function draw() {
     var v = V, L = v.last, C = window.zybCharts;
     $('rf').hidden = !can('operator'); $('csv').hidden = !L;
@@ -67,7 +88,7 @@ tr[data-dev]{cursor:pointer}tr[data-dev]:hover td{background:rgba(127,140,160,.0
     $('up').textContent = 'run ' + String(L.at).replace('T', ' ').slice(0, 16) + ' UTC by ' + L.by + (L.signed_by ? ' · signed off by ' + L.signed_by : ' · not signed off');
     $('kp').innerHTML = tile('Devices audited', K.devices, K.firewalls + ' firewall(s) · ' + K.switches + ' switch(es)') + tile('Audit score', K.score == null ? '–' : K.score + '%', 'average, weighted by severity', K.score != null && K.score < 60 ? 'bad' : K.score != null && K.score < 85 ? 'warn' : 'ok')
       + tile('Coverage', K.coverage + '%', 'tests that could be checked', K.coverage < 70 ? 'warn' : 'ok') + tile('Open findings', K.open, K.accepted + ' risk-accepted', K.open ? 'warn' : 'ok') + tile('Critical', K.critical, 'fix first', K.critical ? 'bad' : 'ok') + tile('High', K.high, '', K.high ? 'warn' : 'ok')
-      + tile('Rules analysed', K.rules, K.any_any + ' any-any · ' + K.shadowed + ' shadowed · ' + K.unused + ' unused', K.any_any ? 'bad' : '');
+      + tile('Rules analysed', K.rules, K.any_any + ' any-any · ' + K.shadowed + ' shadowed · ' + K.unused + ' unused', K.any_any ? 'bad' : '') + '<div class="t" id="siemt"><div class="l">Logs in the SIEM</div><div class="v">…</div><div class="s">devices sending</div></div>'; setTimeout(siemLoad, 0);
     if (C) {
       var D = L.devices.filter(function (d) { return d.score != null; }).sort(function (a, b) { return a.score - b.score; }).slice(0, 20);
       if (D.length) C.bars($('cv-score'), D.map(function (d) { return d.name; }), [{ label: 'Score %', data: D.map(function (d) { return d.score; }), colors: D.map(function (d) { return d.score >= 85 ? 'ok' : d.score >= 60 ? 'warn' : 'crit'; }) }], { horizontal: true, title: 'Score per device' }); else C.empty($('cv-score'), 'No device could be checked.');
@@ -78,8 +99,8 @@ tr[data-dev]{cursor:pointer}tr[data-dev]:hover td{background:rgba(127,140,160,.0
     $('ins').innerHTML = L.insights.length ? L.insights.map(function (i) { return '<li><span class="dot ' + esc(i.level) + '"></span><div><b>' + esc(i.title) + '</b><div class="mut sm">' + esc(i.detail) + '</div></div></li>'; }).join('') : '<li><span class="dot info"></span><div>Nothing stands out.</div></li>';
     $('top').innerHTML = L.top_failures.length ? '<table><thead><tr><th>Test</th><th>Severity</th><th>Devices</th></tr></thead><tbody>' + L.top_failures.map(function (t) { return '<tr><td><b>' + esc(t.test) + '</b> ' + esc(t.title) + '</td><td>' + sev(t.severity) + '</td><td>' + esc(t.devices) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No failures.</div>';
     $('dc').textContent = L.devices.length + ' device(s)';
-    $('devs').innerHTML = '<table><thead><tr><th>Device</th><th>Kind</th><th>Site</th><th>Score</th><th>Coverage</th><th>Critical</th><th>High</th><th>Rules</th></tr></thead><tbody>' + L.devices.slice().sort(function (a, b) { return (a.score == null ? 101 : a.score) - (b.score == null ? 101 : b.score); }).map(function (d) {
-      return '<tr data-dev="' + esc(d.id) + '" tabindex="0"><td><b>' + esc(d.name) + '</b><div class="mut sm">' + esc([d.model, d.firmware].filter(Boolean).join(' · ')) + '</div></td><td>' + esc(d.kind === 'firewall' ? 'FortiGate' : d.vendor === 'h3c-comware' ? 'H3C switch' : 'Cisco switch') + '</td><td>' + esc(d.site || '–') + '</td><td>' + sbar(d.score) + '</td><td>' + esc(d.coverage) + '%</td><td>' + (d.fails.critical ? sev('critical') + ' ' + esc(d.fails.critical) : '0') + '</td><td>' + esc(d.fails.high) + '</td><td>' + (d.rulebase ? esc(d.rulebase.total) + ' (' + esc(d.rulebase.any_any) + ' any-any, ' + esc(d.rulebase.shadowed) + ' shadowed)' : '–') + '</td></tr>'; }).join('') + '</tbody></table>';
+    $('devs').innerHTML = '<table><thead><tr><th>Device</th><th>Kind</th><th>SIEM</th><th>Site</th><th>Score</th><th>Coverage</th><th>Critical</th><th>High</th><th>Rules</th></tr></thead><tbody>' + L.devices.slice().sort(function (a, b) { return (a.score == null ? 101 : a.score) - (b.score == null ? 101 : b.score); }).map(function (d) {
+      return '<tr data-dev="' + esc(d.id) + '" tabindex="0"><td><b>' + esc(d.name) + '</b><div class="mut sm">' + esc([d.model, d.firmware].filter(Boolean).join(' · ')) + '</div></td><td>' + esc(d.kind === 'firewall' ? 'FortiGate' : d.vendor === 'h3c-comware' ? 'H3C switch' : 'Cisco switch') + '</td><td data-siem="' + esc(d.id) + '">' + siemHtml(SP[d.id]) + '</td><td>' + esc(d.site || '–') + '</td><td>' + sbar(d.score) + '</td><td>' + esc(d.coverage) + '%</td><td>' + (d.fails.critical ? sev('critical') + ' ' + esc(d.fails.critical) : '0') + '</td><td>' + esc(d.fails.high) + '</td><td>' + (d.rulebase ? esc(d.rulebase.total) + ' (' + esc(d.rulebase.any_any) + ' any-any, ' + esc(d.rulebase.shadowed) + ' shadowed)' : '–') + '</td></tr>'; }).join('') + '</tbody></table>';
     var FL = { open: ['Open', function (f) { return !f.accepted; }], critical: ['Critical', function (f) { return !f.accepted && f.severity === 'critical'; }], high: ['High', function (f) { return !f.accepted && f.severity === 'high'; }], accepted: ['Risk accepted', function (f) { return !!f.accepted; }], all: ['All', function () { return true; }] };
     $('chips').innerHTML = Object.keys(FL).map(function (k) { return '<button type="button" data-sf="' + k + '" aria-pressed="' + (SF === k) + '">' + esc(FL[k][0]) + ' (' + L.findings.filter(FL[k][1]).length + ')</button>'; }).join('');
     var F = L.findings.filter(FL[SF][1]); $('fc').textContent = F.length + ' shown';

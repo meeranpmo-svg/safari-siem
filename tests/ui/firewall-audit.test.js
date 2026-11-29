@@ -22,11 +22,13 @@ const S1 = { global: { admintimeout: 480, 'strong-crypto': 'disable' }, admins: 
   const configAudit = { list: () => [{ id: 'sw1', name: 'SW-SYN-CORE', vendor: 'h3c-comware', site: 'Riyadh', text: 'telnet server enable\nsnmp-agent community read cipher x', at: new Date().toISOString() }] };
   FA.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { config: {}, state, log: { error() {} }, fmgApi, netopsInstance: { configAudit }, noTimers: true });
   const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
-  let WHO = { user: 'op.syn', role: 'operator' }, AION = true; const asked = [], duty = [];
+  let WHO = { user: 'op.syn', role: 'operator' }, AION = true; const asked = [], duty = []; const siemQ = [];
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x');
     const json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     // the AI Security Administrator (stubbed here; its engine and adversarial tests are in the SIEM suite)
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q);
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'FW-SYN-HQ' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 50000 } : x.name === 'FW-SYN-JUB' ? { state: 'silent', last_log: Date.now() - 40 * 3600000, why: 'no log for 40 h <b>x</b>' } : { state: 'none', why: 'no log from this device in 30 days' })) }); }); return; }
     if (u.pathname === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
     if (u.pathname === '/api/soc/duty/items') { duty.push({ engineer: u.searchParams.get('engineer'), status: u.searchParams.get('status') });
       return json(200, { total: 1, items: [{ id: 'DI-7', engineer: 'fortigate', severity: 'high', title: 'FW-SYN-HQ admin access from any address ' + XSS, target: 'FW-SYN-HQ', status: 'open' }] }); }
@@ -49,6 +51,12 @@ const S1 = { global: { admintimeout: 480, 'strong-crypto': 'disable' }, admins: 
     const kp = (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ');
     ok(/Devices audited 3 2 firewall\(s\) · 1 switch/.test(kp) && /Critical \d+/.test(kp) && /2 any-any/.test(kp), 'tiles: ' + kp);
     ok((await p.$$('.g3 canvas')).length === 3, 'three charts');
+    // SIEM: does each audited device send its logs
+    await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    const sv = await p.$$eval('#devs tbody tr', (L) => L.map((r) => r.querySelector('b').textContent + '|' + r.querySelector('[data-siem]').textContent));
+    ok(sv.includes('FW-SYN-HQ|SIEM ✓') && sv.includes('FW-SYN-JUB|SIEM silent') && sv.includes('SW-SYN-CORE|not in SIEM'), 'each device: its logs in the SIEM or not: ' + JSON.stringify(sv));
+    ok(/1 \/ 3/.test(await p.textContent('#siemt')) && /2 not sending logs/.test(await p.textContent('#siemt')) && siemQ.length >= 1 && siemQ[0].servers.length === 3, 'the tile; asked for the audited devices');
+    ok(/no log for 40 h <b>x<\/b>/.test(await p.getAttribute('#devs [data-siem="FG2"] .res', 'title')), 'why on hover, escaped');
     if (process.env.SHOT) { await p.waitForTimeout(800); await p.screenshot({ path: process.env.SHOT }); }   // optional: a picture for review
     ok(/critical finding/.test(await p.textContent('#ins')) && /partly checked/.test(await p.textContent('#ins')), 'what the AI noticed');
     ok(/FW-01/.test(await p.textContent('#top')), 'most common failures');
