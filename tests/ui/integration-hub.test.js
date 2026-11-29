@@ -95,7 +95,9 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
         sflow: ['config system sflow', 'end'], interfaces: { netflow: ['config system interface', '    edit "<WAN_PORT>"', '        set netflow-sampler both', '    next', 'end'], sflow: ['config system interface', 'end'] }, rollback_syslog: ['config log syslogd2 setting', '    set status disable', 'end'], rollback_netflow: ['config system netflow', 'end'], notes: [q.get('fleet') ? 'Through FortiManager: a CLI template (synthetic).' : 'syslogd2 (synthetic).'] }); }
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/tls\/peek$/.test(u)) return body((b) => json(200, { fingerprint256: 'EF:'.repeat(31) + 'EF', subject: 'FGT-SYN', issuer: 'FGT-SYN', self_signed: true, host: '10.50.0.1', port: b.port || 443 }));
     if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: OB, sites: [{ id: 'hq', name: 'HQ (synthetic)' }, { id: 'dc', name: 'DC (synthetic)' }] });
-    if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { OB.push({ id: b.id, kind: b.kind, match_ip: b.match_ip, site: b.site, state: 'waiting' }); json(200, { source: b }); });
+    if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { OB.push({ id: b.id, kind: b.kind, match_ip: b.match_ip, site: b.site, label: b.label, state: 'waiting' }); json(200, { source: b, siem: { host: 'siem.synthetic.test', ip: '10.0.0.50', syslog_port: 5514 } }); });
+    if (/^\/api\/soc\/onboard\/sources\/[^/]+\/test$/.test(u)) return body(() => json(200, { id: 'x', state: 'receiving', events_24h: 1234, hosts: ['10.70.0.1', '10.70.0.2'] }));
+    if (/^\/api\/soc\/onboard\/sources\/[^/]+$/.test(u) && req.method === 'DELETE') { const id = decodeURIComponent(u.split('/').pop()); calls.push(['DELETE', u]); OB = OB.filter((x) => x.id !== id); return json(200, { removed: id }); }
     if (u === '/api/soc/netflow/status') return json(200, { settings: { enabled: NF.enabled, ports: { sflow: 6343 } }, exporters: NF.exporters, unknown_senders: [] });
     if (u === '/api/soc/netflow/exporters' && req.method === 'POST') return body((b) => { NF.exporters.push({ id: 'e' + NF.exporters.length, ip: b.ip, name: b.name, last_seen: 0 }); json(200, { exporter: b }); });
     if (u === '/api/soc/netflow/settings' && req.method === 'POST') return body((b) => { NF.enabled = !!b.enabled; json(200, { settings: { enabled: NF.enabled } }); });
@@ -406,6 +408,19 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.selectOption('#mf [name=site]', 'dc'); await page.click('#msave'); ok(await wait(() => /IP address: like/.test(document.body.innerText)), 'no IP: refused');
     await page.fill('#mf [name=ip]', '10.40.0.1'); await page.click('#msave'); await page.waitForTimeout(400);
     ok(calls.some((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST' && c[2].match_ip === '10.40.0.1' && c[2].label === 'FGT-BR-SYN'), 'registered with the IP given');
+    // NewEvol log collectors: one trusted relay source per collector IP, then the forwarding settings for the collector, in the hub's own window
+    ok(await wait(() => !!document.querySelector('#cn-newevol [data-act=add]')), 'NewEvol card: Add');
+    await page.click('#cn-newevol [data-act=add]'); await page.waitForSelector('#mf [name=match_ip]');
+    await page.fill('#mf [name=name]', 'NEV-COLL-SYN'); await page.fill('#mf [name=match_ip]', 'not-an-ip'); await page.click('#msave');
+    ok(await wait(() => /Collector IP: an IPv4 address/.test(document.body.innerText)), 'a bad collector IP: refused, naming the field');
+    ok(!calls.some((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST' && c[2].kind === 'newevol-collector'), 'nothing registered for a bad IP');
+    await page.fill('#mf [name=match_ip]', '10.70.0.9'); await page.click('#msave');
+    ok(await wait(() => /Forward a copy from the NewEvol collector 10\.70\.0\.9/.test((document.getElementById('modal') || {}).innerText || '')), 'the forwarding settings shown after registering');
+    const nm = await page.textContent('#modal'); ok(/Destination\s+10\.0\.0\.50/.test(nm) && /Port\s+5514/.test(nm) && /keep the original sender/.test(nm) && /allow TCP\/UDP 5514 from 10\.70\.0\.9 to 10\.0\.0\.50/.test(nm), 'SIEM IP, port, raw with the original header, the firewall rule: ' + nm.slice(0, 300));
+    const nv = calls.find((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST' && c[2].kind === 'newevol-collector'); ok(nv && nv[2].id === 'nev-nev-coll-syn' && nv[2].match_ip === '10.70.0.9' && nv[2].label === 'NEV-COLL-SYN', 'registered as a newevol-collector source by its IP');
+    await page.click('#msave'); ok(await wait(() => /collector 10\.70\.0\.9/.test(document.getElementById('cn-newevol').innerText)), 'on the card');
+    await page.click('#cn-newevol [data-act=test][data-id="nev-nev-coll-syn"]'); ok(await wait(() => /Receiving - 1234 events in 24 h from 2 device\(s\)/.test(document.body.innerText)), 'Test: receiving, with the devices behind it');
+    ok(!dialogs, 'NewEvol: no browser pop-ups');
     // standalone FortiGates: Add API key / Replace API key - the key, the certificate read and confirmed (a changed one said loudly), saved, polled
     ok(await wait(() => !!document.querySelector('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]')) && !!(await page.$('#cn-fgdirect [data-act="x-rekey"][data-id="FGT-BR-SYN"]')) && !(await page.$('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-BR-SYN"]')), 'Add API key without a key, Replace API key with one');
     await page.click('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]'); await page.waitForSelector('#mf [name=token]'); ok(/execute api-user generate-key zyb-ro/.test(await page.textContent('#modal')), 'the read-only API admin lines');
