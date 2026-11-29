@@ -454,7 +454,7 @@ function createClient(o) {
 
   function connectTo(s) {
     return new Promise(function (resolve, reject) {
-      const tlsOpts = s.pin ? { rejectUnauthorized: false, minVersion: 'TLSv1.2' } : { ca: ca, rejectUnauthorized: true, minVersion: 'TLSv1.2',
+      const tlsOpts = s.pin ? { rejectUnauthorized: false, minVersion: 'TLSv1.2', ciphers: CIPHERS } : { ca: ca, rejectUnauthorized: true, minVersion: 'TLSv1.2', ciphers: CIPHERS,
         checkServerIdentity: function (_h, cert) { return tls.checkServerIdentity(s.servername, cert); } };
       if (!net.isIP(s.servername)) tlsOpts.servername = s.servername;
       const dial = s.ip || s.host;
@@ -580,7 +580,11 @@ function all(entry, name) { return (entry && entry.attrs[String(name).toLowerCas
 const ad = { UAC: UAC, fileTimeToMs: fileTimeToMs, intervalToMs: intervalToMs, generalizedTimeToMs: generalizedTimeToMs, sidToString: sidToString,
   firstRdnValue: firstRdnValue, first: first, all: all, IN_CHAIN: OID.IN_CHAIN };
 
-module.exports = {
+// LDAPS never offers a finite-field Diffie-Hellman (DHE) key exchange: a domain controller that prefers DHE often uses a 1024-bit group,
+// which OpenSSL rightly refuses ("dh key too small"). Without DHE in the offer the DC picks ECDHE (or RSA) with AES-GCM - nothing is
+// weakened, one weaker option is removed. TLS 1.3 is not affected (it has no DHE suites in Node's list).
+const CIPHERS = tls.DEFAULT_CIPHERS + ':!kDHE';
+module.exports = { CIPHERS,
   createClient: createClient, parseServer: parseServer, LdapError: LdapError, escapeFilter: escapeFilter, escapeDN: escapeDN,
   parseFilter: parseFilter, encodeFilter: encodeFilter, ad: ad, OID: OID, RESULT: RESULT, MAX_PAGE: MAX_PAGE,
   _ber: { tlv: tlv, berInt: berInt, berStr: berStr, readTLV: readTLV, children: children, readInt: readInt, readStr: readStr,

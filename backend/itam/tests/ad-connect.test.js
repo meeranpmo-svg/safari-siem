@@ -132,6 +132,27 @@ test('a handshake refused at TLS 1.2: one thing changed at a time says which - S
   assert.ok(s.audits('ad_connect.certificate').length >= 1);
 });
 
+test('a DC that prefers DHE with a 1024-bit group ("dh key too small"): the platform does not offer DHE, so ECDHE is used; a DHE-only DC is explained with the fix', async (t) => {
+  // real local TLS servers (SYNTHETIC certificates) with the 1024-bit Oakley group 2 (RFC 2409) as the DH parameters
+  const tlsM = require('node:tls'), crypto = require('node:crypto'), ca = makeCA('Synthetic DHE Root CA'), leaf = makeServerCert(ca, { cn: 'dc01.corp-hq.com', dns: ['dc01.corp-hq.com'] });
+  const len = (n) => (n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([0x81, n]) : Buffer.from([0x82, n >> 8, n & 255]));
+  const int = (b) => { if (b[0] & 0x80) b = Buffer.concat([Buffer.from([0]), b]); return Buffer.concat([Buffer.from([2]), len(b.length), b]); };
+  const g2 = crypto.getDiffieHellman('modp2'), body = Buffer.concat([int(g2.getPrime()), int(Buffer.from([2]))]);
+  const dhparam = '-----BEGIN DH PARAMETERS-----\n' + Buffer.concat([Buffer.from([0x30]), len(body.length), body]).toString('base64').replace(/(.{64})/g, '$1\n').trim() + '\n-----END DH PARAMETERS-----\n';
+  const serve = async (ciphers) => { const v = tlsM.createServer({ key: leaf.key, cert: leaf.cert + ca.cert, dhparam, ciphers: ciphers + ':@SECLEVEL=0', honorCipherOrder: true, maxVersion: 'TLSv1.2' }, (k) => k.end());
+    v.on('tlsClientError', () => { /* the refused handshakes are the point */ }); await new Promise((r) => v.listen(0, '127.0.0.1', r)); t.after(() => v.close()); return v.address().port; };
+  const s = await setup(t), cert = (port) => s.call('POST', '/ad-connect/certificate', { server: 'dc01.corp-hq.com:' + port, ip: '127.0.0.1' });
+  // the DCs on the screenshot: DHE first (1024-bit group), ECDHE also on - read normally, over ECDHE
+  let r = await cert(await serve('DHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384')); assert.equal(r.status, 200, r.raw);
+  assert.equal(r.json.root.fingerprint256, new crypto.X509Certificate(ca.cert).fingerprint256);
+  // the LDAP client offers no DHE either (sign-in and import go through it)
+  assert.ok(/:!kDHE$/.test(require('../engine/discovery/ldap-client').CIPHERS));
+  // a DC offering only DHE: named, with the size of its group and the fix - not the raw OpenSSL text
+  r = await cert(await serve('DHE-RSA-AES256-GCM-SHA384')); assert.equal(r.status, 424, r.raw);
+  assert.match(r.json.error, /only with a Diffie-Hellman \(DHE\) key exchange using a 1024-bit group/); assert.match(r.json.error, /Enable-TlsCipherSuite -Name TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384/);
+  assert.match(r.json.error, /KeyExchangeAlgorithms\\Diffie-Hellman: ServerMinKeyBitLength = 0x800/); assert.doesNotMatch(r.json.error, /routines|statem/, 'no raw OpenSSL text');
+});
+
 test('a SHA-1 certificate means a SHA-1 CA: the fix starts at the CA (or the pin), not with a template on that CA; a SHA-256 certificate on a SHA-1-only key gets the template fix', async (t) => {
   const nf = () => Object.assign(new Error('nf'), { code: 'ENOTFOUND' });
   const W = (sig, bits, s1) => ({ state: 'weak', detail: { protocol: 'TLSv1.2', cipher: 'TLS_DHE_RSA_WITH_AES_256_GCM_SHA384', bits, sig, sha1_handshake: s1 } });
