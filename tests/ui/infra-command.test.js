@@ -12,13 +12,16 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-infra.js'), 'utf8'))(win);
 const BASE = win.ZYB_POC[0].data();
-let WHO = { user: 'nora.poc', role: 'operator' }, posted = [], NOAZ = false;
+let WHO = { user: 'nora.poc', role: 'operator' }, posted = [], NOAZ = false, SIEMUP = true; const siemAsked = [];
 function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].title += ' ' + XSS; v.stack[0].host.vms[0].name += ' ' + XSS; if (NOAZ) { v.sources.azure = false; v.cloud = []; } return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/itam/infra/unified') return json(200, view());
     if (u.pathname === '/api/itam/infra/unified/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { posted.push(JSON.parse(b)); json(200, { answer: 'HQ-ENC-01 bay 5 is at risk: ' + XSS, proposed: ['HPA-00042'] }); }); return; }
+    // connected to the SIEM or not: hosts whose name ends in an odd digit send logs, VMs never, Azure VMs are set up but silent (synthetic)
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { if (!SIEMUP) return json(502, { error: 'down' }); let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemAsked.push(q);
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, /HV0[13579]$/.test(x.name) ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 900 } : /^AZ-|^HQ-ERP-01$/.test(x.name) ? { state: 'registered', why: 'set up <b>x</b>' } : { state: 'none', why: 'no log in 30 days' })) }); }); return; }
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -51,7 +54,21 @@ function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].tit
     await p.click('#kp [data-go="foc"]'); ok(true, 'a tile scrolls');
     await p.fill('#q', 'which server puts running VMs at risk?'); await p.click('#askb'); await p.waitForFunction(() => /is at risk/.test(document.getElementById('ans').textContent));
     ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#ans')) && /HPA-00042/.test(await p.textContent('#ans')) && posted[0].question === 'which server puts running VMs at risk?', 'the AI answer stays text, the proposal named'); await p.close();
-    WHO = { user: 'vera.poc', role: 'viewer' }; p = await open(); ok(await p.$eval('#askc', (e) => e.hidden), 'a viewer reads, no AI'); await p.close();
+    await p.close();
+    // connected to the SIEM or not: Hyper-V hosts, each VM (a dot), Azure VMs, hosts without hardware; a tile; one question
+    p = await open(); await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    const q0 = siemAsked[siemAsked.length - 1].servers.map((x) => x.name);
+    ok(q0.includes('HQHV01') && q0.includes('JEDHV01') && q0.some((x) => /^HQ-ERP-01$/.test(x)) && q0.some((x) => /-01$/.test(x)) && q0.every((x) => !/ \(POC\)$/.test(x)), 'one question: hosts, VMs and Azure VMs, by name: ' + q0.length);
+    ok(/SIEM connected/.test(await p.textContent('#lanes')) && /not in SIEM/.test(await p.textContent('#lanes')), 'hosts in the stack: connected or not');
+    ok((await p.$$('#lanes .vm .sd.bad')).length > 10 && /not in SIEM - no log in 30 days/.test(await p.getAttribute('#lanes .vm .sd.bad', 'title')), 'each VM: a dot, why on hover');
+    ok(/SIEM set up, no logs/.test(await p.textContent('#az')) && !(await p.$('#az b b')), 'Azure VMs: their SIEM state, escaped');
+    ok(/JEDHV01 SIEM connected/.test(await txt(p, '#orph')) && /JEDHV02 not in SIEM/.test(await txt(p, '#orph')), 'hosts without hardware: a SIEM column');
+    const st = await txt(p, '#siemt'); ok(/Sending to SIEM \d+ \/ \d+ \d+ not sending logs/.test(st), 'the tile: ' + st);
+    await p.selectOption('#fs', 'risk'); ok(/SIEM (connected|set up|not in SIEM)/.test(await p.textContent('#lanes')) && !/SIEM …/.test(await p.textContent('#lanes')), 'a filter redraw keeps the SIEM state'); await p.close();
+    SIEMUP = false; p = await open(); await p.waitForFunction(() => /SIEM unknown/.test(document.getElementById('lanes').textContent));
+    ok(!/not in SIEM/.test(await p.textContent('#lanes')) && /\?/.test(await txt(p, '#siemt .v')), 'the SIEM not answering: unknown, never "not in SIEM"'); await p.close(); SIEMUP = true;
+    p = await open();
+    WHO = { user: 'vera.poc', role: 'viewer' }; await p.close(); p = await open(); ok(await p.$eval('#askc', (e) => e.hidden), 'a viewer reads, no AI'); await p.close();
     WHO = { user: 'nora.poc', role: 'operator' }; NOAZ = true; p = await open(); ok(/Azure is not connected/.test(await txt(p, '#az')) && /Azure - not connected/.test(await p.textContent('#src')), 'a source not connected is said'); await p.close(); NOAZ = false;
     p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1, 'POC mode, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "infra-command.html"') && / infra-command\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
