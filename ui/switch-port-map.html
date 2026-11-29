@@ -22,6 +22,7 @@ main{max-width:1600px;margin:0 auto;padding:18px 16px 60px}
 .face .port{cursor:pointer}.face .port:hover rect.p{stroke:#fff;stroke-width:1.6}.face .port.on rect.p{stroke:#fff;stroke-width:2.2}
 .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--d-mute);margin-top:8px}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-2px}
 .note{color:var(--d-mute);font-size:12.5px;padding:10px;border:1px dashed var(--d-line);border-radius:10px}
+#aisa .aig{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}@media (max-width:900px){#aisa .aig{grid-template-columns:1fr}}#aisa .wk{border-left:3px solid #4299e1;padding:5px 9px;margin:5px 0;border-radius:4px;background:rgba(255,255,255,.02);font-size:13px}#aisa .wk.bad{border-color:#e5484d}#aisa .wk.warn{border-color:#f59f00}#aisa .chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}#aisa textarea{width:100%;min-height:60px;box-sizing:border-box}
 table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;color:var(--d-mute);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid var(--d-line)}td{padding:7px 8px;border-bottom:1px solid #1b2030;vertical-align:top}
 tr.rk{cursor:pointer}tr.rk:hover td{background:#151924}
 .inp,select.inp{background:#0b0d12;color:var(--d-ink);border:1px solid var(--d-line);border-radius:8px;padding:6px 9px;font:13px Inter,"Segoe UI",system-ui,sans-serif;width:100%}
@@ -40,6 +41,7 @@ tr.rk{cursor:pointer}tr.rk:hover td{background:#151924}
  <section class="card" id="findcard" hidden><div class="row"><input class="inp" id="fq" style="max-width:420px" placeholder="Where is it plugged in? MAC, IP or host name"><button class="btn pri" type="button" id="fgo"><i class="ti ti-search"></i>Find</button></div><div id="fres"></div></section>
  <div class="lay"><div id="list"></div><div id="sw"></div></div>
 </div>
+<section class="card" id="aisa"><h2>🤖 AI Security Administrator <span class="c" id="aistat">checking…</span></h2><div class="sm mute">The security side of the ports: which devices are plugged in and how risky they are (cloned MACs, identity changes, a hub on a shared port, flapping), never the user names. It proposes authorise or quarantine; a different person with the firewall approval scope approves - never the AI, never the person who asked - and a person carries out a quarantine. Port and VLAN changes stay with the AI port engineer above.</div><div class="aig"><div><h3 class="sm" style="margin:10px 0 4px">What the AI Network Access Engineer is working on</h3><div id="aiw"><div class="note">Loading…</div></div></div><div><div id="aiask" hidden><h3 class="sm" style="margin:10px 0 4px">Ask it <span class="sm mute" id="aiabout"></span></h3><div class="chips"><button type="button" class="btn sm" data-aiq="Which devices on the switch ports are the riskiest, and what should be done with each?">Riskiest devices</button><button type="button" class="btn sm" data-aiq="Which access ports have an unmanaged switch or hub behind them?">Hubs on ports</button><button type="button" class="btn sm" data-aiq="Is any MAC address cloned, flapping between ports or seen at two sites at once?">Cloned / flapping</button><button type="button" class="btn sm" data-aiq="Which devices are on a switch port but never seen by a FortiGate, and is that a concern?">Not via FortiGate</button></div><textarea class="inp" id="aisq" maxlength="2000" aria-label="Question for the AI Security Administrator" placeholder="Is the device on port GE1/0/4 safe? Which ports should be quarantined?"></textarea><div class="row" style="margin-top:6px"><button class="btn pri" type="button" id="aisb">Ask</button></div><div id="aians" aria-live="polite"></div></div><div id="aiview" class="note" hidden>Asking the AI Security Administrator needs the operator role.</div></div></div></section>
 </main>
 <div class="tip" id="tip" hidden></div>
 <script>
@@ -183,6 +185,29 @@ tr.rk{cursor:pointer}tr.rk:hover td{background:#151924}
       $('fres').innerHTML=r.results.length?'<table style="margin-top:10px"><thead><tr><th>Switch</th><th>Port</th><th>MAC</th><th>IP</th><th>Host / neighbour</th><th>VLAN</th><th>Read</th></tr></thead><tbody>'+r.results.map(function(x){return '<tr class="rk" data-sw="'+esc(x.device)+'"><td>'+esc(x.switch)+' <span class="sm mute">'+esc(x.site)+'</span></td><td class="mono">'+esc(x.port)+'</td><td class="mono">'+esc(x.mac||'')+'</td><td class="mono">'+esc(x.ip||'')+'</td><td>'+esc(x.host||x.neighbour||'')+'</td><td>'+esc(x.vlan==null?'':x.vlan)+'</td><td class="sm">'+esc(when(x.read_at))+'</td></tr>';}).join('')+'</tbody></table>':note('Not found on any switch read so far.');}).catch(function(e){toast(e.message);});}
     if(id==='ask'){var aq=$('aq').value.trim();if(aq.length<3)return toast('Type a question');el.disabled=true;el.textContent='Thinking…';return api('POST','/portmap/ai/ask',{question:aq+(M?' (switch: '+M.device.id+')':'')}).then(function(r){ANS=r;drawSw();}).catch(function(e){el.disabled=false;el.textContent='Ask';toast(e.message);});}
   });
-  req('GET','/dashboards/whoami.json').then(function(w){ROLE=String((w&&w.role)||'viewer').toLowerCase();}).catch(function(){ROLE='viewer';/* no identity: read-only */}).then(load);
+  // ---- the AI Security Administrator (the same guarded assistant as the FortiGate and NAC pages; its NAC tools read the switch ports) ----
+  var AIWN='AI Network Access Engineer';
+  function aiLoad(){
+    $('aiask').hidden=!can('operator');$('aiview').hidden=can('operator');
+    req('GET','/api/soc/netops/fortigate-admin').then(function(v){var a=(v&&v.ai)||{};$('aistat').textContent=a.enabled?'AI on':'AI off'+(a.reason?' - '+a.reason:'');$('aisb').disabled=!a.enabled;},
+      function(e){$('aistat').textContent=e.status===503?'AI status not read - FortiManager is not connected yet':e.status===404?'not on this SIEM yet - run the platform update':'status not read ('+e.message+')';$('aisb').disabled=e.status===404;});
+    // its work names devices (MAC, IP, host): analysts and above, like the device lists on this page
+    if(!can('analyst')){$('aiw').innerHTML='<div class="note">Its work names devices - visible to analysts and above.</div>';return;}
+    req('GET','/api/soc/duty/items?status=open&engineer=nac&limit=12').then(function(r){var it=(r&&r.items)||[];
+      $('aiw').innerHTML=it.length?it.map(function(x){var sv=String(x.severity||'info');return '<div class="wk '+(sv==='critical'||sv==='high'?'bad':sv==='medium'?'warn':'')+'">'+sevPill(sv)+' '+esc(x.title||x.kind||x.id)+(x.target?' <span class="sm mute">'+esc(x.target)+'</span>':'')+' <span class="sm mute">· '+esc(x.status||'')+'</span></div>';}).join('')
+        +((r.total||0)>it.length?'<div class="sm mute">'+esc(r.total-it.length)+' more</div>':'')+'<p class="sm"><a href="ai-team.html#engineer='+encodeURIComponent(AIWN)+'">All its work in AI Team →</a> · <a href="fortigate-nac.html">Network Access Control →</a></p>'
+        :'<div class="note">Nothing open - no device on the switch ports needs a decision.</div>';},
+      function(e){$('aiw').innerHTML='<div class="note">Its work could not be read ('+esc(e.message)+').</div>';});
+  }
+  function aiScope(){var sw=M&&M.device?M.device.name:'';$('aiabout').textContent=sw?'- about the devices on '+sw:'';return sw;}
+  function aiAsk(){
+    var q=$('aisq').value.trim();if(q.length<3)return toast('Type a question first');
+    var sw=aiScope();$('aisb').disabled=true;$('aians').innerHTML='<div class="ans">Thinking…</div>';
+    req('POST','/api/soc/netops/fortigate-admin/ask',{question:('About the devices on the switch ports'+(sw?' of switch '+sw:'')+' (Network Access Control): '+q).slice(0,2000)}).then(function(r){
+      $('aians').innerHTML='<div class="ans">'+esc(r.answer||'')+'</div>'+(r.proposed&&r.proposed.length?'<div class="note" style="margin-top:8px">Proposed for approval: <b>'+r.proposed.map(esc).join(', ')+'</b> - in <a href="fortigate-nac.html">Network Access Control</a> → Decisions; a different person approves.</div>':'');},
+      function(e){$('aians').innerHTML='<div class="note">'+esc(e.message)+'</div>';}).then(function(){$('aisb').disabled=false;});
+  }
+  document.addEventListener('click',function(ev){var t=ev.target,c=t.closest&&t.closest('[data-aiq]');if(c){$('aisq').value=c.getAttribute('data-aiq');aiScope();$('aisq').focus();return;}if(t.id==='aisb')aiAsk();});
+  req('GET','/dashboards/whoami.json').then(function(w){ROLE=String((w&&w.role)||'viewer').toLowerCase();}).catch(function(){ROLE='viewer';/* no identity: read-only */}).then(function(){load();aiLoad();});
 })();
 </script></body></html>

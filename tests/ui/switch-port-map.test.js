@@ -56,10 +56,14 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
   await dispatch('PUT', '/api/soc/netops/devices/acc-syn/credentials', {}, { ssh: { username: 'ro', password: 'Pw-ro-123' } }, 'admin', 'syed');
   await dispatch('POST', '/api/soc/netops/devices/acc-syn/ssh/hostkey', {}, {}, 'admin', 'syed');
   await dispatch('POST', '/api/soc/netops/devices/acc-syn/ssh/trust', {}, { fingerprint: 'SHA256:abc' }, 'admin', 'syed');
-  let WHO = { user: 'nora.syn', role: 'operator' };
+  let WHO = { user: 'nora.syn', role: 'operator' }, AION = true; const aiAsked = [], aiDuty = [];
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    // the AI Security Administrator (stubbed; its engine and adversarial tests are in the SIEM suite)
+    if (u.pathname === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
+    if (u.pathname === '/api/soc/duty/items') { aiDuty.push({ engineer: u.searchParams.get('engineer'), role: WHO.role }); return json(200, { total: 1, items: [{ id: 'DI-5', engineer: 'nac', severity: 'medium', title: 'hub behind ACC-SYN Gi1/0/4 (3c52.82aa.0004) <img src=x onerror=window.__xss=1>', target: '3c52.82aa.0004', status: 'open' }] }); }
+    if (u.pathname === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { aiAsked.push(JSON.parse(b)); json(200, { answer: 'Gi1/0/4 has 3 devices behind it <img src=x onerror=window.__xss=1>', proposed: ['NAC-00003'] }); }); return; }
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await dispatch(req.method, u.pathname, Object.fromEntries(u.searchParams), b ? JSON.parse(b) : {}, WHO.role, WHO.user); json(r.c, r.b); }); return; }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not found' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
@@ -112,6 +116,12 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
     const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 10000 }), p.click('#xls')]);
     ok(/^switch-ports-ACC-SYN-\d{4}-\d{2}-\d{2}\.xlsx$/.test(dl.suggestedFilename()), 'Excel export');
     await p.click('[data-tab="ai"]'); ok(/AI port engineer is off/.test(await T(p)), 'AI off says why');
+    // the AI Security Administrator: its work, a question scoped to the switch, the proposal named and where it is approved
+    ok(await wait(p, () => /hub behind ACC-SYN/.test(document.getElementById('aiw').textContent)) && /AI on/.test(await p.textContent('#aistat')) && aiDuty.some((d) => d.engineer === 'nac'), 'AI Security Administrator: status and the AI Network Access Engineer\'s work');
+    await p.click('[data-aiq="Which access ports have an unmanaged switch or hub behind them?"]'); ok(/about the devices on ACC-SYN/.test(await p.textContent('#aiabout')), 'AI: scoped to the open switch');
+    await p.click('#aisb'); ok(await wait(p, () => /3 devices behind it/.test(document.getElementById('aians').textContent)), 'AI: answered');
+    ok(aiAsked.length === 1 && aiAsked[0].question === 'About the devices on the switch ports of switch ACC-SYN (Network Access Control): Which access ports have an unmanaged switch or hub behind them?', 'AI: the question sent: ' + JSON.stringify(aiAsked[0]));
+    ok(/NAC-00003/.test(await p.textContent('#aians')) && (await p.$eval('#aians a', (a) => a.getAttribute('href'))) === 'fortigate-nac.html', 'AI: the proposal named, approved in Network Access Control');
     ok(!(await p.evaluate(() => window.__xss)), 'a hostile host name stayed text');
     // viewer
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url); await wait(p, () => document.querySelector('.face .port'));
@@ -120,6 +130,8 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
     ok(await wait(p, () => /visible to analysts and above/.test(document.getElementById('sw').textContent)), 'viewer: devices hidden, says why');
     ok(!/3c52\.82aa|0011\.2233|10\.10\.0\.21|LT-/.test(await p.textContent('body')), 'viewer: no MAC, IP or host name anywhere');
     ok(!(await p.$('#readnow')) && !(await p.$('[data-fix]')), 'viewer: no actions');
+    ok(await p.$eval('#aiask', (e) => e.hidden) && /analysts and above/.test(await p.textContent('#aiw')) && !aiDuty.some((d) => d.role === 'viewer'), 'viewer: no AI questions, its work (which names devices) not even read');
+    WHO = { user: 'nora.syn', role: 'operator' }; AION = false; await p.goto(url); ok(await wait(p, () => /AI off/.test(document.getElementById('aistat').textContent)) && await p.$eval('#aisb', (b) => b.disabled), 'AI off: said, Ask disabled');
     const nav = fs.readFileSync(path.join(DASH, 'vendor', 'zyb-nav.js'), 'utf8');
     ok(/"h": "switch-port-map.html"/.test(nav) && /switch-port-map\.html/.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(/portmap: 'switch-port-map\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-menu.js'), 'utf8')), 'the portal\'s sample "Switch Port Mapping" opens this page');
