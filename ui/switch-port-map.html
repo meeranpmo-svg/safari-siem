@@ -64,15 +64,34 @@ tr.rk{cursor:pointer}tr.rk:hover td{background:#151924}
   function findingsOf(p){return M.findings.filter(function(f){return f.port===p;});}
   // ---------- load
   function load(){$('err').hidden=true;return api('GET','/portmap').then(function(s){S=s;$('main').hidden=false;$('me').textContent=can('operator')?'Operator - read switches, confirm types, propose fixes':can('analyst')?'Analyst - MACs, IPs and host names visible':'Read-only - device addresses hidden (PDPL)';$('findcard').hidden=!can('analyst');
-      if(!SEL&&s.switches.length)SEL=(s.switches.find(function(x){return x.read_at;})||s.switches[0]).id;draw();return SEL?loadSw():null;})
+      if(!SEL&&s.switches.length)SEL=(s.switches.find(function(x){return x.read_at;})||s.switches[0]).id;draw();siemLoad();return SEL?loadSw():null;})
     .catch(function(e){$('main').hidden=true;$('err').hidden=false;$('err').innerHTML='<h2><i class="ti ti-alert-triangle"></i>The switch port map is not available</h2>'+note(e.status===404?'Not installed on the SIEM - run the update (update-platform.ps1).':e.message);});}
   function loadSw(){$('sw').innerHTML=note('Loading…');return api('GET','/portmap/switch/'+encodeURIComponent(SEL)).then(function(m){M=m;drawSw();}).catch(function(e){$('sw').innerHTML=note(e.message);});}
+  /* SIEM: does each switch send its syslog to the SIEM - the same state as Server Availability and the server pages (POST
+     /api/soc/netops/siem-presence by name and IP). A switch should, so "none" is "not in SIEM" here; the SIEM not answering is "?". */
+  var SP={},SPAT=0,SPC={receiving:'v-ok',silent:'v-warn',registered:'v-warn',none:'v-bad'},SPL={receiving:'SIEM ✓',silent:'SIEM silent',registered:'SIEM set up, no logs',none:'not in SIEM',unknown:'SIEM ?'};
+  function siemTip(x){if(!x)return 'checking the SIEM…';if(x.state==='receiving'){var a=Math.round((Date.now()-x.last_log)/60000);return 'syslog arriving - last '+(a<90?a+' min':Math.round(a/60)+' h')+' ago, '+Number(x.events_24h||0).toLocaleString()+' in 24 h';}
+    return x.why||(x.state==='unknown'?'the SIEM did not answer':'');}
+  function siemHtml(x){return '<span class="pill '+(x?SPC[x.state]||'v-mute':'v-mute')+'" title="'+esc(siemTip(x))+'">'+esc(x?SPL[x.state]||'SIEM ?':'SIEM …')+'</span>';}
+  function siemPaint(){[].forEach.call(document.querySelectorAll('[data-siem]'),function(el){el.innerHTML=siemHtml(SP[el.getAttribute('data-siem')]);});
+    var all=(S&&S.switches||[]).map(function(x){return SP[x.id];}).filter(Boolean),okn=all.filter(function(x){return x.state==='receiving';}).length,known=all.filter(function(x){return x.state!=='unknown';}).length,k=$('siemk');
+    if(k&&all.length){var n=k.querySelector('.n');n.textContent=known?okn+' / '+all.length:'?';n.style.color=!known?'':okn===all.length?'':'#f5b544';}}
+  function siemLoad(){
+    if(!S||!S.switches||!S.switches.length)return;if(Date.now()-SPAT<120000&&Object.keys(SP).length){siemPaint();return;}
+    var L2=S.switches.slice(0,500),keys=L2.map(function(x){return x.id;});
+    var x=new XMLHttpRequest();x.open('POST','/api/soc/netops/siem-presence');x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;x.setRequestHeader('Content-Type','application/json');
+    var fail=function(why){keys.forEach(function(k){SP[k]={state:'unknown',why:why};});siemPaint();};
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* the status says it */}
+      if(x.status>=200&&x.status<300&&j&&j.servers){SPAT=Date.now();j.servers.forEach(function(r,i){if(keys[i])SP[keys[i]]=r;});siemPaint();}
+      else fail(x.status===404?'the SIEM on this platform does not have this check yet - run the platform update':'the SIEM answered '+x.status);};
+    x.onerror=x.ontimeout=function(){fail('the SIEM is not reachable from this page');};
+    x.send(JSON.stringify({servers:L2.map(function(s2){return {name:String(s2.name||s2.id).slice(0,253),ip:/^\d{1,3}(\.\d{1,3}){3}$/.test(s2.ip||'')?s2.ip:''};})}));}
   function draw(){var t=S.totals;function kp(n,l,c){return '<div class="kpi"><div class="n" style="color:'+(c||'inherit')+'">'+esc(n)+'</div><div class="l">'+esc(l)+'</div></div>';}
-    $('kpis').innerHTML=kp(t.read+' / '+t.switches,'switches read',t.read<t.switches?'#f5b544':'')+kp(t.ports,'ports')+kp(t.connected,'connected')+kp(t.unused,'unused 30+ days')+kp(t.err,'err-disabled',t.err?'#ff7b80':'')+kp(t.endpoints,'devices plugged in')+kp(t.high+' / '+t.findings,'high / all findings',t.high?'#ff7b80':'');
+    $('kpis').innerHTML=kp(t.read+' / '+t.switches,'switches read',t.read<t.switches?'#f5b544':'')+kp(t.ports,'ports')+kp(t.connected,'connected')+kp(t.unused,'unused 30+ days')+kp(t.err,'err-disabled',t.err?'#ff7b80':'')+kp(t.endpoints,'devices plugged in')+kp(t.high+' / '+t.findings,'high / all findings',t.high?'#ff7b80':'')+'<div class="kpi" id="siemk"><div class="n">…</div><div class="l">switches sending syslog to the SIEM</div></div>';
     if(!S.switches.length){$('list').innerHTML=note('No Cisco IOS switch in the AI Network Engineer inventory. Add the switches there (Devices), store a read-only SSH login and trust the host key - the port map then reads them every '+S.thresholds.every_h+' hours.');$('sw').innerHTML='';return;}
     $('list').innerHTML=S.switches.map(function(x){var c=x.counts,pct=c?Math.round(c.connected/Math.max(1,c.total)*100):0;
       return '<div class="sw'+(x.id===SEL?' sel':'')+'" data-sw="'+esc(x.id)+'"><div class="row"><b>'+esc(x.name)+'</b><span class="sp"></span>'+(x.read_at?(x.high?pill(x.high+' high','v-bad'):x.findings?pill(x.findings,'v-warn'):pill('ok','v-ok')):pill('not read','v-mute'))+'</div>'
-        +'<div class="sm mute">'+esc(x.site||'')+(x.model?' · '+esc(x.model):'')+'</div>'
+        +'<div class="sm mute">'+esc(x.site||'')+(x.model?' · '+esc(x.model):'')+' <span data-siem="'+esc(x.id)+'">'+siemHtml(SP[x.id])+'</span></div>'
         +(c?'<div class="sm">'+c.connected+' of '+c.total+' ports in use · '+c.unused+' unused'+(x.forecast&&x.forecast.days_to_full!=null?' · full in ~'+x.forecast.days_to_full+' days':'')+'</div><div class="bar"><i style="width:'+pct+'%;background:'+(pct>=90?'#e5484d':pct>=75?'#f59f00':'#2fb344')+'"></i></div>':'<div class="sm mute">'+esc(x.reason||'')+'</div>')+'</div>';}).join('');}
   // ---------- the faceplate
   function portColor(p){
@@ -111,7 +130,7 @@ tr.rk{cursor:pointer}tr.rk:hover td{background:#151924}
   function drawSw(){var m=M,v=$('sw');
     if(!m.read){v.innerHTML='<section class="card"><h2>'+esc(m.device.name)+' <span class="c">'+esc(m.device.ip)+'</span></h2>'+note(m.reason)+(can('operator')&&m.can_read?'<div class="row" style="margin-top:10px"><button class="btn pri" type="button" id="readnow"><i class="ti ti-download"></i>Read now</button></div>':'')+'</section>';return;}
     var c=m.counts,L=[['status','Status'],['vlan','VLAN'],['type','Device type'],['util','Utilisation'],['poe','PoE'],['find','Findings']];
-    var h='<section class="card"><h2>'+esc(m.device.name)+' <span class="c">'+esc([m.device.ip,[m.device.model,m.device.version].filter(Boolean).join(' '),'read '+when(m.read.at)+' by '+m.read.by].filter(Boolean).join(' · '))+'</span><span class="sp"></span>'
+    var h='<section class="card"><h2>'+esc(m.device.name)+' <span data-siem="'+esc(m.device.id)+'">'+siemHtml(SP[m.device.id])+'</span> <span class="c">'+esc([m.device.ip,[m.device.model,m.device.version].filter(Boolean).join(' '),'read '+when(m.read.at)+' by '+m.read.by].filter(Boolean).join(' · '))+'</span><span class="sp"></span>'
       +(can('operator')?'<button class="btn sm" type="button" id="readnow"><i class="ti ti-download"></i>Read now</button>':'')+'</h2>'
       +'<div class="lens" role="group" aria-label="Colour the ports by">'+L.map(function(x){return '<button type="button" data-lens="'+x[0]+'" aria-pressed="'+(LENS===x[0])+'">'+esc(x[1])+'</button>';}).join('')+'</div>'
       +'<div class="face">'+m.members.map(face).join('<div style="height:8px"></div>')+'</div>'+legend()

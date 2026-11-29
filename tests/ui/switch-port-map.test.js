@@ -56,11 +56,13 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
   await dispatch('PUT', '/api/soc/netops/devices/acc-syn/credentials', {}, { ssh: { username: 'ro', password: 'Pw-ro-123' } }, 'admin', 'syed');
   await dispatch('POST', '/api/soc/netops/devices/acc-syn/ssh/hostkey', {}, {}, 'admin', 'syed');
   await dispatch('POST', '/api/soc/netops/devices/acc-syn/ssh/trust', {}, { fingerprint: 'SHA256:abc' }, 'admin', 'syed');
-  let WHO = { user: 'nora.syn', role: 'operator' }, AION = true; const aiAsked = [], aiDuty = [];
+  let WHO = { user: 'nora.syn', role: 'operator' }, AION = true; const aiAsked = [], aiDuty = []; let SIEMUP = true; const siemQ = [];
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     // the AI Security Administrator (stubbed; its engine and adversarial tests are in the SIEM suite)
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q); if (!SIEMUP) return json(502, { error: 'down' });
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'ACC-SYN' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 300 } : { state: 'none', why: 'no log from this switch in 30 days <b>x</b>' })) }); }); return; }
     if (u.pathname === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
     if (u.pathname === '/api/soc/duty/items') { aiDuty.push({ engineer: u.searchParams.get('engineer'), role: WHO.role }); return json(200, { total: 1, items: [{ id: 'DI-5', engineer: 'nac', severity: 'medium', title: 'hub behind ACC-SYN Gi1/0/4 (3c52.82aa.0004) <img src=x onerror=window.__xss=1>', target: '3c52.82aa.0004', status: 'open' }] }); }
     if (u.pathname === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { aiAsked.push(JSON.parse(b)); json(200, { answer: 'Gi1/0/4 has 3 devices behind it <img src=x onerror=window.__xss=1>', proposed: ['NAC-00003'] }); }); return; }
@@ -80,6 +82,11 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
     const p = await ctx.newPage(); p.on('pageerror', (x) => errs.push(x.message)); p.on('dialog', (d) => d.accept('SW-HIDDEN'));
     await p.goto(url); await wait(p, () => !document.getElementById('main').hidden && document.querySelector('[data-sw]'));
     ok(/0 \/ 2/.test(await p.textContent('#kpis')), 'nothing read yet');
+    // SIEM: does each switch send syslog - on each switch in the list, the open switch's header, a KPI
+    ok(await wait(p, () => /1 \/ 2/.test((document.querySelector('#siemk .n') || {}).textContent || '')), 'the KPI: switches sending syslog to the SIEM');
+    ok(/SIEM ✓/.test(await p.textContent('[data-sw="acc-syn"]')) && /not in SIEM/.test(await p.textContent('[data-sw="acc-two"]')), 'each switch: in the SIEM or not');
+    ok(siemQ.length >= 1 && siemQ[0].servers.some((x) => x.name === 'ACC-SYN' && x.ip === '10.0.5.2'), 'asked by name and IP: ' + JSON.stringify(siemQ[0]));
+    ok(/no log from this switch in 30 days <b>x<\/b>/.test(await p.getAttribute('[data-sw="acc-two"] [data-siem] .pill', 'title')), 'why on hover, escaped');
     await p.click('[data-sw="acc-two"]'); ok(await wait(p, () => /no SSH login stored for ACC-TWO-SYN/.test(document.getElementById('sw').textContent)), 'a switch without a login says what to set up');
     await p.click('[data-sw="acc-syn"]'); await wait(p, () => document.getElementById('readnow'));
     await p.click('#readnow');
@@ -124,6 +131,7 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
     ok(/NAC-00003/.test(await p.textContent('#aians')) && (await p.$eval('#aians a', (a) => a.getAttribute('href'))) === 'fortigate-nac.html', 'AI: the proposal named, approved in Network Access Control');
     ok(!(await p.evaluate(() => window.__xss)), 'a hostile host name stayed text');
     // viewer
+    ok(/SIEM ✓/.test(await p.textContent('#sw h2')), 'the open switch: its SIEM state in the header');
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url); await wait(p, () => document.querySelector('.face .port'));
     ok(await p.$eval('#findcard', (e) => e.hidden), 'viewer: no search');
     await p.click('.face .port[data-port="Gi1/0/2"]');
