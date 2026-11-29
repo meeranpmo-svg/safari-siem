@@ -18,7 +18,7 @@ const P = [
 let NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
-const calls = []; let NET = [], HW = [];
+const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] };
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0], json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -76,6 +76,13 @@ const calls = []; let NET = [], HW = [];
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/test$/.test(u)) return body(() => json(200, { zia: { ok: true, counts: { users: 900, url_categories: 41 } }, zpa: { ok: false, error: 'HTTP 401 invalid client secret' } }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/sync$/.test(u)) return body(() => { ZS[0].last = { at: Date.now(), errors: [] }; json(200, { synced: true, errors: [] }); });
     if (u === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: NET });
+    if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: OB, sites: [{ id: 'hq', name: 'HQ (synthetic)' }, { id: 'dc', name: 'DC (synthetic)' }] });
+    if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { OB.push({ id: b.id, kind: b.kind, match_ip: b.match_ip, site: b.site, state: 'waiting' }); json(200, { source: b }); });
+    if (u === '/api/soc/netflow/status') return json(200, { settings: { enabled: NF.enabled, ports: { sflow: 6343 } }, exporters: NF.exporters, unknown_senders: [] });
+    if (u === '/api/soc/netflow/exporters' && req.method === 'POST') return body((b) => { NF.exporters.push({ id: 'e' + NF.exporters.length, ip: b.ip, name: b.name, last_seen: 0 }); json(200, { exporter: b }); });
+    if (u === '/api/soc/netflow/settings' && req.method === 'POST') return body((b) => { NF.enabled = !!b.enabled; json(200, { settings: { enabled: NF.enabled } }); });
+    if (/^\/api\/soc\/netops\/h3c\/switches\/[^/]+\/setup$/.test(u)) return json(200, { detected: 7, sets: { 7: { syslog: ['system-view', 'info-center enable', 'info-center loghost 10.0.0.50 port 5514 facility local7', 'quit', 'save force'], syslog_notes: ['The switch sends its log to 10.0.0.50 UDP 5514 (synthetic).'], rollback_syslog: ['system-view', 'undo info-center loghost 10.0.0.50', 'quit', 'save force'],
+      sflow: ['system-view', 'sflow agent ip 10.99.0.2', 'sflow collector 1 ip 10.0.0.50 port 6343 description ZYBERON-FLOWS', 'interface Ten-GigabitEthernet1/0/49', ' sflow sampling-rate 4096', ' quit', 'quit', 'save force'], sflow_notes: ['1 in 4096 packets (synthetic).'], rollback_sflow: ['system-view', 'undo sflow collector 1', 'quit', 'save force'] } } });
     if (u === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, { switches: NET.filter((d) => d.vendor === 'h3c-comware').map((d) => ({ id: d.id, name: d.name, ip: d.ip, site: d.site, role: d.role, reach: 'up', ssh: !!(d.credentials && d.credentials.ssh), snmp: !!(d.credentials && d.credentials.snmp), hostkey: !!d.ssh_hostkey, read_at: d.read_at || null, counts: { ports: d.read_at ? 96 : 0 }, vlans: d.read_at ? 14 : null })) });
     if (/^\/api\/soc\/netops\/h3c\/switches\/[^/]+\/read$/.test(u)) return body(() => { const d = NET.find((x) => u.includes('/' + x.id + '/')); if (d) d.read_at = Date.now(); json(200, { ports: 96, vlans: 14, macs: 1210 }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+$/.test(u) && req.method === 'GET') { const d = NET.find((x) => u.endsWith('/' + x.id)); return d ? json(200, { device: d }) : json(404, { error: 'device not found' }); }
@@ -325,6 +332,20 @@ const calls = []; let NET = [], HW = [];
     ok(calls.some((c) => /h3c\/switches\/sw-syn-core-01\/read$/.test(c[1])), 'trusted, then the first read');
     ok(calls.find((c) => /ssh\/trust$/.test(c[1]))[2].fingerprint === 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', 'the key that was shown is the key trusted');
     ok(await wait(() => /host key trusted/.test(document.getElementById('cn-h3c').innerText) && /96 ports, 14 VLANs/.test(document.getElementById('cn-h3c').innerText)), 'on the card: host key trusted, ports and VLANs');
+    // syslog and sFlow on the H3C card: the state per switch, the switch-side commands, the SIEM side registered in one go
+    ok(/syslog: not set up/.test(await txt('#cn-h3c')) && /sFlow: flow collection is off/.test(await txt('#cn-h3c')), 'the card: syslog and sFlow state per switch');
+    await page.click('#cn-h3c [data-act="x-syslog"][data-id="sw-syn-core-01"]'); await page.waitForSelector('#mf select[name=site]');
+    ok(/info-center loghost 10\.0\.0\.50 port 5514/.test(await page.textContent('#modal')) && /undo info-center loghost/.test(await page.textContent('#modal')), 'syslog: the commands and the rollback');
+    await page.selectOption('#mf [name=site]', 'dc'); await page.click('#msave');
+    ok(await wait(() => /syslog: registered, waiting/.test(document.getElementById('cn-h3c').innerText)), 'syslog: registered, on the card');
+    const ob = calls.find((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST'); ok(ob && ob[2].kind === 'h3c-comware' && ob[2].match_ip === '10.99.0.2' && ob[2].site === 'dc' && ob[2].id === 'sw-sw-syn-core-01', 'syslog: an H3C log source for the switch\'s IP and site');
+    await page.click('#cn-h3c [data-act="x-syslog"][data-id="sw-syn-core-01"]'); await page.waitForSelector('#msave'); ok(!(await page.$('#mf select[name=reg]')) && /registered, waiting/.test(await page.textContent('#modal')), 'syslog: once registered, only the commands'); await page.click('#mcancel');
+    await page.click('#cn-h3c [data-act="x-sflow"][data-id="sw-syn-core-01"]'); await page.waitForSelector('#mf select[name=allow]');
+    ok(/sflow collector 1 ip 10\.0\.0\.50 port 6343/.test(await page.textContent('#modal')) && /sflow sampling-rate 4096/.test(await page.textContent('#modal')), 'sFlow: the commands on the uplinks');
+    await page.selectOption('#mf [name=on]', 'yes'); await page.click('#msave');
+    ok(await wait(() => /sFlow: allowed, nothing yet/.test(document.getElementById('cn-h3c').innerText)), 'sFlow: allowed and collection on, on the card');
+    const ex = calls.find((c) => c[1] === '/api/soc/netflow/exporters'); ok(ex && ex[2].ip === '10.99.0.2' && ex[2].sampling === 4096 && calls.some((c) => c[1] === '/api/soc/netflow/settings' && c[2].enabled === true), 'sFlow: the exporter allowed with its sampling, the listeners on');
+    ok(!dialogs, 'still no browser pop-ups');
     // SSH only: no SNMP poll, no SNMP credentials; an id already used by another IP is refused
     await page.click('#cn-h3c [data-act=add]'); await page.waitForSelector('#mf select[name=role]');
     await page.fill('#mf [name=name]', 'sw-syn-core-01'); await page.fill('#mf [name=ip]', '10.99.0.9'); await page.fill('#mf [name=ssh_user]', 'ro-ssh'); await page.fill('#mf [name=ssh_password]', 'Synthetic-Ssh-2'); await page.click('#msave');
