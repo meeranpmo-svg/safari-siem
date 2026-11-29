@@ -39,6 +39,7 @@ pre.cfg{white-space:pre;overflow-x:auto;background:rgba(127,140,160,.1);border-r
 .tabs{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 10px}.tabs button{border-radius:16px}.tabs button.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
 .ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}textarea{width:100%;min-height:64px;box-sizing:border-box}
 tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
+.siemp{display:inline-block;font-size:10.5px;font-weight:600;padding:0 6px;border-radius:8px;background:rgba(127,140,160,.15);white-space:nowrap}.siemp.ok{background:rgba(47,179,68,.18);color:#6fdd8b}.siemp.warn{background:rgba(245,159,0,.18);color:#ffc14d}.siemp.bad{background:rgba(229,72,77,.18);color:#ff8a8e}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network · switching</div><h1 id="h1">H3C Switch Manager</h1><div class="mut sm" id="sub">Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves</div></div><span class="sp"></span>
  <span class="muted" id="up"></span><button type="button" id="back" hidden>← All switches</button><a class="btn" href="network-engineer.html">AI Network Engineer</a><button type="button" id="readb" hidden>⟳ Read now</button></div>
@@ -110,7 +111,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
     var v = F, K = v.kpis;
     $('gauge').innerHTML = gauge(K.score, 'fleet health');
     $('kp').innerHTML = tile('Switches', K.switches, K.sites + ' site(s)', '', '') + tile('Reachable', K.up, '', K.up === K.switches ? 'ok' : '', 'up') + tile('Not reachable', K.down, '', K.down ? 'bad' : 'ok', 'down')
-      + tile('Ports up', K.ports_up, 'of ' + K.ports, '', '') + tile('Ports with errors', K.ports_err, 'now', K.ports_err ? 'warn' : 'ok', 'errors') + tile('Issues', K.findings, 'medium and above', K.findings ? 'warn' : 'ok', 'issues');
+      + tile('Ports up', K.ports_up, 'of ' + K.ports, '', '') + tile('Ports with errors', K.ports_err, 'now', K.ports_err ? 'warn' : 'ok', 'errors') + tile('Issues', K.findings, 'medium and above', K.findings ? 'warn' : 'ok', 'issues') + '<div class="t" id="siemt"><div class="l">Syslog in the SIEM</div><div class="v">…</div><div class="s">switches sending</div></div>';
     $('ins').innerHTML = v.insights.length ? v.insights.map(function (i) { return '<li data-f="' + esc(i.filter || '') + '" role="button" tabindex="0"><i class="' + esc(i.severity) + '"></i><span>' + esc(i.text) + '</span></li>'; }).join('') : '<li><i class="info"></i><span>No H3C switch in the inventory yet.</span></li>';
     var sel = $('fs'), cur = FILTER.site; sel.innerHTML = '<option value="">All sites</option>' + v.sites.map(function (s) { return '<option value="' + esc(s.site) + '"' + (s.site === cur ? ' selected' : '') + '>' + esc(s.site) + ' (' + s.switches + ')</option>'; }).join('');
     $('ff').value = ['down', 'errors', 'hot', 'hardware', 'backup', 'firmware', 'unread'].indexOf(FILTER.kind) >= 0 ? FILTER.kind : '';
@@ -121,7 +122,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
     }
     $('findc').hidden = !can('analyst');
     cards();
-    $('note').textContent = v.note || ''; $('up').textContent = 'updated ' + ago(v.generated_at);
+    $('note').textContent = v.note || ''; $('up').textContent = 'updated ' + ago(v.generated_at); siemLoad();
   }
   function cards() {
     var L = F.switches.filter(match);
@@ -131,7 +132,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
       var c = s.counts, tot = Math.max(1, c.ports), seg = function (n, cl) { return n ? '<span class="' + cl + '" style="width:' + (n / tot * 100).toFixed(1) + '%"></span>' : ''; }, top = s.findings.filter(function (f) { return f.severity !== 'low'; })[0];
       var sc = s.score, col = s.reach === 'down' ? 'down' : sc >= 85 ? 'up' : sc >= 60 ? 'medium' : 'high';
       return '<button type="button" class="swc ' + (s.reach === 'down' ? 'down' : '') + '" data-sw="' + esc(s.id) + '"><h3><span>' + esc(s.name) + '</span><span class="pill ' + col + '">' + (s.reach === 'down' ? 'down' : esc(sc)) + '</span></h3>'
-        + '<div class="sub">' + esc(s.site) + ' · ' + esc(s.ip) + (s.model ? ' · ' + esc(s.model) : '') + (s.version ? ' · ' + esc(s.version) : '') + '</div>'
+        + '<div class="sub">' + esc(s.site) + ' · ' + esc(s.ip) + (s.model ? ' · ' + esc(s.model) : '') + (s.version ? ' · ' + esc(s.version) : '') + ' <span data-siem="' + esc(s.id) + '">' + siemHtml(SP[s.id]) + '</span></div>'
         + '<div class="bar" title="ports: up / errors / above 80% / no link / shut down">' + seg(c.up - c.err - c.hot, 'c-up') + seg(c.err, 'c-err') + seg(c.hot, 'c-hot') + seg(c.down, 'c-down') + seg(c.adm, 'c-adm') + '</div>'
         + '<div class="sm mut">' + c.up + ' up · ' + c.down + ' no link · ' + c.adm + ' shut' + (c.err ? ' · <b style="color:#ff7b72">' + c.err + ' errors</b>' : '') + (s.uplink_util != null ? ' · uplink ' + esc(s.uplink_util) + '%' : '') + '</div>'
         + '<div class="meters" style="margin-top:8px">' + meter('CPU', s.system.cpu_pct, '%', 70, 85) + meter('Memory', s.system.mem_pct, '%', 80, 90) + meter('Temp', s.system.temp_c, '°C', 55, 65) + '</div>'
@@ -141,9 +142,30 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   function setKind(k) { FILTER.kind = FILTER.kind === k ? '' : k; drawFleet(); }
 
   /* ---------- one switch ---------- */
+  /* SIEM: does each switch send its syslog to the SIEM - the same state as Server Availability, the server pages and Switch Port Map
+     (POST /api/soc/netops/siem-presence by name and IP). A switch should, so "none" is "not in SIEM"; the SIEM not answering is "?". */
+  var SP = {}, SPAT = 0, SPC = { receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' }, SPL = { receiving: 'SIEM ✓', silent: 'SIEM silent', registered: 'SIEM set up, no logs', none: 'not in SIEM', unknown: 'SIEM ?' };
+  function siemTip(x) { if (!x) return 'checking the SIEM…'; if (x.state === 'receiving') { var a = Math.round((Date.now() - x.last_log) / 60000); return 'syslog arriving - last ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h'; } return x.why || (x.state === 'unknown' ? 'the SIEM did not answer' : ''); }
+  function siemHtml(x) { return '<span class="siemp ' + (x ? SPC[x.state] || '' : '') + '" title="' + esc(siemTip(x)) + '">' + esc(x ? SPL[x.state] || 'SIEM ?' : 'SIEM …') + '</span>'; }
+  function siemPaint() { [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { el.innerHTML = siemHtml(SP[el.getAttribute('data-siem')]); });
+    var all = ((F && F.switches) || []).map(function (x) { return SP[x.id]; }).filter(Boolean), okn = all.filter(function (x) { return x.state === 'receiving'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.className = 't ' + (!known ? '' : okn === all.length ? 'ok' : 'warn'); t.querySelector('.v').textContent = known ? okn + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? (all.length - okn ? (all.length - okn) + ' not sending syslog' : 'switches sending') : 'the SIEM did not answer'; } }
+  function siemLoad() {
+    // the fleet; or, when a switch is opened straight from a link before the fleet is read, that switch
+    var L2 = F && F.switches && F.switches.length ? F.switches.slice(0, 500) : S ? [S] : []; if (!L2.length) return;
+    if (Date.now() - SPAT < 120000 && Object.keys(SP).length && (!S || SP[S.id])) { siemPaint(); return; }
+    var keys = L2.map(function (x) { return x.id; });
+    var x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (x.status >= 200 && x.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (r, i) { if (keys[i]) SP[keys[i]] = r; }); siemPaint(); }
+      else fail(x.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + x.status); };
+    x.onerror = x.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    x.send(JSON.stringify({ servers: L2.map(function (s2) { return { name: String(s2.name || s2.id).slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(s2.ip || '') ? s2.ip : '' }; }) }));
+  }
   function drawSwitch() {
     var s = S, sys = s.system, rd = s.read || {};
-    $('h1').textContent = s.name; $('sub').textContent = s.site + ' · ' + s.ip + (s.model ? ' · ' + s.model : '') + (s.version ? ' · Comware ' + s.version : '') + (s.serials && s.serials.length ? ' · S/N ' + s.serials.join(', ') : '');
+    $('h1').innerHTML = esc(s.name) + ' <span data-siem="' + esc(s.id) + '">' + siemHtml(SP[s.id]) + '</span>'; if (!SP[s.id]) setTimeout(siemLoad, 0); $('sub').textContent = s.site + ' · ' + s.ip + (s.model ? ' · ' + s.model : '') + (s.version ? ' · Comware ' + s.version : '') + (s.serials && s.serials.length ? ' · S/N ' + s.serials.join(', ') : '');
     $('sgauge').innerHTML = gauge(s.reach === 'down' ? 0 : s.score, 'switch health');
     var bad = function (L) { return (L || []).filter(function (x) { return !x.ok; }).length; };
     $('skp').innerHTML = tile('State', s.reach, s.polled_at ? 'polled ' + ago(s.polled_at) : 'not polled', s.reach === 'up' ? 'ok' : s.reach === 'down' ? 'bad' : '') + tile('CPU', sys.cpu_pct == null ? '–' : sys.cpu_pct + '%', sys.source === 'ssh' ? 'from the SSH read' : sys.source === 'snmp' ? 'SNMP' : '', sys.cpu_pct >= 80 ? 'bad' : '') + tile('Memory', sys.mem_pct == null ? '–' : sys.mem_pct + '%', '', sys.mem_pct >= 85 ? 'warn' : '')

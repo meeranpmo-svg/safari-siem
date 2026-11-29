@@ -13,7 +13,7 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-h3c.js'), 'utf8'))(win);
 const FLEET = win.ZYB_POC[0].data(), VIEW = (id) => win.ZYB_POC[1].data({ pathname: '/api/soc/netops/h3c/switches/' + id });
-let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false;
+let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false, SIEMUP = true; const siemQ = [];
 function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], sites: [], insights: [], kpis: Object.assign({}, FLEET.kpis, { switches: 0, score: null }) });
   const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS; return f; }
 function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
@@ -23,6 +23,9 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     if (u.pathname === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, fleet());
     let m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)\/setup$/.exec(u.pathname); if (m && req.method === 'GET') return WHO.role === 'operator' || WHO.role === 'admin' ? json(200, win.ZYB_POC[2].data({ pathname: u.pathname })) : json(403, { error: 'forbidden' });
     m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, view(m[1]));
+    // does each switch send syslog to the SIEM (synthetic: the core does, FL2 stopped, the rest not)
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q); if (!SIEMUP) return json(502, { error: 'down' });
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, /^HQ-CORE-01/.test(x.name) ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 5400 } : /^HQ-FL2-ACC/.test(x.name) ? { state: 'silent', last_log: Date.now() - 26 * 3600000, why: 'no log for 26 h <b>x</b>' } : { state: 'none', why: 'no log from this switch in 30 days' })) }); }); return; }
     // like the SIEM's server: a write that is not marked JSON is refused - a body-less POST (Read now) included
     if (req.method !== 'GET' && u.pathname.startsWith('/api/') && !/^application\/json/.test(req.headers['content-type'] || '')) { res.writeHead(415, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Content-Type must be application/json' })); }
     if (u.pathname.startsWith('/api/soc/netops/') && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
@@ -42,6 +45,12 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     await p.goto(base + (q || '?standalone=1')); await p.waitForSelector(sel || '#fleet:not([hidden])', { timeout: 15000 }); await p.waitForTimeout(300); return p; };
   try {
     let p = await open();
+    // SIEM: does each switch send syslog - on each card, a tile
+    await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    ok(/SIEM ✓/.test(await p.textContent('#cards [data-sw="hq-core-01"]')) && /SIEM silent/.test(await p.textContent('#cards [data-sw="hq-fl2-acc"]')) && /not in SIEM/.test(await p.textContent('#cards [data-sw="jed-br-acc"]')), 'each card: syslog in the SIEM or not');
+    ok(/1 \/ 6/.test(await p.textContent('#siemt')) && /5 not sending syslog/.test(await p.textContent('#siemt')), 'the tile');
+    ok(siemQ[0].servers.some((x) => x.ip === '10.20.0.1') && siemQ[0].servers.length === 6, 'asked once for the fleet, by name and IP');
+    ok(/no log for 26 h <b>x<\/b>/.test(await p.getAttribute('#cards [data-sw="hq-fl2-acc"] .siemp', 'title')), 'why on hover, escaped');
     // every page (vendor/zyb-errors.js): a write with a JSON body but no Content-Type is sent as JSON - a body-less POST ('{}') included
     const st415 = await p.evaluate(() => new Promise((r) => { const x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/find'); x.onload = () => r(x.status); x.send('{}'); }));
     ok(st415 !== 415, 'a body-less POST is sent as JSON (got ' + st415 + ')');
@@ -78,6 +87,7 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     ok(posted.some((x) => /\/netops\/ask$/.test(x.url) && /hq-fl2-acc/.test(x.body.question)) && !(await p.evaluate(() => window.PWN)), 'the AI is asked about this switch and its answer stays text');
     ok(!(await p.$('#tab [data-dec]')), 'an operator does not approve'); await p.close();
     WHO = { user: 'syed.syn', role: 'admin' }; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])');
+    ok(await p.waitForFunction(() => /SIEM silent/.test(document.getElementById('h1').textContent)).then(() => true, () => false), 'a switch opened from a link: its SIEM state in the header');
     await p.click('#tabs [data-tab="plans"]'); await p.click('#tab [data-dec="approved"]'); await p.waitForTimeout(300);
     ok(posted.some((x) => x.url === '/api/soc/netops/changes/NCHG-000041/decide' && x.body.decision === 'approved'), 'an administrator approves another person\'s plan'); await p.close();
     // the set-up commands: for this switch's Comware, the platform address filled in, passwords as placeholders; both versions when not read yet
