@@ -13,7 +13,7 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-fgtadmin.js'), 'utf8'))(win);
 const FLEET = win.ZYB_POC[0].data(), DEVV = (n0) => JSON.parse(JSON.stringify(win.ZYB_POC[1].data({ pathname: '/x/' + encodeURIComponent(n0) })));
-let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [];
+let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [], SIEMUP = true; const siemQ = [];
 function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3].name = XSS; if (WHO.role === 'viewer') { delete d.rules; delete d.tests; d.rules_note = 'The rule base is shown to analysts and above.'; }
   d.changes = [{ id: 'FGCH-000001', type: 'policy-edit', title: 'Disable the rule 4 on ' + name, devices: [name], reason: 'unused (synthetic)', status: 'proposed', proposed_by: 'ai:security-admin', requested_by: 'nora.syn', executed_here: true, history: [] },
     { id: 'FGCH-000002', type: 'policy-edit', title: 'Log all traffic of the rule 3', devices: [name], reason: 'no logging (synthetic)', status: 'proposed', proposed_by: 'omar.syn', executed_here: true, history: [] },
@@ -23,6 +23,8 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }, AION ? {} : { ai: { enabled: false, reason: 'AI switched off in config' } }));
     const m = /^\/api\/soc\/netops\/fortigate-admin\/devices\/(.+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, dev(decodeURIComponent(m[1])));
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q); if (!SIEMUP) return json(502, { error: 'down' });
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'FGT-HQ-01-POC' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 88000 } : x.name === 'FGT-JED-01-POC' ? { state: 'silent', last_log: Date.now() - 20 * 3600000, why: 'no log for 20 h <b>x</b>' } : { state: 'none', why: 'no log from this FortiGate in 30 days' })) }); }); return; }
     if (req.method === 'POST' && u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
       if (/\/ask$/.test(u.pathname)) return json(200, { answer: 'Disable rule 4: ' + XSS, proposed: ['FGCH-000009', 'NAC-00004', 'SUP-00002'] });
       if (/\/run$/.test(u.pathname)) return json(200, { id: 'FGCH-000003', status: 'done', history: [{ what: 'status enable → disable in package branch-POC - install the package to send it to the FortiGate' }] });
@@ -43,6 +45,13 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     ok(/FortiGates 5/.test(kp) && /Not connected 1/.test(kp) && /Any-to-any rules 1/.test(kp), 'tiles: ' + kp.slice(0, 160));
     ok((await p.$$('#cards .fg')).length === 5 && /not connected/.test(await p.textContent('#ins')), 'five FortiGates and the insights');
     await p.click('#kp [data-f="down"]'); ok((await p.$$('#cards .fg')).length === 1, 'a tile filters'); await p.click('#clr'); ok((await p.$$('#cards .fg')).length === 5, '✕ show all');
+    // SIEM: does each FortiGate send its logs - each card, a tile
+    await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    ok(/SIEM ✓/.test(await p.textContent('.fg[data-dev="FGT-HQ-01-POC"]')) && /SIEM silent/.test(await p.textContent('.fg[data-dev="FGT-JED-01-POC"]')) && /not in SIEM/.test(await p.textContent('.fg[data-dev="FGT-NEOM-01-POC"]')), 'each FortiGate card: its logs in the SIEM or not');
+    ok(/1 \/ 5/.test(await p.textContent('#siemt')) && /4 not sending logs/.test(await p.textContent('#siemt')), 'the tile');
+    ok(siemQ.length >= 1 && siemQ[0].servers.length === 5, 'asked once for the fleet');
+    ok(/no log for 20 h <b>x<\/b>/.test(await p.getAttribute('.fg[data-dev="FGT-JED-01-POC"] .siemp', 'title')), 'why on hover, escaped');
+    await p.click('#kp [data-f="down"]'); ok(/1 \/ 5/.test(await p.textContent('#siemt')), 'a filter redraw keeps the tile'); await p.click('#clr');
     // the AI Security Administrator: status and its open work across the fleet
     await p.waitForFunction(() => /FortiOS behind/.test(document.getElementById('aiw').innerText));
     ok(/AI on/.test(await p.textContent('#aistat')) && /changed outside FortiManager/.test(await p.textContent('#aiw')) && /FGT-HQ-01-POC/.test(await p.textContent('#aiw')) && duty.some((d) => d.engineer === 'fortigate' && d.status === 'open'), 'AI: status and its open work, the whole fleet');
@@ -51,6 +60,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     await p.click('.fg[data-dev="FGT-JED-01-POC"]'); await p.waitForSelector('#dev:not([hidden])');
     ok(/on FGT-JED-01-POC/.test(await p.textContent('#aiwf')) && /changed outside FortiManager/.test(await p.textContent('#aiw')) && !/FGT-HQ-01-POC/.test(await p.textContent('#aiw')), 'AI: on a FortiGate, only its work');
     ok(/FGT-JED-01-POC/.test(await p.textContent('#h1')) && /package Sites\/branch-POC/.test(await p.textContent('#sub')), 'the FortiGate with its package');
+    ok(/SIEM silent/.test(await p.textContent('#h1')), 'the FortiGate: its SIEM state in the header');
     ok(/Changed outside FortiManager|changed outside/i.test(await p.textContent('#next')), 'next steps');
     const rows = await p.$$('#tab tbody tr'); ok(rows.length >= 5 && /unused/.test(await p.textContent('#tab')) && /no-log/.test(await p.textContent('#tab')), 'the rule base with each rule\'s problems');
     ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#tab')), 'a hostile rule name stays text');
