@@ -39,7 +39,10 @@
     if (!isApi(u)) return;
     var k = key(u);
     if (status >= 200 && status < 400) { S.ok++; S.lastOk = Date.now(); delete S.fails[k]; }
-    else if (status !== 401 && status !== 403 && status !== 404) { var f = S.fails[k] || { since: Date.now(), n: 0 }; f.n++; f.status = status; f.at = Date.now(); S.fails[k] = f; }
+    // a failure is a source that did not answer (0), failed (5xx), timed out (408) or is throttling (429). Any other 4xx is the server
+    // answering about the request - not set up yet (409 / 424), not allowed, not found, a refused value - which the page shows itself:
+    // the data on screen is not out of date because of it
+    else if (status === 0 || status >= 500 || status === 408 || status === 429) { var f = S.fails[k] || { since: Date.now(), n: 0 }; f.n++; f.status = status; f.at = Date.now(); S.fails[k] = f; }
     paint();
   }
   if (typeof window.fetch === 'function') {
