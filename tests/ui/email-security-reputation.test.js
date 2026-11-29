@@ -51,6 +51,8 @@ const SOCQ = [];
     if (u === '/api/itam/mail-route') return body(() => json(200, ROUTE));
     if (u === '/api/itam/mail-route/profile') return body((b) => json(200, b));
     if (u === '/api/itam/mail-reputation/key') return body(() => json(403, { error: 'requires role admin' }));
+    if (u === '/api/soc/netops/avail') return json(200, { items: [{ id: 'a', name: 'HQ-EXCH-01', ip: '10.0.3.11', service: 'Exchange', siem: { state: 'receiving', last_log: Date.now() - 120000, events_24h: 52000 } },
+      { id: 'b', name: 'SMTP-RELAY-SYN', ip: '10.0.3.20', siem: { state: 'silent', last_log: Date.now() - 26 * 3600000, why: 'no log for 26 h <b>x</b>' } }, { id: 'c', name: 'HQ-SQL-01', ip: '10.0.4.5', siem: { state: 'none', why: 'no log' } }] });
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     const f = path.join(DASH, u.replace(/^\/dashboards\//, '')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'application/javascript' : f.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -61,6 +63,10 @@ const SOCQ = [];
   try {
     const p = await browser.newPage(); const errs = []; p.on('pageerror', (e) => errs.push(e.message));
     await p.goto(base + '/dashboards/email-security.html?standalone=1'); await p.waitForSelector('#repl table'); await p.waitForSelector('#rtsvg svg');
+    // mail servers in the SIEM: the Exchange / SMTP relay servers from Server Availability, with their SIEM state; a database server is not one
+    await p.waitForFunction(() => /1 of 2 mail server/.test(document.getElementById('ms-sub').textContent), null, { timeout: 10000 });
+    const ms = await p.$eval('#ms-list', (e) => e.innerText.replace(/\s+/g, ' '));
+    ok(/HQ-EXCH-01 10\.0\.3\.11 Exchange SIEM ✓ last log 2 min ago, 52,000 in 24 h/.test(ms) && /SMTP-RELAY-SYN .* SIEM silent no log for 26 h <b>x<\/b>/.test(ms) && !/HQ-SQL-01/.test(ms), 'mail servers: their SIEM state, why, escaped; not the database server: ' + ms);
     await p.waitForSelector('#avwin .big');
     const av = await p.$eval('#avail', (e) => e.innerText);
     ok(/Mail service up/.test(av) && /99\.993%/.test(av) && /meeting the target/.test(av) && /target missed/.test(av) && /down 3 min of 4\.3 min allowed/.test(av) && /1\.3 min left/.test(av), 'availability per window against 99.99% with the budget');

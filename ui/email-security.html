@@ -22,6 +22,7 @@ ol.steps{margin:6px 0 0 18px;padding:0;font-size:13px}ol.steps li{margin:3px 0}
 <div class="banner" id="nc" hidden></div>
 <div class="k" id="kk"></div>
 <div class="card" id="leak" hidden><h2>⚠ Threats the gateway delivered <span class="c">phishing or malware verdict, action delivered - check these mailboxes first</span></h2><div class="tw" id="leakt"></div></div>
+<div class="card" id="mailsiem"><h2>Mail servers in the SIEM <span class="c" id="ms-sub">checking…</span><a href="server-availability.html" style="float:right;font-size:13px;font-weight:500">Server Availability →</a></h2><div id="ms-list"><div class="empty">Loading…</div></div></div>
 <div class="card" id="avail"><h2>Email availability <span class="c">inbound mail service measured every minute (MX hosts answering SMTP) against the target</span></h2>
 <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="avnow" id="avnow">…</span><span class="muted small" id="avlast"></span>
 <form id="avtgt" class="muted small" style="margin-left:auto;display:flex;gap:6px;align-items:center"><label for="avsel">Target</label><select id="avsel" name="target"><option>99.9</option><option>99.95</option><option selected>99.99</option><option>99.999</option></select><button type="submit">Set (administrators)</button></form></div>
@@ -58,6 +59,17 @@ ol.steps{margin:6px 0 0 18px;padding:0;font-size:13px}ol.steps li{margin:3px 0}
 (function(){
   'use strict';
   var Z=window.zybSoc, esc=Z.esc, $=function(id){return document.getElementById(id);};
+  /* mail servers in the SIEM - your own Exchange / SMTP relay / edge servers (recognised in Server Availability by name or service: exch,
+     mbx, mail, smtp, relay, edge, cas) with the same per-server SIEM state as there; the gateway (Mimecast) and Microsoft 365 reach the
+     SIEM over their APIs (the tiles above), not as servers. A server whose logs do not arrive leaves its mail flow out of the SIEM. */
+  (function mailSiem(){var MAIL=/(^|[^a-z])(exch|exchange|mbx|mail|smtp|relay|edge|cas)/i,SL={receiving:['SIEM ✓','ok'],silent:['SIEM silent','warn'],registered:['set up, no logs','warn'],none:['not in SIEM','bad'],unknown:['SIEM ?','']};
+    Z.req('GET','/netops/avail').then(function(v){var it=(v.items||[]).filter(function(h){return MAIL.test(h.name||'')||MAIL.test(h.service||'')||(h.group&&MAIL.test(h.group.name||''));});
+      if(!it.length){$('ms-sub').textContent='no mail server recognised';$('ms-list').innerHTML='<div class="empty">No Exchange / SMTP relay server is recognised in Server Availability (by name or service: exch, mbx, mail, smtp, relay, edge). If you run your own, set its service to “Exchange” in Server Availability → Edit; Mimecast and Microsoft 365 reach the SIEM over their APIs (the tiles above).</div>';return;}
+      var okn=it.filter(function(h){return h.siem&&h.siem.state==='receiving';}).length,unk=it.every(function(h){return !h.siem||h.siem.state==='unknown';});
+      $('ms-sub').textContent=unk?'the SIEM log store did not answer':okn+' of '+it.length+' mail server(s) send their logs';
+      $('ms-list').innerHTML='<div class="tw"><table><thead><tr><th>Server</th><th>IP</th><th>Service</th><th>SIEM</th><th>Why</th></tr></thead><tbody>'+it.map(function(h){var x=h.siem||{state:'unknown'},sl=SL[x.state]||SL.unknown,ago=x.last_log?Math.round((Date.now()-x.last_log)/60000):null;
+        return '<tr><td><b>'+esc(h.name)+'</b></td><td class="mono">'+esc(h.ip||'')+'</td><td>'+esc(h.service||(h.group?h.group.name:'')||'–')+'</td><td>'+Z.pill(sl[0],sl[1])+'</td><td class="sm">'+esc(x.state==='receiving'?'last log '+(ago<90?ago+' min':Math.round(ago/60)+' h')+' ago, '+Number(x.events_24h||0).toLocaleString()+' in 24 h':(x.why||''))+'</td></tr>';}).join('')+'</tbody></table></div>';},
+      function(e){$('ms-sub').textContent=e.status===404?'not on this SIEM yet - run the platform update':'not read ('+e.message+')';$('ms-list').innerHTML='';});})();
   var G='fields.vendor_class:email_gateway', TH=G+' AND fields.email_verdict:(phishing OR malware)';
   var MBX='action:(mail-forwarding-set OR mailbox-export OR mailbox-search OR sendas-permission-added OR mailbox-permission-added OR mailbox-folder-permission-added OR journal-rule-changed OR mail-connector-changed)';
   var VC={phishing:'bad',malware:'bad',spam:'warn','auth-failure':'warn',dlp:'warn'}, AC={delivered:'ok',quarantined:'warn',blocked:'inf',rejected:'inf'};
