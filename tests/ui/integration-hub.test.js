@@ -114,6 +114,8 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (/^\/api\/itam\/hw\/sources\/hw-001\/test$/.test(u)) return body(() => json(200, HW[0].pinned ? { ok: true, message: 'Connected: PowerEdge R740 SYN0001.' } : { ok: false, message: 'certificate not trusted', presented: { fingerprint256: 'cd'.repeat(32), subject: 'CN=idrac-syn', issuer: 'CN=idrac-syn' } }));
     if (/^\/api\/itam\/hw\/sources\/hw-001\/pin$/.test(u)) return body(() => { HW[0].pinned = true; json(200, HW[0]); });
     // the AI Security Administrator (stubbed; its engine and adversarial tests are in the SIEM suite)
+    if (u === '/api/soc/netops/avail') return json(200, { items: [{ id: 'a', name: 'SRV-SYN-01', ip: '10.0.1.12', siem: { state: 'receiving', last_log: Date.now() - 60000, events_24h: 900 } },
+      { id: 'b', name: 'SRV-SYN-02', ip: '10.0.1.13', siem: { state: 'none', why: 'no log from this server in 30 days <b>x</b>' } }, { id: 'c', name: 'SRV-SYN-03', ip: '10.0.1.14', critical: true, siem: { state: 'silent', why: 'no log for 30 h' } }] });
     if (u === '/api/soc/netops/fortigate-admin') return json(503, { error: 'FortiManager is not set up in the SIEM' });
     if (u === '/api/soc/duty/items') { aiDuty.push(new URL(req.url, 'http://x').searchParams.get('engineer')); return json(200, { total: 1, items: [{ id: 'DI-1', severity: 'high', title: 'FortiManager not polled <img src=x onerror=window.PWN=1>', status: 'open' }] }); }
     if (u === '/api/soc/netops/fortigate-admin/ask') return body((b) => { aiAsked.push(b); json(200, { answer: 'The check stops at HTTPS port answers: allow TCP 443 <img src=x onerror=window.PWN=1>', proposed: [] }); });
@@ -470,6 +472,12 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.click('#msave'); ok(await wait(() => !!document.querySelector('#modal .fmg-chk li[data-k="fleet"][data-ok="1"]')) && /Every layer answers/.test(await page.textContent('#modal')), 'Check again: every layer answers');
     await page.click('#mcancel'); ok(await wait(() => /last check passed/.test(document.getElementById('cn-fmg').innerText)), 'the card says the last check passed'); ok(chkN === 2 && !dialogs, 'two checks, no browser pop-ups');
     FMGCHK = null;
+    // servers sending logs to the SIEM: the counts, then what stopped and what never sent, with why
+    ok(await wait(() => /1 of 3 monitored servers send logs/.test(document.getElementById('sc-sub').textContent)), 'SIEM coverage: how many send logs');
+    ok(/Connected · 1/.test(await page.textContent('#sc-counts')) && /Silent · 1/.test(await page.textContent('#sc-counts')) && /Not connected · 1/.test(await page.textContent('#sc-counts')), 'the counts per state');
+    const scRows = await page.$$eval('#sc-list tbody tr', (L) => L.map((r) => r.cells[0].textContent.trim() + '|' + r.cells[2].textContent));
+    ok(JSON.stringify(scRows) === JSON.stringify(['SRV-SYN-03 critical|Silent', 'SRV-SYN-02|Not connected']), 'the one that stopped first, then the one that never sent: ' + JSON.stringify(scRows));
+    ok(/<b>x<\/b>/.test(await page.textContent('#sc-list')) && !(await page.$('#sc-list td b b')), 'why, escaped');
     // the AI Security Administrator on the hub: it explains connections even before FortiManager is connected
     ok(await wait(() => /FortiManager is not connected yet - it can still explain why/.test(document.getElementById('aistat').textContent) && /FortiManager not polled/.test(document.getElementById('aiw').innerText)), 'AI: status said, the security engineers\' work');
     ok(['fortigate', 'nac', 'ndr'].every((e) => aiDuty.includes(e)), 'AI: the three engineers asked for');
