@@ -8,6 +8,7 @@
  *   POST {P}/fortimanager/test               sign in, list ADOMs and devices (read key)                                admin
  *   POST {P}/fortimanager/poll               poll now                                                                 operator
  *   GET  {P}/fortimanager/fleet              KPIs, devices with health + findings, models / firmware, SD-WAN links     viewer
+ *   POST {P}/fortimanager/direct/peek         {name} | {host, port}: a standalone FortiGate's certificate to confirm (TLS only)  admin
  *   GET  {P}/fortimanager/setup?ip=&fleet=1  syslog / NetFlow / sFlow commands for a FortiGate (fleet=1 or no ip: a template), the operator
  *                                            SIEM's address towards it and its ports filled in (netops/fgt-setup.js)
  *   GET  {P}/fortimanager/devices/:id        one FortiGate                                                            viewer
@@ -87,6 +88,19 @@ function register(api, deps) {
     if (b.api_key) { const s2 = read(paths.secrets), m = Object.assign({}, s2.fortimanager || {}); m.direct = Object.assign({}, m.direct || {}, { [name]: b.api_key }); s2.fortimanager = m; writeJson(paths.secrets, s2); secretsObj().fortimanager = Object.assign(secretsObj().fortimanager || {}, { direct: m.direct }); }
     audit(ctx, 'netops.fortigate.direct.save', name, { host: entry.host, port: entry.port, enabled: entry.enabled, api_key_changed: !!b.api_key });
     return { devices: dview() };
+  }));
+  // the certificate a standalone FortiGate presents (a TLS handshake only, nothing sent), to confirm before it is pinned with its API key:
+  // a stored FortiGate by name, or the address of one an administrator is adding (a DDNS name or IPv4, a port) - administrators only
+  const TP = require('./tls-peek'), dpeek = deps.tlsPeek || TP.peek;
+  api.route('POST', `${P}/fortimanager/direct/peek`, wrap(deps, 'admin', async (ctx) => {
+    const b = body(ctx.body).str('name', { max: 63 }).str('host', { max: 253 }).int('port', { min: 1, max: 65535 }).done();
+    let host = b.host, port = b.port || 443;
+    if (b.name) { if (!NAME.test(b.name)) throw new HttpError(400, 'name: the FortiGate name'); const d = ((cfg.fortimanager || {}).direct || []).find((x) => x.name === b.name); if (!d) throw new HttpError(404, 'no standalone FortiGate named ' + b.name); host = d.host; port = b.port || d.port || 443; }
+    if (!host || (!DHOST.test(host) && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host))) throw new HttpError(400, 'host: the FortiGate\'s DDNS name or address (no https://, no path)');
+    let r; try { r = TP.describe(await dpeek(host, port), host, port); } catch (e) { throw new HttpError(e.status || 502, e.message); }
+    const pinned = b.name ? (((cfg.fortimanager || {}).direct || []).find((x) => x.name === b.name) || {}).tls_fingerprint || null : null;
+    r.pinned = pinned; r.matches_pinned = pinned ? pinned.toUpperCase() === r.fingerprint256 : null;
+    audit(ctx, 'netops.fortigate.direct.peek', b.name || host, { host, port, fingerprint: r.fingerprint256, matches_pinned: r.matches_pinned }); return r;
   }));
   api.route('POST', `${P}/fortimanager/direct/:name/remove`, wrap(deps, 'admin', async (ctx) => {
     body(ctx.body).done(); const name = String(ctx.params.name || ''); if (!NAME.test(name)) throw new HttpError(400, 'name: the FortiGate name');

@@ -258,3 +258,21 @@ test('FortiGate set-up commands: syslogd2 over TCP, NetFlow v9 (recommended) and
   state.collection('netflow_cfg').put({ id: 'settings', ports: { sflow: 6400 } }); r = await call('operator', {}); assert.equal(r.b.sflow_port, 6400, 'the port from the NetFlow settings'); assert.ok(r.b.notes.some((n) => /CLI template/.test(n)), 'no ip: the fleet');
   r = await call('operator', { ip: '10.20.0.1', fleet: '1' }); assert.equal(r.b.siem_ip, '10.0.0.77'); assert.ok(!r.b.syslog.some((l) => /source-ip/.test(l)), 'fleet=1: the address from one FortiGate, no per-device source-ip');
 });
+
+test('standalone FortiGate certificate (POST /fortimanager/direct/peek): admin only, by name or the address being added, compared with the pinned one, audited', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgdp-')), cfgFile = path.join(dir, 'config.json'), secFile = path.join(dir, 'secrets.json'); fs.writeFileSync(cfgFile, '{}'); fs.writeFileSync(secFile, '{}');
+  const PIN = 'AB:'.repeat(31) + 'AB', NEW = 'CD:'.repeat(31) + 'CD';
+  const config = { fortimanager: { direct: [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 8443, tls_fingerprint: PIN }] } };
+  Object.defineProperty(config, '_paths', { value: { config: cfgFile, secrets: secFile } }); Object.defineProperty(config, 'secrets', { value: {}, writable: true });
+  const peeks = []; let fp = PIN;
+  const R = {}, audits = [], RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
+  require('../engine/netops/fmg-routes').register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { config, state: createState({ dir }), log: { error() {}, info() {}, warn() {} }, noTimer: true, tlsPeek: async (h, p) => { peeks.push(h + ':' + p); return { fingerprint256: fp.toLowerCase(), subject: { CN: 'FGT' }, issuer: { CN: 'FGT' } }; } });
+  const call = async (b, role = 'admin') => { const o = {}; const ctx = { role, user: role + '.syn', body: b, params: {}, audit: (a, t, d) => audits.push({ a, t, d }), ok(x) { o.s = 200; o.b = x; }, fail(c, m) { o.s = c; o.e = m; }, need(r) { if ((RANK[role] || 0) >= (RANK[r] || 0)) return true; this.fail(403, 'forbidden'); return false; } };
+    try { const rv = await R['POST /api/soc/fortimanager/direct/peek'](ctx); if (o.s === undefined) { o.s = 200; o.b = rv; } } catch (e) { o.s = e.status || 500; o.e = e.message; } return o; };
+  assert.equal((await call({ name: 'FGT-BR-SYN' }, 'operator')).s, 403); assert.equal(peeks.length, 0);
+  let r = await call({ name: 'FGT-BR-SYN' }); assert.equal(r.s, 200); assert.deepEqual(peeks, ['br.fortiddns.example:8443'], 'the stored address and port'); assert.equal(r.b.matches_pinned, true);
+  fp = NEW; r = await call({ name: 'FGT-BR-SYN' }); assert.equal(r.b.matches_pinned, false, 'a different certificate than the pinned one is said'); assert.equal(r.b.pinned, PIN);
+  r = await call({ host: 'new.fortiddns.example', port: 10443 }); assert.equal(r.s, 200); assert.equal(peeks.at(-1), 'new.fortiddns.example:10443'); assert.equal(r.b.matches_pinned, null, 'a FortiGate being added has no pin yet');
+  assert.equal((await call({ host: 'https://x/y' })).s, 400); assert.equal((await call({ name: 'NOPE' })).s, 404); assert.equal((await call({})).s, 400);
+  assert.ok(audits.some((a) => a.a === 'netops.fortigate.direct.peek' && a.t === 'FGT-BR-SYN' && a.d.matches_pinned === false));
+});

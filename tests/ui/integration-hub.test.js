@@ -18,7 +18,7 @@ const P = [
 let NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
-const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] };
+const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] }, FGD = [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }, { name: 'FGT-NOKEY-SYN', host: 'nokey.fortiddns.example', port: 8443, api_key_set: false, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }];
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0], json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -80,7 +80,11 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (u === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: NET });
     if (u === '/api/soc/fortimanager/settings' && req.method === 'GET') return json(200, { enabled: true, api_key_set: true, base_url: 'https://10.0.100.2', status: { devices: 2, last_poll_at: new Date().toISOString() } });
     if (u === '/api/soc/fortimanager/fleet') return json(200, { devices: [{ name: 'FGT-HQ-SYN', ip: '10.20.0.1', site: 'HQ', via: 'fmg' }, { name: 'FGT-JED-SYN', ip: '10.30.0.1', site: 'JED', via: 'fmg' }, { name: 'FGT-BR-SYN', ip: 'br.fortiddns.example', via: 'direct' }] });
-    if (u === '/api/soc/fortimanager/direct') return json(200, { devices: [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true }] });
+    if (u === '/api/soc/fortimanager/direct') return json(200, { devices: FGD });
+    if (u === '/api/soc/fortimanager/direct/peek') return body((b) => { const d = b.name ? FGD.find((x) => x.name === b.name) : null, fp = b.name === 'FGT-BR-SYN' ? 'CD:'.repeat(31) + 'CD' : 'AB:'.repeat(31) + 'AB';
+      json(200, { fingerprint256: fp, subject: 'FGT', issuer: 'FGT', self_signed: true, host: d ? d.host : b.host, port: d ? d.port : b.port, pinned: d ? d.tls_fingerprint : null, matches_pinned: d ? d.tls_fingerprint === fp : null }); });
+    if (/^\/api\/soc\/fortimanager\/direct\/[^/]+$/.test(u) && req.method === 'PUT') return body((b) => { const nm = decodeURIComponent(u.split('/').pop()), o = FGD.find((x) => x.name === nm); const n = Object.assign(o || { name: nm }, { host: b.host, port: b.port, tls_fingerprint: b.tls_fingerprint }, b.api_key ? { api_key_set: true } : {}); if (!o) FGD.push(n); json(200, { devices: FGD }); });
+    if (u === '/api/soc/fortimanager/poll') return body(() => json(200, { devices: FGD.length }));
     if (u === '/api/soc/fortimanager/setup') { const q = new URL(req.url, 'http://x').searchParams; calls.push(['GET', u, { ip: q.get('ip'), fleet: q.get('fleet') }]);
       return json(200, { siem_ip: '10.0.0.50', netflow_port: 2055, sflow_port: 6343, syslog: ['config log syslogd2 setting', '    set server "10.0.0.50"', '    set mode reliable', '    set port 5514', 'end'], netflow: ['config system netflow', '    config collectors', '        edit 1', '            set collector-ip 10.0.0.50', '        next', '    end', 'end'], netflow_old: ['config system netflow', '    set collector-ip 10.0.0.50', 'end'],
         sflow: ['config system sflow', 'end'], interfaces: { netflow: ['config system interface', '    edit "<WAN_PORT>"', '        set netflow-sampler both', '    next', 'end'], sflow: ['config system interface', 'end'] }, rollback_syslog: ['config log syslogd2 setting', '    set status disable', 'end'], rollback_netflow: ['config system netflow', 'end'], notes: [q.get('fleet') ? 'Through FortiManager: a CLI template (synthetic).' : 'syslogd2 (synthetic).'] }); }
@@ -390,6 +394,25 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.selectOption('#mf [name=site]', 'dc'); await page.click('#msave'); ok(await wait(() => /IP address: like/.test(document.body.innerText)), 'no IP: refused');
     await page.fill('#mf [name=ip]', '10.40.0.1'); await page.click('#msave'); await page.waitForTimeout(400);
     ok(calls.some((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST' && c[2].match_ip === '10.40.0.1' && c[2].label === 'FGT-BR-SYN'), 'registered with the IP given');
+    // standalone FortiGates: Add API key / Replace API key - the key, the certificate read and confirmed (a changed one said loudly), saved, polled
+    ok(await wait(() => !!document.querySelector('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]')) && !!(await page.$('#cn-fgdirect [data-act="x-rekey"][data-id="FGT-BR-SYN"]')) && !(await page.$('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-BR-SYN"]')), 'Add API key without a key, Replace API key with one');
+    await page.click('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]'); await page.waitForSelector('#mf [name=token]'); ok(/execute api-user generate-key zyb-ro/.test(await page.textContent('#modal')), 'the read-only API admin lines');
+    await page.fill('#mf [name=token]', 'SyntheticFortiKey0123456789cd'); await page.click('#msave');
+    ok(await wait(() => /Pin the FortiGate's certificate\?/.test((document.getElementById('modal') || {}).innerText || '')), 'the certificate shown to confirm');
+    ok(!calls.some((c) => c[0] === 'PUT' && /direct\/FGT-NOKEY-SYN$/.test(c[1])), 'nothing saved before the confirmation');
+    await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
+    for (let i = 0; i < 50 && !calls.some((c) => c[0] === 'PUT' && /direct\/FGT-NOKEY-SYN$/.test(c[1])); i++) await page.waitForTimeout(100);
+    const kp = calls.find((c) => c[0] === 'PUT' && /direct\/FGT-NOKEY-SYN$/.test(c[1])); ok(kp && kp[2].api_key === 'SyntheticFortiKey0123456789cd' && kp[2].tls_fingerprint === 'AB:'.repeat(31) + 'AB' && kp[2].host === 'nokey.fortiddns.example' && kp[2].port === 8443, 'the key saved with the certificate and the stored address');
+    await page.waitForTimeout(300); await page.click('#cn-fgdirect [data-act="x-rekey"][data-id="FGT-BR-SYN"]'); await page.waitForSelector('#mf [name=token]'); await page.fill('#mf [name=token]', 'SyntheticFortiKey0123456789ef'); await page.click('#msave');
+    ok(await wait(() => /certificate CHANGED/.test((document.getElementById('modal') || {}).innerText || '') && /DIFFERENT from the pinned certificate/.test(document.getElementById('modal').innerText)), 'a certificate that changed since it was pinned: said loudly');
+    await page.selectOption('#mf [name=ok]', 'no'); await page.click('#msave'); await page.waitForTimeout(300); ok(!calls.some((c) => c[0] === 'PUT' && /direct\/FGT-BR-SYN$/.test(c[1])), 'not confirmed: nothing saved, the old pin stays');
+    // the Add form: the fingerprint left empty is read from the FortiGate and confirmed
+    await page.click('#cn-fgdirect [data-act=add]'); await page.waitForSelector('#mf [name=host]');
+    await page.fill('#mf [name=name]', 'FGT-NEW-SYN'); await page.fill('#mf [name=host]', 'new.fortiddns.example'); await page.fill('#mf [name=port]', '10443'); await page.fill('#mf [name=api_key]', 'SyntheticFortiKey0123456789gh'); await page.click('#msave');
+    ok(await wait(() => /Pin the FortiGate's certificate\?/.test((document.getElementById('modal') || {}).innerText || '')) && calls.some((c) => c[1] === '/api/soc/fortimanager/direct/peek' && c[2].host === 'new.fortiddns.example' && c[2].port === 10443), 'Add without a fingerprint: read from the FortiGate, shown to confirm');
+    await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
+    for (let i = 0; i < 50 && !calls.some((c) => c[0] === 'PUT' && /direct\/FGT-NEW-SYN$/.test(c[1])); i++) await page.waitForTimeout(100);
+    const np = calls.find((c) => c[0] === 'PUT' && /direct\/FGT-NEW-SYN$/.test(c[1])); ok(np && np[2].tls_fingerprint === 'AB:'.repeat(31) + 'AB' && np[2].api_key === 'SyntheticFortiKey0123456789gh', 'saved with the confirmed certificate');
     NET.push({ id: 'fw-syn', name: 'FW-SYN', vendor: 'fortigate', ip: '10.50.0.1', credentials: {} }, { id: 'pa-syn', name: 'PA-SYN', vendor: 'paloalto', ip: '10.50.0.2', credentials: {} });
     await page.reload(); await page.waitForSelector('#cn-net');
     ok(await wait(() => !!document.querySelector('#cn-net [data-act="x-flows"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-flows"][data-id="pa-syn"]')), 'network devices: Syslog / Flows on FortiGate rows only');
