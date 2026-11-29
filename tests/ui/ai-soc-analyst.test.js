@@ -25,6 +25,8 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   class FakeAnthropic { constructor() { this.messages = { create: async () => { const r = script.shift(); if (!r) throw new Error('script ended'); return r; } }; } }
   const config = { soc_analyst: {}, secrets: { netops: { anthropic_api_key: 'sk-ant-synthetic-for-tests' } }, ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 } };
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
+  // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
+  require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
   let WHO = { user: 'omar.syn', role: 'operator' };
   const srv = http.createServer((req, res) => {
@@ -67,6 +69,18 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     // phone
     const ph = await browser.newPage({ viewport: { width: 390, height: 900 } }); await ph.goto(url); await wait(ph, () => !document.getElementById('main').hidden);
     ok(await ph.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width: no sideways scroll'); await ph.close();
+    // works on its own: automatic triage - off by default; an operator sees it but cannot change it; an administrator switches it on
+    ok(await wait(p, () => /off - alerts wait for a person/.test(document.getElementById('autob').textContent)), 'automatic triage: off by default, said plainly');
+    ok(!(await p.$('#a-save')) && /An administrator switches this on/.test(await p.textContent('#autob')), 'an operator: read only');
+    WHO = { user: 'adam.syn', role: 'admin' }; await p.goto(url); ok(await wait(p, () => !!document.getElementById('a-save')), 'an administrator: the switch');
+    await p.fill('#a-max', '0'); await p.click('#a-save'); ok(await wait(p, () => /At most per hour: a number from 1 to 60/.test(document.body.textContent)), 'a bad hourly limit: refused, naming the field');
+    await p.check('#a-on'); await p.selectOption('#a-sev', '2'); await p.fill('#a-max', '10'); await p.click('#a-save');
+    ok(await wait(p, () => /on - triaging new alerts/.test(document.getElementById('autob').textContent) && /medium and above · at most 10 an hour/.test(document.getElementById('autob').textContent) && /set by adam\.syn/.test(document.getElementById('autob').textContent)), 'switched on: medium and above, 10 an hour, by whom');
+    const sv = state.collection('soc_ai_settings').get('settings'); ok(sv && sv.auto === true && sv.min_severity === 2 && sv.max_per_hour === 10 && sv.updated_by === 'adam.syn', 'saved in the engine');
+    ok(/notify-center\.html/.test(await p.$eval('#autob', (e) => e.innerHTML)), 'points to Notification & Escalation for e-mail to the IT team');
+    WHO = { user: 'omar.syn', role: 'operator' };
+    const r403 = await p.evaluate(() => fetch('/api/soc/soc/analyst/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto: false }) }).then((r) => r.status));
+    ok(r403 === 403 && state.collection('soc_ai_settings').get('settings').auto === true, 'the engine refuses an operator (403), the setting unchanged');
     // viewer
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url);
     ok(await wait(p, () => /for analysts and above/.test(document.getElementById('err').textContent)), 'a viewer is refused with the reason (PDPL)');

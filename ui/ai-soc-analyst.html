@@ -29,6 +29,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
 <div class="top"><div><div class="eb">Security Operations · AI</div><h1>AI SOC Analyst</h1><div class="sm mute">A conversational analyst grounded in the live SOC: it reads alerts, cases, hunts, behaviour and threat intelligence, cites the records, proposes next steps a person accepts, and drafts runbooks, change requests, incident reports and manager briefs for review. It cannot contain, block or close anything by itself.</div></div><div class="sp"></div>
  <span id="st"></span><a class="btn" href="soc-alerts.html"><i class="ti ti-bell"></i>Alert queue</a></div>
 <div id="err" class="card" hidden style="margin-bottom:14px"></div>
+<section class="card" id="auto" style="margin-bottom:14px"><h2><i class="ti ti-robot"></i>Works on its own <span class="c">automatic triage of new alerts - drafts a person accepts or rejects in the alert queue; it never closes, assigns or contains</span></h2><div id="autob"><div class="sm mute">Loading…</div></div></section>
 <div class="cols" id="main" hidden>
  <section class="card"><h2><i class="ti ti-messages"></i>Conversations</h2><button class="btn sm" type="button" id="new" style="margin-bottom:8px"><i class="ti ti-plus"></i>New conversation</button><div id="convs"></div><div class="sm mute" style="margin-top:8px">Your conversations are private to you.</div></section>
  <section class="card">
@@ -91,7 +92,24 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
   document.addEventListener('keydown',function(ev){if(ev.target.id==='q'&&ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();$('ask').click();}});
   (function(){var u=new URLSearchParams(location.search),k=u.get('kind'),id=u.get('id');if(k&&id&&['alert','case','entity','indicator'].indexOf(k)>=0){$('ck').value=k;$('cid').hidden=false;$('cid').value=id;}})();
   var w=new XMLHttpRequest();w.open('GET','/dashboards/whoami.json');w.zybQuiet=true;w.onload=function(){try{ROLE=JSON.parse(w.responseText).role||'viewer';}catch(e){ROLE='viewer';/* unknown identity: least privilege */}start();};w.onerror=function(){start();};w.send();
-  function start(){req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
+  // automatic triage (GET / PUT /soc/analyst/settings): off by default; an administrator switches it on and sets how much it may do
+  var SEVL={2:'medium and above',3:'high and above',4:'critical only'},AUTO=null;
+  function drawAuto(){var b=$('autob');if(!AUTO){b.innerHTML=note('Not read yet.');return;}
+    var st=AUTO.settings||{},s2=AUTO.status||{},on=!!st.auto,ready=s2.enabled!==false,adm=ROLE==='admin';
+    var state=!on?'<span class="pill warn">off - alerts wait for a person</span>':ready?'<span class="pill ok">on - triaging new alerts</span>':'<span class="pill bad">on, but the AI is not available: '+esc(s2.reason||'not configured')+'</span>';
+    var info='<div class="row" style="margin-bottom:8px">'+state+'<span class="sm mute">'+esc(SEVL[st.min_severity]||('severity '+st.min_severity+'+'))+' · at most '+esc(st.max_per_hour)+' an hour · raised in the last 24 h'+(st.updated_by?' · set by '+esc(st.updated_by)+(st.updated_at?' '+new Date(st.updated_at).toLocaleString():''):'')+'</span></div>';
+    var form=adm?'<div class="row"><label class="sm" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="a-on"'+(on?' checked':'')+'> Triage new alerts automatically</label>'
+      +'<select class="inp" id="a-sev" style="max-width:190px" aria-label="Minimum severity">'+[2,3,4].map(function(v){return '<option value="'+v+'"'+(v===st.min_severity?' selected':'')+'>'+SEVL[v]+'</option>';}).join('')+'</select>'
+      +'<input class="inp" id="a-max" type="number" min="1" max="60" value="'+esc(st.max_per_hour)+'" style="max-width:90px" aria-label="At most per hour"><span class="sm mute">an hour</span><button class="btn sm pri" type="button" id="a-save">Save</button></div>'
+      :'<div class="sm mute">An administrator switches this on and sets its limits.</div>';
+    b.innerHTML=info+form+'<div class="sm mute" style="margin-top:8px">Each run costs model tokens from the shared AI budget; the hourly limit caps it. Its drafts wait in the <a href="soc-alerts.html">alert queue</a> for a person. To send alerts to the IT team by e-mail (on-call rota, escalation until someone acknowledges): <a href="notify-center.html">Notification &amp; Escalation</a>.</div>';}
+  function loadAuto(){return req('GET','/soc/analyst/settings').then(function(r){AUTO=r;drawAuto();}).catch(function(e){$('autob').innerHTML=note(e.status===404?'Automatic triage is not on this SIEM yet - run the platform update.':'Not read: '+e.message);});}
+  function saveAuto(){var mx=parseInt($('a-max').value,10);if(!(mx>=1&&mx<=60)){toast('At most per hour: a number from 1 to 60');return;}
+    var b={auto:$('a-on').checked,min_severity:parseInt($('a-sev').value,10),max_per_hour:mx};$('a-save').disabled=true;
+    req('PUT','/soc/analyst/settings',b).then(function(r){AUTO={settings:r.settings,status:(AUTO&&AUTO.status)||{}};drawAuto();toast(r.settings.auto?'Automatic triage is on':'Automatic triage is off');})
+      .catch(function(e){toast(e.status===403?'Only an administrator can change this':'Not saved: '+e.message);$('a-save').disabled=false;});}
+  document.addEventListener('click',function(ev){if(ev.target&&ev.target.id==='a-save')saveAuto();});
+  function start(){loadAuto();req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
       $('main').hidden=false;drawChat();
       if(ROLE==='viewer'){$('err').hidden=false;$('err').innerHTML=note('The AI analyst reads alerts and events, which hold personal data (PDPL), so it is for analysts and above. Ask an administrator for the analyst role.');$('main').hidden=true;return;}
       if(!on){$('err').hidden=false;$('err').innerHTML=note('The AI analyst is off: '+((s&&s.reason)||'not configured')+'. The alert queue, cases and hunting work without it.');}
