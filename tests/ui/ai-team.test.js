@@ -11,6 +11,7 @@ const DASH = path.join(__dirname, '..', '..', 'ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const NOW = Date.now();
 const eng = (id, name, o) => Object.assign({ id, name, on_duty: true, not_connected: false, late: false, last_error: null, last_patrol: NOW - 120000, open: 0, critical: 0, high: 0, resolved_24h: 0, by_status: {}, ai: { enabled: true, used_today: 3, cap: 50 } }, o);
+const aiAsked = [];
 const SOC = [
   eng('network', 'AI Network Engineer', { open: 4, critical: 1, by_status: { open: 1, investigating: 1, 'awaiting-approval': 2 }, resolved_24h: 3 }),
   eng('security', 'AI Security Engineer', { open: 2, by_status: { diagnosed: 1, approved: 1 } }),
@@ -26,6 +27,10 @@ const ITAM = [eng('desk', 'AI Desktop Support', { open: 3, by_status: { open: 3 
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, { user: 'syn.op', role: 'operator' });
+    // the AI Security Administrator (stubbed; its engine and adversarial tests are in the SIEM suite)
+    if (u.pathname === '/api/soc/netops/fortigate-admin') return json(200, { ai: { enabled: true } });
+    if (u.pathname === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { aiAsked.push(JSON.parse(b)); json(200, { answer: 'Two firewall items wait <img src=x onerror=window.PWN=1>', proposed: ['NAC-00008'] }); }); return; }
+    if (u.pathname === '/api/soc/duty/items' && u.searchParams.get('engineer') === 'fortigate') return json(200, { total: 2, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-SYN-01 offline <img src=x onerror=window.PWN=1>', status: 'open' }, { id: 'DI-2', engineer: 'fortigate', severity: 'low', title: 'licence due', status: 'open' }] });
     const m = /^\/api\/(soc|itam)\/duty\/(\w+)/.exec(u.pathname);
     if (m) {
       if (m[1] === 'itam' && !ITAM_UP) return json(404, { error: 'not found' });
@@ -150,6 +155,14 @@ const ITAM = [eng('desk', 'AI Desktop Support', { open: 3, by_status: { open: 3 
     ok(await wait(p, () => document.getElementById('cmov').getClientRects().length > 0 && !document.getElementById('apprs').getClientRects().length), 'and to the previous view and part');
     await p.click('#attabs [data-t="eng"]');
     ok(await vis('#team') && /\(\d+\)/.test(await p.textContent('#tc-eng')), 'Engineers view, counted on its tab');
+    // the AI Security Administrator on the Engineers view
+    ok(await vis('#aisa') && await wait(p, () => /AI on/.test(document.getElementById('aistat').textContent) && /2 open · 1 high \/ critical/.test(document.getElementById('aiw').innerText) && /FGT-SYN-01 offline/.test(document.getElementById('aiw').innerText)), 'AI Security Administrator: the security engineers with their open work');
+    await p.click('[data-aisec="AI Firewall Engineer (FortiGate)"]'); ok(await wait(p, () => [...document.querySelectorAll('.toast-zyb')].some((t) => /not on duty on this platform/.test(t.textContent))) && await vis('#team'), 'AI: an engineer not on duty here is said, the view stays');
+    await p.click('[data-aiq="Which of the security engineers\' proposals are waiting for approval, and which are most urgent?"]'); await p.click('#aisb');
+    ok(await wait(p, () => /Two firewall items wait/.test(document.getElementById('aians').innerText)) && aiAsked.length === 1 && /^About the AI security engineers' work \(firewalls, network access, NDR\): Which of the security engineers' proposals/.test(aiAsked[0].question), 'AI: the question: ' + JSON.stringify(aiAsked[0]));
+    ok((await p.$eval('#aians a', (a) => a.getAttribute('href'))) === 'fortigate-nac.html' && !(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#aians')), 'AI: the proposal linked to where it is approved; answer and items stay text');
+    await p.click('#attabs [data-t="home"]'); ok(!(await vis('#aisa')), 'AI: on the Engineers view only');
+    await p.click('#attabs [data-t="eng"]');
     await p.click('#attabs [data-t="all"]');
     ok(await vis('#floor') && await vis('#kpis') && await vis('#charters') && await vis('#allai') && await vis('#oraov') && await vis('#cmov') && await p.isHidden('#atsub'), 'Everything shows the whole page, no sub-menu');
     await p.goto(base + 'ai-team.html?standalone=1#view=how&sub=everything');
