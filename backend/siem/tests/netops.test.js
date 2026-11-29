@@ -314,6 +314,29 @@ test('security checks: FortiGate config risks, PAN-OS rules, open Telnet/HTTP, c
   } finally { denied.close(); }
 });
 
+test('availability: connected to the SIEM or not - receiving (last log, count in 24 h), silent, a log source set up but nothing arrived, none; the store not answering is said', async () => {
+  const av = require('../engine/netops/availability'), state = await createState({ dir: tmp() });
+  const t = Date.parse('2026-11-29T12:00:00Z'), fmt = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19); let down = false;
+  const ch = { insertRows: async () => {}, query: async (sql) => {
+    if (/countIf\(ts >= now\(\) - INTERVAL 1 DAY\) AS n24/.test(sql)) { if (down) throw new Error('clickhouse down (synthetic)');
+      return [{ host_ip: '10.0.1.12', h: 'hqpadcmsfp1', last: fmt(t - 5 * 60000), n24: '1520' }, { host_ip: '', h: 'hqvadcmsfp2.safari.example', last: fmt(t - 2 * 60000), n24: '80' }, { host_ip: '10.0.1.50', h: 'hqvvembck1', last: fmt(t - 3 * 86400000), n24: '0' }]; }
+    return []; } };
+  const config = { clickhouse: { database: 'siem' }, sources: [{ id: 'win-hqpsuperm01', kind: 'windows', match_ip: '10.0.1.111' }, { id: 'old', kind: 'windows', match_ip: '10.0.1.99', revoked: true }] };
+  const A = av.createAvailability({ state, config, ch, probe: async () => ({ up: true }), now: () => t });
+  for (const [id, name, ip] of [['a', 'hqpadcmsfp1', '10.0.1.12'], ['b', 'HQPSUPERM01', '10.0.1.111'], ['c', 'HQVADCMSFP2', '10.0.1.11'], ['d', 'HQVVEMBCK1', '10.0.1.50'], ['e', 'HQNEW01', '10.0.1.99']]) A.put({ id, name, ip }, 'admin');
+  let v = await A.view(); const S = (id) => v.items.find((i) => i.id === id).siem;
+  assert.equal(S('a').state, 'receiving'); assert.equal(S('a').events_24h, 1520); assert.equal(S('a').last_log, t - 5 * 60000);
+  assert.equal(S('c').state, 'receiving', 'matched by short name when the logs carry the FQDN and no IP');
+  assert.equal(S('d').state, 'silent'); assert.match(S('d').why, /no log for 72 h/);
+  assert.equal(S('b').state, 'registered'); assert.equal(S('b').source.id, 'win-hqpsuperm01'); assert.match(S('b').why, /set up, but no log has arrived/);
+  assert.equal(S('e').state, 'none', 'a revoked source does not count'); assert.ok(v.items.find((i) => i.id === 'e').flags.includes('no-siem-logs'));
+  assert.ok(!v.items.find((i) => i.id === 'a').flags.includes('no-siem-logs'));
+  assert.equal(v.summary.siem_receiving, 2); assert.equal(v.summary.siem_not, 3);
+  down = true; const B = av.createAvailability({ state, config, ch, probe: async () => ({ up: true }), now: () => t }); v = await B.view();
+  assert.ok(v.items.every((i) => i.siem.state === 'unknown') && /did not answer/.test(v.items[0].siem.why), 'not answering: unknown, never "not connected"');
+  assert.ok(!v.items.some((i) => i.flags.includes('no-siem-logs')));
+});
+
 test('availability: status durations, 2-failure rule, HA / single point of failure / DR, restarts from logs, import, roles', async () => {
   const av = require('../engine/netops/availability');
   assert.equal(av.stem(('irisdbnp2.' + 'corp-hq.com')), 'irisdbnp'); assert.equal(av.stem('app-a'), 'app'); assert.equal(av.stem('erp-dr'), 'erp'); assert.equal(av.stem('as-datac'), 'as-datac'); assert.equal(av.stem('as-sme-aggdb'), 'as-sme-aggdb');

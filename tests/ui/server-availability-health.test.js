@@ -8,9 +8,9 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
-const AV = { summary: { total: 1, online: 1, offline: 0, unknown: 0, reboot_overdue: 0, spof: 0, no_dr: 0, degraded: 0, longest_offline_s: 0 },
-  items: [{ id: 'h1', name: 'syn-app-01', ip: '10.0.0.1', site: 'Riyadh', status: 'online', duration_s: 3600, flags: [], availability: { d1: 100, d7: 99.9, d30: 99.8 }, group: null },
-    { id: 'h2', name: 'syn-dc01', ip: '10.0.0.10', site: 'Riyadh', status: 'offline', duration_s: 60, flags: ['single-server'], availability: { d1: 90, d7: 99, d30: 99.5 }, group: null }], groups: [], settings: { reboot_max_days: 30, subnets: [] }, scanner: { interval_s: 60 } };
+const AV = { summary: { total: 1, online: 1, offline: 0, unknown: 0, reboot_overdue: 0, spof: 0, no_dr: 0, degraded: 0, longest_offline_s: 0, siem_receiving: 1, siem_not: 1 },
+  items: [{ id: 'h1', name: 'syn-app-01', ip: '10.0.0.1', site: 'Riyadh', status: 'online', duration_s: 3600, flags: [], availability: { d1: 100, d7: 99.9, d30: 99.8 }, group: null, siem: { state: 'receiving', last_log: Date.now() - 5 * 60000, events_24h: 1520, source: { id: 'win-syn-app-01', kind: 'windows' } } },
+    { id: 'h2', name: 'syn-dc01', ip: '10.0.0.10', site: 'Riyadh', status: 'offline', duration_s: 60, flags: ['single-server', 'no-siem-logs'], availability: { d1: 90, d7: 99, d30: 99.5 }, group: null, siem: { state: 'none', why: 'no log from this server in 30 days and no log source set up for it <b>x</b>' } }], groups: [], settings: { reboot_max_days: 30, subnets: [] }, scanner: { interval_s: 60 } };
 const TYPES = { types: [{ type: 'servers', label: 'Servers', total: 40, up: 38, down: 1, unknown: 1, unmonitored: 0, down_items: [{ name: 'syn-erp-02', ip: '10.0.0.9' }] },
   { type: 'domain_controllers', label: 'Domain controllers', total: 4, up: 4, down: 0, unknown: 0, unmonitored: 0, down_items: [] },
   { type: 'wlcs', label: 'Wireless LAN controllers', total: 0, up: 0, down: 0, unknown: 0, unmonitored: 0, down_items: [] },
@@ -21,6 +21,7 @@ let MODE = 'ok';
     const u = q.url.split('?')[0], j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
     if (u === '/dashboards/whoami.json') return j(200, { user: 'syn.viewer', role: 'viewer' });
     if (u === '/api/soc/netops/avail') return j(200, AV);
+    const hm = /^\/api\/soc\/netops\/avail\/hosts\/([^/]+)$/.exec(u); if (hm) { const h = AV.items.find((x) => x.id === decodeURIComponent(hm[1])); return h ? j(200, { host: h, events: [], group: null }) : j(404, { error: 'not found' }); }
     if (u === '/api/soc/netops/health/types') return MODE === 'ok' ? j(200, TYPES) : MODE === 'missing' ? j(404, { error: 'not found' }) : j(503, { error: 'network operations are not running in the SIEM engine' });
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
     const f = path.join(DASH, u.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { r.writeHead(403); return r.end(); }
@@ -48,6 +49,17 @@ let MODE = 'ok';
     await p.click('#fclr'); ok((await rowsShown()).length === 2 && await p.$eval('#fchip', (e) => e.hidden), 'show all clears it');
     await p.click('#hbt-b tr[data-type="servers"] td[data-st="up"]'); ok(JSON.stringify(await rowsShown()) === '["syn-app-01"]', 'a count shows that status');
     await p.click('#kpi .t[data-f="single-server"]'); ok(JSON.stringify(await rowsShown()) === '["syn-dc01"]' && /Single point of failure/.test(await txt(p, '#fchip')), 'a tile filters the list and says so');
+    // SIEM: connected or not, per server; a tile and a filter for it
+    await p.click('#fclr');
+    const sc = await p.$$eval('#srv tr[data-k]', (l) => l.map((r) => r.cells[0].textContent.trim() + '|' + r.cells[9].textContent.replace(/\s+/g, ' ').trim()));
+    ok(sc.some((x) => /^syn-app-01\|● Connected 5 min ago · 1,520 in 24 h$/.test(x)) && sc.some((x) => /^syn-dc01\|● Not connected$/.test(x)), 'SIEM column: connected with the last log and the count, or not connected: ' + JSON.stringify(sc));
+    ok(/^SIEM$/.test(await p.$eval('#srv thead th:nth-child(10)', (e) => e.textContent)), 'the SIEM column header');
+    ok(!(await p.$('#srv [data-a="siem"]')), 'a viewer is not offered Connect');
+    ok(/Connected to SIEM\s*1\s*1 not sending logs/.test(await txt(p, '#kpi')), 'the tile counts');
+    await p.click('#kpi .t[data-f="no-siem-logs"]'); ok(JSON.stringify(await rowsShown()) === '["syn-dc01"]' && /Not sending logs to the SIEM/.test(await txt(p, '#fchip')), 'the tile shows the servers not sending logs');
+    await p.selectOption('#ffl', 'siem-receiving'); await p.dispatchEvent('#ffl', 'change'); ok(JSON.stringify(await rowsShown()) === '["syn-app-01"]', 'filter: connected to the SIEM');
+    await p.click('#fclr'); await p.click('#srv tr[data-k="h2"] [data-a="det"]'); ok(await p.waitForFunction(() => /no log from this server in 30 days/.test(document.body.innerText)).then(() => true, () => false) && !(await p.$('.zd b, #zd b')), 'Details: the SIEM state and why, escaped');
+    await p.keyboard.press('Escape');
     ok(await p.$eval('#hbt-b tr[data-type="wlcs"]', (e) => /open/.test(e.textContent)), 'network devices open their own page');
     await Promise.all([p.waitForURL(/storage\.html/), p.click('#hbt-b tr[data-type="fc_switches"] td:first-child')]); ok(/storage\.html/.test(p.url()), 'FC switches open Storage');
     await p.close();

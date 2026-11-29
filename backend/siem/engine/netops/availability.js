@@ -219,8 +219,40 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
     return cachePerf.data;
   }
 
+  /* is the server connected to the SIEM: its last event and the count in 24 h (matched by IP or name, as the restart and CPU columns),
+     joined with the log source registry (config.sources, match_ip) - a source set up but silent is said, not taken for connected */
+  let cacheLogs = { at: 0, data: null };
+  async function siemLogs() {
+    if (!ch) return null;
+    if (clock() - cacheLogs.at < 300000) return cacheLogs.data;
+    const hosts = hostsCol.all(); if (!hosts.length) return {};
+    try {
+      const ips = hosts.map((h) => h.ip), names = hosts.map((h) => h.name.toLowerCase()), shorts = hosts.map((h) => h.name.toLowerCase().split('.')[0]);
+      const rows = await ch.query(`SELECT host_ip, lower(host) AS h, max(ts) AS last, countIf(ts >= now() - INTERVAL 1 DAY) AS n24
+        FROM ${db}.events WHERE ts >= now() - INTERVAL 30 DAY AND (host_ip IN {ips:Array(String)} OR lower(host) IN {names:Array(String)} OR lower(host) IN {shorts:Array(String)} OR splitByChar('.', lower(host))[1] IN {shorts:Array(String)})
+        GROUP BY host_ip, h`, { ips: { type: 'Array(String)', value: ips }, names: { type: 'Array(String)', value: names }, shorts: { type: 'Array(String)', value: shorts } }, { readonly: true, timeout_ms: 20000 });
+      const m = {}, t = (v) => { const x = Date.parse(String(v).replace(' ', 'T') + 'Z'); return x > 86400000 ? x : 0; };
+      for (const h of hosts) {
+        const nm = h.name.toLowerCase(), sh = nm.split('.')[0];
+        for (const r of rows.filter((x) => x.host_ip === h.ip || x.h === nm || x.h === sh || x.h.split('.')[0] === sh)) {
+          const cur = m[h.id] || { last: 0, n24: 0 }; m[h.id] = { last: Math.max(cur.last, t(r.last)), n24: cur.n24 + Number(r.n24 || 0) };
+        }
+      }
+      cacheLogs = { at: clock(), data: m };
+    } catch (e) { L.warn('SIEM log presence query failed', { err: e.message }); return cacheLogs.data; }
+    return cacheLogs.data;
+  }
+  function siemOf(h, logs, t) {
+    const src = ((config && config.sources) || []).find((x) => x && x.match_ip === h.ip && !x.revoked);
+    const source = src ? { id: src.id, kind: src.kind || src.type || '', label: src.label || '' } : null, l = logs ? logs[h.id] : null;
+    if (!logs) return { state: 'unknown', source, why: 'the SIEM log store did not answer - shown again on the next refresh' };
+    if (l && l.last && t - l.last < 86400000) return { state: 'receiving', last_log: l.last, events_24h: l.n24, source };
+    if (l && l.last) return { state: 'silent', last_log: l.last, events_24h: 0, source, why: 'no log for ' + Math.floor((t - l.last) / 3600000) + ' h - check the agent or the syslog forwarding on the server' };
+    if (source) return { state: 'registered', source, why: 'the log source ' + source.id + ' is set up, but no log has arrived - install or restart the agent / point syslog at the SIEM' };
+    return { state: 'none', why: 'no log from this server in 30 days and no log source set up for it' };
+  }
   async function view() {
-    const st = settings(), hosts = hostsCol.all(), status = Object.fromEntries(live), av = await availability(), bt = await restarts(), pf = await perf(), t = clock();
+    const st = settings(), hosts = hostsCol.all(), status = Object.fromEntries(live), av = await availability(), bt = await restarts(), pf = await perf(), lg = await siemLogs(), t = clock();
     const groups = evaluate(hosts, status, st), byHost = {};
     for (const g of groups) for (const id of g.members) byHost[id] = g;
     const siteOf = (h) => { for (const s of st.subnets || []) if (inCidr(h.ip, s.cidr)) return s; return null; };
@@ -236,7 +268,8 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
       if (p && p.mem_pct >= 90) flags.push('memory-high');
       if (p && p.disk_max_pct >= 90) flags.push('disk-full');
       if (g) for (const i of g.issues) flags.push(i);
-      return Object.assign({}, h, { site: h.site || (sub && sub.site) || '', dr_site: !!(sub && sub.dr) || h.role === 'dr', status: s.status, since: s.since || null, duration_s: s.since ? Math.round((t - s.since) / 1000) : null,
+      const siem = siemOf(h, lg, t); if (siem.state === 'none' || siem.state === 'registered' || siem.state === 'silent') flags.push('no-siem-logs');
+      return Object.assign({}, h, { siem, site: h.site || (sub && sub.site) || '', dr_site: !!(sub && sub.dr) || h.role === 'dr', status: s.status, since: s.since || null, duration_s: s.since ? Math.round((t - s.since) / 1000) : null,
         last_check: s.last_check || null, method: s.method || '', rtt_ms: s.rtt != null ? Math.round(s.rtt * 10) / 10 : null, availability: av[h.id] || null,
         resources: p, resources_last: pf[h.id] ? pf[h.id].at : null, last_boot: b.last_boot || null, days_since_boot: bootAge, unexpected_shutdowns_30d: b.unexpected_30d || 0, group: g ? { key: g.key, name: g.name, status: g.status, inferred: g.inferred, required: g.required, members: g.members.length } : null, flags });
     });
@@ -244,7 +277,7 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
     items.sort((a, b) => order[a.status] - order[b.status] || (b.flags.length - a.flags.length) || a.name.localeCompare(b.name));
     const sum = { total: items.length, online: items.filter((i) => i.status === 'online').length, offline: items.filter((i) => i.status === 'offline').length, unknown: items.filter((i) => i.status === 'unknown').length,
       reboot_overdue: items.filter((i) => i.flags.includes('reboot-overdue')).length, spof: groups.filter((g) => g.issues.includes('single-server')).length, no_dr: groups.filter((g) => g.issues.includes('no-dr')).length,
-      degraded: groups.filter((g) => g.status === 'degraded' || g.status === 'down').length, longest_offline_s: Math.max(0, ...items.filter((i) => i.status === 'offline').map((i) => i.duration_s || 0)) };
+      degraded: groups.filter((g) => g.status === 'degraded' || g.status === 'down').length, siem_receiving: items.filter((i) => i.siem.state === 'receiving').length, siem_not: items.filter((i) => i.flags.includes('no-siem-logs')).length, longest_offline_s: Math.max(0, ...items.filter((i) => i.status === 'offline').map((i) => i.duration_s || 0)) };
     return { summary: sum, items, groups, settings: st, scanner: Object.assign({ interval_s: st.interval_s, monitored: hosts.filter((h) => h.monitor !== false).length }, stats) };
   }
   async function detail(id) {
