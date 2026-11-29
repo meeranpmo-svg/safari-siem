@@ -15,6 +15,7 @@
 .oc-note{color:#8b93a4;font-size:13px;padding:24px 4px;text-align:center}
 .act{border-left:3px solid #4299e1;padding:6px 10px;margin:6px 0;border-radius:4px;background:rgba(255,255,255,.02)}.act.bad{border-color:#e5484d}.act.warn{border-color:#f59f00}
 .mut{color:#8b93a4}.sm{font-size:12px}
+#aisa .aig{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}@media (max-width:900px){#aisa .aig{grid-template-columns:1fr}}#aisa .ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}#aisa textarea{width:100%;min-height:60px;box-sizing:border-box}#aisa .chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}#aisa .chips button{font-size:12px;padding:3px 9px;border-radius:12px}#aisa .who{font-size:11px;color:#8b93a4;margin-left:4px}
 /* everything opens its module: a tile, a panel (anywhere but its chart), a bar / segment, a finding */
 .oc-p[data-go]{cursor:pointer;transition:transform .12s,box-shadow .12s}.oc-p[data-go]:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(0,0,0,.35)}
 .oc-p[data-go]:focus-visible,.act[data-go]:focus-visible{outline:2px solid var(--org-accent,#26A69A);outline-offset:2px}
@@ -23,6 +24,7 @@
 <div class="top"><div><div class="eb">Command Center · the whole estate</div><h1>Operations Command</h1></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" class="btn" id="rf">Refresh</button></div>
 <div class="k" id="kp"><div class="empty">Loading…</div></div>
 <div class="oc-grid" id="grid"></div>
+<section class="card" id="aisa" style="margin-top:12px"><h2>🤖 AI Security Administrator <span class="sm mut" id="aistat">checking…</span></h2><div class="sm mut">One assistant across the network security estate - the FortiGates, the firewall audit, Network Access Control and NDR. It answers and proposes; every proposal is approved by a different person - never the AI, never the person who asked.</div><div class="aig"><div><h3 class="sm" style="margin:10px 0 4px">What the security engineers are working on</h3><div id="aiw"><div class="sm mut">Loading…</div></div></div><div><div id="aiask" hidden><h3 class="sm" style="margin:10px 0 4px">Ask it</h3><div class="chips"><button type="button" class="btn" data-aiq="What needs attention first across the firewalls, network access and NDR, and why?">Attention first</button><button type="button" class="btn" data-aiq="Which FortiGates are down, out of sync or behind on firmware?">Firewalls</button><button type="button" class="btn" data-aiq="Which firewall rules are risky and why is the audit score low?">Rules &amp; audit</button><button type="button" class="btn" data-aiq="Which endpoints are the riskiest on the network, and should any be quarantined?">Risky endpoints</button><button type="button" class="btn" data-aiq="Is any NDR detection likely an attack, and what is the response?">NDR detections</button></div><textarea id="aiq" maxlength="2000" aria-label="Question for the AI Security Administrator" placeholder="Is the beaconing host also a risky endpoint? Which site has the weakest firewall?"></textarea><p><button type="button" class="btn" id="aib">Ask</button></p><div id="aians" aria-live="polite"></div></div><div id="aiview" class="sm mut" hidden>Asking the AI Security Administrator needs the operator role.</div></div></div></section>
 <div class="card" style="margin-top:12px"><h2>What needs attention now</h2><div class="sm mut">The learned findings of every module, most serious first. Each one is also a work item for the AI engineer that owns it.</div><div id="att"></div></div>
 </main>
 <script>
@@ -130,6 +132,34 @@
   }
   function load() { var R = {}; return Promise.all(SRC.map(function (s) { return settle(on(s) ? s.get() : Promise.reject(Object.assign(new Error('off'), { status: -1 }))).then(function (x) { R[s.id] = x; }); })).then(function () { draw(R); }); }
   $('rf').addEventListener('click', function () { load(); });
-  S.ready(load); setInterval(function () { if (!document.hidden) load(); }, 120000);
+  // ---- the AI Security Administrator (the same guarded assistant as the FortiGate, audit, NAC, port map and NDR pages) ----
+  var ENG = [['fortigate', 'AI Firewall Engineer (FortiGate)', 'Firewall'], ['nac', 'AI Network Access Engineer', 'NAC'], ['ndr', 'AI NDR Analyst', 'NDR']];
+  function aiLoad() {
+    $('aiask').hidden = !S.can('operator'); $('aiview').hidden = S.can('operator');
+    S.req('GET', '/netops/fortigate-admin').then(function (v) { var a = (v && v.ai) || {}; $('aistat').textContent = a.enabled ? 'AI on' : 'AI off' + (a.reason ? ' - ' + a.reason : ''); $('aib').disabled = !a.enabled; },
+      function (e) { $('aistat').textContent = e.status === 503 ? 'AI status not read - FortiManager is not connected yet' : e.status === 404 ? 'not on this SIEM yet - run the platform update' : 'status not read (' + e.message + ')'; $('aib').disabled = e.status === 404; });
+    // their work names devices and hosts: analysts and above
+    if (!S.can('analyst')) { $('aiw').innerHTML = '<div class="sm mut">Their work names devices and hosts - visible to analysts and above.</div>'; return; }
+    Promise.all(ENG.map(function (g) { return settle(S.req('GET', '/duty/items?status=open&engineer=' + g[0] + '&limit=10')); })).then(function (R2) {
+      var it = [], miss = [];
+      R2.forEach(function (r, k) { if (!r.ok) { miss.push(ENG[k][2]); return; } (r.v.items || []).forEach(function (x) { it.push({ x: x, g: ENG[k] }); }); });
+      it.sort(function (a, b) { return (SEVR[b.x.severity] || 0) - (SEVR[a.x.severity] || 0); });
+      $('aiw').innerHTML = (it.length ? it.slice(0, 12).map(function (o) { var x = o.x, sv = String(x.severity || 'info'); return '<div class="act ' + (SEVR[sv] >= 3 ? 'bad' : SEVR[sv] === 2 ? 'warn' : '') + '">' + S.sev(sv) + ' <b>' + esc(o.g[2]) + '</b> · ' + esc(x.title || x.kind || x.id)
+          + ' <span class="sm mut">· ' + esc(x.status || '') + '</span></div>'; }).join('') + (it.length > 12 ? '<div class="sm mut">' + esc(it.length - 12) + ' more</div>' : '')
+        : '<div class="sm mut">Nothing open - the firewalls, network access and NDR are clear.</div>')
+        + (miss.length ? '<div class="sm mut">Not read: ' + esc(miss.join(', ')) + '.</div>' : '')
+        + '<p class="sm">' + ENG.map(function (g) { return '<a href="ai-team.html#engineer=' + encodeURIComponent(g[1]) + '">' + esc(g[2]) + ' work →</a>'; }).join(' · ') + '</p>'; });
+  }
+  function aiAsk() {
+    var q = $('aiq').value.trim(); if (q.length < 3) { S.toast('Type a question first'); return; }
+    $('aib').disabled = true; $('aians').innerHTML = '<div class="ans">Thinking…</div>';
+    S.req('POST', '/netops/fortigate-admin/ask', { question: ('About the network security estate (firewalls, audit, network access, NDR): ' + q).slice(0, 2000) }).then(function (r) {
+      var ids = r.proposed || [], where = { FGCH: ['FortiGate Administration', 'fortigate-admin.html'], NAC: ['Network Access Control', 'fortigate-nac.html'], SUP: ['Network Detection (NDR)', 'ndr.html'] };
+      $('aians').innerHTML = '<div class="ans">' + esc(r.answer || '') + '</div>' + (ids.length ? '<p class="sm">Proposed for approval by a different person: ' + ids.map(function (id) { var w = where[String(id).split('-')[0]];
+        return '<b>' + esc(id) + '</b>' + (w ? ' in <a href="' + w[1] + '">' + esc(w[0]) + '</a>' : ''); }).join(', ') + '.</p>' : ''); },
+      function (e) { $('aians').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('aib').disabled = false; });
+  }
+  document.addEventListener('click', function (ev) { var t = ev.target, c = t.closest && t.closest('[data-aiq]'); if (c) { $('aiq').value = c.getAttribute('data-aiq'); $('aiq').focus(); return; } if (t.id === 'aib') aiAsk(); });
+  S.ready(load); S.ready(aiLoad); setInterval(function () { if (!document.hidden) { load(); aiLoad(); } }, 120000);
 })();
 </script></body></html>

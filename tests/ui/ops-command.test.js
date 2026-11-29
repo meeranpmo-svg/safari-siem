@@ -20,14 +20,18 @@ const API = {
   '/api/soc/duty/items': { items: [{ engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'high' }, { engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'low' }] },
   '/api/soc/duty/engineers': { engineers: [{ id: 'fw-eng-syn', name: 'AI Firewall Engineer (FortiGate)', on_duty: true, open: 2, critical: 0, by_status: {}, resolved_24h: 0 }] },
   '/api/soc/duty/reports': { reports: [] },
+  '/api/soc/netops/fortigate-admin': { ai: { enabled: true } },
   '/api/itam/duty/engineers': { engineers: [{ id: 'hv-adm-syn', name: 'AI Hyper-V Administrator', on_duty: true, open: 1, critical: 0, by_status: {}, resolved_24h: 0 }] },
   '/api/itam/duty/reports': { reports: [] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
+let WHOROLE = 'operator'; const asked = [], dutyQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0]; const json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
-    if (u === '/dashboards/whoami.json') return json(200, { user: 'nora.syn', role: 'operator' });
+    if (u === '/dashboards/whoami.json') return json(200, { user: 'nora.syn', role: WHOROLE });
+    if (u === '/api/soc/duty/items') dutyQ.push(new URL(req.url, 'http://x').searchParams.get('engineer'));
+    if (u === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'Start with FGT-SYN-01 <img src=x onerror=alert(5)>', proposed: ['FGCH-000005', 'NAC-00002', 'SUP-00003'] }); }); return; }
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (API[u]) return json(200, API[u]);
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
@@ -69,10 +73,22 @@ const API = {
   await lands(async () => { const b = await barAt('c-wk', 0, 0); await p.mouse.click(b.x, b.y); }, /\/ai-team\.html#(engineer=AI%20Firewall%20Engineer%20\(FortiGate\)|view=eng)$/, 'an engineer bar opens that engineer (then its card on the Engineers view)', () => { const c = document.querySelector('#team [data-engid="fw-eng-syn"]'); return c && /solid/.test(c.style.outline) && document.getElementById('team').classList.contains('at-on'); });
   await lands(() => p.click('#att .act'), /\/fortigate-fleet\.html$/, 'a finding opens its module');
   await lands(async () => { await p.focus('#p-cc'); await p.keyboard.press('Enter'); }, /\/aramco-ccc\.html$/, 'Enter on a focused panel');
+  // the AI Security Administrator: the three security engineers' work, a question, each proposal with where it is approved
+  await p.waitForFunction(() => /Firewall/.test(document.getElementById('aiw').innerText) && /AI on/.test(document.getElementById('aistat').textContent));
+  ok(['fortigate', 'nac', 'ndr'].every((e) => dutyQ.includes(e)) && /<b>Firewall<\/b>/.test(await p.$eval('#aiw', (e) => e.innerHTML)) && (await p.$$('#aiw a')).length === 3, 'AI: the firewall, NAC and NDR engineers\' work, linked');
+  await p.click('[data-aiq="Is any NDR detection likely an attack, and what is the response?"]'); await p.click('#aib'); await p.waitForFunction(() => /Start with FGT-SYN-01/.test(document.getElementById('aians').innerText));
+  ok(asked.length === 1 && asked[0].question === 'About the network security estate (firewalls, audit, network access, NDR): Is any NDR detection likely an attack, and what is the response?', 'AI: the question: ' + JSON.stringify(asked[0]));
+  ok(JSON.stringify(await p.$$eval('#aians a', (L) => L.map((a) => a.getAttribute('href')))) === JSON.stringify(['fortigate-admin.html', 'fortigate-nac.html', 'ndr.html']), 'AI: each proposal links to where it is approved');
+  ok(!(await p.$('img[src="x"]')) && /<img/.test(await p.textContent('#aians')), 'AI: the answer stays text');
+  await p.click('#aisa h2'); ok(/ops-command\.html/.test(p.url()), 'AI: the section is not a link to another page');
   // light theme still readable: the KPI number is darker than its tile
   await p.evaluate(() => document.documentElement.setAttribute('data-zyb-theme', 'light'));
   const lc = await p.evaluate(() => getComputedStyle(document.querySelector('#kp .t .v')).color);
   ok(/rgb\((\d+), (\d+), (\d+)\)/.test(lc) && RegExp.$1 < 200, 'light theme: KPI number dark enough: ' + lc);
+  // a viewer: no questions, and the engineers' work (it names devices and hosts) is not read
+  WHOROLE = 'viewer'; const nq = dutyQ.length; await p.goto('http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1'); await p.waitForFunction(() => /analysts and above/.test(document.getElementById('aiw').innerText));
+  ok(await p.$eval('#aiask', (e) => e.hidden) && !dutyQ.slice(nq).some((e) => ['fortigate', 'nac', 'ndr'].includes(e)), 'viewer: no AI questions, the engineers\' work not even read');
+  ok(!(await p.evaluate(() => /FGT-SYN-01 offline|Firewall<\/b>/.test(document.getElementById('aiw').innerHTML))), 'viewer: the security engineers\' work is not shown');
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
