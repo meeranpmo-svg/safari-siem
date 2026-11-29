@@ -43,7 +43,7 @@ function time(d) {
   const p = (n) => String(n).padStart(2, '0');
   return der(0x17, Buffer.from(`${p(d.getUTCFullYear() % 100)}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`));
 }
-const name = (cn) => seq(set(seq(oid('2.5.4.3'), utf8(cn))));
+const name = (cn) => (cn === '' ? seq() : seq(set(seq(oid('2.5.4.3'), utf8(cn)))));   // '' = no subject at all (only a SAN), as some self-signed DC certificates
 const ALG = seq(oid('1.2.840.113549.1.1.11'), Buffer.from([0x05, 0x00]));
 function ext(id, critical, value) { return critical ? seq(oid(id), bool(true), octet(value)) : seq(oid(id), octet(value)); }
 function keyId(pub) { return crypto.createHash('sha1').update(pub.export({ type: 'spki', format: 'der' })).digest(); }

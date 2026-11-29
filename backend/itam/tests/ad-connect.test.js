@@ -153,6 +153,20 @@ test('a DC that prefers DHE with a 1024-bit group ("dh key too small"): the plat
   assert.match(r.json.error, /KeyExchangeAlgorithms\\Diffie-Hellman: ServerMinKeyBitLength = 0x800/); assert.doesNotMatch(r.json.error, /routines|statem/, 'no raw OpenSSL text');
 });
 
+test('a domain controller certificate with no subject (only a DNS name in the SAN): read, named from the SAN - not a 500 (seen on hqpadcmsfp1)', async (t) => {
+  // some Node versions give undefined, others '', for an empty subject / issuer: the undefined case is made here so it is tested everywhere
+  const crypto = require('node:crypto'), P = crypto.X509Certificate.prototype, dS = Object.getOwnPropertyDescriptor(P, 'subject'), dI = Object.getOwnPropertyDescriptor(P, 'issuer');
+  Object.defineProperty(P, 'subject', { configurable: true, get() { const v = dS.get.call(this); return v === '' ? undefined : v; } });
+  Object.defineProperty(P, 'issuer', { configurable: true, get() { const v = dI.get.call(this); return v === '' ? undefined : v; } });
+  t.after(() => { Object.defineProperty(P, 'subject', dS); Object.defineProperty(P, 'issuer', dI); });
+  const tlsM = require('node:tls'), leaf = makeSelfSigned({ cn: '', dns: ['dc01.corp-hq.com'] });
+  const v = tlsM.createServer({ key: leaf.key, cert: leaf.cert }, (k) => k.end()); v.on('tlsClientError', () => { /* not the point here */ });
+  await new Promise((r) => v.listen(0, '127.0.0.1', r)); t.after(() => v.close());
+  const s = await setup(t), r = await s.call('POST', '/ad-connect/certificate', { server: 'dc01.corp-hq.com:' + v.address().port, ip: '127.0.0.1' });
+  assert.equal(r.status, 200, r.raw); assert.equal(r.json.presented.subject, ''); assert.ok(r.json.presented.names.includes('dc01.corp-hq.com'), 'named from the SAN');
+  assert.equal(r.json.name_matches, true);
+});
+
 test('a SHA-1 certificate means a SHA-1 CA: the fix starts at the CA (or the pin), not with a template on that CA; a SHA-256 certificate on a SHA-1-only key gets the template fix', async (t) => {
   const nf = () => Object.assign(new Error('nf'), { code: 'ENOTFOUND' });
   const W = (sig, bits, s1) => ({ state: 'weak', detail: { protocol: 'TLSv1.2', cipher: 'TLS_DHE_RSA_WITH_AES_256_GCM_SHA384', bits, sig, sha1_handshake: s1 } });

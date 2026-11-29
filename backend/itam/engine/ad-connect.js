@@ -208,7 +208,8 @@ function createAdConnect(app, opts = {}) {
 
   function info(c) {
     const x = c.raw ? new X509Certificate(c.raw) : null;
-    return { subject: x ? x.subject.replace(/\n/g, ', ') : '', issuer: x ? x.issuer.replace(/\n/g, ', ') : '', valid_from: x ? new Date(x.validFrom).toISOString() : null, valid_to: x ? new Date(x.validTo).toISOString() : null,
+    // a certificate may carry no subject (only a DNS name in the SAN, as some self-signed DC certificates do): '' - the names come from the SAN
+    return { subject: x ? String(x.subject || '').replace(/\n/g, ', ') : '', issuer: x ? String(x.issuer || '').replace(/\n/g, ', ') : '', valid_from: x ? new Date(x.validFrom).toISOString() : null, valid_to: x ? new Date(x.validTo).toISOString() : null,
       fingerprint256: x ? x.fingerprint256 : '', names: x && x.subjectAltName ? x.subjectAltName.split(/,\s*/).map((n) => n.replace(/^DNS:/, '')).slice(0, 12) : [], ca: x ? !!x.ca : false };
   }
   async function certificate(b0, who) {

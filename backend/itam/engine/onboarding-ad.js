@@ -64,7 +64,7 @@ function createOnboardingAd(app, opts = {}) {
   // the AD CS root certificate: a file on the server (ca_file) or the PEM held in these settings (ca_pem, set by Connect Active
   // Directory after the administrator compared its fingerprint) - a public certificate, not a secret
   function caInfo(c) {
-    if (c.ca_pem) { try { const x = new (require('node:crypto').X509Certificate)(c.ca_pem); return { source: 'settings', subject: x.subject.replace(/\n/g, ', '), fingerprint256: x.fingerprint256, valid_to: new Date(x.validTo).toISOString() }; } catch (e) { return { source: 'settings', error: 'not a readable certificate' }; } }
+    if (c.ca_pem) { try { const x = new (require('node:crypto').X509Certificate)(c.ca_pem); return { source: 'settings', subject: String(x.subject || '').replace(/\n/g, ', '), fingerprint256: x.fingerprint256, valid_to: new Date(x.validTo).toISOString() }; } catch (e) { return { source: 'settings', error: 'not a readable certificate' }; } }
     if (pinned(c)) { const left = Math.ceil((Date.parse(c.pin_until + 'T23:59:59Z') - now()) / 864e5);
       return { source: 'pinned', stopgap: true, pins: c.server_pins, pin_until: c.pin_until || null, days_left: left, expired: left < 0,
         warning: left < 0 ? 'the stopgap pin ended on ' + c.pin_until + ' - finish the CA change, or pin again' : left <= 14 ? 'the stopgap pin ends in ' + left + ' day(s) (' + c.pin_until + ')' : '' }; }

@@ -60,8 +60,8 @@ function inspectCert(bundle, privateKey) {
   let x; try { x = new crypto.X509Certificate(pems[0]); } catch (e) { return { ok: false, error: 'not a valid certificate: ' + String(e.message).slice(0, 120) }; }
   const names = String(x.subjectAltName || '').split(/,\s*/).map((s) => s.replace(/^(DNS|IP Address):/, '').toLowerCase()).filter(Boolean);
   let keyMatch = null; if (privateKey) { try { keyMatch = x.checkPrivateKey(privateKey); } catch (e) { keyMatch = false; } }
-  const chain = pems.slice(1).map((p) => { try { return new crypto.X509Certificate(p).subject.replace(/\n/g, ', '); } catch (e) { return 'unreadable'; } });
-  return { ok: true, names, subject: x.subject.replace(/\n/g, ', '), issuer: x.issuer.replace(/\n/g, ', '), not_before: Date.parse(x.validFrom), not_after: Date.parse(x.validTo), serial: x.serialNumber,
+  const chain = pems.slice(1).map((p) => { try { return String(new crypto.X509Certificate(p).subject || '').replace(/\n/g, ', '); } catch (e) { return 'unreadable'; } });
+  return { ok: true, names, subject: String(x.subject || '').replace(/\n/g, ', '), issuer: String(x.issuer || '').replace(/\n/g, ', '), not_before: Date.parse(x.validFrom), not_after: Date.parse(x.validTo), serial: x.serialNumber,
     fingerprint256: x.fingerprint256, key_match: keyMatch, self_signed: x.issuer === x.subject, chain, leaf_pem: pems[0], chain_pem: pems.slice(1).join('\n') };
 }
 
