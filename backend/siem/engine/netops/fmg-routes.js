@@ -29,7 +29,7 @@ function register(api, deps) {
   const P = prefixOf(deps), cfg = deps.config, writeJson = require('../onboard/store').writeJsonAtomic, log = deps.log || { info() {}, warn() {}, error() {} };
   if (!deps.state) throw new Error('fortimanager needs deps.state');
   const secretsObj = () => { if (!cfg.secrets) Object.defineProperty(cfg, 'secrets', { value: {}, writable: true, configurable: true }); return cfg.secrets; };
-  const F = deps.fmg || createFmg({ config: cfg, secrets: secretsObj(), state: deps.state, log, transport: deps.fmgTransport, directTransport: deps.fortigateTransport, now: deps.now });
+  const F = deps.fmg || createFmg({ config: cfg, secrets: secretsObj(), state: deps.state, log, transport: deps.fmgTransport, directTransport: deps.fortigateTransport, now: deps.now, tcpProbe: deps.fmgTcpProbe });
   deps.fmgApi = F;   // the route map and NAC read the fleet from here (netops/routemap.js)
   const sec = () => secretsObj().fortimanager || {};
   const read = (p) => { try { if (SF.isSecretsPath(p)) return SF.read(p) || {}; return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return {}; throw new HttpError(500, `cannot read ${p}`); } };

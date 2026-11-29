@@ -214,3 +214,21 @@ test('standalone FortiGates (not in FortiManager, reached by DDNS): settings, pi
   assert.equal((await call('POST', '/fortimanager/direct/SITE-77/remove', {})).s, 200);
   assert.ok(audits.some((a) => a.a === 'netops.fortigate.direct.save' && a.d.api_key_changed) && audits.some((a) => a.a === 'netops.fortigate.direct.remove'));
 });
+
+test('a FortiManager that does not answer: the test and the poll say why (dropped, refused, no route, API silent), not a bare "timeout"', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmg-net-')), state = createState({ dir });
+  const config = { fortimanager: { enabled: true, base_url: 'https://10.0.100.2' } }, secrets = { fortimanager: { api_key: 'fmg-read-syn' } };
+  const probes = []; let probe = 'timeout';
+  const transport = async () => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }); };
+  const F = M.createFmg({ config, secrets, state, transport, now: () => NOW, tcpProbe: async (h, p) => { probes.push(h + ':' + p); return probe; } });
+  let r = await F.testConnection(); assert.equal(r.ok, false);
+  assert.match(r.steps[0].text, /^no answer from 10\.0\.100\.2:443 - the connection is dropped/); assert.match(r.steps[0].text, /Administrative Access/); assert.deepEqual(probes, ['10.0.100.2:443'], 'one TCP check of the HTTPS port');
+  probe = 'refused'; r = await F.testConnection(); assert.match(r.steps[0].text, /refused the connection - FortiManager's HTTPS is on another port .*https:\/\/10\.0\.100\.2:<port>/);
+  probe = 'open'; r = await F.testConnection(); assert.match(r.steps[0].text, /TCP 443 on 10\.0\.100\.2 answers, but the JSON API did not reply .*Trusted Hosts/);
+  probe = 'unreachable'; const s = await F.poll(); assert.match(s.last_error, /no route from the SIEM server to 10\.0\.100\.2/, 'the poll says it too');
+  config.fortimanager.base_url = 'https://10.0.100.2:8443'; probe = 'timeout'; r = await F.testConnection(); assert.match(r.steps[0].text, /10\.0\.100\.2:8443/); assert.equal(probes.at(-1), '10.0.100.2:8443', 'the port from the address');
+  // a refused key is not a network problem: no probe, the message as it is
+  const n0 = probes.length, F2 = M.createFmg({ config, secrets, state, transport: async () => { throw new M.FmgError(502, 'FortiManager refused the API key (HTTP 401)'); }, now: () => NOW, tcpProbe: async () => { probes.push('x'); return 'open'; } });
+  r = await F2.testConnection(); assert.equal(r.steps[0].text, 'FortiManager refused the API key (HTTP 401)'); assert.equal(probes.length, n0);
+  assert.match(M.netExplain('unresolved', 'fmg.corp.example', 443), /does not resolve/);
+});

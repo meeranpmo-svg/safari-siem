@@ -171,7 +171,25 @@ function assess(dev, { targets = {}, newest = {}, now = Date.now(), staleMin = 4
   return { findings: f, health: dev.conn === 'down' ? 'down' : worst === 'critical' || worst === 'high' ? 'attention' : worst ? 'watch' : 'ok' };
 }
 
-function createFmg({ config, secrets, state, log, transport, directTransport, now } = {}) {
+// a call that got no answer: one TCP connect to FortiManager's HTTPS port says why (dropped, refused, no route, or the port answers
+// but the API does not) - the message names what to check, instead of a bare "timeout"
+const NET_ERR = /^(?:timeout|socket hang up)$|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ECONNRESET|EAI_AGAIN|ENOTFOUND/i;
+function tcpProbeDefault(host, port, ms = 5000) {
+  return new Promise((ok) => { const sock = require('node:net').connect({ host, port }); let done = false;
+    const end = (r) => { if (done) return; done = true; sock.destroy(); ok(r); };
+    sock.setTimeout(ms, () => end('timeout')); sock.on('connect', () => end('open')); sock.on('error', (e) => end(e.code === 'ECONNREFUSED' ? 'refused' : /EHOSTUNREACH|ENETUNREACH/.test(e.code || '') ? 'unreachable' : /ENOTFOUND|EAI_AGAIN/.test(e.code || '') ? 'unresolved' : 'error:' + (e.code || e.message))); });
+}
+function netExplain(r, host, port) {
+  const hp = host + ':' + port;
+  if (r === 'timeout') return 'no answer from ' + hp + ' - the connection is dropped on the way or by FortiManager. Check: (1) a firewall policy allows the SIEM server to ' + host + ' TCP ' + port + '; (2) on FortiManager, the interface the SIEM reaches has HTTPS in its administrative access (System Settings → Network → the port → Administrative Access); (3) FortiManager\'s HTTPS port is ' + port + ' (System Settings → Admin → Admin Settings)';
+  if (r === 'refused') return hp + ' refused the connection - FortiManager\'s HTTPS is on another port (System Settings → Admin → Admin Settings → HTTPS port: put it in the address as https://' + host + ':<port>), or HTTPS administrative access is off on that interface';
+  if (r === 'unreachable') return 'no route from the SIEM server to ' + host + ' - check the server\'s default gateway and the routing to the FortiManager network';
+  if (r === 'unresolved') return host + ' does not resolve from the SIEM server - use its IP address, or add it to DNS';
+  if (r === 'open') return 'TCP ' + port + ' on ' + host + ' answers, but the JSON API did not reply in time - check the API admin: JSON API access Read (admin profile), its Trusted Hosts include the SIEM server, and that FortiManager is not overloaded; then Test again';
+  return 'could not reach ' + hp + ' (' + r + ')';
+}
+
+function createFmg({ config, secrets, state, log, transport, directTransport, now, tcpProbe } = {}) {
   const opts = { directTransport };
   const NOW = now || Date.now, L = log || { info() {}, warn() {}, error() {} };
   const C = () => (config && config.fortimanager) || {};
@@ -180,6 +198,12 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   const st = { polls: 0, last_poll_at: null, last_error: '', devices: 0, calls: 0 };
   let seq = 1;
 
+  async function why(e) {   // a network error explained; any other error as it is
+    if (!NET_ERR.test(String(e && (e.code || '')) + ' ' + String(e && e.message || '')) && !NET_ERR.test(String(e && e.message || ''))) return e.message;
+    let host, port; try { const u = new URL(baseUrl()); host = u.hostname; port = Number(u.port) || 443; } catch (x) { return e.message; /* no address: the message says so */ }
+    let r = 'error'; try { r = await (tcpProbe || tcpProbeDefault)(host, port); } catch (x) { r = 'error:' + x.message; /* the probe itself failed: said below */ }
+    return netExplain(r, host, port);
+  }
   function baseUrl() { const b = String(C().base_url || '').replace(/\/+$/, ''); if (!/^https:\/\/[A-Za-z0-9.-]+(?::\d{2,5})?$/.test(b)) throw new FmgError(409, 'FortiManager address not set (https://<fortimanager>)'); return b; }
   async function rpc(method, url, extra, { write } = {}) {
     const key = write ? S().write_key : S().api_key;
@@ -272,7 +296,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       const seen = new Set(list.map((d) => d.id));
       for (const o of devs.all((x) => !seen.has(x.id))) { if (!o.removed_at) devs.patch(o.id, (c) => { c.removed_at = at; return c; }); else if (NOW() - Date.parse(o.removed_at) > 7 * 86400000) devs.remove(o.id); }
       st.devices = list.length;
-    } catch (e) { errors.push(e.message); L.warn('fortimanager: poll failed', { err: e.message }); }
+    } catch (e) { const m = await why(e); errors.push(m); L.warn('fortimanager: poll failed', { err: e.message, why: m.slice(0, 120) }); }
     st.polls++; st.last_poll_at = at; st.last_error = errors.join(' · ');
     return status();
   }
@@ -366,7 +390,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     const steps = [];
     try { baseUrl(); } catch (e) { return { ok: false, steps: [{ ok: false, text: e.message }] }; }
     try { const v = await rpc('get', '/sys/status'); steps.push({ ok: true, text: 'signed in - FortiManager ' + ((v && (v.Version || v.version)) || '') + (v && v.Hostname ? ' (' + v.Hostname + ')' : '') }); }
-    catch (e) { steps.push({ ok: false, text: e.message }); return { ok: false, steps }; }
+    catch (e) { steps.push({ ok: false, text: await why(e) }); return { ok: false, steps }; }
     try { const a = await adoms(); steps.push({ ok: true, text: a.length + ' ADOM(s): ' + a.slice(0, 6).join(', ') }); let n = 0; for (const x of a.slice(0, 10)) { const d = await rpc('get', `/dvmdb/adom/${x}/device`, { fields: ['name'] }); n += Array.isArray(d) ? d.length : 0; } steps.push({ ok: n > 0, text: n + ' managed FortiGate(s) readable' + (n ? '' : ' - the admin profile may not see Device Manager') }); }
     catch (e) { steps.push({ ok: false, text: e.message }); }
     return { ok: steps.every((s) => s.ok), steps };
@@ -473,4 +497,4 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   return { poll, readAudit, status, fleet, device, testConnection, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS };
 }
 
-module.exports = { POLICY_OPS, createFmg, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
+module.exports = { POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
