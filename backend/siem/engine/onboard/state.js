@@ -34,6 +34,7 @@ function sourceState({ cfg, live, agg, relay, now = Date.now(), windowMs = DEFAU
   const hosts = new Set();
   if (live) for (const h of live.hosts || []) if (h) hosts.add(h);
   if (agg) for (const h of agg.hosts || []) if (h) hosts.add(h);
+  if (relay) for (const h of relay.hosts || []) if (h) hosts.add(h);
   let events24 = agg && Number.isFinite(Number(agg.events_24h)) ? Number(agg.events_24h) : null;
   if (events24 === null && live) events24 = live.events_since_start || 0;
   if (events24 === null && relay) events24 = relay.events || 0;

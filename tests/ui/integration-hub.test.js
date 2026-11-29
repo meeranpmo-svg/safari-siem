@@ -19,6 +19,7 @@ const aiAsked = [], aiDuty = [];
 let FMGERR = null, FMGCHK = null, chkN = 0, NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
+let NEVTEST = { id: 'x', state: 'waiting', events_24h: 0, hosts: [], relay: { forwarded_since_start: 0, devices: 0 } };
 const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] }, FGD = [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }, { name: 'FGT-NOKEY-SYN', host: 'nokey.fortiddns.example', port: 8443, api_key_set: false, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -96,7 +97,8 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/tls\/peek$/.test(u)) return body((b) => json(200, { fingerprint256: 'EF:'.repeat(31) + 'EF', subject: 'FGT-SYN', issuer: 'FGT-SYN', self_signed: true, host: '10.50.0.1', port: b.port || 443 }));
     if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: OB, sites: [{ id: 'hq', name: 'HQ (synthetic)' }, { id: 'dc', name: 'DC (synthetic)' }] });
     if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { if (!['hq', 'dc'].includes(b.site)) return json(400, { error: 'site required — pick the site this device or server belongs to' }); OB.push({ id: b.id, kind: b.kind, match_ip: b.match_ip, site: b.site, label: b.label, state: 'waiting' }); json(200, { source: b, siem: { host: 'siem.synthetic.test', ip: '10.0.0.50', syslog_port: 5514 } }); });
-    if (/^\/api\/soc\/onboard\/sources\/[^/]+\/test$/.test(u)) return body(() => json(200, { id: 'x', state: 'receiving', events_24h: 1234, hosts: ['10.70.0.1', '10.70.0.2'] }));
+    if (/^\/api\/soc\/onboard\/sources\/[^/]+\/test$/.test(u)) return body(() => json(200, NEVTEST));
+    if (u === '/api/soc/onboard/firewall-check') return body((b) => { calls.push(['POST', u, b]); json(200, { ip: b.ip, ports: [{ port: 5514, proto: 'tcp', service: 'syslog', bind: '10.0.0.50', listener_enabled: true, reachable_by_config: true }] }); });
     if (/^\/api\/soc\/onboard\/sources\/[^/]+$/.test(u) && req.method === 'DELETE') { const id = decodeURIComponent(u.split('/').pop()); calls.push(['DELETE', u]); OB = OB.filter((x) => x.id !== id); return json(200, { removed: id }); }
     if (u === '/api/soc/netflow/status') return json(200, { settings: { enabled: NF.enabled, ports: { sflow: 6343 } }, exporters: NF.exporters, unknown_senders: [] });
     if (u === '/api/soc/netflow/exporters' && req.method === 'POST') return body((b) => { NF.exporters.push({ id: 'e' + NF.exporters.length, ip: b.ip, name: b.name, last_seen: 0 }); json(200, { exporter: b }); });
@@ -422,7 +424,11 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     const nm = await page.textContent('#modal'); ok(/Destination\s+10\.0\.0\.50/.test(nm) && /Port\s+5514/.test(nm) && /keep the original sender/.test(nm) && /allow TCP\/UDP 5514 from 10\.70\.0\.9 to 10\.0\.0\.50/.test(nm), 'SIEM IP, port, raw with the original header, the firewall rule: ' + nm.slice(0, 300));
     const nv = calls.find((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST' && c[2].kind === 'newevol-collector'); ok(nv && nv[2].id === 'nev-nev-coll-syn' && nv[2].match_ip === '10.70.0.9' && nv[2].label === 'NEV-COLL-SYN' && nv[2].site === 'dc', 'registered as a newevol-collector source by its IP, with the site chosen');
     await page.click('#msave'); ok(await wait(() => /collector 10\.70\.0\.9/.test(document.getElementById('cn-newevol').innerText)), 'on the card');
-    await page.click('#cn-newevol [data-act=test][data-id="nev-nev-coll-syn"]'); ok(await wait(() => /Receiving - 1234 events in 24 h from 2 device\(s\)/.test(document.body.innerText)), 'Test: receiving, with the devices behind it');
+    await page.click('#cn-newevol [data-act=test][data-id="nev-nev-coll-syn"]');
+    ok(await wait(() => /Nothing received from the collector yet \(waiting\).*The SIEM side is ready: its syslog listener accepts TCP 5514 on 10\.0\.0\.50/.test(document.body.innerText)), 'Test, nothing forwarded: says the SIEM side is ready, so the collector or the network is left');
+    ok(calls.some((c) => c[1] === '/api/soc/onboard/firewall-check' && c[2].ip === '10.70.0.9'), 'the listener checked for the collector IP');
+    NEVTEST = { id: 'x', state: 'receiving', events_24h: 0, hosts: ['FGT-SYN-01'], relay: { forwarded_since_start: 1234, devices: 2 } };
+    await page.click('#cn-newevol [data-act=test][data-id="nev-nev-coll-syn"]'); ok(await wait(() => /Receiving - 1,234 forwarded since the SIEM started from 2 device\(s\)/.test(document.body.innerText)), 'Test: receiving, counted from what it forwarded (its events are credited to the devices)');
     ok(!dialogs, 'NewEvol: no browser pop-ups');
     // standalone FortiGates: Add API key / Replace API key - the key, the certificate read and confirmed (a changed one said loudly), saved, polled
     ok(await wait(() => !!document.querySelector('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]')) && !!(await page.$('#cn-fgdirect [data-act="x-rekey"][data-id="FGT-BR-SYN"]')) && !(await page.$('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-BR-SYN"]')), 'Add API key without a key, Replace API key with one');

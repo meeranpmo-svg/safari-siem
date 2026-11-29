@@ -585,8 +585,9 @@
      // Nothing is pushed to NewEvol - a person adds the forwarding destination on the collector.
      KINDS:[{v:'newevol-collector',l:'NewEvol log collector',p:'nev-'}],
      load:function(){var self=this,ks=self.KINDS.map(function(k){return k.v;});return req(this.api,'GET','/onboard/sources').then(function(d){if(d.sites&&d.sites.length)SITES=d.sites;return (d.sources||[]).filter(function(x){return ks.indexOf(x.kind)>=0;}).map(function(x){
-       var seen=x.last_seen?(typeof x.last_seen==='number'?x.last_seen:Date.parse(x.last_seen)):0,hs=(x.hosts||[]).length;
-       return {id:x.id,name:x.label||x.id,info:'collector '+(x.match_ip||'?')+(x.site?' · '+x.site:'')+' · '+(x.events_24h||0)+' events in 24 h'+(hs?' · '+hs+' device(s) behind it':''),cred:'n/a',
+       var seen=x.last_seen?(typeof x.last_seen==='number'?x.last_seen:Date.parse(x.last_seen)):0,rl=x.relay||{},hs=Math.max((x.hosts||[]).length,rl.devices||0);
+       // the forwarded events are credited to the devices behind the collector: what it forwarded is counted by the listener
+       return {id:x.id,name:x.label||x.id,info:'collector '+(x.match_ip||'?')+(x.site?' · '+x.site:'')+' · '+(rl.forwarded_since_start!=null?Number(rl.forwarded_since_start).toLocaleString()+' forwarded since the SIEM started':(x.events_24h||0)+' events in 24 h')+(hs?' · '+hs+' device(s) behind it':''),cred:'n/a',
          last:seen?{at:seen,errors:x.state==='receiving'?[]:['nothing forwarded recently ('+x.state+') - check the forwarding destination on the collector and the firewall to the SIEM']}:{at:Date.parse(x.created_at)||Date.now(),errors:['waiting for the first forwarded event - add the forwarding destination on the NewEvol collector (Steps)']}};});});},
      steps:function(sv,ip){var host=sv.ip||sv.host||'the SIEM server',port=sv.syslog_port||5514;
        return cmdBlock(['Destination   '+host,'Port          '+port+' (TCP preferred; UDP also accepted)','Format        as received / raw - the device\'s own message, not re-formatted or summarised','Header        keep the original sender (its host name or IP)','Filter        everything (the comparison needs all of it)','','Firewall      allow TCP/UDP '+port+' from '+ip+' to '+host])
@@ -602,7 +603,13 @@
        return req(self.api,'POST','/onboard/sources',{id:id,kind:'newevol-collector',match_ip:ip,label:nm,site:needSite(v)}).then(function(r){self.showSteps(r.siem||{},ip,id);return 'Registered '+id+' - now add the forwarding destination on the collector';});},null,'Register');},
      extras:[{act:'steps',label:'Steps',icon:'list-numbers',role:'admin'}],
      extra:function(act,id){var self=this;return Promise.all([req(self.api,'GET','/onboard/sources'),req(self.api,'GET','/onboard/catalog').catch(function(){return {};})]).then(function(R){var x=((R[0].sources)||[]).filter(function(y){return y.id===id;})[0];if(!x)throw new Error('collector not found');self.showSteps((R[1]&&R[1].siem)||{},x.match_ip,id);});},
-     test:function(id){return req(this.api,'POST','/onboard/sources/'+encodeURIComponent(id)+'/test').then(function(r){var hs=(r.hosts||[]).length;return r.state==='receiving'?('Receiving - '+(r.events_24h||0)+' events in 24 h'+(hs?' from '+hs+' device(s) behind the collector':'')):('Not receiving yet ('+r.state+') - check the forwarding destination on the collector and the firewall to the SIEM');});},
+     test:function(id){var self=this;return req(self.api,'POST','/onboard/sources/'+encodeURIComponent(id)+'/test').then(function(r){var rl=r.relay||{},hs=Math.max((r.hosts||[]).length,rl.devices||0),n=rl.forwarded_since_start!=null?rl.forwarded_since_start:(r.events_24h||0);
+       if(r.state==='receiving')return 'Receiving - '+Number(n).toLocaleString()+' forwarded'+(rl.forwarded_since_start!=null?' since the SIEM started':' in 24 h')+(hs?' from '+hs+' device(s) behind the collector':'');
+       // nothing from the collector: say whether the SIEM side can receive at all (its listener on the LAN), so what is left is the collector or the network
+       return req(self.api,'GET','/onboard/sources').then(function(d){var x=(d.sources||[]).filter(function(y){return y.id===id;})[0];return x&&x.match_ip?req(self.api,'POST','/onboard/firewall-check',{ip:x.match_ip}):null;}).catch(function(){return null;}).then(function(fc){
+         var tcp=fc&&(fc.ports||[]).filter(function(q){return q.service==='syslog'&&q.proto==='tcp';})[0];
+         var side=!tcp?'':tcp.reachable_by_config?' The SIEM side is ready: its syslog listener accepts TCP '+tcp.port+' on '+tcp.bind+'.':' The SIEM side is NOT ready: '+(tcp.note||('the syslog listener on TCP '+tcp.port+' is off'))+'.';
+         return 'Nothing received from the collector yet ('+r.state+') - nothing has arrived from it since the SIEM started.'+side+' Check the forwarding destination on the collector (Steps) and that a firewall allows TCP/UDP '+(tcp?tcp.port:5514)+' from the collector to the SIEM.';});});},
      sync:function(id){return this.test(id);},
      del:function(id){return req(this.api,'DELETE','/onboard/sources/'+encodeURIComponent(id)).then(function(){return 'Removed - also remove the forwarding destination on the collector';});} },
 

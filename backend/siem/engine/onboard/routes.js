@@ -71,15 +71,37 @@ function register(api, deps) {
   }
   function tlsEnabled() { return !!(cfg.syslog && cfg.syslog.tls && cfg.syslog.tls.enabled); }
 
+  function syslogRelays() {
+    const out = new Map();
+    if (!deps.syslog || typeof deps.syslog.stats !== 'function') return out;
+    let peers = [];
+    try { peers = deps.syslog.stats().peers || []; } catch (e) { if (typeof log.every === 'function') log.every('onboard-syslog-stats', 600000, 'warn', 'onboard: syslog listener stats not readable', { err: e.message }); else log.warn('onboard: syslog listener stats not readable', { err: e.message }); return out; }
+    for (const p of peers) {
+      const c = String((p && p.collector) || '');
+      if (!c.startsWith('relay:')) continue;
+      const id = c.slice(6), r = out.get(id) || { last_batch: 0, events: 0, devices: 0, hosts: [] };
+      r.last_batch = Math.max(r.last_batch, Number(p.last_seen) || 0); r.events += Number(p.messages) || 0; r.devices++;
+      if (p.peer && r.hosts.length < 20) r.hosts.push(String(p.peer));
+      out.set(id, r);
+    }
+    return out;
+  }
+
   async function liveRows() {
     const live = new Map(deps.tracker && typeof deps.tracker.summary === 'function' ? deps.tracker.summary().map((s) => [s.src_id, s]) : []);
     const { agg, ok } = await collectAgg(deps.ch, db, clock());
     const relays = new Map();
     if (deps.ingest && typeof deps.ingest.relayStats === 'function') { try { for (const r of deps.ingest.relayStats()) relays.set(r.relay_id, r); } catch { /* ignore */ } }
+    // a syslog relay (a NewEvol / other collector forwarding its devices' logs): each event is credited to the ORIGINAL device's
+    // source when that device is registered, so the relay's own source may never get an event of its own. What the listener
+    // received from it (collect/syslog.js counts every frame per original sender under "relay:<id>") is what says it is receiving.
+    const srelays = syslogRelays();
     const now = clock();
     const rows = (cfg.sources || []).filter((s) => s && s.id).map((s) => {
-      const row = sourceState({ cfg: s, live: live.get(s.id), agg: agg.get(s.id), relay: s.type === 'relay' ? relays.get(s.id) : null, now, windowMs, tokenSet: store.tokenSet(s.id) });
+      const sr = s.type === 'syslog-relay' ? srelays.get(s.id) || null : null;
+      const row = sourceState({ cfg: s, live: live.get(s.id), agg: agg.get(s.id), relay: s.type === 'relay' ? relays.get(s.id) : sr, now, windowMs, tokenSet: store.tokenSet(s.id) });
       if (s.type === 'relay' && relays.get(s.id)) row.relay = { batches: relays.get(s.id).batches, peers_seen: relays.get(s.id).peers_seen, rejected: relays.get(s.id).rejected };
+      if (s.type === 'syslog-relay') row.relay = { forwarded_since_start: sr ? sr.events : 0, devices: sr ? sr.devices : 0, last_forwarded: sr ? sr.last_batch || null : null };
       return row;
     });
     rows.sort((a, b) => ({ waiting: 0, silent: 1, receiving: 2 }[a.state] - { waiting: 0, silent: 1, receiving: 2 }[b.state]) || a.id.localeCompare(b.id));
@@ -167,7 +189,7 @@ function register(api, deps) {
     const row = rows.find((r) => r.id === sid);
     const events = await lastEvents(deps.ch, db, sid, 3);
     audit(ctx, 'onboard.source.test', sid, { state: row.state });
-    return ctx.ok({ id: sid, state: row.state, last_seen: row.last_seen, events_24h: row.events_24h, hosts: row.hosts, token_set: row.token_set, last_events: events, stats_available, checked_at: new Date().toISOString() });
+    return ctx.ok({ id: sid, state: row.state, last_seen: row.last_seen, events_24h: row.events_24h, hosts: row.hosts, token_set: row.token_set, last_events: events, stats_available, relay: row.relay, checked_at: new Date().toISOString() });
   }));
 
   api.route('POST', `${B}/firewall-check`, wrap(deps, 'operator', (ctx) => {
