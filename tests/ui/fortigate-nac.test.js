@@ -49,7 +49,7 @@ const posts = [];
   ok(/1 \/ 3/.test(await p.textContent('#siemt')) && /1 stopped or set up without logs/.test(await p.textContent('#siemt')), 'the tile');
   ok(siemQ.length === 1 && siemQ[0].servers.length === 3 && siemQ[0].servers[0].name === 'PC-01' && siemQ[0].servers[0].ip === '10.7.0.5', 'asked once, by host name and IP');
   ok(!(await p.$('[data-siem] b')) && /no log for 72 h <b>x<\/b>/.test(await p.getAttribute('[data-siem="aa:00:00:00:00:02"] .pill', 'title')), 'why on hover, escaped');
-  await p.fill('#q', 'PC-0'); ok(/sending/.test(await p.textContent('#body tbody')), 'a search redraw keeps the SIEM state'); await p.fill('#q', '');
+  await p.fill('#q', 'PC-0'); ok(/sending/.test(await p.textContent('#body tbody')) && await p.waitForFunction(() => /1 \/ 3/.test(document.getElementById('siemt').textContent)).then(() => true, () => false), 'a search redraw keeps the SIEM state, the tile too'); await p.fill('#q', '');
   await p.close(); SIEMUP = false; p = await open(); await p.waitForFunction(() => /\?/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
   ok(!/sending|stopped|no logs/.test(await p.$$eval('#body tbody tr', (L) => L.map((r) => r.cells[1].textContent).join(' '))), 'the SIEM not answering: "?" - never "no logs"'); await p.close(); SIEMUP = true;
   p = await open(); await p.waitForSelector('#body table');

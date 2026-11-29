@@ -132,6 +132,7 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
     ok(!(await p.evaluate(() => window.__xss)), 'a hostile host name stayed text');
     // viewer
     ok(/SIEM ✓/.test(await p.textContent('#sw h2')), 'the open switch: its SIEM state in the header');
+    ok(/1 \/ 2/.test(await p.textContent('#siemk')), 'the KPI survives picking another switch');
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url); await wait(p, () => document.querySelector('.face .port'));
     ok(await p.$eval('#findcard', (e) => e.hidden), 'viewer: no search');
     await p.click('.face .port[data-port="Gi1/0/2"]');

@@ -20,7 +20,7 @@ const FLEET = () => ({ status: { configured: CONNECTED, devices: 3, last_poll_at
   models: [{ model: 'FortiGate-40F', devices: 2, versions: { '7.2.8': 1, '7.2.4': 1 }, target: null, newest: '7.2.8' }, { model: 'FortiGate-60F', devices: 1, versions: { '7.2.10': 1 }, target: '7.2.10', newest: '7.2.10' }],
   links: [{ device: 'FGT-SITE-07', site: 'Site 7', check: 'hc-internet', member: 'wan2', state: 'down', latency: null, jitter: null, loss: null, sla_ok: null }],
   findings: [{ device: 'FGT-SITE-09', severity: 'critical', title: 'FortiManager cannot reach the FortiGate', fix: 'Check FGFM' }, { device: 'FGT-SITE-07', severity: 'critical', title: 'Memory 91 %', fix: 'x' }], changes_open: 0 });
-let CHANGES = [], AION = true;
+let CHANGES = [], AION = true, SIEMUP = true; const siemQ = [];
 const posts = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -32,6 +32,8 @@ const posts = [];
     if (u === '/api/soc/fortimanager/changes' && req.method === 'POST') return body((b) => { const c = Object.assign({ id: 'FGCH-000001', title: 'Install a policy package', status: 'proposed', proposed_by: USER, executed_here: b.type === 'install-package' }, b); CHANGES = [c]; json(200, c); });
     if (/\/decide$/.test(u)) return body((b) => { CHANGES[0].status = b.decision; CHANGES[0].decided_by = USER; json(200, CHANGES[0]); });
     if (/\/run$/.test(u)) return body(() => { CHANGES[0].status = 'running'; CHANGES[0].task = 77; json(200, CHANGES[0]); });
+    if (u === '/api/soc/netops/siem-presence' && req.method === 'POST') return body((b) => { siemQ.push(b); if (!SIEMUP) return json(502, { error: 'down' });
+      json(200, { servers: b.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'FGT-HQ-01' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 99000 } : x.name === 'FGT-SITE-07' ? { state: 'silent', last_log: Date.now() - 30 * 3600000, why: 'no log for 30 h <b>x</b>' } : { state: 'none', why: 'no log from this FortiGate in 30 days' })) }); });
     if (u === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
     if (u === '/api/soc/duty/items') { const q = new URL(req.url, 'http://x').searchParams; posts.push(['GET', u, { engineer: q.get('engineer'), status: q.get('status') }]);
       return json(200, { total: 3, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-SITE-09 offline <img src=x onerror=alert(1)>', target: 'FGT-SITE-09', status: 'investigating' }, { id: 'DI-2', engineer: 'fortigate', severity: 'medium', title: 'FortiOS behind on FGT-SITE-07', target: 'FGT-SITE-07', status: 'open' }] }); }
@@ -64,6 +66,15 @@ const posts = [];
   await p.click('[data-h="attention"]'); ok((await p.$$('#x-dev tbody tr')).length === 1, 'health filter');
   await p.click('[data-h=""]'); await p.fill('#q', 'HQ'); ok((await p.$$('#x-dev tbody tr')).length === 1, 'search');
   await p.fill('#q', ''); await p.selectOption('#fm', 'FortiGate-40F'); ok((await p.$$('#x-dev tbody tr')).length === 2, 'model filter');
+  // SIEM: does each FortiGate send its logs
+  await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+  await p.selectOption('#fm', ''); await p.fill('#q', '');
+  const fs2 = await p.$$eval('#x-dev tbody tr', (L) => L.map((r) => r.querySelector('b').textContent + '|' + r.querySelector('[data-siem]').textContent));
+  ok(fs2.includes('FGT-HQ-01|SIEM ✓') && fs2.includes('FGT-SITE-07|SIEM silent') && fs2.includes('FGT-SITE-09|not in SIEM'), 'each FortiGate: its logs in the SIEM or not: ' + JSON.stringify(fs2));
+  ok(/1 \/ 3/.test(await p.textContent('#siemt')) && /2 not sending logs/.test(await p.textContent('#siemt')), 'the tile');
+  ok(siemQ.length >= 1 && siemQ[0].servers.length === 3 && siemQ[0].servers.some((x) => x.ip === '10.0.0.1'), 'asked for the fleet, by name and IP');
+  ok(/no log for 30 h <b>x<\/b>/.test(await p.getAttribute('#x-dev [data-siem="FGT-SITE-07"] .pill', 'title')), 'why on hover, escaped');
+  await p.click('[data-h="attention"]'); ok(/SIEM silent/.test(await p.textContent('#x-dev')), 'a filter redraw keeps the SIEM state'); await p.click('[data-h=""]');
   // the AI Security Administrator
   await p.waitForFunction(() => /FGT-SITE-09 offline/.test(document.getElementById('aiw').innerText));
   ok(/AI on/.test(await p.textContent('#aist')) && /FortiOS behind on FGT-SITE-07/.test(await p.textContent('#aiw')) && /1 more/.test(await p.textContent('#aiw')), 'AI: status and its open work');

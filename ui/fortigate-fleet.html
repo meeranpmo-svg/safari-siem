@@ -27,9 +27,28 @@ tr.sel td{background:rgba(87,148,242,.08)}
   var S = window.zybSoc, esc = S.esc, $ = function (i) { return document.getElementById(i); }, V = null, CH = null, F = { h: '', q: '', model: '' }, SEL = {};
   var HC = { down: 'bad', attention: 'bad', watch: 'warn', ok: 'ok' }, HL = { down: 'down', attention: 'needs attention', watch: 'watch', ok: 'healthy' };
   function pct(v) { if (v == null) return '<span class="nr">–</span>'; var c = v >= 88 ? '#e5484d' : v >= 75 ? '#f59f00' : '#2fb344'; return '<span class="bar"><i style="width:' + Math.max(2, Math.min(100, v)) + '%;background:' + c + '"></i></span>' + esc(v) + ' %'; }
+  /* SIEM: does each FortiGate send its logs to the SIEM - the same state as Server Availability, the server pages and the switch pages
+     (POST /api/soc/netops/siem-presence by name and IP). A FortiGate should, so "none" is "not in SIEM"; the SIEM not answering is "?". */
+  var SP = {}, SPAT = 0, SPC = { receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' }, SPL = { receiving: 'SIEM ✓', silent: 'SIEM silent', registered: 'set up, no logs', none: 'not in SIEM', unknown: 'SIEM ?' };
+  function siemTip(x) { if (!x) return 'checking the SIEM…'; if (x.state === 'receiving') { var a = Math.round((Date.now() - x.last_log) / 60000); return 'logs arriving - last ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h'; } return x.why || (x.state === 'unknown' ? 'the SIEM did not answer' : ''); }
+  function siemHtml(x) { return S.pill(x ? SPL[x.state] || 'SIEM ?' : 'SIEM …', x ? SPC[x.state] || '' : '').replace('<span ', '<span title="' + esc(siemTip(x)) + '" '); }
+  function siemPaint() { [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { el.innerHTML = siemHtml(SP[el.getAttribute('data-siem')]); });
+    var all = ((V && V.devices) || []).map(function (d) { return SP[d.name]; }).filter(Boolean), okn = all.filter(function (x) { return x.state === 'receiving'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.className = 't ' + (!known ? '' : okn === all.length ? 'ok' : 'warn'); t.querySelector('.v').textContent = known ? okn + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? (all.length - okn ? (all.length - okn) + ' not sending logs' : 'FortiGates sending') : 'the SIEM did not answer'; } }
+  function siemLoad() {
+    if (!V || !V.devices || !V.devices.length) return; if (Date.now() - SPAT < 120000 && Object.keys(SP).length) { siemPaint(); return; }
+    var L2 = V.devices.slice(0, 500), keys = L2.map(function (d) { return d.name; });
+    var x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (x.status >= 200 && x.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (r, i) { if (keys[i]) SP[keys[i]] = r; }); siemPaint(); }
+      else fail(x.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + x.status); };
+    x.onerror = x.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    x.send(JSON.stringify({ servers: L2.map(function (d) { return { name: String(d.name || '').slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(d.ip || '') ? d.ip : '' }; }) }));
+  }
   function load() {
     $('poll').hidden = !S.can('operator');
-    return Promise.all([S.req('GET', '/fortimanager/fleet'), S.req('GET', '/fortimanager/changes')]).then(function (r) { V = r[0]; CH = r[1]; $('up').textContent = V.status.last_poll_at ? 'polled ' + S.ago(V.status.last_poll_at) : 'not polled yet'; draw(); })
+    return Promise.all([S.req('GET', '/fortimanager/fleet'), S.req('GET', '/fortimanager/changes')]).then(function (r) { V = r[0]; CH = r[1]; $('up').textContent = V.status.last_poll_at ? 'polled ' + S.ago(V.status.last_poll_at) : 'not polled yet'; draw(); siemLoad(); })
       .catch(function (e) { $('kp').innerHTML = ''; $('body').innerHTML = '<div class="card">' + (e.status === 404 ? '<div class="empty">FortiGate Fleet is not on this SIEM yet - run the platform update.</div>' : S.errHtml(e, 'FortiGate Fleet')) + '</div>'; });
   }
   function draw() {
@@ -42,17 +61,18 @@ tr.sel td{background:rgba(87,148,242,.08)}
       + S.tile('Firmware behind', k.firmware_behind, 'against the target / newest per model', k.firmware_behind ? 'warn' : 'ok', 'go:x-fw')
       + S.tile('SD-WAN links', k.links_down + ' down', k.links_out_of_sla + ' out of SLA', k.links_down ? 'bad' : k.links_out_of_sla ? 'warn' : 'ok', 'go:x-lnk')
       + S.tile('IPsec tunnels', k.tunnels.down + ' down', k.tunnels.up + ' up', k.tunnels.down ? 'warn' : 'ok', 'go:x-dev')
-      + S.tile('Licences due', k.licences_due, 'expired or within 30 days', k.licences_due ? 'warn' : 'ok', 'go:x-act');
+      + S.tile('Licences due', k.licences_due, 'expired or within 30 days', k.licences_due ? 'warn' : 'ok', 'go:x-act')
+      + '<div class="t" id="siemt"><div class="l">Logs in the SIEM</div><div class="v">…</div><div class="s">FortiGates sending</div></div>'; setTimeout(siemPaint, 0);   // every redraw: the tile from the state already read
     var acts = V.findings.length ? V.findings.slice(0, 12).map(function (f) { return '<div class="act ' + (f.severity === 'critical' || f.severity === 'high' ? 'bad' : f.severity === 'medium' ? 'warn' : '') + '">' + S.sev(f.severity) + ' <b>' + esc(f.device) + '</b> - ' + esc(f.title) + '<div class="mut sm">' + esc(f.fix) + '</div></div>'; }).join('') + (V.findings.length > 12 ? '<div class="mut sm">' + esc(V.findings.length - 12) + ' more in the device list</div>' : '') : '<div class="empty">Nothing needs doing - every FortiGate is healthy.</div>';
     var models = {}; V.devices.forEach(function (d) { models[d.model || 'unknown'] = 1; });
     var list = V.devices.filter(function (d) { var q = F.q.toLowerCase(); return (!F.h || d.health === F.h) && (!F.model || d.model === F.model) && (!q || (d.name + ' ' + d.serial + ' ' + d.ip + ' ' + d.site + ' ' + d.adom).toLowerCase().indexOf(q) >= 0); });
     var flt = '<div class="flt">' + [['', 'All'], ['down', 'Down'], ['attention', 'Attention'], ['watch', 'Watch'], ['ok', 'Healthy']].map(function (c) { return '<button type="button" class="chip' + (F.h === c[0] ? ' on' : '') + '" data-h="' + c[0] + '">' + esc(c[1]) + '</button>'; }).join(' ')
       + ' <input id="q" type="search" placeholder="Name, serial, IP, site" value="' + esc(F.q) + '" aria-label="Search FortiGates"> <select id="fm" aria-label="Model"><option value="">Every model</option>' + Object.keys(models).sort().map(function (m) { return '<option' + (F.model === m ? ' selected' : '') + '>' + esc(m) + '</option>'; }).join('') + '</select>'
       + (S.can('operator') ? ' <span class="sp"></span><span class="mut sm" id="selc"></span> <button type="button" id="plan">Plan a change for the selected…</button>' : '') + '</div>';
-    var dev = list.length ? '<div class="tw"><table><thead><tr>' + (S.can('operator') ? '<th></th>' : '') + '<th>FortiGate</th><th>Health</th><th>FortiOS</th><th>CPU</th><th>Memory</th><th>Sessions</th><th>Config</th><th>HA</th><th>Tunnels</th><th>Why</th></tr></thead><tbody>' + list.slice(0, 400).map(function (d) {
+    var dev = list.length ? '<div class="tw"><table><thead><tr>' + (S.can('operator') ? '<th></th>' : '') + '<th>FortiGate</th><th>Health</th><th>SIEM</th><th>FortiOS</th><th>CPU</th><th>Memory</th><th>Sessions</th><th>Config</th><th>HA</th><th>Tunnels</th><th>Why</th></tr></thead><tbody>' + list.slice(0, 400).map(function (d) {
       var m = d.metrics || {}, tun = d.tunnels || [], dn = tun.filter(function (t) { return !t.up; }).length;
       return '<tr' + (SEL[d.name] ? ' class="sel"' : '') + '>' + (S.can('operator') ? '<td><input type="checkbox" data-sel="' + esc(d.name) + '"' + (SEL[d.name] ? ' checked' : '') + ' aria-label="Select ' + esc(d.name) + '"></td>' : '')
-        + '<td><b>' + esc(d.name) + '</b><div class="mut sm">' + esc([d.model, d.serial, d.ip, d.site, 'ADOM ' + d.adom].filter(Boolean).join(' · ')) + '</div></td><td>' + S.pill(HL[d.health], HC[d.health]) + '</td><td>' + esc(d.firmware || '–') + '</td>'
+        + '<td><b>' + esc(d.name) + '</b><div class="mut sm">' + esc([d.model, d.serial, d.ip, d.site, 'ADOM ' + d.adom].filter(Boolean).join(' · ')) + '</div></td><td>' + S.pill(HL[d.health], HC[d.health]) + '</td><td data-siem="' + esc(d.name) + '">' + siemHtml(SP[d.name]) + '</td><td>' + esc(d.firmware || '–') + '</td>'
         + '<td>' + pct(m.cpu) + '</td><td>' + pct(m.mem) + '</td><td>' + (m.sessions == null ? '<span class="nr">–</span>' : esc(S.n(m.sessions))) + '</td><td>' + S.pill(d.conf, d.conf === 'modified' ? 'warn' : d.conf === 'in-sync' ? 'ok' : '') + '</td>'
         + '<td>' + esc(d.ha_mode) + (d.ha_members && d.ha_members.length ? ' <span class="mut sm">' + esc(d.ha_members.filter(function (x) { return x.status === 'up'; }).length + '/' + d.ha_members.length) + '</span>' : '') + '</td>'
         + '<td>' + (tun.length ? esc((tun.length - dn) + ' up') + (dn ? ' ' + S.pill(dn + ' down', 'warn') : '') : '<span class="nr">none</span>') + '</td>'
