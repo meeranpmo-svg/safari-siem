@@ -15,6 +15,7 @@ const P = [
   { id: 'vp_stale', kind: 'nutanix', label: 'Prism-DR (synthetic)', base_url: 'https://prism-dr.synthetic.test:9440', credentials_set: true, interval_min: 60, last_test: { at: iso(30 * H), ok: true }, last_sync: { at: iso(10 * H), ok: true, hosts: 4, vms: 60 } },
   { id: 'vp_bad', kind: 'esxi', label: 'ESXi-LAB (synthetic)', base_url: 'https://10.0.0.9', credentials_set: true, interval_min: 60, last_test: { at: iso(H), ok: false, error_class: 'auth', message: 'login refused' } },
 ];
+const aiAsked = [], aiDuty = [];
 let FMGERR = null, FMGCHK = null, chkN = 0, NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
@@ -112,6 +113,10 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (u === '/api/itam/hw/sources' && req.method === 'POST') return body((b) => { HW = [{ id: 'hw-001', kind: b.kind, label: b.label, host: b.host, location: b.location, pinned: false }]; json(200, HW[0]); });
     if (/^\/api\/itam\/hw\/sources\/hw-001\/test$/.test(u)) return body(() => json(200, HW[0].pinned ? { ok: true, message: 'Connected: PowerEdge R740 SYN0001.' } : { ok: false, message: 'certificate not trusted', presented: { fingerprint256: 'cd'.repeat(32), subject: 'CN=idrac-syn', issuer: 'CN=idrac-syn' } }));
     if (/^\/api\/itam\/hw\/sources\/hw-001\/pin$/.test(u)) return body(() => { HW[0].pinned = true; json(200, HW[0]); });
+    // the AI Security Administrator (stubbed; its engine and adversarial tests are in the SIEM suite)
+    if (u === '/api/soc/netops/fortigate-admin') return json(503, { error: 'FortiManager is not set up in the SIEM' });
+    if (u === '/api/soc/duty/items') { aiDuty.push(new URL(req.url, 'http://x').searchParams.get('engineer')); return json(200, { total: 1, items: [{ id: 'DI-1', severity: 'high', title: 'FortiManager not polled <img src=x onerror=window.PWN=1>', status: 'open' }] }); }
+    if (u === '/api/soc/netops/fortigate-admin/ask') return body((b) => { aiAsked.push(b); json(200, { answer: 'The check stops at HTTPS port answers: allow TCP 443 <img src=x onerror=window.PWN=1>', proposed: [] }); });
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' });
       // the hub is tested with every card: the customer's brand (pages_off / connections_off) hides some - e.g. Safari has no VMware / Nutanix (pages_off / connections_off / platforms_off)
@@ -465,10 +470,18 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.click('#msave'); ok(await wait(() => !!document.querySelector('#modal .fmg-chk li[data-k="fleet"][data-ok="1"]')) && /Every layer answers/.test(await page.textContent('#modal')), 'Check again: every layer answers');
     await page.click('#mcancel'); ok(await wait(() => /last check passed/.test(document.getElementById('cn-fmg').innerText)), 'the card says the last check passed'); ok(chkN === 2 && !dialogs, 'two checks, no browser pop-ups');
     FMGCHK = null;
+    // the AI Security Administrator on the hub: it explains connections even before FortiManager is connected
+    ok(await wait(() => /FortiManager is not connected yet - it can still explain why/.test(document.getElementById('aistat').textContent) && /FortiManager not polled/.test(document.getElementById('aiw').innerText)), 'AI: status said, the security engineers\' work');
+    ok(['fortigate', 'nac', 'ndr'].every((e) => aiDuty.includes(e)), 'AI: the three engineers asked for');
+    await page.click('[data-aiq="Why is FortiManager not connecting, and what exactly should be changed and where?"]'); await page.click('#aib');
+    ok(await wait(() => /allow TCP 443/.test(document.getElementById('aians').innerText)), 'AI: answered');
+    ok(aiAsked.length === 1 && aiAsked[0].question === 'About the Integration Hub (how the network security sources are connected): Why is FortiManager not connecting, and what exactly should be changed and where?', 'AI: the question: ' + JSON.stringify(aiAsked[0]));
+    ok(!(await page.evaluate(() => window.PWN)) && /<img/.test(await page.textContent('#aians')) && /<img/.test(await page.textContent('#aiw')), 'AI: answer and work stay text');
     // a viewer
     const v = await browser.newPage(); await v.route('**/dashboards/whoami.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"user":"vera","role":"viewer"}' }));
     await v.goto('http://127.0.0.1:' + srv.address().port + '/dashboards/connections.html?standalone=1'); await v.waitForSelector('#cn-virt');
     ok(!(await v.$('#cn-virt [data-act=add]')), 'a viewer cannot add');
+    ok(await v.$eval('#aiask', (e) => e.hidden) && await v.waitForFunction(() => /analysts and above/.test(document.getElementById('aiw').innerText)).then(() => true, () => false), 'a viewer: no AI questions, the engineers\' work not shown');
     // a long error (the FortiManager reachability checks) is not cut off: the rest is under "more", escaped
     FMGERR = 'no answer from 10.0.100.2:443 - the connection is dropped on the way or by FortiManager. Check: (1) a firewall policy allows the SIEM server to 10.0.100.2 TCP 443; (2) on FortiManager, the interface has HTTPS in its administrative access; (3) FortiManager\'s HTTPS port is 443 & <b>end</b>';
     await v.reload(); await v.waitForSelector('#cn-fmg .cn-more');

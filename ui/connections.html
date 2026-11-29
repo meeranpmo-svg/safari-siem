@@ -14,6 +14,7 @@
 <div id="rolebanner"></div>
 <div class="row row-cards mb-3" id="summary"></div>
 <div id="attention"></div>
+<section class="card mb-3" id="aisa"><div class="card-header"><h3 class="card-title">🤖 AI Security Administrator <span class="card-subtitle ms-2" id="aistat">checking…</span></h3></div><div class="card-body"><div class="text-secondary small mb-2">Explains how the network security sources are connected and why one is not - FortiManager and its connection check step by step, the standalone FortiGates, what feeds Network Access Control, whether NDR runs. It reads, never a key or password, and changes no connection: an administrator does that here.</div><div class="row g-3"><div class="col-lg-6"><div class="small fw-semibold mb-1">What the security engineers are working on</div><div id="aiw"><div class="text-secondary small">Loading…</div></div></div><div class="col-lg-6"><div id="aiask" hidden><div class="d-flex flex-wrap gap-1 mb-2"><button type="button" class="btn btn-sm" data-aiq="Why is FortiManager not connecting, and what exactly should be changed and where?">FortiManager connection</button><button type="button" class="btn btn-sm" data-aiq="What is still missing for full network security coverage (FortiGates, switch ports, NAC, NDR)?">What is missing</button><button type="button" class="btn btn-sm" data-aiq="What does the last FortiManager connection check say, step by step?">Last check</button><button type="button" class="btn btn-sm" data-aiq="Is NDR running, and is it reading the firewalls' traffic logs?">NDR running?</button></div><textarea class="form-control" id="aiq" rows="2" maxlength="2000" aria-label="Question for the AI Security Administrator" placeholder="Why does the FortiManager card say no answer from 10.0.100.2:443?"></textarea><button type="button" class="btn btn-primary mt-2" id="aib">Ask</button><div id="aians" class="mt-2" aria-live="polite"></div></div><div id="aiview" class="text-secondary small" hidden>Asking the AI Security Administrator needs the operator role.</div></div></div></div></section>
 <div id="cards"><div class="card"><div class="card-body text-secondary">Loading…</div></div></div>
 </div></main>
 <div class="modal modal-blur" id="ov" tabindex="-1" role="dialog" aria-modal="true" style="display:none"><div class="modal-dialog modal-dialog-scrollable" role="document"><div class="modal-content" id="modal"></div></div></div>
@@ -1039,8 +1040,34 @@
     if(can('admin')){$('rolebanner').innerHTML='<div class="alert alert-success mb-3" role="alert"><div class="d-flex gap-2"><i class="ti ti-circle-check alert-icon"></i><div>You are signed in as <b>administrator</b> — you can add, test and remove connections here.</div></div></div>';return;}
     $('rolebanner').innerHTML='<div class="alert alert-warning mb-3" role="alert"><div class="d-flex gap-2"><i class="ti ti-alert-triangle alert-icon"></i><div>You are signed in'+(ROLE_RAW?' as <b>'+esc(ROLE_RAW)+'</b>':'')+', which is not an administrator, so the <b>Add</b> / <b>Delete</b> controls are hidden and the server will refuse those actions. You can still view status. Adding a connection needs the <b>admin</b> role (set in the portal login).</div></div></div>';
   }
+  // ---- the AI Security Administrator (the same guarded assistant as the FortiGate, audit, NAC, port map, NDR and Operations Command pages) ----
+  var AIENG=[['fortigate','AI Firewall Engineer (FortiGate)','Firewall'],['nac','AI Network Access Engineer','NAC'],['ndr','AI NDR Analyst','NDR']],SV={critical:4,high:3,medium:2,low:1,info:0};
+  function aiReq(m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/soc'+p);x.withCredentials=true;x.timeout=180000;x.zybQuiet=true;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* the status says it */}if(x.status>=200&&x.status<300&&j)ok(j);else bad(Object.assign(new Error((j&&j.error)||('HTTP '+x.status)),{status:x.status}));};
+    x.onerror=x.ontimeout=function(){bad(Object.assign(new Error('the SIEM is not reachable'),{status:0}));};x.send(b?JSON.stringify(b):null);});}
+  function aiLoad(){
+    $('aiask').hidden=!can('operator');$('aiview').hidden=can('operator');
+    aiReq('GET','/netops/fortigate-admin').then(function(v){var a=(v&&v.ai)||{};$('aistat').textContent=a.enabled?'AI on':'AI off'+(a.reason?' - '+a.reason:'');$('aib').disabled=!a.enabled;},
+      function(e){$('aistat').textContent=e.status===503?'FortiManager is not connected yet - it can still explain why':e.status===404?'not on this SIEM yet - run the platform update':'status not read ('+e.message+')';$('aib').disabled=e.status===404;});
+    if(!can('analyst')){$('aiw').innerHTML='<div class="text-secondary small">Their work names devices and hosts - visible to analysts and above.</div>';return;}
+    Promise.all(AIENG.map(function(g){return aiReq('GET','/duty/items?status=open&engineer='+g[0]+'&limit=8').then(function(r){return {ok:true,r:r,g:g};},function(){return {ok:false,g:g};});})).then(function(R2){
+      var it=[],miss=[];R2.forEach(function(o){if(!o.ok){miss.push(o.g[2]);return;}(o.r.items||[]).forEach(function(x){it.push({x:x,g:o.g});});});
+      it.sort(function(a,b){return (SV[b.x.severity]||0)-(SV[a.x.severity]||0);});
+      $('aiw').innerHTML=(it.length?it.slice(0,8).map(function(o){var sv=String(o.x.severity||'info');return '<div class="small mb-1"><span class="badge '+(SV[sv]>=3?'bg-red-lt':SV[sv]===2?'bg-yellow-lt':'bg-secondary-lt')+'">'+esc(sv)+'</span> <b>'+esc(o.g[2])+'</b> · '+esc(o.x.title||o.x.kind||o.x.id)+' <span class="text-secondary">· '+esc(o.x.status||'')+'</span></div>';}).join('')
+          :'<div class="text-secondary small">Nothing open.</div>')+(miss.length?'<div class="text-secondary small">Not read: '+esc(miss.join(', '))+'.</div>':'')
+        +'<div class="small mt-1">'+AIENG.map(function(g){return '<a href="ai-team.html#engineer='+encodeURIComponent(g[1])+'">'+esc(g[2])+' work →</a>';}).join(' · ')+'</div>';});
+  }
+  function aiAsk(){
+    var q=$('aiq').value.trim();if(q.length<3){toast('Type a question first');return;}
+    $('aib').disabled=true;$('aians').innerHTML='<div class="text-secondary small">Thinking…</div>';
+    aiReq('POST','/netops/fortigate-admin/ask',{question:('About the Integration Hub (how the network security sources are connected): '+q).slice(0,2000)}).then(function(r){
+      var ids=r.proposed||[],where={FGCH:['FortiGate Administration','fortigate-admin.html'],NAC:['Network Access Control','fortigate-nac.html'],SUP:['Network Detection (NDR)','ndr.html']};
+      $('aians').innerHTML='<div class="p-2 rounded small" style="white-space:pre-wrap;background:rgba(127,140,160,.08)">'+esc(r.answer||'')+'</div>'+(ids.length?'<div class="small mt-1">Proposed for approval by a different person: '+ids.map(function(id){var w=where[String(id).split('-')[0]];return '<b>'+esc(id)+'</b>'+(w?' in <a href="'+w[1]+'">'+esc(w[0])+'</a>':'');}).join(', ')+'.</div>':'');},
+      function(e){$('aians').innerHTML='<div class="text-red small">'+esc(e.message)+'</div>';}).then(function(){$('aib').disabled=false;});
+  }
+  document.addEventListener('click',function(ev){var t=ev.target,c=t.closest&&t.closest('[data-aiq]');if(c){$('aiq').value=c.getAttribute('data-aiq');$('aiq').focus();return;}if(t.id==='aib')aiAsk();});
   $('refresh').onclick=load;
-  var w=new XMLHttpRequest();w.open('GET','/dashboards/whoami.json');w.onload=function(){try{var j=JSON.parse(w.responseText);ROLE_RAW=String(j.role||'');var rl=ROLE_RAW.toLowerCase();if(RANK[rl]!=null)ROLE=rl;}catch(e){ /* not JSON: treated as no data */ }roleBanner();load();};w.onerror=function(){roleBanner();load();};w.send();
+  var w=new XMLHttpRequest();w.open('GET','/dashboards/whoami.json');w.onload=function(){try{var j=JSON.parse(w.responseText);ROLE_RAW=String(j.role||'');var rl=ROLE_RAW.toLowerCase();if(RANK[rl]!=null)ROLE=rl;}catch(e){ /* not JSON: treated as no data */ }roleBanner();load();aiLoad();};w.onerror=function(){roleBanner();load();aiLoad();};w.send();
   setInterval(function(){if(!document.hidden&&$('ov').style.display!=='block')load();},60000);
 })();
 </script></body></html>
