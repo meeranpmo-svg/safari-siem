@@ -24,7 +24,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }, AION ? {} : { ai: { enabled: false, reason: 'AI switched off in config' } }));
     const m = /^\/api\/soc\/netops\/fortigate-admin\/devices\/(.+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, dev(decodeURIComponent(m[1])));
     if (req.method === 'POST' && u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
-      if (/\/ask$/.test(u.pathname)) return json(200, { answer: 'Disable rule 4: ' + XSS, proposed: ['FGCH-000009'] });
+      if (/\/ask$/.test(u.pathname)) return json(200, { answer: 'Disable rule 4: ' + XSS, proposed: ['FGCH-000009', 'NAC-00004', 'SUP-00002'] });
       if (/\/run$/.test(u.pathname)) return json(200, { id: 'FGCH-000003', status: 'done', history: [{ what: 'status enable → disable in package branch-POC - install the package to send it to the FortiGate' }] });
       return json(200, { id: 'FGCH-000010', title: 'synthetic', status: 'proposed' }); }); return; }
     if (u.pathname === '/api/soc/duty/items') { duty.push({ engineer: u.searchParams.get('engineer'), status: u.searchParams.get('status') });
@@ -72,6 +72,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     pr = posted.filter((x) => x.url === '/api/soc/fortimanager/changes').pop(); ok(pr.body.type === 'install-package' && pr.body.package === 'Sites/branch-POC', 'propose installing the package');
     await p.fill('#q', 'which rules can go?'); await p.click('#askb'); await p.waitForFunction(() => /Disable rule 4/.test(document.getElementById('ans').textContent));
     ok(posted.some((x) => /fortigate-admin\/ask$/.test(x.url) && /FGT-JED-01-POC/.test(x.body.question)) && !(await p.evaluate(() => window.PWN)) && /different person/.test(await p.textContent('#ans')), 'the AI asked about this FortiGate; its answer stays text');
+    ok(/FGCH-000009 in the Changes tab/.test(await p.textContent('#ans')) && JSON.stringify(await p.$$eval('#ans a', (L) => L.map((x) => x.getAttribute('href')))) === JSON.stringify(['fortigate-nac.html', 'ndr.html']), 'each proposal says where it is approved (NAC, NDR linked)');
     await p.close();
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open('?standalone=1#FGT-HQ-01-POC', '#dev:not([hidden])');
     ok(/analysts and above/.test(await p.textContent('#tab')) && await p.$eval('#pollb', (e) => e.hidden) && await p.$eval('#askc', (e) => e.hidden), 'a viewer: no rule base, no poll, no AI');
