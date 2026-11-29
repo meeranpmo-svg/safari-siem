@@ -346,6 +346,7 @@ test('SIEM presence for servers another page lists (Hyper-V hosts and VMs): by n
   const r = await A.presence([{ name: 'HQHV01' }, { name: 'HQHV02', ip: '10.0.2.12' }, { name: 'APP-VM-01', ip: '10.0.2.20' }, { name: 'DEV-VM-09' }]);
   assert.deepEqual(r.map((x) => x.name + ':' + x.state), ['HQHV01:receiving', 'HQHV02:registered', 'APP-VM-01:silent', 'DEV-VM-09:none']);
   assert.equal(r[0].events_24h, 900); assert.equal(r[1].source.id, 'win-hqhv02');
+  assert.equal((await A.presence([{ name: '', ip: '10.0.2.20' }]))[0].state, 'silent', 'by IP alone (NDR hosts)');
   await A.presence([{ name: 'HQHV01' }, { name: 'HQHV02', ip: '10.0.2.12' }, { name: 'APP-VM-01', ip: '10.0.2.20' }, { name: 'DEV-VM-09' }]); assert.equal(queries, 1, 'the same list is answered from the cache for 5 minutes');
   const B = av.createAvailability({ state, config: {}, probe: async () => ({ up: true }), now: () => t });
   assert.equal((await B.presence([{ name: 'x' }]))[0].state, 'unknown', 'no log store: unknown, never "not connected"');

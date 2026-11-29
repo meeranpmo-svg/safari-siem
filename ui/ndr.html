@@ -83,6 +83,32 @@
       + kinds.map(function (k) { var tp = TTP[k], ev = D.filter(function (d) { return d.kind === k; }); return '<div class="pb"><b>' + esc(KIND[k]) + '</b>' + (tp ? ' <span class="ttp">' + esc(tp[0]) + '</span>' : '') + '<div class="mut sm">' + ev.map(function (d) { return esc(d.why); }).join(' · ') + '</div><ol>' + PLAY[k].map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ol></div>'; }).join('');
     $('pbc').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
+  /* SIEM: do the hosts at risk send their own logs to the SIEM - the same state as Server Availability and the other pages (POST
+     /api/soc/netops/siem-presence by IP). With its own logs a detection can be checked on the host; without them it rests on the firewall
+     traffic alone. Many hosts (PCs, phones) are not expected to send, so "none" is a neutral "no own logs", not a red "not connected". */
+  var SP = {}, SPAT = 0;
+  function siemHtml(x) { if (!x) return '<span class="mut sm">…</span>';
+    var pl = function (c, t, tip) { return S.pill(t, c).replace('<span ', '<span title="' + esc(tip || '') + '" '); };
+    if (x.state === 'receiving') { var a = Math.round((Date.now() - x.last_log) / 60000); return pl('ok', 'own logs in SIEM', 'last ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h - check the detection on the host itself'); }
+    if (x.state === 'silent') return pl('warn', 'own logs stopped', x.why);
+    if (x.state === 'registered') return pl('warn', 'set up, no logs', x.why);
+    if (x.state === 'none') return '<span class="mut sm" title="' + esc((x.why || '') + ' - the detection rests on the firewall traffic alone') + '">no own logs</span>';
+    return '<span class="mut sm" title="' + esc(x.why || 'the SIEM did not answer') + '">?</span>'; }
+  function siemPaint() { [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { el.innerHTML = siemHtml(SP[el.getAttribute('data-siem')]); });
+    var all = ((V && V.hosts) || []).map(function (h) { return SP[h.host]; }).filter(Boolean), okn = all.filter(function (x) { return x.state === 'receiving'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.querySelector('.v').textContent = known ? okn + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? 'hosts at risk with their own logs' : 'the SIEM did not answer'; } }
+  function siemLoad() {
+    var hs = ((V && V.hosts) || []).filter(function (h) { return /^\d{1,3}(\.\d{1,3}){3}$/.test(h.host || ''); }).slice(0, 500); if (!hs.length) return;
+    if (Date.now() - SPAT < 120000 && hs.every(function (h) { return SP[h.host]; })) { siemPaint(); return; }
+    var keys = hs.map(function (h) { return h.host; });
+    var x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (x.status >= 200 && x.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (r, i) { if (keys[i]) SP[keys[i]] = r; }); siemPaint(); }
+      else fail(x.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + x.status); };
+    x.onerror = x.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    x.send(JSON.stringify({ servers: keys.map(function (ip) { return { name: '', ip: ip }; }) }));
+  }
   function graphics(D) {
     $('kc').innerHTML = STAGES.map(function (s) { var n = D.filter(function (d) { return d.kind === s[0]; }), hs = n.map(function (d) { return d.host; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
       return '<div class="' + (n.length ? 'on' : '') + '"><div class="h">' + esc(s[1]) + '</div><div class="n">' + n.length + '</div><div class="h">' + esc(hs.length ? hs.slice(0, 3).join(', ') + (hs.length > 3 ? ' +' + (hs.length - 3) : '') : s[2]) + '</div></div>'; }).join('');
@@ -106,7 +132,7 @@
     var D = V.detections, c = function (k) { return D.filter(function (d) { return d.kind === k; }).length; }, C = window.zybCharts;
     $('kp').innerHTML = S.tile('Hosts at risk', V.hosts.length, V.hosts.filter(function (h) { return h.risk >= 60; }).length + ' at 60 or more', V.hosts.length ? 'warn' : 'ok')
       + S.tile('Beaconing', c('beacon'), 'regular check-ins outside', c('beacon') ? 'bad' : 'ok') + S.tile('Outbound volume', c('exfil'), 'against each host\'s usual', c('exfil') ? 'bad' : 'ok')
-      + S.tile('Lateral movement', c('lateral'), 'admin ports inside', c('lateral') ? 'bad' : 'ok') + S.tile('New countries', c('country'), 'first in 30 days', c('country') ? 'warn' : 'ok') + S.tile('Suppressed', V.suppressed, 'approved known-good', '');
+      + S.tile('Lateral movement', c('lateral'), 'admin ports inside', c('lateral') ? 'bad' : 'ok') + S.tile('New countries', c('country'), 'first in 30 days', c('country') ? 'warn' : 'ok') + S.tile('Suppressed', V.suppressed, 'approved known-good', '') + '<div class="t" id="siemt"><div class="l">Own logs in the SIEM</div><div class="v">…</div><div class="s">hosts at risk</div></div>'; setTimeout(siemLoad, 0);
     $('charts').hidden = !D.length && !(V.trend && V.trend.length > 1);
     if (C && !$('charts').hidden) {
       var kinds = ['beacon', 'exfil', 'lateral', 'country'];
@@ -120,7 +146,7 @@
     graphics(D);
     var ct = D.filter(function (d) { return d.kind === 'country'; }); $('ctry').innerHTML = ct.length ? ct.map(function (d) { return '<span class="chip">🌍 <b>' + esc(d.dst) + '</b> · ' + esc(d.host) + ' · ' + esc((d.evidence && d.evidence.connections) || '') + ' connections</span>'; }).join('') : '<span class="mut sm">No new country.</span>';
     var I = insights(D); $('ins').innerHTML = I.length ? I.map(function (x) { return '<li><span class="dot ' + x[0] + '"></span><div><b>' + esc(x[1]) + '</b><div class="mut sm">' + esc(x[2]) + '</div></div></li>'; }).join('') : '<li><span class="dot info"></span><div>Nothing stands out.</div></li>';
-    var hosts = V.hosts.length ? V.hosts.map(function (h) { return '<div data-host="' + esc(h.host) + '" style="cursor:pointer" class="act ' + (h.risk >= 60 ? 'bad' : 'warn') + '"><b>' + esc(h.host) + '</b> <span class="bar"><i style="width:' + h.risk + '%"></i></span>' + esc(h.risk) + '<div class="sm">' + h.reasons.map(function (r) { return esc('+' + r.points + ' ' + (KIND[r.kind] || r.kind) + ': ' + r.why); }).join('<br>') + '</div></div>'; }).join('') : '<div class="empty">No host shows unusual network behaviour.</div>';
+    var hosts = V.hosts.length ? V.hosts.map(function (h) { return '<div data-host="' + esc(h.host) + '" style="cursor:pointer" class="act ' + (h.risk >= 60 ? 'bad' : 'warn') + '"><b>' + esc(h.host) + '</b> <span class="bar"><i style="width:' + h.risk + '%"></i></span>' + esc(h.risk) + ' <span data-siem="' + esc(h.host) + '">' + siemHtml(SP[h.host]) + '</span><div class="sm">' + h.reasons.map(function (r) { return esc('+' + r.points + ' ' + (KIND[r.kind] || r.kind) + ': ' + r.why); }).join('<br>') + '</div></div>'; }).join('') : '<div class="empty">No host shows unusual network behaviour.</div>';
     var det = D.length ? '<div class="tw"><table><thead><tr><th>Detection</th><th>Host</th><th>Why</th><th></th></tr></thead><tbody>' + D.map(function (d, i) { var tp = TTP[d.kind]; return '<tr><td>' + S.sev(d.severity) + ' ' + esc(KIND[d.kind] || d.kind) + (tp ? '<div><span class="ttp" title="' + esc(tp[1]) + '">' + esc(tp[0]) + '</span> <span class="mut sm">' + esc(tp[1]) + '</span></div>' : '') + '</td><td><b>' + esc(d.host) + '</b>' + (d.dst ? '<div class="mut sm">' + esc(d.dst) + '</div>' : '') + '</td><td class="sm">' + esc(d.why) + '</td><td class="text-nowrap">' + (S.can('operator') ? '<button type="button" class="btn" data-aidet="' + i + '" title="Ask the AI Security Administrator about this detection">Ask AI</button> ' : '') + (S.can('analyst') ? '<button type="button" class="btn" data-sup="' + i + '">Propose suppression</button>' : '') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<div class="empty">No detection in the last run.</div>';
     var sup = SUP.length ? SUP.slice(0, 30).map(function (s) { return '<div class="act ' + (s.status === 'proposed' ? 'warn' : '') + '"><b>' + esc(s.id) + '</b> ' + esc(s.host) + ' → ' + esc(s.dst || KIND[s.kind] || s.kind) + ' ' + S.pill(s.status, s.status === 'approved' ? 'ok' : s.status === 'rejected' ? 'bad' : '') + '<div class="mut sm">' + esc(s.reason) + ' · by ' + esc(s.proposed_by) + (s.expires ? ' · until ' + esc(s.expires) : '') + '</div>' + (s.status === 'proposed' && S.user() !== s.proposed_by && S.user() !== s.requested_by ? '<button type="button" class="btn" data-dec="approved" data-id="' + esc(s.id) + '">Approve</button> <button type="button" class="btn" data-dec="rejected" data-id="' + esc(s.id) + '">Reject</button>' : '') + '</div>'; }).join('') : '<div class="empty">No suppression.</div>';
     $('body').innerHTML = '<div class="grid2"><div class="card"><h2>🎯 Hosts by risk</h2>' + hosts + '</div><div class="card"><h2>🔎 Detections <span class="c">each against the organisation\'s own history · MITRE ATT&amp;CK as an indication</span></h2>' + det + '</div></div>'
