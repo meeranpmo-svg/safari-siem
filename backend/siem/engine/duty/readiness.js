@@ -118,6 +118,36 @@ async function readiness(deps, D) {
     out.push({ id: 'nac', name: 'AI Network Access Engineer', engine: 'siem', checks: [chk('Endpoints seen', nv ? nv.total > 0 : false, nv ? nv.total + ' endpoint(s) from ' + nv.sources.switches + ' switch(es) and ' + nv.sources.fortigate + ' FortiGate-detected' : 'module missing', 'Switch Port Map: read the switches; FortiGates: switch on Device detection'), chk('Learning done', nv ? !nv.learning : null, nv && nv.learning ? 'learning until ' + nv.learning_until : 'baseline ready', '')].concat(dutyChecks('nac')) });
     out.push({ id: 'ndr', name: 'AI NDR Analyst', engine: 'siem', checks: [chk('Traffic logs analysed', nr ? !(nr.errors || []).length : false, nr ? 'last run ' + nr.at + ((nr.errors || []).length ? ' · ' + nr.errors[0] : '') : 'not run yet', 'The FortiGates send traffic logs to the SIEM (log all sessions on the policies); Network Detection → Run now')].concat(dutyChecks('ndr')) });
     out.push({ id: 'mimecast', name: 'AI Email Security Engineer (Mimecast)', engine: 'siem', checks: [chk('Mimecast connected', !!mcc.enabled, mcc.enabled ? 'collector on' : 'collector off', 'Integration Hub → Mimecast: client ID / secret'), chk('Collecting', mc ? !mc.last_error && !!mc.last_poll_at : false, mc ? (mc.last_error || (mc.last_poll_at ? (mc.records || 0) + ' record(s), last ' + mc.last_poll_at : 'not polled yet')) : '', 'Integration Hub → Mimecast → Test')].concat(dutyChecks('mimecast')) }); }
+  // SOC: the whole path from a log to a person - logs arriving, detection running, alerts raised, the AI analyst triaging,
+  // SOAR proposing responses a named person approves, and the e-mail relay that carries alerts to the IT team. Read only.
+  if (deps.alerts) {
+    const rd = (f) => { try { return f(); } catch (e) { return undefined; } };   // a module that cannot answer reads as "could not be read"
+    const now = Date.now(), live = rd(() => (deps.tracker && deps.tracker.summary ? deps.tracker.summary() : null));
+    const lastLog = Array.isArray(live) ? live.reduce((m, x) => Math.max(m, Number(x && x.last_seen) || 0), 0) : null;
+    const rules = rd(() => (deps.detector && deps.detector.rules ? deps.detector.rules().length : null));
+    const al = rd(() => (deps.alerts.list ? deps.alerts.list({ status: 'all', limit: 5000 }) : null));
+    const alItems = Array.isArray(al) ? al : al && Array.isArray(al.items) ? al.items : null;
+    const raised24 = alItems ? alItems.filter((a) => (a.created || a.ts_first || 0) >= now - 86400000).length : null;
+    const A = deps.analyst, ast = A ? rd(() => A.status()) : null, aset = A ? rd(() => A.settings()) : null;
+    const sc = deps.soar ? rd(() => deps.soar.cfg()) : null;
+    const autoPb = sc ? Object.values(sc.playbooks || {}).filter((x) => x.mode && x.mode !== 'off').length : 0;
+    const apMap = rd(() => (deps.state ? (deps.state.collection('approvers').get('map') || {}).scopes || {} : null));
+    const socApprovers = apMap ? (apMap['eng:soc'] || []).length : null;
+    const mp = deps.reportSchedules && deps.reportSchedules.mailProblems ? rd(() => deps.reportSchedules.mailProblems()) : undefined;
+    const ah = deps.afterHoursMode ? rd(() => deps.afterHoursMode.config()) : null;
+    out.push({ id: 'soc', name: 'AI SOC Analyst & SOAR (alerts to the IT team)', engine: 'siem', checks: [
+      chk('Logs arriving', lastLog == null ? null : now - lastLog < 900000, lastLog == null ? 'could not be read' : lastLog ? 'last event ' + Math.round((now - lastLog) / 60000) + ' min ago' : 'nothing received yet', 'Integration Hub / Log Sources: connect the first sources (syslog to this SIEM on port 5514)'),
+      chk('Detection rules running', rules == null ? null : rules > 0, rules == null ? 'could not be read' : rules + ' rule(s) loaded', 'The detection rules did not load - check the SIEM engine log (journalctl -u sentra-siem) for "rules"'),
+      chk('Alerts in the last 24 h', null, raised24 == null ? 'could not be read' : raised24 + ' raised', ''),
+      chk('AI analysis', ast ? !!ast.enabled : null, ast ? (ast.enabled ? 'model ' + (ast.model || '?') : ast.reason || 'not available') : 'the AI SOC analyst is not loaded', 'On the server: sudo bash sentra-siem/install/netops-setup.sh --set-key --restart (an Anthropic API key, once ' + ZYB_ORG.short + ' approves sending alert data to Anthropic). Without it alerts are still raised and sent; only the AI triage is missing'),
+      chk('Automatic triage', aset ? !!aset.auto : null, aset ? (aset.auto ? 'on: severity ' + aset.min_severity + '+ , at most ' + aset.max_per_hour + ' an hour' : 'off - alerts wait for a person') : '', 'AI SOC Analyst → Works on its own → switch it on (admin)'),
+      chk('SOAR proposes responses', sc ? (sc.auto || autoPb > 0 ? true : null) : null, sc ? (sc.auto || autoPb > 0 ? autoPb + ' playbook(s) propose automatically' : 'a person runs playbooks from SOAR (none set to propose automatically)') : 'SOAR is not loaded', ''),
+      chk('SOC response approvers named', socApprovers == null ? null : socApprovers > 0, socApprovers == null ? 'could not be read' : socApprovers + ' person(s) may approve SOC response actions', 'Approvers → SOC response: name the people who approve isolate / block / disable (four-eyes; never the requester, never an AI)'),
+      chk('E-mail relay for alerts', mp === undefined ? null : Array.isArray(mp) ? !mp.length : null, Array.isArray(mp) ? (mp.length ? mp.join('; ') : 'SMTP relay set') : 'could not be read', 'Reporting → SMTP settings: the relay that carries alert e-mail; then in IT Asset Management → Notification & Escalation add the IT team (members, on-call rota) and a policy "SOC alerts → IT team"'),
+      chk('After-hours paging', ah ? !!ah.enabled : null, ah ? (ah.enabled ? 'on: alerts outside working hours are e-mailed to the on-call' : 'off') : '', 'Threat Intel → After-hours mode: switch on paging so a person hears about night-time alerts'),
+    ] });
+  }
+
   for (const e of out) {
     const fails = e.checks.filter((c) => c.ok === false);
     const blocking = fails.filter((c) => /onboarded|reporting|monitored|module|On the duty desk|On duty|sources registered/.test(c.name));

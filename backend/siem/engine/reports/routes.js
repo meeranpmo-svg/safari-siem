@@ -70,6 +70,7 @@ function register(api, deps) {
     render: (rep, o) => ({ html: renderHtml(rep, { lang: o.lang, org }), text: renderText(rep, { lang: o.lang, org }), subject: subjectOf(rep, { lang: o.lang, period: o.period, org }) }),
     send: (s, msg) => smtp.sendMail(s, msg),
   }) : null;
+  if (schedules) deps.reportSchedules = schedules;   // the readiness check reads the SMTP relay's problems (duty/readiness.js)
   const afterHours = createAfterHours({ ch: deps.ch, state: deps.state, config: cfg, log, store: businessHours, ruleAdmin: () => deps.ruleAdmin, ueba: deps.ueba, alerts: deps.alerts, detector: deps.detector });
   const needSched = () => { if (!schedules) throw new HttpError(503, 'report scheduling needs the engine state store'); return schedules; };
 
