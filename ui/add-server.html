@@ -300,6 +300,30 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
           $('ss-msg').textContent=(done.length?done.join(', '):'nothing changed')+' - now paste the commands on the '+(fgt?'FortiGate':'switch')+'.';$('ss-state').textContent=S.on||done.indexOf('flow listeners on')>=0?'allowed, nothing yet':'flow collection is off';}catch(e){$('ss-msg').textContent=e.message;this.disabled=false;}};
     }catch(e){P.innerHTML='<p class="err">'+esc(e.message)+'</p>';}}
   document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('#ss-syslog,#ss-sflow');if(b)sideShow(b.id==='ss-syslog'?'syslog':'sflow',b);});
+  // Add SSH login to a switch read by SNMP: found in the network inventory by its IP (or added there - the asset sync may not have run
+  // yet; logins are never copied between services), the read-only login saved there, its host key confirmed in the page, then read
+  async function sshLogin(b){var ip=b.getAttribute('data-ip'),nm=b.getAttribute('data-nm'),vend=b.getAttribute('data-vend'),P=$('ss-panel'),O=(S&&S.o)||{site:$('site').value,drole:$('drole').value,appr:$('appr').value,soc:$('soc').value,socd:$('socd').value};
+    P.innerHTML='<div class="card" style="margin-top:12px"><h3>Add the SSH login - '+esc(nm)+'</h3><p class="sub">'+(vend==='h3c-comware'?'A read-only local user on the switch (Comware 7: <code>local-user zyb-ro class manage</code>, <code>service-type ssh</code>, <code>authorization-attribute user-role network-operator</code>; Comware 5: level 1).':'A read-only user on the switch (privilege 1, never 15).')+' Only <code>display</code> / <code>show</code> commands from a fixed list are ever sent. Stored on the SIEM, encrypted, never shown again.</p>'
+      +'<div class="grid"><label><b>SSH user *</b><input id="sl-u" placeholder="zyb-ro" autocomplete="off"></label><label><b>SSH password *</b><input id="sl-p" type="password" autocomplete="new-password"></label></div><div class="row"><button type="button" class="pri" id="sl-go">Save and show the host key</button></div><div id="sl-out"></div></div>';
+    $('sl-go').onclick=async function(){var u=$('sl-u').value.trim(),pw=$('sl-p').value,out=$('sl-out'),btn=this;
+      if(!/^[A-Za-z0-9._@\\-]{1,64}$/.test(u)){out.innerHTML='<p class="err">SSH user: letters, digits . _ @ -</p>';return;}if(!pw){out.innerHTML='<p class="err">SSH password: needed</p>';return;}
+      btn.disabled=true;out.innerHTML='<p class="muted">Saving…</p>';
+      try{var L=await req('GET',NET+'/devices'),dv=((L&&L.items)||[]).filter(function(x){return x.ip===ip;})[0],id;
+        if(dv)id=dv.id;else{id=devId({name:nm,ip:ip});var ex=null;try{ex=await req('GET',NET+'/devices/'+encodeURIComponent(id));}catch(e0){if(e0.status!==404)throw e0;/* 404: the id is free */}
+          var exd=ex&&(ex.device||ex);if(exd&&exd.ip&&exd.ip!==ip)id='sw-'+ip.replace(/\./g,'-');
+          await req('POST',NET+'/devices',{id:id,name:nm,vendor:vend,ip:ip,site:O.site,role:O.drole==='router'?'router':'access',poll:{ping:true,snmp:false,api:false},notes:'Approved by '+(O.appr||'?')+'; '+(O.soc||'?')+' (security / SOC) told on '+(O.socd||'?')+'; SSH login added from Add Server / Device'});}
+        await req('PUT',NET+'/devices/'+encodeURIComponent(id)+'/credentials',{ssh:{username:u,password:pw}});
+        var k=await req('POST',NET+'/devices/'+encodeURIComponent(id)+'/ssh/hostkey',{});
+        if(!k||!k.fingerprint){out.innerHTML='<p class="err">Saved, but the switch did not show an SSH key - check that TCP 22 is open from the platform server to '+esc(ip)+', then press the button again.</p>';btn.disabled=false;return;}
+        out.innerHTML='<p>Compare this key with the switch itself ('+(vend==='h3c-comware'?'<code>display public-key local rsa public</code>':'<code>show crypto key mypubkey rsa</code>')+'):</p><p><code id="sl-fp">'+esc(k.fingerprint)+'</code></p><div class="row"><button type="button" class="pri" id="sl-yes">It matches - trust it</button><button type="button" id="sl-no">It does not match</button></div>';
+        $('sl-no').onclick=function(){out.innerHTML='<p class="err">Key not trusted: nothing was read. Find out why the switch shows a different key.</p>';btn.disabled=false;};
+        $('sl-yes').onclick=async function(){this.disabled=true;try{await req('POST',NET+'/devices/'+encodeURIComponent(id)+'/ssh/trust',{fingerprint:k.fingerprint});
+            var r=vend==='h3c-comware'?await req('POST',NET+'/h3c/switches/'+encodeURIComponent(id)+'/read',{}):await req('POST',NET+'/devices/'+encodeURIComponent(id)+'/cli/facts',{});
+            out.innerHTML='<p><span class="pill ok">read over SSH</span> '+esc(vend==='h3c-comware'?(r.ports||0)+' ports, '+(r.vlans||0)+' VLANs'+(r.macs!=null?', '+r.macs+' MAC addresses':''):[r.model,r.version].filter(Boolean).join(' · '))+'</p>'
+              +(vend==='h3c-comware'?'<div class="row"><button type="button" id="ss-syslog" data-sw="'+esc(id)+'" data-ip="'+esc(ip)+'" data-nm="'+esc(nm)+'">Syslog to the SIEM</button><button type="button" id="ss-sflow" data-sw="'+esc(id)+'" data-ip="'+esc(ip)+'" data-nm="'+esc(nm)+'">sFlow to the SIEM</button><a class="btn" href="h3c-switches.html#'+encodeURIComponent(id)+'">Open it in H3C Switch Manager</a></div>':'');
+            if($('ss-login'))$('ss-login').hidden=true;}catch(e){out.innerHTML='<p class="err">'+esc(e.message)+'</p>';}};
+      }catch(e){out.innerHTML='<p class="err">'+esc(e.message)+'</p>';btn.disabled=false;}};}
+  document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('#ss-login');if(b)sshLogin(b);});
   async function go(){
     var o=S.o;$('go').disabled=true;$('act').innerHTML='';$('prog').hidden=false;
     // 1 credentials (created once; Retry reuses them)
@@ -400,6 +424,7 @@ body.win #f > :not(.trow),body.win .net-only,body:not(.win) #winp,body:not(.net)
       +(lt?'<p style="margin:10px 0 0"><span class="pill '+lt[0]+'">'+(lt[0]==='ok'?(S.o.dtype==='network'?'SNMP OK':'login OK'):(S.o.dtype==='network'?'SNMP problem':'login problem'))+'</span> '+esc(lt[1])+'</p>':'')
       +(db&&db.partial&&db.partial.length?'<p class="muted">Oracle: '+esc(db.partial.join('; '))+'</p>':'')
       +'<div id="lnk"></div>'
+      +((/^(h3c-comware|cisco-ios)$/.test(S.o.dvend)||(S.o.dvend==='other'&&/h3c|comware/i.test((d.vendor||'')+' '+((d.sys||{}).descr||''))))?'<div class="row" style="margin-top:10px"><button type="button" class="pri" id="ss-login" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-vend="'+esc(S.o.dvend==='cisco-ios'?'cisco-ios':'h3c-comware')+'">Add SSH login</button><span class="muted">ports, VLANs, MAC tables, CPU and memory are read over SSH - SNMP alone gives health only</span></div><div id="ss-panel"></div>':'')
       +(S.o.dvend==='fortigate'?'<div class="row" style="margin-top:10px"><button type="button" id="ss-syslog" data-kind="fgt" data-sw="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'">Syslog to the SIEM</button><button type="button" id="ss-sflow" data-kind="fgt" data-sw="'+esc(S.o.name||d.hostname||S.o.ip)+'" data-ip="'+esc(S.o.ip)+'" data-nm="'+esc(S.o.name||d.hostname||S.o.ip)+'">Flows to the SIEM</button></div><div id="ss-panel"></div>':'')
       +(d.status==='new'?'<div class="row"><button type="button" class="pri" id="appr-go">Add to IT Asset Management</button><span class="muted">Licences (sockets, cores, Oracle edition) fill in automatically within the hour.</span></div>':'');
     links(d);

@@ -16,7 +16,7 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
 (async () => {
   const e = await H.startApp({ noAi: true }), WHO = { user: 'admin.syn', role: 'admin' }, soc = [], itam = [];
-  const DEV = { 'other-sw': { id: 'other-sw', ip: '10.99.9.9' } }, SIDE = { ob: [], ex: [], on: false };
+  const DEV = { 'other-sw': { id: 'other-sw', ip: '10.99.9.9' } }, SIDE = { ob: [], ex: [], on: false }, LIST = [];
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (/^\/api\/soc\/(onboard|netflow|fortimanager)\//.test(u.pathname)) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : null; soc.push({ m: req.method, p: u.pathname, body });
@@ -29,6 +29,7 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
       if (u.pathname === '/api/soc/netflow/settings') { SIDE.on = !!body.enabled; return json(200, {}); }
       return json(404, { error: 'not in this test' }); }); return; }
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : null; soc.push({ m: req.method, p: u.pathname, body });
+      if (u.pathname === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: LIST });
       let m = /^\/api\/soc\/netops\/devices\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return DEV[m[1]] ? json(200, { device: DEV[m[1]] }) : json(404, { error: 'device not found' });
       if (u.pathname === '/api/soc/netops/devices' && req.method === 'POST') { DEV[body.id] = body; return json(200, body); }
       if (/\/credentials$/.test(u.pathname)) return json(200, { credentials: { ssh: 'user ' + body.ssh.username } });
@@ -94,6 +95,23 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
     ok(/NetFlow v9 - FortiOS 7\.2 and later/.test(t) && /Older FortiOS/.test(t) && /set netflow-sampler both/.test(t) && /sFlow instead/.test(t), 'FortiGate flows: NetFlow v9 in both forms, the interfaces, sFlow as the alternative');
     if (await p.$('#ss-allow')) { await p.click('#ss-allow'); await p.waitForTimeout(300); }
     ok(soc.some((x) => x.p === '/api/soc/netflow/exporters' && x.body && x.body.ip === '10.20.0.1' && x.body.sampling === undefined), 'FortiGate flows: allowed as an exporter (NetFlow is not sampled)'); await p.close();
+    // an H3C switch read by SNMP: Add SSH login on its scan result - found in the network inventory by IP or added, the login, the key, the read
+    soc.length = 0; DEV['snmp-sw-syn'] = { id: 'snmp-sw-syn', ip: '10.99.0.30', vendor: 'h3c-comware' }; LIST.push(DEV['snmp-sw-syn']);
+    p = await open(); await p.selectOption('#site', { index: 1 }); await p.fill('#appr', 'it.manager.syn'); await p.fill('#soc', 'soc.lead.syn');
+    await p.evaluate(() => { document.getElementById('f').insertAdjacentHTML('afterend', '<button type="button" class="pri" id="ss-login" data-ip="10.99.0.30" data-nm="ACC-SW-SYN" data-vend="h3c-comware">Add SSH login</button><div id="ss-panel"></div>'); });
+    await p.click('#ss-login'); await p.waitForSelector('#sl-go'); ok(/network-operator/.test(await p.textContent('#ss-panel')), 'Add SSH login: what the user must be');
+    await p.fill('#sl-u', 'bad user'); await p.click('#sl-go'); ok(/SSH user: letters/.test(await p.textContent('#sl-out')) && !soc.some((x) => /credentials$/.test(x.p)), 'a bad user: refused, nothing sent');
+    await p.fill('#sl-u', 'zyb-ro'); await p.fill('#sl-p', 'Synthetic-Ssh-4'); await p.click('#sl-go'); await p.waitForSelector('#sl-yes');
+    ok(!soc.some((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices'), 'already in the network inventory (by IP): not added again');
+    ok(soc.some((x) => x.p === '/api/soc/netops/devices/snmp-sw-syn/credentials' && x.body.ssh.username === 'zyb-ro' && !x.body.snmp), 'the SSH login saved on the switch found by IP');
+    ok(await p.textContent('#sl-fp') === FP && !soc.some((x) => /ssh\/trust$|\/read$/.test(x.p)), 'the key shown; nothing trusted or read yet');
+    await p.click('#sl-yes'); await p.waitForSelector('#sl-out .pill.ok');
+    ok(/96 ports, 14 VLANs/.test(await p.textContent('#sl-out')) && soc.some((x) => x.p === '/api/soc/netops/devices/snmp-sw-syn/ssh/trust') && !!(await p.$('#sl-out #ss-syslog')), 'trusted, read; then Syslog / sFlow offered');
+    // a switch not in the network inventory yet: added there with the approval
+    soc.length = 0; await p.evaluate(() => { document.getElementById('ss-panel').insertAdjacentHTML('afterend', '<button type="button" class="pri" id="ss-login2" data-ip="10.99.0.31" data-nm="NEW SW SYN" data-vend="h3c-comware">x</button>'); const b = document.getElementById('ss-login'); if (b) b.remove(); document.getElementById('ss-login2').id = 'ss-login'; });
+    await p.click('#ss-login'); await p.waitForSelector('#sl-go'); await p.fill('#sl-u', 'zyb-ro'); await p.fill('#sl-p', 'Synthetic-Ssh-5'); await p.click('#sl-go'); await p.waitForSelector('#sl-yes');
+    const nd = soc.find((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices'); ok(nd && nd.body.id === 'new-sw-syn' && nd.body.ip === '10.99.0.31' && nd.body.vendor === 'h3c-comware' && nd.body.poll.snmp === false && /Approved by it\.manager\.syn/.test(nd.body.notes), 'not in the inventory yet: added with the approval');
+    await p.click('#sl-no'); ok(/Key not trusted/.test(await p.textContent('#sl-out')) && !soc.some((x) => /ssh\/trust$/.test(x.p)), 'It does not match: nothing trusted'); await p.close();
     ok(!dialogs, 'no browser pop-ups'); ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); await e.close(); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' add-server network checks'); process.exit(bad ? 1 : 0);
