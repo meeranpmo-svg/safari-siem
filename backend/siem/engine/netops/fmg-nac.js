@@ -20,6 +20,7 @@
  * quarantine address group or the NAC policy) and marked done here - the platform never blocks on its own.
  *   GET  {P}/nac/endpoints                       analyst (names devices and users)
  *   POST {P}/nac/decisions                       operator  {mac, action: authorise | quarantine, owner?, reason, expires? (authorise, <= 90 days)}
+ *   (the AI Security Administrator proposes the same through deps.nacApi.propose on a person's behalf - netops/fgt-admin.js)
  *   POST {P}/nac/decisions/:id/decide            approve:eng:security  {decision, comment}
  *   POST {P}/nac/decisions/:id/done              operator  {note}   (quarantine carried out)
  */
@@ -99,28 +100,39 @@ function register(api, deps) {
       decisions: dec.all().sort((a, b) => String(b.id).localeCompare(String(a.id))).slice(0, 300) };
   }
   api.route('GET', `${P}/nac/endpoints`, wrap(deps, 'analyst', () => nacView()));
-  api.route('POST', `${P}/nac/decisions`, wrap(deps, 'operator', async (ctx) => {
-    const b = body(ctx.body).str('mac', { required: true, max: 17 }).oneOf('action', ['authorise', 'quarantine'], { required: true }).str('owner', { max: 120 }).str('reason', { required: true, max: 400 }).date('expires', {}).done();
-    const mac = b.mac.toLowerCase(); if (!MAC.test(mac)) throw new HttpError(400, 'mac: aa:bb:cc:dd:ee:ff');
+  // one way to propose, for a person (the route) and for the AI Security Administrator on a person's behalf (requested_by: the asker,
+  // who - like the proposer - cannot approve it); validated here so both paths are held to the same rules
+  function proposeDecision(b, by, requestedBy) {
+    const mac = String(b.mac || '').toLowerCase(); if (!MAC.test(mac)) throw new HttpError(400, 'mac: aa:bb:cc:dd:ee:ff');
+    if (!['authorise', 'quarantine'].includes(b.action)) throw new HttpError(400, 'action: authorise or quarantine');
     if (!eps.get(mac)) throw new HttpError(404, 'mac: not seen by any FortiGate');
-    if (b.reason.length < 10) throw new HttpError(400, 'reason: say why, in at least 10 characters');
+    const reason = String(b.reason || ''); if (reason.length < 10) throw new HttpError(400, 'reason: say why, in at least 10 characters');
     if (b.action === 'authorise' && !b.owner) throw new HttpError(400, 'owner: who the device belongs to');
     if (b.expires) {   // time-limited access (contractors, visitors at a project site): within 90 days, only for an authorisation
       if (b.action !== 'authorise') throw new HttpError(400, 'expires: only an authorisation ends on a date');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(b.expires)) throw new HttpError(400, 'expires: YYYY-MM-DD');
       const t = Date.parse(b.expires + 'T23:59:59Z'), n0 = NOW(); if (!(t > n0)) throw new HttpError(400, 'expires: a date in the future'); if (t - n0 > 90 * DAY) throw new HttpError(400, 'expires: at most 90 days ahead');
     }
     if (dec.all((d) => d.mac === mac && d.action === b.action && d.status === 'proposed').length) throw new HttpError(409, 'a ' + b.action + ' for ' + mac + ' is already waiting for approval');
-    const d = dec.put({ id: nextId(), mac, action: b.action, owner: b.owner || '', reason: b.reason, expires: b.expires || null, status: 'proposed', proposed_by: ctx.user, proposed_at: new Date(NOW()).toISOString() });
-    audit(ctx, 'nac.decision.propose', d.id, { mac, action: d.action }); return d;
+    return dec.put(Object.assign({ id: nextId(), mac, action: b.action, owner: String(b.owner || '').slice(0, 120), reason: reason.slice(0, 400), expires: b.expires || null, status: 'proposed', proposed_by: by, proposed_at: new Date(NOW()).toISOString() }, requestedBy ? { requested_by: requestedBy } : {}));
+  }
+  deps.nacApi.propose = proposeDecision;
+  deps.nacApi.decisions = () => dec.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
+  api.route('POST', `${P}/nac/decisions`, wrap(deps, 'operator', async (ctx) => {
+    const b = body(ctx.body).str('mac', { required: true, max: 17 }).oneOf('action', ['authorise', 'quarantine'], { required: true }).str('owner', { max: 120 }).str('reason', { required: true, max: 400 }).date('expires', {}).done();
+    const d = proposeDecision(b, ctx.user);
+    audit(ctx, 'nac.decision.propose', d.id, { mac: d.mac, action: d.action }); return d;
   }));
   api.route('POST', `${P}/nac/decisions/:id/decide`, wrap(deps, 'approve:eng:security', async (ctx) => {
     const b = body(ctx.body).oneOf('decision', ['approved', 'rejected'], { required: true }).str('comment', { max: 400 }).done();
     const id = param(String(ctx.params.id || ''), 'id'), d = dec.get(id); if (!d) throw new HttpError(404, 'decision not found');
     if (d.status !== 'proposed') throw new HttpError(409, 'only a proposed decision is decided');
     if (String(d.proposed_by).toLowerCase() === String(ctx.user).toLowerCase()) throw new HttpError(403, 'four-eyes: the person who proposed it does not approve it');
+    if (d.requested_by && String(d.requested_by).toLowerCase() === String(ctx.user).toLowerCase()) throw new HttpError(403, 'four-eyes: the person who asked the AI for it does not approve it');
+    if (/^(ai|svc|service):/i.test(String(ctx.user || ''))) throw new HttpError(403, 'a service / AI identity never approves');
     if (b.decision === 'rejected' && !(b.comment && b.comment.length >= 5)) throw new HttpError(400, 'comment: say why it is rejected');
     const n = dec.patch(id, (x) => { x.status = b.decision; x.decided_by = ctx.user; x.decided_at = new Date(NOW()).toISOString(); x.comment = b.comment || ''; return x; });
-    audit(ctx, 'nac.decision.' + (b.decision === 'approved' ? 'approve' : 'reject'), id, { mac: d.mac, action: d.action, proposed_by: d.proposed_by }); return n;
+    audit(ctx, 'nac.decision.' + (b.decision === 'approved' ? 'approve' : 'reject'), id, { mac: d.mac, action: d.action, proposed_by: d.proposed_by, requested_by: d.requested_by || null }); return n;
   }));
   api.route('POST', `${P}/nac/decisions/:id/done`, wrap(deps, 'operator', async (ctx) => {
     const b = body(ctx.body).str('note', { required: true, max: 400 }).done();

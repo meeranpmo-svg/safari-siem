@@ -2,12 +2,14 @@
 'use strict';
 // FortiGate NAC page: nothing detected says what to switch on; endpoints ranked with itemised reasons (hostile text stays text),
 // search and minimum risk filter; an operator proposes authorise (owner + purpose) and quarantine; the proposer is not offered
-// Approve, another person is; an approved quarantine is marked carried out. Stub SIEM; MACs and people SYNTHETIC.
+// Approve, another person is; an approved quarantine is marked carried out. The AI Security Administrator: its status, the AI Network
+// Access Engineer's open work, a question (operator) about one endpoint or all, the proposal named; the person who asked the AI for a
+// decision is not offered Approve; an analyst cannot ask. Stub SIEM; MACs and people SYNTHETIC.
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node fortigate-nac.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
-let USER = 'op.syn', ROLE = 'operator', EMPTY = true, DEC = [];
+let USER = 'op.syn', ROLE = 'operator', EMPTY = true, DEC = [], AION = true;
 const E = (mac, risk, reasons, o) => Object.assign({ mac, ip: '10.7.0.5', host: 'PC-' + mac.slice(-2), os: 'Windows', hw: 'Dell', user: '', site: 'Site 7', fortigate: 'FGT-S7', last_seen: '2026-11-25T11:00:00Z', risk, reasons, notes: [], authorised: false, quarantine: null }, o);
 const VIEW = () => ({ connected: true, learning: false, sources: { fortigate: 2, switch_ports: 3, switches: 1 }, total: EMPTY ? 0 : 3, sites: [{ site: 'Site 7', endpoints: 3, risky: 1, exposure: 33 }], decisions: DEC,
   endpoints: EMPTY ? [] : [E('aa:00:00:00:00:01', 65, [{ points: 35, code: 'two-sites', why: 'at FGT-S7 and FGT-S8 within 30 min <img src=x onerror=alert(1)>' }, { points: 30, code: 'identity', why: 'reported as windows and then linux' }], { sw: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vlan: '20', desc: 'PRINTER', shared: 1 }, quarantine_steps: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vendor: 'H3C Comware', lines: ['system-view', 'interface GE1/0/4', 'port access vlan 999', 'quit', 'save'], note: 'moves the port to quarantine VLAN 999' } }), E('aa:00:00:00:00:02', 10, [{ points: 10, code: 'unauthorised', why: 'seen for 20 days' }]), E('aa:00:00:00:00:03', 0, [], { authorised: true, host: 'PRINTER' })] });
@@ -21,6 +23,11 @@ const posts = [];
     if (u === '/api/soc/nac/decisions') return body((b) => { const d = Object.assign({ id: 'NAC-0000' + (DEC.length + 1), status: 'proposed', proposed_by: USER }, b); DEC.unshift(d); json(200, d); });
     if (/\/decide$/.test(u)) return body((b) => { DEC[0].status = b.decision; json(200, DEC[0]); });
     if (/\/done$/.test(u)) return body(() => { DEC[0].status = 'done'; json(200, DEC[0]); });
+    if (u === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
+    if (u === '/api/soc/duty/items') { const q = new URL(req.url, 'http://x').searchParams; posts.push(['GET', u, { engineer: q.get('engineer'), status: q.get('status') }]);
+      return json(200, { total: 1, items: [{ id: 'DI-9', engineer: 'nac', severity: 'high', title: 'aa:00:00:00:00:01 at two sites at once <img src=x onerror=alert(3)>', target: 'aa:00:00:00:00:01', status: 'open' }] }); }
+    if (u === '/api/soc/netops/fortigate-admin/ask') return body(() => { DEC.unshift({ id: 'NAC-00009', mac: 'aa:00:00:00:00:01', action: 'quarantine', reason: 'cloned MAC (synthetic)', status: 'proposed', proposed_by: 'ai:security-admin', requested_by: USER });
+      json(200, { answer: 'aa:00:00:00:00:01 is at two sites within 30 minutes <img src=x onerror=alert(4)>', proposed: ['NAC-00009'] }); });
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
   });
@@ -46,6 +53,21 @@ const posts = [];
   ok(posts.some((x) => x[2] && x[2].action === 'quarantine' && x[2].mac === 'aa:00:00:00:00:01'), 'quarantine proposed');
   await p.waitForFunction(() => /NAC-00002/.test(document.body.innerText), null, { timeout: 8000 }).catch(async () => console.log('BODY', (await p.textContent('#body')).slice(-600))); ok(!(await p.$('[data-dec="approved"]')), 'the proposer is not offered Approve');
   await p.close();
+  // the AI Security Administrator
+  p = await open(); await p.waitForSelector('#body table'); await p.waitForFunction(() => /two sites at once/.test(document.getElementById('aiw').innerText));
+  ok(/AI on/.test(await p.textContent('#aistat')) && posts.some((x) => x[1] === '/api/soc/duty/items' && x[2].engineer === 'nac' && x[2].status === 'open') && /ai-team\.html#engineer=AI%20Network%20Access%20Engineer/.test(await p.$eval('#aiw a', (a) => a.getAttribute('href'))), 'AI: status and the AI Network Access Engineer\'s open work');
+  await p.click('[data-aimac="aa:00:00:00:00:01"]'); ok(/about aa:00:00:00:00:01/.test(await p.textContent('#aiabout')) && /should it be authorised or quarantined/.test(await p.inputValue('#aiq')), 'AI: Ask AI on an endpoint');
+  await p.click('#aib'); await p.waitForFunction(() => /two sites within 30 minutes/.test(document.getElementById('aians').innerText));
+  const ask = posts.find((x) => x[1] === '/api/soc/netops/fortigate-admin/ask');
+  ok(ask && ask[2].question === 'About Network Access Control, the endpoint aa:00:00:00:00:01: Why is this device risky, and should it be authorised or quarantined?', 'AI: the question about that endpoint: ' + JSON.stringify(ask && ask[2]));
+  ok(/NAC-00009/.test(await p.textContent('#aians')) && /different person approves/.test(await p.textContent('#aians')), 'AI: the proposal named');
+  await p.waitForFunction(() => /NAC-00009/.test(document.getElementById('body').innerText)); ok(!(await p.$('[data-dec="approved"][data-id="NAC-00009"]')), 'AI: the person who asked for it is not offered Approve');
+  ok(!(await p.$('img[src="x"]')) && /<img/.test(await p.textContent('#aians')) && /<img/.test(await p.textContent('#aiw')), 'AI: answer and work stay text');
+  await p.click('[data-aiq="Is any MAC address cloned or used at two sites at once?"]'); ok((await p.textContent('#aiabout')) === '', 'AI: a suggested question is about all endpoints');
+  await p.close();
+  ROLE = 'analyst'; USER = 'an.syn'; p = await open(); await p.waitForSelector('#body table'); ok(await p.$eval('#aiask', (e) => e.hidden) && !(await p.$eval('#aiview', (e) => e.hidden)) && !(await p.$('[data-aimac]')), 'AI: an analyst reads its work, cannot ask'); await p.close();
+  ROLE = 'operator'; USER = 'op.syn'; AION = false; p = await open(); await p.waitForFunction(() => /AI off/.test(document.getElementById('aistat').textContent)); ok(await p.$eval('#aib', (b) => b.disabled), 'AI off: Ask disabled'); await p.close(); AION = true;
+  DEC = DEC.filter((d) => d.id !== 'NAC-00009');
   USER = 'sec.syn'; ROLE = 'admin'; p = await open(); await p.waitForSelector('[data-dec="approved"]'); await p.click('[data-dec="approved"]'); ok(/approved/.test(await toast(p)), 'another person approves');
   await p.waitForSelector('[data-done]'); ok(/port access vlan 999/.test(await p.textContent('#body')) && /H3C Comware/.test(await p.textContent('#body')), 'the exact switch commands are shown for the approved quarantine');
   answers = ['MAC added to the quarantine group in FortiManager (synthetic)']; await p.click('[data-done]'); ok(/done/.test(await toast(p)), 'carried out');

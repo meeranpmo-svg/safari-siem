@@ -65,6 +65,26 @@ test('routes: roles and the refused case, validation, four-eyes decisions, quara
   for (const a of ['nac.decision.propose', 'nac.decision.approve', 'nac.decision.done']) assert.ok(audits.some((x) => x.a === a && x.t === id), 'audited: ' + a);
 });
 
+test('a decision proposed by the AI Security Administrator on a person\'s behalf: same validation, and neither the AI nor the person who asked approves it', async () => {
+  const state = createState({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'nac-ai-')) });
+  state.collection('fmg_endpoints').put(ep('aa:00:00:00:01:03', { idents: ['Windows|PC-3', 'Linux|kali'] }));
+  const R = {}, audits = [], RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 }, deps = { config: {}, state, log: { error() {} }, now: () => NOW, fmgApi: {} };
+  NAC.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, deps);
+  const decide = async (id, user, decision = 'approved') => { const o = {}; const ctx = { role: 'admin', user, body: { decision }, params: { id }, audit: (a, t, d) => audits.push({ a, t, d }), ok(x) { o.s = 200; o.b = x; }, fail(c, m) { o.s = c; o.e = m; }, need() { return true; } };
+    const rv = await R['POST /api/soc/nac/decisions/:id/decide'](ctx); if (o.s === undefined) { o.s = 200; o.b = rv; } return o; };
+  const A = deps.nacApi; assert.equal(typeof A.propose, 'function'); assert.equal(typeof A.decisions, 'function');
+  assert.throws(() => A.propose({ mac: 'zz', action: 'quarantine', reason: 'identity change (synthetic)' }, 'ai:security-admin', 'op.syn'), /mac/);
+  assert.throws(() => A.propose({ mac: 'aa:00:00:00:01:03', action: 'quarantine', reason: 'short' }, 'ai:security-admin', 'op.syn'), /reason/);
+  assert.throws(() => A.propose({ mac: 'aa:00:00:00:01:03', action: 'quarantine', reason: 'identity change (synthetic)', expires: '2099-01-01' }, 'ai:security-admin', 'op.syn'), /only an authorisation/);
+  assert.throws(() => A.propose({ mac: 'aa:00:00:00:01:03', action: 'block-forever', reason: 'identity change (synthetic)' }, 'ai:security-admin', 'op.syn'), /action/);
+  const d = A.propose({ mac: 'AA:00:00:00:01:03', action: 'quarantine', reason: 'identity change seen (synthetic)' }, 'ai:security-admin', 'op.syn');
+  assert.equal(d.status, 'proposed'); assert.equal(d.proposed_by, 'ai:security-admin'); assert.equal(d.requested_by, 'op.syn'); assert.equal(A.decisions()[0].id, d.id);
+  let r = await decide(d.id, 'op.syn'); assert.equal(r.s, 403); assert.match(r.e, /asked the AI/);
+  r = await decide(d.id, 'ai:security-admin'); assert.equal(r.s, 403);
+  r = await decide(d.id, 'sec.syn'); assert.equal(r.s, 200); assert.equal(r.b.decided_by, 'sec.syn');
+  const a = audits.find((x) => x.a === 'nac.decision.approve'); assert.equal(a.d.requested_by, 'op.syn'); assert.equal(a.d.proposed_by, 'ai:security-admin');
+});
+
 test('switch side: port map MACs join the FortiGate endpoints, shared port, flapping, switch-only devices, H3C quarantine steps', async () => {
   const state = createState({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'nacsw-')) });
   state.collection('fmg_endpoints').put(ep('aa:00:00:00:02:01', { host: 'PC-RECEPTION' }));

@@ -7,10 +7,12 @@
 .grid2{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:12px}@media(max-width:1000px){.grid2{grid-template-columns:1fr}}
 .act{border-left:3px solid #4299e1;padding:6px 10px;margin:6px 0;border-radius:4px;background:rgba(255,255,255,.02)}.act.warn{border-color:#f59f00}.act.bad{border-color:#e5484d}
 .mut{color:#8b93a4}.sm{font-size:12px}.flt{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+#aisa .aig{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}@media (max-width:900px){#aisa .aig{grid-template-columns:1fr}}#aisa .ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}#aisa textarea{width:100%;min-height:60px;box-sizing:border-box}#aisa .chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}#aisa .chips button{font-size:12px;padding:3px 9px;border-radius:12px}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network · access · switches and FortiGates, no NAC product needed</div><h1>Network Access Control</h1></div><span class="sp"></span><span class="muted" id="up"></span><a class="btn" href="fortigate-fleet.html">FortiGate Fleet</a><button type="button" id="rf">⟳ Refresh</button></div>
 <div class="k" id="kp"><div class="empty">Loading…</div></div>
 <div id="body"></div>
+<section class="card" id="aisa"><h2>🤖 AI Security Administrator <span class="c" id="aistat">checking…</span></h2><div class="mut sm">Reads the endpoints, their risk and the decisions (never the user names). It explains why a device is risky and proposes authorise or quarantine; a different person with the firewall approval scope approves - never the AI, never the person who asked - and a person carries out a quarantine.</div><div class="aig"><div><h3 class="sm" style="margin:10px 0 4px">What the AI Network Access Engineer is working on</h3><div id="aiw"><div class="mut sm">Loading…</div></div></div><div><div id="aiask" hidden><h3 class="sm" style="margin:10px 0 4px">Ask it <span class="mut sm" id="aiabout"></span></h3><div class="chips"><button type="button" data-aiq="Which endpoints are the riskiest right now, and what should be done with each?">Riskiest first</button><button type="button" data-aiq="Is any MAC address cloned or used at two sites at once?">Cloned MACs</button><button type="button" data-aiq="Which access ports have an unmanaged switch or hub behind them?">Shared ports</button><button type="button" data-aiq="Which devices changed identity (another OS or host name under the same MAC)?">Identity changes</button><button type="button" data-aiq="Which authorisations expire soon or should be reviewed?">Authorisations</button></div><textarea id="aiq" maxlength="2000" aria-label="Question for the AI Security Administrator" placeholder="Why is aa:bb:cc:dd:ee:ff risky? Which site has the most unknown devices?"></textarea><p><button type="button" id="aib">Ask</button></p><div id="aians" aria-live="polite"></div></div><div id="aiview" class="mut sm" hidden>Asking the AI Security Administrator needs the operator role.</div></div></div></section>
 </main>
 <script>
 (function () {
@@ -33,10 +35,10 @@
       + (L.length ? '<div class="tw"><table><thead><tr><th>Endpoint</th><th>Seen</th><th>Switch port</th><th>Risk</th><th>Why</th><th></th></tr></thead><tbody>' + L.slice(0, 500).map(function (e) {
         return '<tr><td><b>' + esc(e.host || e.mac) + '</b><div class="mut sm">' + esc([e.mac, e.ip, e.os, e.hw, e.user].filter(Boolean).join(' · ')) + '</div>' + (e.authorised ? S.pill('authorised', 'ok') : '') + (e.quarantine ? S.pill('quarantine ' + e.quarantine, 'bad') : '') + '</td><td class="sm">' + esc(e.site) + '<div class="mut">' + esc(e.fortigate) + ' · ' + esc(S.ago(e.last_seen)) + '</div></td><td class="sm">' + (e.sw ? esc(e.sw.switch) + ' <b>' + esc(e.sw.port) + '</b><div class="mut">VLAN ' + esc(e.sw.vlan || '?') + (e.sw.desc ? ' · ' + esc(e.sw.desc) : '') + '</div>' : '<span class="mut">not on a read switch</span>') + '</td><td>' + esc(e.risk) + '</td>'
           + '<td class="sm">' + (e.reasons.length ? e.reasons.map(function (r) { return esc('+' + r.points + ' ' + r.why); }).join('<br>') : '<span class="mut">–</span>') + (e.notes.length ? '<div class="mut">' + esc(e.notes.join('; ')) + '</div>' : '') + '</td>'
-          + '<td class="text-nowrap">' + (S.can('operator') ? (e.authorised ? '' : '<button type="button" class="btn" data-auth="' + esc(e.mac) + '">Authorise…</button> ') + (e.quarantine ? '' : '<button type="button" class="btn" data-quar="' + esc(e.mac) + '">Quarantine…</button>') : '') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<div class="empty">No endpoint matches.</div>');
+          + '<td class="text-nowrap">' + (S.can('operator') ? '<button type="button" class="btn" data-aimac="' + esc(e.mac) + '" title="Ask the AI Security Administrator about this device">Ask AI</button> ' : '') + (S.can('operator') ? (e.authorised ? '' : '<button type="button" class="btn" data-auth="' + esc(e.mac) + '">Authorise…</button> ') + (e.quarantine ? '' : '<button type="button" class="btn" data-quar="' + esc(e.mac) + '">Quarantine…</button>') : '') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<div class="empty">No endpoint matches.</div>');
     var sites = v.sites.map(function (s) { return '<div class="sm" style="padding:3px 0">' + esc(s.site) + ' <span class="mut">' + esc(s.endpoints) + ' endpoints · ' + esc(s.risky) + ' at risk</span> ' + S.pill(s.exposure + ' %', s.exposure >= 10 ? 'warn' : 'ok') + '</div>'; }).join('');
     var dec = v.decisions.length ? v.decisions.slice(0, 30).map(function (d) { var b = '';
-      if (d.status === 'proposed' && S.user() !== d.proposed_by) b = ' <button type="button" class="btn" data-dec="approved" data-id="' + esc(d.id) + '">Approve</button> <button type="button" class="btn" data-dec="rejected" data-id="' + esc(d.id) + '">Reject</button>';
+      if (d.status === 'proposed' && S.user() !== d.proposed_by && S.user() !== d.requested_by) b = ' <button type="button" class="btn" data-dec="approved" data-id="' + esc(d.id) + '">Approve</button> <button type="button" class="btn" data-dec="rejected" data-id="' + esc(d.id) + '">Reject</button>';
       if (d.status === 'approved' && d.action === 'quarantine' && S.can('operator')) { var ex = E.filter(function (e) { return e.mac === d.mac; })[0], qs = ex && ex.quarantine_steps;
         b = (qs ? '<div class="sm" style="margin-top:4px">On ' + esc(qs.switch) + ' (' + esc(qs.vendor) + '), port ' + esc(qs.port) + ' - ' + esc(qs.note) + ':<pre class="sm" style="margin:4px 0;white-space:pre-wrap">' + esc(qs.lines.join('\n')) + '</pre></div>' : '<div class="mut sm">Not on a read switch: block it in FortiManager / on the FortiGate (quarantine address group).</div>') + ' <button type="button" class="btn" data-done="' + esc(d.id) + '">Mark carried out</button>'; }
       return '<div class="act ' + (d.action === 'quarantine' ? 'bad' : '') + '"><b>' + esc(d.id) + '</b> ' + esc(d.action) + ' ' + esc(d.mac) + ' ' + S.pill(d.status, d.status === 'done' || d.status === 'approved' ? 'ok' : d.status === 'rejected' ? 'bad' : 'warn') + '<div class="mut sm">' + esc(d.reason) + (d.owner ? ' · owner ' + esc(d.owner) : '') + ' · by ' + esc(d.proposed_by) + '</div>' + b + '</div>'; }).join('') : '<div class="empty">No decision yet.</div>';
@@ -54,6 +56,32 @@
   });
   document.addEventListener('input', function (ev) { if (ev.target.id === 'q') { Q = ev.target.value; var pos = ev.target.selectionStart; draw(); var q = $('q'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } } });
   document.addEventListener('change', function (ev) { if (ev.target.id === 'min') { MIN = Number(ev.target.value); draw(); } });
-  S.ready(load);
+  // ---- the AI Security Administrator (the same guarded assistant as the FortiGate pages, with the NAC tools) ----
+  var AIWN = 'AI Network Access Engineer';
+  function aiLoad() {
+    $('aiask').hidden = !S.can('operator'); $('aiview').hidden = S.can('operator');
+    S.req('GET', '/netops/fortigate-admin').then(function (v) { var a = (v && v.ai) || {}; $('aistat').textContent = a.enabled ? 'AI on' : 'AI off' + (a.reason ? ' - ' + a.reason : ''); $('aib').disabled = !a.enabled; },
+      function (e) { $('aistat').textContent = e.status === 503 ? 'AI status not read - FortiManager is not connected yet' : e.status === 404 ? 'not on this SIEM yet - run the platform update' : 'status not read (' + e.message + ')'; $('aib').disabled = e.status === 404; });
+    S.req('GET', '/duty/items?status=open&engineer=nac&limit=12').then(function (r) { var it = (r && r.items) || [];
+      $('aiw').innerHTML = it.length ? it.map(function (x) { var sv = String(x.severity || 'info'); return '<div class="act ' + (sv === 'critical' || sv === 'high' ? 'bad' : sv === 'medium' ? 'warn' : '') + '">' + S.sev(sv) + ' ' + esc(x.title || x.kind || x.id)
+        + (x.target ? ' <span class="mut sm">' + esc(x.target) + '</span>' : '') + ' <span class="mut sm">· ' + esc(x.status || '') + '</span></div>'; }).join('')
+        + ((r.total || 0) > it.length ? '<div class="mut sm">' + esc(r.total - it.length) + ' more</div>' : '') + '<p class="sm"><a href="ai-team.html#engineer=' + encodeURIComponent(AIWN) + '">All its work in AI Team →</a></p>'
+        : '<div class="mut sm">Nothing open - no endpoint needs a decision' + (V && V.learning ? ' (still learning until ' + esc(V.learning_until) + ')' : '') + '.</div>'; },
+      function (e) { $('aiw').innerHTML = '<div class="mut sm">Its work could not be read (' + esc(e.message) + ').</div>'; });
+  }
+  var AIMAC = '';
+  function aiAsk() {
+    var q = $('aiq').value.trim(); if (q.length < 3) { S.toast('Type a question first'); return; }
+    $('aib').disabled = true; $('aians').innerHTML = '<div class="ans">Thinking…</div>';
+    S.req('POST', '/netops/fortigate-admin/ask', { question: ('About Network Access Control' + (AIMAC ? ', the endpoint ' + AIMAC : '') + ': ' + q).slice(0, 2000) }).then(function (r) {
+      $('aians').innerHTML = '<div class="ans">' + esc(r.answer || '') + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: <b>' + r.proposed.map(esc).join(', ') + '</b> - in Decisions on this page; a different person approves.</p>' : '');
+      if (r.proposed && r.proposed.length) load(); }, function (e) { $('aians').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('aib').disabled = false; });
+  }
+  document.addEventListener('click', function (ev) { var t = ev.target, c = t.closest && t.closest('[data-aiq]'), m = t.closest && t.closest('[data-aimac]');
+    if (c) { AIMAC = ''; $('aiabout').textContent = ''; $('aiq').value = c.getAttribute('data-aiq'); $('aiq').focus(); return; }
+    if (m) { AIMAC = m.getAttribute('data-aimac'); $('aiabout').textContent = '- about ' + AIMAC + ' (clear the box to ask about all)'; $('aiq').value = 'Why is this device risky, and should it be authorised or quarantined?'; $('aisa').scrollIntoView({ behavior: 'smooth' }); $('aiq').focus(); return; }
+    if (t.id === 'aib') aiAsk(); });
+  document.addEventListener('input', function (ev) { if (ev.target.id === 'aiq' && !ev.target.value) { AIMAC = ''; $('aiabout').textContent = ''; } });
+  S.ready(load); S.ready(aiLoad);
 })();
 </script></body></html>
