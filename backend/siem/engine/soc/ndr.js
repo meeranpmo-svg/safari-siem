@@ -98,17 +98,24 @@ function createNdr({ ch, db, alerts, state, log, now } = {}) {
   }
   function view() { const r = state.collection('ndr_run').get('last'), trend = state.collection('ndr_daily').all().sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-14).map((x) => ({ date: x.date, beacon: x.beacon, exfil: x.exfil, lateral: x.lateral, country: x.country })); return r ? Object.assign({ ran: true, trend }, r) : { ran: false, detections: [], hosts: [], suppressed: 0, errors: [], note: 'NDR has not run yet - it runs every hour over the firewalls\' traffic logs, or press Run now.' }; }
   function nextId() { let m = 0; for (const s of sup.all()) { const n = Number(String(s.id).slice(4)); if (n > m) m = n; } return 'SUP-' + String(m + 1).padStart(5, '0'); }
-  function propose(p, by) {
+  // a person (the route) or the AI Security Administrator on a person's behalf (requestedBy: the asker, who - like the proposer -
+  // cannot approve it); validated here so both paths are held to the same rules
+  function propose(p, by, requestedBy) {
     if (!/^[0-9.]{7,15}$/.test(p.host)) throw new HttpError(400, 'host: the internal IPv4 address');
+    if (p.kind && !['beacon', 'exfil', 'lateral', 'country'].includes(p.kind)) throw new HttpError(400, 'kind: beacon, exfil, lateral or country');
+    if (String(p.reason || '').length < 10) throw new HttpError(400, 'reason: say why, in at least 10 characters');
+    if (p.expires && !/^\d{4}-\d{2}-\d{2}$/.test(p.expires)) throw new HttpError(400, 'expires: YYYY-MM-DD');
     if (!p.dst && !p.kind) throw new HttpError(400, 'dst or kind: what to suppress for this host');
     if (p.dst && !/^[0-9.]{7,15}(:\d{1,5})?$|^[A-Za-z .-]{2,40}$/.test(p.dst)) throw new HttpError(400, 'dst: address[:port] or a country name');
     if (p.expires && p.expires < new Date(NOW()).toISOString().slice(0, 10)) throw new HttpError(400, 'expires: today or later');
-    return sup.put({ id: nextId(), host: p.host, dst: p.dst || '', kind: p.dst ? '' : p.kind, reason: p.reason, expires: p.expires || null, status: 'proposed', proposed_by: by, proposed_at: new Date(NOW()).toISOString() });
+    return sup.put(Object.assign({ id: nextId(), host: p.host, dst: p.dst || '', kind: p.dst ? '' : p.kind, reason: String(p.reason).slice(0, 400), expires: p.expires || null, status: 'proposed', proposed_by: by, proposed_at: new Date(NOW()).toISOString() }, requestedBy ? { requested_by: requestedBy } : {}));
   }
   function decide(id, decision, by, comment) {
     const s = sup.get(id); if (!s) throw new HttpError(404, 'suppression not found');
     if (s.status !== 'proposed') throw new HttpError(409, 'only a proposed suppression is decided');
     if (String(s.proposed_by).toLowerCase() === String(by).toLowerCase()) throw new HttpError(403, 'four-eyes: the person who proposed a suppression does not approve it');
+    if (s.requested_by && String(s.requested_by).toLowerCase() === String(by).toLowerCase()) throw new HttpError(403, 'four-eyes: the person who asked the AI for it does not approve it');
+    if (/^(ai|svc|service):/i.test(String(by || ''))) throw new HttpError(403, 'a service / AI identity never approves');
     if (decision === 'rejected' && !(comment && comment.length >= 5)) throw new HttpError(400, 'comment: say why it is rejected');
     return sup.patch(id, (x) => { x.status = decision; x.decided_by = by; x.decided_at = new Date(NOW()).toISOString(); x.comment = comment || ''; return x; });
   }
@@ -121,6 +128,8 @@ function register(api, deps) {
   let timer = null; const job = guard('soc.ndr.run', () => N.run());
   const schedule = (ms) => { if (deps.noTimer) return; timer = setTimeout(async () => { try { await job(); } finally { schedule(3600000); } }, ms); if (timer.unref) timer.unref(); };
   schedule(15 * 60000);
+  // the AI Security Administrator reads the same view and proposes through the same function (netops/fgt-admin.js)
+  deps.ndrApi = { view: () => N.view(), suppressions: () => N.suppressions(), propose: (p, by, requestedBy) => N.propose(p, by, requestedBy) };
   api.route('GET', `${P}/ndr`, wrap(deps, 'analyst', () => N.view()));
   api.route('POST', `${P}/ndr/run`, wrap(deps, 'operator', async (ctx) => { body(ctx.body).done(); const r = await N.run(); audit(ctx, 'ndr.run', '', { detections: r.detections.length, errors: r.errors.length }); return r; }));
   api.route('GET', `${P}/ndr/suppressions`, wrap(deps, 'analyst', () => ({ suppressions: N.suppressions() })));
@@ -130,7 +139,7 @@ function register(api, deps) {
   }));
   api.route('POST', `${P}/ndr/suppressions/:id/decide`, wrap(deps, 'approve:security', async (ctx) => {
     const b = body(ctx.body).oneOf('decision', ['approved', 'rejected'], { required: true }).str('comment', { max: 400 }).done();
-    const s = N.decide(param(String(ctx.params.id || ''), 'id'), b.decision, ctx.user, b.comment); audit(ctx, 'ndr.suppression.' + (b.decision === 'approved' ? 'approve' : 'reject'), s.id, { host: s.host, proposed_by: s.proposed_by }); return s;
+    const s = N.decide(param(String(ctx.params.id || ''), 'id'), b.decision, ctx.user, b.comment); audit(ctx, 'ndr.suppression.' + (b.decision === 'approved' ? 'approve' : 'reject'), s.id, { host: s.host, proposed_by: s.proposed_by, requested_by: s.requested_by || null }); return s;
   }));
   return N;
 }

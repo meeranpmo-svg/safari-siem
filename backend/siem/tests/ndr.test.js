@@ -86,3 +86,21 @@ test('routes: roles, validation, four-eyes suppression that then hides the detec
   const after = (await call('POST', '/ndr/run', {}, 'operator')).b; assert.ok(!after.detections.some((d) => d.kind === 'beacon')); assert.equal(after.suppressed, 1);
   for (const a of ['ndr.run', 'ndr.suppression.propose', 'ndr.suppression.approve']) assert.ok(audits.some((x) => x.a === a), 'audited: ' + a);
 });
+
+test('a suppression proposed by the AI Security Administrator on a person\'s behalf: same validation, and neither the AI nor the person who asked approves it', async () => {
+  const { state, ch } = mk();
+  const R = {}, audits = [], deps = { config: { clickhouse: { database: 'siem' } }, state, ch, alerts: { raise() {} }, log: { warn() {}, info() {}, error() {} }, noTimer: true, now: () => NOW };
+  N.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, deps);
+  const decide = async (id, user) => { const o = {}; const ctx = { role: 'admin', user, body: { decision: 'approved' }, params: { id }, audit: (a, t, d) => audits.push({ a, t, d }), ok(x) { o.s = 200; o.b = x; }, fail(c, m) { o.s = c; o.e = m; }, need() { return true; } };
+    const rv = await R['POST /api/soc/ndr/suppressions/:id/decide'](ctx); if (o.s === undefined) { o.s = 200; o.b = rv; } return o; };
+  const A = deps.ndrApi; assert.equal(typeof A.view, 'function'); assert.equal(typeof A.propose, 'function');
+  assert.throws(() => A.propose({ host: 'x', kind: 'beacon', reason: 'the updater (synthetic)', expires: '2099-01-01' }, 'ai:security-admin', 'op.syn'), /host/);
+  assert.throws(() => A.propose({ host: '10.1.1.5', kind: 'everything', reason: 'the updater (synthetic)', expires: '2099-01-01' }, 'ai:security-admin', 'op.syn'), /kind/);
+  assert.throws(() => A.propose({ host: '10.1.1.5', kind: 'beacon', reason: 'short', expires: '2099-01-01' }, 'ai:security-admin', 'op.syn'), /reason/);
+  const x = A.propose({ host: '10.1.1.5', dst: '203.0.113.9:443', reason: 'the vendor update check (synthetic)', expires: '2099-01-01' }, 'ai:security-admin', 'op.syn');
+  assert.equal(x.proposed_by, 'ai:security-admin'); assert.equal(x.requested_by, 'op.syn'); assert.equal(A.suppressions()[0].id, x.id);
+  let r = await decide(x.id, 'op.syn'); assert.equal(r.s, 403); assert.match(r.e, /asked the AI/);
+  r = await decide(x.id, 'ai:security-admin'); assert.equal(r.s, 403);
+  r = await decide(x.id, 'sec.syn'); assert.equal(r.s, 200);
+  const a = audits.find((y) => y.a === 'ndr.suppression.approve'); assert.equal(a.d.requested_by, 'op.syn');
+});
