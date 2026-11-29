@@ -159,13 +159,17 @@ window.ZYB_AT_META={azure:['cloud','azure-cloud.html','blue'],pamofficer:['key',
         var st=!e.on_duty?'Off duty':e.not_connected?'On duty · source not connected yet':'On duty · patrolled '+ago(e.last_patrol)+(e.late?' (late)':'');
         var num=function(v,l,cls){return '<div class="col-3"><div class="at-num'+(cls?' '+cls:'')+'">'+esc(v)+'</div><div class="at-lbl">'+l+'</div></div>';};
         var appr=(b['awaiting-approval']||0)+(b.approved||0);
-        cards.push('<div class="col-md-6 col-xl-4"><div class="card h-100"><div class="card-body">'
+        cards.push('<div class="col-md-6 col-xl-4"><div class="card h-100" data-engname="'+esc(e.name||e.id)+'" data-engid="'+esc(e.id)+'"><div class="card-body">'
           +'<div class="d-flex align-items-center gap-3 mb-3"><span class="avatar bg-'+m[2]+'-lt">'+ICN(e.id,'at-ic')+'</span><div style="min-width:0"><div class="fw-semibold text-truncate">'+esc(e.name)+'</div><div class="text-secondary small"><span class="status-dot status-'+col+(col==='green'?' status-dot-animated':'')+' me-1"></span>'+esc(st)+'</div></div></div>'
           +'<div class="row g-2 text-center">'+num(e.open,'open')+num(e.critical,'critical',e.critical?'text-red':'')+num(appr,'approval',appr?'text-purple':'')+num(e.resolved_24h,'fixed 24h','text-green')+'</div>'+(TV?TV.loop(e):'')+'</div>'
           +'<div class="card-footer d-flex align-items-center small text-secondary">'+(e.ai?(e.ai.enabled?'<i class="ti ti-sparkles me-1"></i>AI '+esc(e.ai.used_today)+'/'+esc(e.ai.cap)+' today':'AI off'):'rule-based')+(e.last_error?'<span class="text-yellow ms-2" title="'+esc(e.last_error)+'">· last patrol had a problem</span>':'')+'<a class="ms-auto fw-semibold" href="'+esc(m[1])+'">Open desk <i class="ti ti-arrow-right"></i></a></div></div></div>');
       });
     });
     $('team').innerHTML=cards.join('')||'<div class="col-12 text-secondary">No engineers reported.</div>';
+    // opened from another page at one engineer (Operations Command: #engineer=<name or id>): its card, on the Engineers view, outlined once
+    var want=/(?:^#|&)engineer=([^&]+)/.exec(location.hash||'');if(want&&!drawTeam.shown){var nm='';try{nm=decodeURIComponent(want[1]);}catch(x){nm=''; /* a malformed link: no engineer picked */}
+      var card=[].filter.call(document.querySelectorAll('#team [data-engname]'),function(c){return c.getAttribute('data-engname')===nm||c.getAttribute('data-engid')===nm;})[0];
+      if(card){drawTeam.shown=true;location.hash='#view=eng';setTimeout(function(){card.scrollIntoView({block:'center'});card.style.outline='2px solid #58a6ff';setTimeout(function(){card.style.outline='';},3000);},100);}}
     if(TV&&TV.oracleEstate&&$('oraov'))TV.oracleEstate($('ofloor'),$('oovc'));
     if(TV&&TV.dbEstate&&$('dbov'))TV.dbEstate($('dbfloor'),$('dbovc'));
     if(TV&&TV.scopeEstate)TV.scopeEstate($('sfloor'),$('scovc'));

@@ -15,9 +15,13 @@ const API = {
   '/api/soc/nac/endpoints': { total: 3, learning: false, endpoints: [{ mac: '02:00:00:00:00:01', host: 'PC-SYN-1', risk: 70, reasons: [{ why: 'cloned MAC' }] }, { mac: '02:00:00:00:00:02', risk: 10, reasons: [] }, { mac: '02:00:00:00:00:03', risk: 40, reasons: [] }],
     sites: [{ site: 'Site SYN-A', endpoints: 2, risky: 1 }, { site: 'Site SYN-B', endpoints: 1, risky: 1 }] },
   '/api/soc/ndr': { ran: false, note: 'NDR has not run yet - it runs every hour over the firewalls\' traffic logs, or press Run now.' },
-  '/api/itam/hyperv': { kpis: { hosts: 1, vms: 3, running: 2, high: 0, stale_hosts: 0 }, hosts: [{ name: 'HV-SYN-01', cpu_pct: 40, mem_total_mb: 1000, mem_free_mb: 300, vms: [] }], findings: [{ severity: 'medium', host: 'HV-SYN-01', title: 'checkpoint older than 7 days', fix: 'Merge it' }] },
+  '/api/itam/hyperv': { kpis: { hosts: 1, vms: 3, running: 2, high: 0, stale_hosts: 0 }, verbs: {}, actions: [], note: '', hosts: [{ name: 'HV-SYN-01', at: NOW, cpu_pct: 40, mem_total_mb: 1000, mem_free_mb: 300, volumes: [], capacity: { volumes: [] }, nics: [], disk: {}, vms: [] }], findings: [{ severity: 'medium', host: 'HV-SYN-01', title: 'checkpoint older than 7 days', fix: 'Merge it' }] },
   '/api/itam/aramco-ccc': { controls_total: 10, score: 62, assessed: 8, applicable: 10, stages: [{ name: 'Scope', done: true }, { name: 'Evidence', done: false, why: '3 controls without evidence', next: 'Collect evidence' }] },
   '/api/soc/duty/items': { items: [{ engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'high' }, { engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'low' }] },
+  '/api/soc/duty/engineers': { engineers: [{ id: 'fw-eng-syn', name: 'AI Firewall Engineer (FortiGate)', on_duty: true, open: 2, critical: 0, by_status: {}, resolved_24h: 0 }] },
+  '/api/soc/duty/reports': { reports: [] },
+  '/api/itam/duty/engineers': { engineers: [{ id: 'hv-adm-syn', name: 'AI Hyper-V Administrator', on_duty: true, open: 1, critical: 0, by_status: {}, resolved_24h: 0 }] },
+  '/api/itam/duty/reports': { reports: [] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
 (async () => {
@@ -50,6 +54,21 @@ const API = {
   ok(/bad/.test(s.first) && /FGT-SYN-01/.test(s.att.split('\n')[0] + s.att), 'critical finding ranked first');
   ok(/Hyper-V/.test(s.att) && /NAC/.test(s.att) && /Aramco CCC/.test(s.att), 'findings of every module listed together');
   ok(!(await p.$('img[src="x"]')), 'hostile text stays text');
+  // everything opens its module: a tile, a panel, a bar (with what was clicked), a finding; Enter on a focused panel; engineer names short
+  const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
+  const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
+  const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html', 'every tile names its module');
+  ok((await p.$$eval('.oc-p', (L) => L.filter((x) => !x.getAttribute('data-go')).length)) === 0 && (await p.$$eval('#att .act', (L) => L.every((x) => x.getAttribute('data-go')))), 'every panel and finding names its module');
+  ok(JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-wk')).data.labels)) === JSON.stringify(['Firewall Engineer', 'Hyper-V Administrator']), 'AI engineer names short on the axis, never cut off');
+  const barAt = (id, ds, i) => p.evaluate(([id, ds, i]) => { const c = document.getElementById(id); c.scrollIntoView({ block: 'center' }); const ch = Chart.getChart(c), b = ch.getDatasetMeta(ds).data[i], r = c.getBoundingClientRect(); return b.horizontal ? { x: r.left + (b.x + b.base) / 2, y: r.top + b.y } : { x: r.left + b.x, y: r.top + (b.y + b.base) / 2 }; }, [id, ds, i]);
+  await lands(() => p.click('#kp .t[data-go="hyperv.html"]'), /\/hyperv\.html$/, 'a tile opens its module');
+  await lands(() => p.click('#p-ndr .oc-note'), /\/ndr\.html$/, 'a panel opens its module (anywhere on it)');
+  await lands(() => p.click('#p-ndr h2'), /\/ndr\.html$/, 'its title too');
+  await lands(async () => { const b = await barAt('c-hv', 1, 0); await p.mouse.click(b.x, b.y); }, /\/hyperv\.html#host=HV-SYN-01$/, 'a Hyper-V bar opens that host', () => { const e = document.getElementById('hvhost-hv-syn-01'); return e && /solid/.test(e.style.outline); });
+  await lands(async () => { const b = await barAt('c-wk', 0, 0); await p.mouse.click(b.x, b.y); }, /\/ai-team\.html#(engineer=AI%20Firewall%20Engineer%20\(FortiGate\)|view=eng)$/, 'an engineer bar opens that engineer (then its card on the Engineers view)', () => { const c = document.querySelector('#team [data-engid="fw-eng-syn"]'); return c && /solid/.test(c.style.outline) && document.getElementById('team').classList.contains('at-on'); });
+  await lands(() => p.click('#att .act'), /\/fortigate-fleet\.html$/, 'a finding opens its module');
+  await lands(async () => { await p.focus('#p-cc'); await p.keyboard.press('Enter'); }, /\/aramco-ccc\.html$/, 'Enter on a focused panel');
   // light theme still readable: the KPI number is darker than its tile
   await p.evaluate(() => document.documentElement.setAttribute('data-zyb-theme', 'light'));
   const lc = await p.evaluate(() => getComputedStyle(document.querySelector('#kp .t .v')).color);

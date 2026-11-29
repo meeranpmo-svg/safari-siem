@@ -15,6 +15,10 @@
 .oc-note{color:#8b93a4;font-size:13px;padding:24px 4px;text-align:center}
 .act{border-left:3px solid #4299e1;padding:6px 10px;margin:6px 0;border-radius:4px;background:rgba(255,255,255,.02)}.act.bad{border-color:#e5484d}.act.warn{border-color:#f59f00}
 .mut{color:#8b93a4}.sm{font-size:12px}
+/* everything opens its module: a tile, a panel (anywhere but its chart), a bar / segment, a finding */
+.oc-p[data-go]{cursor:pointer;transition:transform .12s,box-shadow .12s}.oc-p[data-go]:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.oc-p[data-go]:focus-visible,.act[data-go]:focus-visible{outline:2px solid var(--org-accent,#26A69A);outline-offset:2px}
+#kp .t[data-go]{cursor:pointer}.act[data-go]{cursor:pointer}.act[data-go]:hover{background:rgba(255,255,255,.06)}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Command Center · the whole estate</div><h1>Operations Command</h1></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" class="btn" id="rf">Refresh</button></div>
 <div class="k" id="kp"><div class="empty">Loading…</div></div>
@@ -44,19 +48,27 @@
   function on(s) { return OFF.indexOf(s.page.replace(/\.html$/, '')) < 0; }
   function why(e) { return e.status === 404 ? 'not installed on this server yet - run the update' : e.status === 403 ? 'your role cannot see this' : e.status === 401 ? 'sign in again' : e.status === 0 ? 'the server did not answer' : e.message; }
   function panel(id, title, st, foot, page) {
-    return '<div class="card oc-p" id="p-' + id + '"><h2><span class="oc-st ' + (st || '') + '"></span>' + esc(title) + '</h2><div class="cv"><canvas id="c-' + id + '"></canvas></div>' +
+    return '<div class="card oc-p" id="p-' + id + '" data-go="' + esc(page) + '" tabindex="0" role="link" aria-label="Open ' + esc(title) + '"><h2><span class="oc-st ' + (st || '') + '"></span>' + esc(title) + '</h2><div class="cv"><canvas id="c-' + id + '"></canvas></div>' +
       '<div class="ft"><span>' + esc(foot || '') + '</span><a href="' + esc(page) + '">Open →</a></div></div>';
   }
-  function note(id, title, text, page) { return '<div class="card oc-p" id="p-' + id + '"><h2><span class="oc-st"></span>' + esc(title) + '</h2><div class="oc-note">' + esc(text) + '</div><div class="ft"><span></span><a href="' + esc(page) + '">Open →</a></div></div>'; }
+  function note(id, title, text, page) { return '<div class="card oc-p" id="p-' + id + '" data-go="' + esc(page) + '" tabindex="0" role="link" aria-label="Open ' + esc(title) + '"><h2><span class="oc-st"></span>' + esc(title) + '</h2><div class="oc-note">' + esc(text) + '</div><div class="ft"><span></span><a href="' + esc(page) + '">Open →</a></div></div>'; }
   var SEVR = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+  // an AI engineer's name for a chart axis: without "AI " and the bracketed scope, at most 30 characters (the whole name is on its page)
+  function shortEng(n) { n = String(n || '').replace(/^AI\s+/, '').replace(/\s*\(.*\)\s*$/, ''); return n.length > 30 ? n.slice(0, 29) + '…' : n; }
+  // only pages of this dashboard set (a relative .html, optional #fragment) - never a URL from a module's data
+  function go(page) { if (/^[a-z0-9-]+\.html(#[A-Za-z0-9=%._~()!*'-]*)?$/i.test(page)) location.href = page; }
+  // a click on a tile, a panel (not its chart: a bar opens its own view) or a finding opens the module
+  function goFrom(e) { var a = e.target.closest && e.target.closest('[data-go]'); if (!a || e.target.tagName === 'CANVAS' || (e.target.closest('a') && e.target.closest('a') !== a)) return; e.preventDefault(); go(a.getAttribute('data-go')); }
+  document.addEventListener('click', goFrom);
+  document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-go]')) goFrom(e); });
   function draw(R) {
     var g = [], att = [], k = { fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok' }, later = [];
-    var r = R.fw, src = SRC[0];
+    var r = R.fw, src = SRC[0], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
     if (!on(src)) { /* not used by this organisation: no panel */ } else if (!r.ok) g.push(note('fw', src.name, why(r.e), src.page));
     else if (!r.v.kpis || !r.v.kpis.devices) g.push(note('fw', src.name, 'No FortiGate polled yet - connect FortiManager or a standalone FortiGate in the Integration Hub.', src.page));
     else { var f = r.v.kpis; k.fw = f.ok + '/' + f.devices; k.fwc = f.down ? 'bad' : f.attention ? 'warn' : 'ok';
       g.push(panel('fw', src.name, k.fwc, f.links_down + ' link(s) down · ' + f.firmware_behind + ' behind on firmware', src.page));
-      later.push(function () { C.ring($('c-fw'), ['Healthy', 'Watch', 'Attention', 'Down'], [f.ok, f.watch, f.attention, f.down], ['ok', 'acc', 'warn', 'crit'], { v: f.ok + '/' + f.devices, l: 'healthy' }); });
+      later.push(function () { var HS = ['ok', 'watch', 'attention', 'down']; C.ring($('c-fw'), ['Healthy', 'Watch', 'Attention', 'Down'], [f.ok, f.watch, f.attention, f.down], ['ok', 'acc', 'warn', 'crit'], { v: f.ok + '/' + f.devices, l: 'healthy' }, { onClick: function (i) { go(src0.page + '#health=' + HS[i]); } }); });
       (r.v.findings || []).slice(0, 40).forEach(function (x) { att.push({ sev: x.severity, src: 'Firewall', t: x.device + ': ' + x.title, fix: x.fix, page: src.page }); }); }
     r = R.nac; src = SRC[1];
     if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('nac', src.name, why(r.e), src.page));
@@ -65,7 +77,7 @@
       k.risky = hi + md; k.rc = hi ? 'bad' : md ? 'warn' : 'ok';
       var sites = (r.v.sites || []).slice(0, 8);
       g.push(panel('nac', src.name, k.rc, r.v.total + ' endpoint(s)' + (r.v.learning ? ' · still learning until ' + r.v.learning_until : ''), src.page));
-      later.push(function () { if (!sites.length) return C.empty($('c-nac'), 'No sites yet'); C.bars($('c-nac'), sites.map(function (s) { return s.site || '(no site)'; }), [{ label: 'At risk', data: sites.map(function (s) { return s.risky; }), color: C.color('warn') }, { label: 'Fine', data: sites.map(function (s) { return s.endpoints - s.risky; }), color: C.color('ok') }], { stacked: true, horizontal: true }); });
+      later.push(function () { if (!sites.length) return C.empty($('c-nac'), 'No sites yet'); C.bars($('c-nac'), sites.map(function (s) { return s.site || '(no site)'; }), [{ label: 'At risk', data: sites.map(function (s) { return s.risky; }), color: C.color('warn') }, { label: 'Fine', data: sites.map(function (s) { return s.endpoints - s.risky; }), color: C.color('ok') }], { stacked: true, horizontal: true, onClick: function (i) { go(src1.page + '#site=' + encodeURIComponent(sites[i].site || '')); } }); });
       eps.filter(function (e) { return e.risk >= 60 && !e.authorised && !e.quarantine; }).slice(0, 20).forEach(function (e) { att.push({ sev: 'high', src: 'NAC', t: (e.host || e.mac) + ' - risk ' + e.risk, fix: (e.reasons || []).map(function (x) { return x.why; }).join('; '), page: src.page }); }); }
     r = R.ndr; src = SRC[2];
     if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('ndr', src.name, why(r.e), src.page));
@@ -73,7 +85,7 @@
     else { var d = r.v.detections || [], by = {}; d.forEach(function (x) { by[x.kind] = (by[x.kind] || 0) + 1; });
       var hiN = d.filter(function (x) { return x.severity === 'high' || x.severity === 'critical'; }).length; k.ndr = d.length; k.nc = hiN ? 'bad' : d.length ? 'warn' : 'ok';
       g.push(panel('ndr', src.name, k.nc, (r.v.hosts || []).length + ' host(s) profiled · ran ' + S.ago(r.v.at), src.page));
-      var kinds = Object.keys(by); later.push(function () { if (!kinds.length) return C.empty($('c-ndr'), 'No detections in the last run - fine'); C.bars($('c-ndr'), kinds, [{ label: 'Detections', data: kinds.map(function (x) { return by[x]; }), color: C.color('purple') }], {}); });
+      var kinds = Object.keys(by); later.push(function () { if (!kinds.length) return C.empty($('c-ndr'), 'No detections in the last run - fine'); C.bars($('c-ndr'), kinds, [{ label: 'Detections', data: kinds.map(function (x) { return by[x]; }), color: C.color('purple') }], { onClick: function (i) { go(src2.page + '#kind=' + encodeURIComponent(kinds[i])); } }); });
       d.filter(function (x) { return x.severity !== 'low'; }).slice(0, 20).forEach(function (x) { att.push({ sev: x.severity, src: 'NDR', t: x.host + ': ' + x.why, fix: '', page: src.page }); }); }
     r = R.hv; src = SRC[3];
     if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('hv', src.name, why(r.e), src.page));
@@ -81,21 +93,21 @@
     else { var hk = r.v.kpis, hs = r.v.hosts; k.vms = hk.running + '/' + hk.vms; k.vc = hk.stale_hosts || hk.high ? 'bad' : (r.v.findings || []).length ? 'warn' : 'ok';
       g.push(panel('hv', src.name, k.vc, hk.hosts + ' host(s) · ' + hk.stale_hosts + ' not reporting', src.page));
       later.push(function () { C.bars($('c-hv'), hs.map(function (h) { return h.name; }), [{ label: 'CPU %', data: hs.map(function (h) { return h.cpu_pct == null ? null : Math.round(h.cpu_pct); }), color: C.color('acc') },
-        { label: 'Memory %', data: hs.map(function (h) { return h.mem_total_mb ? Math.round(100 * (h.mem_total_mb - h.mem_free_mb) / h.mem_total_mb) : null; }), color: C.color('teal') }], {}); });
+        { label: 'Memory %', data: hs.map(function (h) { return h.mem_total_mb ? Math.round(100 * (h.mem_total_mb - h.mem_free_mb) / h.mem_total_mb) : null; }), color: C.color('teal') }], { onClick: function (i) { go(src3.page + '#host=' + encodeURIComponent(hs[i].name)); } }); });
       (r.v.findings || []).slice(0, 20).forEach(function (x) { att.push({ sev: x.severity, src: 'Hyper-V', t: x.host + ' - ' + x.title, fix: x.fix, page: src.page }); }); }
     r = R.uc; src = SRC[4];
     if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('uc', src.name, why(r.e), src.page));
     else if (!r.v.polled) g.push(note('uc', src.name, r.v.note || 'Call Manager not polled yet.', src.page));
     else { var u = r.v.kpis; k.ph = u.registered + '/' + u.phones; k.pc = u.trunks_down ? 'bad' : u.unregistered ? 'warn' : 'ok';
       g.push(panel('uc', src.name, k.pc, u.trunks + ' trunk(s), ' + u.trunks_down + ' down · ' + (u.active_calls || 0) + ' call(s) now', src.page));
-      later.push(function () { C.ring($('c-uc'), ['Registered', 'Not registered'], [u.registered, u.unregistered], ['ok', 'crit'], { v: u.registered + '/' + u.phones, l: 'registered' }); });
+      later.push(function () { C.ring($('c-uc'), ['Registered', 'Not registered'], [u.registered, u.unregistered], ['ok', 'crit'], { v: u.registered + '/' + u.phones, l: 'registered' }, { onClick: function (i) { go(src4.page + (i ? '#state=unregistered' : '')); } }); });
       (r.v.findings || []).slice(0, 20).forEach(function (x) { att.push({ sev: x.severity, src: 'Voice', t: x.title, fix: x.fix, page: src.page }); }); }
     r = R.cc; src = SRC[5];
     if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('cc', src.name, why(r.e), src.page));
     else if (!r.v.controls_total) g.push(note('cc', src.name, 'No CCC controls loaded yet - start the assessment in Aramco CCC.', src.page));
     else { var cv = r.v, sc = cv.score == null ? 0 : cv.score, stg = cv.stages || []; k.cc = cv.score == null ? '–' : sc + '%'; k.ccc = sc >= 80 ? 'ok' : sc >= 50 ? 'warn' : 'bad';
       g.push(panel('cc', src.name, k.ccc, stg.filter(function (s) { return s.done; }).length + '/' + stg.length + ' stages done · ' + cv.assessed + '/' + cv.applicable + ' assessed', src.page));
-      later.push(function () { C.ring($('c-cc'), ['Implemented (weighted)', 'Gap'], [sc, 100 - sc], ['ok', 'mute'], { v: sc + '%', l: 'ready' }); });
+      later.push(function () { C.ring($('c-cc'), ['Implemented (weighted)', 'Gap'], [sc, 100 - sc], ['ok', 'mute'], { v: sc + '%', l: 'ready' }, { onClick: function () { go(src5.page); } }); });
       stg.filter(function (s) { return !s.done; }).slice(0, 3).forEach(function (s) { att.push({ sev: 'medium', src: 'Aramco CCC', t: s.name + ': ' + s.why, fix: s.next, page: src.page }); }); }
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
@@ -103,14 +115,16 @@
     k.wc = wk.some(function (e) { return work[e].high; }) ? 'bad' : k.work ? 'warn' : 'ok';
     if (!R.dsoc.ok && !R.ditam.ok) g.push(note('wk', 'AI engineers - open work', why(R.dsoc.e), 'ai-team.html'));
     else { g.push(panel('wk', 'AI engineers - open work', k.wc, k.work + ' open work item(s)', 'ai-team.html'));
-      later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk, [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true }); }); }
+      later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
       S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc);
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html'];
+    Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });
     att.sort(function (a, b) { return (SEVR[b.sev] || 0) - (SEVR[a.sev] || 0); });
-    $('att').innerHTML = att.length ? att.slice(0, 25).map(function (a) { var c = SEVR[a.sev] >= 3 ? 'bad' : SEVR[a.sev] === 2 ? 'warn' : ''; return '<div class="act ' + c + '">' + S.sev(a.sev) + ' <b>' + esc(a.src) + '</b> · ' + esc(a.t) +
+    $('att').innerHTML = att.length ? att.slice(0, 25).map(function (a) { var c = SEVR[a.sev] >= 3 ? 'bad' : SEVR[a.sev] === 2 ? 'warn' : ''; return '<div class="act ' + c + '" data-go="' + esc(a.page) + '" tabindex="0" role="link">' + S.sev(a.sev) + ' <b>' + esc(a.src) + '</b> · ' + esc(a.t) +
       (a.fix ? '<div class="sm mut">' + esc(a.fix) + '</div>' : '') + ' <a class="sm" href="' + esc(a.page) + '">open</a></div>'; }).join('') : '<p class="oc-note">Nothing needs attention from the connected modules.</p>';
     $('up').textContent = 'updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   }

@@ -111,6 +111,10 @@
     if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.style.outline = '2px solid #58a6ff'; el.style.borderRadius = '10px'; setTimeout(function () { el.style.outline = ''; }, 2500); return; }
     var st = b.getAttribute('data-hstate');
     toast(/enrolled/.test(st) ? 'No report has arrived from this host yet - its VMs appear here after the first one (every 15 minutes). On the host run: schtasks /Query /TN "Sentra Hyper-V report"' : /waiting/.test(st) ? 'This host has not run its command yet - run it in PowerShell as Administrator on the host' : 'No report from this host - ' + st); });
+  // opened from another page at one host (Operations Command: #host=<name>): its card, scrolled to and outlined once it is drawn
+  (function () { var m = /(?:^#|&)host=([^&]+)/.exec(location.hash || ''); if (!m) return; var nm = ''; try { nm = decodeURIComponent(m[1]).toLowerCase(); } catch (x) { return; /* a malformed link: no host picked */ }
+    var t0 = Date.now(); (function w() { var el = document.getElementById('hvhost-' + nm); if (!el) { if (Date.now() - t0 < 20000) setTimeout(w, 300); return; }
+      el.scrollIntoView({ block: 'start' }); el.style.outline = '2px solid #58a6ff'; el.style.borderRadius = '10px'; setTimeout(function () { el.style.outline = ''; }, 3000); })(); })();
   function autoLoad() { Promise.all([req('GET', '/discovery/hyperv/hosts'), req('GET', '/hyperv').catch(function () { return { hosts: [] }; }), req('GET', '/discovery/scopes').catch(function () { return { sites: [] }; })]).then(function (R) {
     var d = R[0], S = d.scopes || [], seen = {}; (d.hosts || []).forEach(function (h) { seen[String(h.host).toLowerCase()] = 1; });
     // hosts whose report reached Hyper-V Servers but not Asset Discovery: no scope covers their address
