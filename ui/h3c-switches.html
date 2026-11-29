@@ -164,7 +164,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
       var L = members[m], cu = L.filter(function (p) { return !p.fibre; }), fi = L.filter(function (p) { return p.fibre; });
       var port = function (p) { return '<button type="button" class="pt ' + esc(p.state) + (p.fibre ? ' fibre' : '') + (p.uplink ? ' ul' : '') + (PORT === p.name ? ' sel' : '') + '" data-port="' + esc(p.name) + '" title="' + esc(p.short + ' · ' + p.state + (p.description ? ' · ' + p.description : '') + (p.neighbour ? ' · → ' + p.neighbour.system : '')) + '" aria-label="' + esc(p.short + ', ' + p.state) + '">' + esc(p.index) + '</button>'; };
       return '<div class="chassis"><div class="hd"><b>' + esc(S.name) + (keys.length > 1 ? ' · IRF member ' + esc(m) : '') + '</b><span>' + esc(S.model || 'H3C') + '</span></div><div class="panel"><div class="blk">' + cu.map(port).join('') + '</div>' + (fi.length ? '<div class="blk">' + fi.map(port).join('') + '</div>' : '') + '</div></div>';
-    }).join('') : '<div class="empty">No ports yet: ' + esc(S.can_read ? 'press Read now (operator), or wait for the next poll.' : 'the switch has no SNMP poll or read-only SSH login yet.') + '</div>';
+    }).join('') : (S.no_ports ? '<div class="empty" id="noports"><b>No ports: ' + esc(S.no_ports.text) + '</b><div class="sm" style="margin-top:6px">' + esc(S.no_ports.fix) + '</div></div>' : '<div class="empty">No ports yet: ' + esc(S.can_read ? 'press Read now (operator), or wait for the next poll.' : 'the switch has no SNMP poll or read-only SSH login yet.') + '</div>');
   }
   function tab() {
     document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === TAB); });

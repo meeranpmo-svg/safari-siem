@@ -35,6 +35,7 @@ function fakeComware() {
   const cfg = (n) => { const x = ifs[n]; return `#\ninterface ${n}\n port link-mode bridge\n` + (x.desc ? ` description ${x.desc}\n` : '') + (x.type === 'T' ? ' port link-type trunk\n port trunk permit vlan 1 10 20\n' : x.pvid !== 1 ? ` port access vlan ${x.pvid}\n` : '') + (x.shut ? ' shutdown\n' : '') + '#\nreturn'; };
   const out = (c) => {
     let m;
+    if (S.override && S.override[c] !== undefined) return S.override[c];   // a test makes the switch answer differently
     if (c === 'display interface brief') return 'Brief information on interfaces in route mode:\nInterface            Link Protocol Primary IP      Description\nVlan10               UP   UP       10.9.10.2\n\nBrief information on interfaces in bridge mode:\nLink: ADM - administratively down; Stby - standby\nInterface            Link Speed   Duplex Type PVID Description\n' + Object.entries(ifs).map(([n, x]) => `${short(n).padEnd(21)}${(x.shut ? 'ADM' : x.link).padEnd(5)}${x.speed.padEnd(8)}${x.duplex.padEnd(7)}${x.type.padEnd(5)}${String(x.pvid).padEnd(5)}${x.desc}`).join('\n');
     if (c === 'display vlan brief') return 'Brief information about all VLANs:\nSupported Minimum VLAN ID: 1\nVLAN ID   Name                             Port\n' + Object.entries(vlans).map(([v, n]) => `${v.padEnd(10)}${n.padEnd(33)}${v === '10' ? 'GE1/0/1 GE1/0/2' : ''}`).join('\n');
     if ((m = /^display vlan (\d+)$/.exec(c))) return vlans[m[1]] ? ` VLAN ID: ${m[1]}\n VLAN type: Static\n Name: ${vlans[m[1]]}` : `VLAN ${m[1]} does not exist.`;
@@ -61,6 +62,7 @@ function fakeComware() {
     calls.push(JSON.parse(JSON.stringify(req)));
     if (req.op === 'version') return { ok: true, netmiko: '4', paramiko: '3', python: '3' };
     if (req.op === 'hostkey') return { ok: true, type: 'ssh-rsa', key: 'AAAA', fingerprint: 'SHA256:h3c' };
+    if (req.op === 'run' && S.fail) return { ok: false, kind: 'auth', error: S.fail };
     if (req.op === 'run') return { ok: true, prompt: '<ACC-SW-SYN>', results: req.commands.map((c) => ({ command: c, output: out(c) })) };
     if (req.op === 'save') return { ok: true, output: 'save force: done' };
     if (req.op === 'config') {
@@ -167,6 +169,38 @@ test('h3c read: operator only, audited; ports, VLANs, neighbours, IRF, PSU fault
   assert.equal(a.body.read.macs.length, 11);
   assert.equal((await api.call('GET', U + '/switches/cisco-syn', { role: 'viewer' })).status, 404, 'a Cisco device is not an H3C switch');
   assert.equal((await api.call('GET', U + '/switches/' + encodeURIComponent('../x'), { role: 'viewer' })).status, 400);
+});
+
+test('h3c no ports, said with the next step: no SSH, host key not trusted, not read, read failed, Comware 5 wording, command refused, permission, paging', async () => {
+  const { api, N, sw } = await setup(), V = () => api.call('GET', U + '/switches/acc-sw-syn', { role: 'viewer', user: 'vera.syn' }), R = () => api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  N.inventory.put({ id: 'new-sw-syn', name: 'NEW-SW-SYN', vendor: 'h3c-comware', ip: '10.9.2.2' }, 'admin');
+  let v = await api.call('GET', U + '/switches/new-sw-syn', { role: 'viewer' }); assert.equal(v.body.no_ports.code, 'no_ssh'); assert.match(v.body.no_ports.fix, /Integration Hub/);
+  N.inventory.setCredentials('new-sw-syn', { ssh: { username: 'ro-syn', password: 'Read-only-1' } }, 'admin');
+  v = await api.call('GET', U + '/switches/new-sw-syn', { role: 'viewer' }); assert.equal(v.body.no_ports.code, 'no_hostkey');
+  // acc-sw-syn has SNMP interfaces in its poll: without them, before a read, it says "not read yet"
+  N.inventory.put({ id: 'ready-sw-syn', name: 'READY-SW-SYN', vendor: 'h3c-comware', ip: '10.9.3.2' }, 'admin'); N.inventory.setCredentials('ready-sw-syn', { ssh: { username: 'ro-syn', password: 'Read-only-1' } }, 'admin');
+  await N.cli.fetchHostKey('ready-sw-syn'); N.cli.trustHostKey('ready-sw-syn', 'SHA256:h3c', 'admin');
+  v = await api.call('GET', U + '/switches/ready-sw-syn', { role: 'viewer' }); assert.equal(v.body.no_ports.code, 'not_read'); assert.match(v.body.no_ports.fix, /Read now/);
+  // a failed read is kept and said, with what to check
+  sw.S.fail = 'Authentication failed (synthetic)';
+  assert.notEqual((await api.call('POST', U + '/switches/ready-sw-syn/read', { role: 'operator', user: 'nora.syn' })).status, 200);
+  v = await api.call('GET', U + '/switches/ready-sw-syn', { role: 'viewer' }); assert.equal(v.body.no_ports.code, 'read_failed'); assert.match(v.body.no_ports.text, /Authentication failed/); assert.match(v.body.no_ports.fix, /SSH user and password/);
+  sw.S.fail = null;
+  // Comware 5: "display interface brief" refused, "display brief interface" in the older wording - read, every port found
+  sw.S.override = { 'display interface brief': "                    ^\n % Unrecognized command found at '^' position.",
+    'display brief interface': 'The brief information of interface(s) under bridge mode:\nInterface            Link      Speed        Duplex   Link-type  PVID\nGE1/0/1              UP        1G(a)        full(a)  access     10\nEth1/0/2             ADM DOWN  auto         auto     access     1\nGE1/0/28             UP        1G(a)        full(a)  trunk      1' };
+  let r = await api.call('POST', U + '/switches/ready-sw-syn/read', { role: 'operator', user: 'nora.syn' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.ports, 3);
+  assert.ok(sw.calls.some((c) => c.op === 'run' && c.commands.length === 1 && c.commands[0] === 'display brief interface'), 'the Comware 5 command, alone, only after the first was refused');
+  v = await api.call('GET', U + '/switches/ready-sw-syn', { role: 'viewer' }); assert.equal(v.body.no_ports, null);
+  const P = Object.fromEntries(v.body.ports.map((p) => [p.short, p])); assert.equal(P['Eth1/0/2'].state, 'adm'); assert.equal(P['GE1/0/28'].uplink, true);
+  // both refused / permission / paging / an unknown layout: no port, and why
+  for (const [ans, code, re] of [["% Unrecognized command found at '^' position.", 'refused', /does not know/], ['Permission denied.', 'denied', /network-operator/], ['Interface            Link Speed\nGE1/0/1 ...\n  ---- More ----', 'paged', /screen-length/],
+    ['Interface            Link Speed   Duplex Mode PVID\nGE1/0/1  UP  1G  F  X  10', 'format', /header: "Interface Link Speed Duplex Mode PVID"/]]) {
+    sw.S.override = { 'display interface brief': ans, 'display brief interface': ans };
+    r = await api.call('POST', U + '/switches/ready-sw-syn/read', { role: 'operator', user: 'nora.syn' }); assert.equal(r.status, 200); assert.equal(r.body.ports, 0);
+    v = await api.call('GET', U + '/switches/ready-sw-syn', { role: 'viewer' }); assert.equal(v.body.no_ports.code, code, code); assert.match(v.body.no_ports.text + ' ' + v.body.no_ports.fix, re, code);
+  }
+  sw.S.override = null; assert.equal((await R()).status, 200); assert.equal((await V()).body.no_ports, null);
 });
 
 test('h3c read refused without the read-only SSH login / trusted host key (409 with what to do)', async () => {

@@ -13,10 +13,10 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-h3c.js'), 'utf8'))(win);
 const FLEET = win.ZYB_POC[0].data(), VIEW = (id) => win.ZYB_POC[1].data({ pathname: '/api/soc/netops/h3c/switches/' + id });
-let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false;
+let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false;
 function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], sites: [], insights: [], kpis: Object.assign({}, FLEET.kpis, { switches: 0, score: null }) });
   const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS; return f; }
-function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].description = XSS; return v; }
+function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -79,6 +79,8 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     ok(await p.$eval('#readb', (e) => e.hidden) && await p.$eval('#tsc', (e) => e.hidden), 'a viewer has no Read now / troubleshooting');
     await p.click('#tabs [data-tab="macs"]'); ok(/for analysts and above/.test(await p.textContent('#tab')), 'a viewer gets counts, not MAC addresses');
     await p.click('#panel .pt'); ok(!(await p.$('#drawer [data-act]')) && !(await p.$('#pdb')), 'a viewer has no change or read buttons'); await p.close();
+    NOPORTS = true; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])'); await p.waitForSelector('#noports');
+    ok(/No ports: the last read failed: Authentication failed/.test(await p.textContent('#noports')) && /local-user/.test(await p.textContent('#noports')) && !(await p.evaluate(() => window.PWN)), 'no ports: why, and what to check (as text)'); await p.close(); NOPORTS = false;
     EMPTY = true; p = await open(); ok(/Integration Hub → Firewalls & network devices/.test(await p.textContent('#cards')) && /H3C \/ HPE Comware/.test(await p.textContent('#cards')), 'no switch yet: how to add one (in the Integration Hub)'); await p.close(); EMPTY = false;
     p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .swc')).length === 6, 'POC: illustrative switches, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "h3c-switches.html"') && / h3c-switches\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');

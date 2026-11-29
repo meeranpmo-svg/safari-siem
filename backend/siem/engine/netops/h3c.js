@@ -25,9 +25,10 @@ const { body, param } = require('../util/check');
 const { guard } = require('../util/errors');
 
 const VENDOR = 'h3c-comware';
-const LONG = { GE: 'GigabitEthernet', XGE: 'Ten-GigabitEthernet', WGE: 'Twenty-FiveGigE', FGE: 'FortyGigE', HGE: 'HundredGigE', BAGG: 'Bridge-Aggregation', MGE: 'M-GigabitEthernet', 'M-GE': 'M-GigabitEthernet' };
+const LONG = { Eth: 'Ethernet', GE: 'GigabitEthernet', XGE: 'Ten-GigabitEthernet', WGE: 'Twenty-FiveGigE', FGE: 'FortyGigE', HGE: 'HundredGigE', BAGG: 'Bridge-Aggregation', MGE: 'M-GigabitEthernet', 'M-GE': 'M-GigabitEthernet' };
 const SHORT = Object.fromEntries(Object.entries(LONG).filter(([k]) => k !== 'MGE').map(([k, v]) => [v.toLowerCase(), k]));
-const PORT_RE = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|Bridge-Aggregation|GE|XGE|WGE|FGE|HGE|BAGG)(\d+(?:\/\d+){0,2})$/i;
+// Ethernet / Eth: the 100 Mbit/s ports of older Comware 5 switches (S3100, S5120-SI ...)
+const PORT_RE = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|Bridge-Aggregation|Ethernet|GE|XGE|WGE|FGE|HGE|BAGG|Eth)(\d+(?:\/\d+){0,2})$/i;
 const MAC_RE = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/;
 const READ_A = ['display interface brief', 'display vlan brief', 'display lldp neighbor-information list', 'display mac-address', 'display stp brief', 'display link-aggregation summary', 'display arp', 'display irf'];
 const READ_B = ['display stp tc', 'display power', 'display fan', 'display environment', 'display version'];
@@ -49,13 +50,24 @@ function macNorm(v) {   // aabb.ccdd.eeff, aa:bb:cc:dd:ee:ff, aabb-ccdd-eeff →
 }
 
 /* ---------- Comware output parsers (pure) ---------- */
+const REFUSED = /unrecognized command|incomplete command|too many parameters|wrong parameter|% ?invalid input/i;
+const DENIED = /permission denied|command authorization failed|not authorized|insufficient (privilege|right)/i;
+function briefDiag(t) {   // a read that found no port: what the switch answered instead
+  const x = String(t || ''), head = lines(x).map((l) => l.trim()).filter((l) => /^interface\s+link/i.test(l)).slice(0, 2);
+  if (!x.trim()) return { code: 'empty', text: 'the switch returned nothing for the port list', fix: 'Check that the SSH user can run display commands (user-role network-operator) and that the session is not cut by an idle timeout.' };
+  if (DENIED.test(x)) return { code: 'denied', text: 'the switch refused the port list for this SSH user', fix: 'Give the read-only user the role network-operator: local-user <name> class manage, then authorization-attribute user-role network-operator (Comware 7) or level 1 (Comware 5).' };
+  if (REFUSED.test(x)) return { code: 'refused', text: 'the switch does not know "display interface brief" or "display brief interface"', fix: 'Check the Comware version (display version); send the output of display brief interface to support.' };
+  if (/----\s*more\s*----/i.test(x)) return { code: 'paged', text: 'the output stopped at "---- More ----": paging is on for this session', fix: 'Allow screen-length disable for the user (Comware 7: user-role network-operator has it); or on Comware 5: user-interface vty 0 15, screen-length 0.' };
+  return { code: 'format', text: 'the switch answered, but in a layout the platform does not read' + (head.length ? ' (header: "' + head[0].replace(/\s+/g, ' ').slice(0, 100) + '")' : ''), fix: 'Send the first lines of display interface brief to support so the layout is added.' };
+}
 const lines = (t) => String(t || '').split('\n').map((l) => l.replace(/\r$/, ''));
-function parseBrief(t) {   // display interface brief: the bridge-mode section
+function parseBrief(t) {   // display interface brief (Comware 7) / display brief interface (Comware 5): the bridge-mode section
   const out = [];
   for (const l of lines(t)) {
-    const m = /^(\S+)\s+(UP|DOWN|ADM|Stby)\s+(\S+)\s+(\S+)\s+([ATH])\s+(\d+)\s*(.*)$/i.exec(l);
+    const m = /^(\S+)\s+(UP|\*?DOWN|ADM(?:\s+DOWN)?|Stby)\s+(\S+)\s+(\S+)\s+(A|T|H|access|trunk|hybrid)\s+(\d+)\s*(.*)$/i.exec(l);
     if (!m || !PORT_RE.test(m[1])) continue;
-    out.push({ name: longName(m[1]), link: m[2].toUpperCase() === 'STBY' ? 'standby' : m[2].toUpperCase() === 'ADM' ? 'adm' : m[2].toLowerCase(), speed: m[3], duplex: m[4], type: { A: 'access', T: 'trunk', H: 'hybrid' }[m[5].toUpperCase()], pvid: Number(m[6]), description: m[7].trim().slice(0, 80) });
+    const lk = m[2].toUpperCase();
+    out.push({ name: longName(m[1]), link: lk === 'STBY' ? 'standby' : /^ADM/.test(lk) || lk === '*DOWN' ? 'adm' : lk.toLowerCase(), speed: m[3], duplex: m[4], type: { A: 'access', T: 'trunk', H: 'hybrid' }[m[5][0].toUpperCase()], pvid: Number(m[6]), description: m[7].trim().slice(0, 80) });
   }
   return out;
 }
@@ -274,7 +286,7 @@ function troubleshoot(view, kind, portName) {
 
 /* ---------- the manager ---------- */
 function createH3c({ N, state, log, now }) {
-  const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads');
+  const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads'), errs = state.collection('h3c_read_errors');
   const { inventory, poller, cli, tasks, changes } = N;
   const switches = () => inventory.list().filter((d) => d.vendor === VENDOR);
   const sw = (id) => { const d = inventory.get(id); if (!d || d.vendor !== VENDOR) throw Object.assign(new Error('H3C switch not found'), { status: 404 }); return d; };
@@ -283,10 +295,14 @@ function createH3c({ N, state, log, now }) {
 
   async function read(id, by) {
     const d = sw(id);
-    if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key - an administrator adds them (AI Network Engineer → Devices → ${d.name})`), { status: 409 });
-    const a = await cli.run(d.id, READ_A, { by, via: 'h3c' }), b = await cli.run(d.id, READ_B, { by, via: 'h3c' });
+    if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key - an administrator adds them (Integration Hub → Firewalls & network devices, or AI Network Engineer → Devices → ${d.name})`), { status: 409 });
+    let a, b;
+    try { a = await cli.run(d.id, READ_A, { by, via: 'h3c' }); b = await cli.run(d.id, READ_B, { by, via: 'h3c' }); }
+    catch (e) { errs.put({ id: d.id, at: clock(), error: String(e.message || e).slice(0, 300) }); throw e; }
     const o = (r, i) => ((r.results[i] || {}).output || ''), prev = col.get(d.id) || {};
-    const macs = parseMacs(o(a, 3)), agg = parseAgg(o(a, 5)), ports = parseBrief(o(a, 0));
+    let briefOut = o(a, 0), ports = parseBrief(briefOut);
+    if (!ports.length && REFUSED.test(briefOut)) { const v5 = await cli.run(d.id, ['display brief interface'], { by, via: 'h3c' }); briefOut = o(v5, 0); ports = parseBrief(briefOut); }   // Comware 5
+    const macs = parseMacs(o(a, 3)), agg = parseAgg(o(a, 5));
     // MAC moves since the last read: the same MAC on another access port in the same VLAN (uplinks excluded: MACs travel over them)
     const up = new Set(ports.filter((x) => x.type && x.type !== 'access').map((x) => x.name)), was = new Map((prev.mac_ports || []).map((x) => [x.mac + '|' + x.vlan, x.port]));
     const moves = [];
@@ -294,8 +310,9 @@ function createH3c({ N, state, log, now }) {
     const rec = { id: d.id, at: clock(), by: by || '', ports, vlans: parseVlans(o(a, 1)), lldp: parseLldp(o(a, 2)), macs: macs.slice(0, 8000), stp: parseStp(o(a, 4)), agg,
       agg_members: (o(a, 5).match(/\b(?:GE|XGE|WGE|FGE|HGE)\d+\/\d+\/\d+/g) || []).map(longName), arp: parseArp(o(a, 6)).slice(0, 8000), irf: parseIrf(o(a, 7)), irf_prev: prev.irf && prev.irf.length ? prev.irf : null,
       tc: parseTc(o(b, 0)), power: parseUnits(o(b, 1), 'PSU|Power(?:ID)?'), fans: parseUnits(o(b, 2), 'Fan(?:ID)?'), temps: parseTemps(o(b, 3)), version: parseVersion(o(b, 4)),
-      moves: moves.slice(0, 50), mac_ports: macs.map((m) => ({ mac: m.mac, vlan: m.vlan, port: m.port })).slice(0, 8000) };
-    col.put(rec);
+      moves: moves.slice(0, 50), mac_ports: macs.map((m) => ({ mac: m.mac, vlan: m.vlan, port: m.port })).slice(0, 8000), diag: ports.length ? null : briefDiag(briefOut) };
+    col.put(rec); errs.remove(d.id);
+    if (rec.diag) L.warn('h3c read: no port in the answer', { device: d.id, code: rec.diag.code });
     L.info('h3c read', { device: d.id, by, ports: ports.length, macs: macs.length, moves: moves.length });
     return rec;
   }
@@ -318,7 +335,17 @@ function createH3c({ N, state, log, now }) {
     const plans = changes.list({}).filter((c) => c.device === d.id).slice(0, 30).map((c) => ({ id: c.id, title: c.title, status: c.status, risk: c.risk, proposed_by: c.proposed_by, decided_by: c.decided_by || '', task: c.task ? c.task.type : null, at: c.proposed_at }));
     const read = rd ? { at: rd.at, by: rd.by, vlans: rd.vlans, lldp: rd.lldp, stp: rd.stp, agg: rd.agg, irf: rd.irf, power: rd.power, fans: rd.fans, temps: rd.temps, version: rd.version, moves: analyst ? rd.moves : (rd.moves || []).map((m) => ({ vlan: m.vlan, from: m.from, to: m.to })),
       macs: analyst ? rd.macs.slice(0, 2000) : undefined, arp: analyst ? rd.arp.slice(0, 2000) : undefined, mac_count: (rd.macs || []).length, arp_count: (rd.arp || []).length } : null;
-    return Object.assign({}, row, { read, ports: row.ports, plans, task_status: tasks ? tasks.status(d.id) : { enabled: false, reason: 'approved tasks are not available' }, actions: Object.keys(ACTIONS) });
+    return Object.assign({}, row, { read, ports: row.ports, no_ports: row.ports.length ? null : noPorts(d, rd), plans, task_status: tasks ? tasks.status(d.id) : { enabled: false, reason: 'approved tasks are not available' }, actions: Object.keys(ACTIONS) });
+  }
+  // why a switch shows no port, the first cause that applies, with the next step
+  function noPorts(d, rd) {
+    const c = inventory.credentialSummary(d.id) || {}, snap = poller.snapshot(d.id), e = errs.get(d.id);
+    if (!c.ssh) return { code: 'no_ssh', text: 'no read-only SSH login' + (c.snmp ? '' : ' and no SNMP login'), fix: 'An administrator adds a read-only SSH user (user-role network-operator) in Integration Hub → Firewalls & network devices.' };
+    if (!cli || !cli.hostKey(d.id)) return { code: 'no_hostkey', text: 'the SSH host key is not trusted yet, so the switch is not read', fix: 'An administrator reads the host key and confirms it (AI Network Engineer → Devices → ' + d.name + ' → SSH host key).' };
+    if (e && (!rd || e.at > rd.at)) return { code: 'read_failed', text: 'the last read failed: ' + e.error, fix: /auth|password|denied|login/i.test(e.error) ? 'Check the SSH user and password on the switch (local-user ... service-type ssh).' : /timed out|timeout|refused|unreachable|EHOSTUNREACH|ECONNREFUSED/i.test(e.error) ? 'Check that TCP 22 is open from the platform to ' + d.ip + ' (ACL on the vty lines, firewall).' : /host key/i.test(e.error) ? 'The switch presents a different SSH host key: check why, then trust the new one.' : 'Press Read now again; if it repeats, check the switch log for the SSH session.', at: e.at };
+    if (!rd) return { code: 'not_read', text: 'not read yet', fix: 'Press Read now (operator), or wait for the next 30-minute read.' };
+    if (rd.diag) return Object.assign({ at: rd.at }, rd.diag);
+    return { code: 'none', text: 'the switch reported no Ethernet port' + (snap && snap.ok === false ? '; SNMP is not answering either' : ''), fix: 'Check display interface brief on the switch.' };
   }
   function fleetRows() {
     const t = clock(), list = switches(), bk = backups();
@@ -437,4 +464,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { register, createH3c, longName, shortName, macNorm, parseBrief, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { register, createH3c, longName, shortName, macNorm, parseBrief, briefDiag, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };

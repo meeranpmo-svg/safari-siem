@@ -93,6 +93,7 @@ const CATALOGUE = {
     ['display current-configuration', 'current configuration (passwords, keys and communities removed)'],
     ['display current-configuration interface {if}', 'configuration of one interface'],
     ['display interface brief', 'every port: up / down, speed, duplex, link type, PVID, description'],
+    ['display brief interface', 'every port, as Comware 5 words it'],
     ['display interface', 'all interface counters'],
     ['display interface {if}', 'one interface: errors, drops, load, duplex'],
     ['display ip interface brief', 'interfaces with IP and up / down'],
