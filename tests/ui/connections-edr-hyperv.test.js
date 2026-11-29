@@ -23,7 +23,7 @@ let posted = null, forgot = null, ORGJS = null;
     const u = req.url.split('?')[0]; const json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     const body = (fn) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => fn(b ? JSON.parse(b) : {})); };
     if (u === '/dashboards/whoami.json') return json(200, { user: 'admin.syn', role: 'admin' });
-    if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: SRC });
+    if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: SRC, sites: [{ id: 'hq', name: 'HQ (synthetic)' }] });
     if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { posted = b; SRC.push(Object.assign({ state: 'waiting', created_at: new Date().toISOString() }, b)); json(200, { source: b, siem: { ip: '10.0.0.5', syslog_port: 5514 } }); });
     if (u === '/api/itam/discovery/hyperv/hosts') return json(200, { hosts: HV, scopes: [{ id: 'sc1', name: 'Servers (synthetic)', site: 'HQ', targets: ['10.0.0.0/24'] }] });
     const m = /^\/api\/itam\/discovery\/hyperv\/hosts\/([^/]+)\/forget$/.exec(u);
@@ -48,7 +48,7 @@ let posted = null, forgot = null, ORGJS = null;
   ok(/Event streams: Read/.test(form.text) && !form.names.some((x) => /secret|password|key/i.test(x)), 'the form explains the API client and never asks for the Falcon secret: ' + form.names.join(','));
   await page.fill('#mf input[name=id]', 'hq'); await page.fill('#mf input[name=match_ip]', '10.0.0.62');
   await page.click('#msave'); await page.waitForTimeout(800);
-  ok(posted && posted.kind === 'crowdstrike-falcon' && posted.id === 'cs-hq' && posted.match_ip === '10.0.0.62', 'registered with the cs- prefix and the Falcon parser: ' + JSON.stringify(posted));
+  ok(posted && posted.kind === 'crowdstrike-falcon' && posted.id === 'cs-hq' && posted.match_ip === '10.0.0.62' && posted.site === 'hq', 'registered with a configured site, the cs- prefix and the Falcon parser: ' + JSON.stringify(posted));
   ok(/output_format = cef/.test(alertText) && /host = 10\.0\.0\.5/.test(alertText) && /port = 5514/.test(alertText) && /protocol = tcp/.test(alertText), 'the connector settings are shown: ' + alertText.slice(0, 200));
   await page.waitForFunction(() => /waiting for the first event/.test(document.querySelector('#cn-edr').innerText)); ok(true, 'the new source reads waiting');
   // ---- Hyper-V

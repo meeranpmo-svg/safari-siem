@@ -69,6 +69,10 @@
     return {text:w+': '+(!on?'flow collection is off':ex?(ex.last_seen&&Date.now()-ex.last_seen<600000?'receiving':'allowed, nothing yet'):unk?'arriving but NOT allowed':'not set up'),ex:ex,on:!!on};}
   function cmdBlock(lines){return '<pre class="small p-2 mb-3" style="white-space:pre;overflow-x:auto;background:var(--tblr-bg-surface-secondary,#1b2230);border-radius:6px">'+esc((lines||[]).join('\n'))+'</pre>';}
   var IP4=/^\d{1,3}(\.\d{1,3}){3}$/;
+  // the SIEM's configured sites (GET /onboard/sources → sites): a log source must belong to one of them, so the site is a drop-down, never free text
+  var SITES=[];
+  function siteSel(){return {k:'site',label:'Site',type:'select',required:true,value:(SITES[0]||{}).id||'',options:SITES.map(function(t){return {v:t.id,l:t.name||t.id};}),hint:SITES.length?'the site this sender belongs to':'no site is configured on the SIEM yet - the platform administrator adds the organisation\'s sites (brand setting) first'};}
+  function needSite(v){if(!v.site)throw new Error('Site: choose the site this sender belongs to'+(SITES.length?'':' - no site is configured on the SIEM yet'));return v.site;}
   // FortiGate syslog / flows for one device or the FortiManager fleet: the FortiOS lines (SIEM address and ports filled in), what is set up
   // per FortiGate, and the SIEM side (log sources, flow exporters) registered in one go
   function fgtDialog(act,devs,fleet,title){var api='/api/soc',one=devs.length===1?devs[0]:null,probe=devs.filter(function(d){return IP4.test(d.ip||'');})[0];
@@ -557,7 +561,7 @@
      // Falcon is a cloud service: CrowdStrike's own SIEM Connector (on a Linux host) pulls its Event Streams and sends them to the SIEM as CEF syslog.
      // A connection here is a registered log source (the connector host's IP + the Falcon parser); no Falcon secret is stored on this platform.
      KINDS:[{v:'crowdstrike-falcon',l:'CrowdStrike Falcon (via the Falcon SIEM Connector)',p:'cs-'}],
-     load:function(){var self=this,ks=self.KINDS.map(function(k){return k.v;});return req(this.api,'GET','/onboard/sources').then(function(d){return (d.sources||[]).filter(function(x){return ks.indexOf(x.kind)>=0;}).map(function(x){
+     load:function(){var self=this,ks=self.KINDS.map(function(k){return k.v;});return req(this.api,'GET','/onboard/sources').then(function(d){if(d.sites&&d.sites.length)SITES=d.sites;return (d.sources||[]).filter(function(x){return ks.indexOf(x.kind)>=0;}).map(function(x){
        var seen=x.last_seen?(typeof x.last_seen==='number'?x.last_seen:Date.parse(x.last_seen)):0;
        return {id:x.id,name:x.label||x.id,info:'Falcon SIEM Connector'+(x.match_ip?' · connector host '+x.match_ip:'')+(x.site?' · '+x.site:'')+' · '+(x.events_24h||0)+' events in 24 h',cred:'n/a',
          last:seen?{at:seen,errors:x.state==='receiving'?[]:['no Falcon events received recently ('+x.state+') - check that the connector service runs and can reach the Falcon cloud']}:{at:Date.parse(x.created_at)||Date.now(),errors:['waiting for the first event - finish the Falcon SIEM Connector set-up on the connector host']}};});});},
@@ -565,9 +569,9 @@
        {k:'id',label:'Source id',placeholder:'cs-falcon',required:true,hint:'lower-case letters, digits and - ; it starts with cs-'},
        {k:'label',label:'Label',placeholder:'CrowdStrike Falcon'},
        {k:'match_ip',label:'Connector host IP',placeholder:'the IP of the Linux host running the Falcon SIEM Connector',required:true,hint:'the fixed IP the syslog comes from (the platform server itself, if the connector runs here)'},
-       {k:'site',label:'Site (optional)',placeholder:'hq'}
+       siteSel()
      ],function(v){var id=v.id;if(id.indexOf('cs-')!==0)id='cs-'+id;
-       var body={id:id,kind:'crowdstrike-falcon',match_ip:v.match_ip,label:v.label||'CrowdStrike Falcon',site:v.site||undefined};
+       var body={id:id,kind:'crowdstrike-falcon',match_ip:v.match_ip,label:v.label||'CrowdStrike Falcon',site:needSite(v)};
        return req(self.api,'POST','/onboard/sources',body).then(function(r){var sv=r.siem||{},host=(sv.ip||sv.host||'the SIEM server'),port=(sv.syslog_port||5514);
          setTimeout(function(){alert('CrowdStrike Falcon source '+id+' registered.\n\nOn the connector host, set these keys in /opt/crowdstrike/etc/cs.falconhoseclient.cfg:\n  client_id = <API client id>\n  client_secret = <API client secret>\n  output_format = cef\n  send_to_syslog_server = true\n  host = '+(v.match_ip===host?'127.0.0.1':host)+'\n  port = '+port+'\n  protocol = tcp\n\nthen: sudo systemctl restart cs.falconhoseclientd\n\nThe firewall must allow TCP '+port+' from '+v.match_ip+' to '+host+', and HTTPS 443 from the connector host to the Falcon cloud. Events appear within minutes of the first detection or console action.');},50);
          return 'Registered - now configure the Falcon SIEM Connector';});});},
@@ -580,7 +584,7 @@
      // relay (kind newevol-collector, type syslog-relay): only from this IP is the original device read from the message and credited.
      // Nothing is pushed to NewEvol - a person adds the forwarding destination on the collector.
      KINDS:[{v:'newevol-collector',l:'NewEvol log collector',p:'nev-'}],
-     load:function(){var self=this,ks=self.KINDS.map(function(k){return k.v;});return req(this.api,'GET','/onboard/sources').then(function(d){return (d.sources||[]).filter(function(x){return ks.indexOf(x.kind)>=0;}).map(function(x){
+     load:function(){var self=this,ks=self.KINDS.map(function(k){return k.v;});return req(this.api,'GET','/onboard/sources').then(function(d){if(d.sites&&d.sites.length)SITES=d.sites;return (d.sources||[]).filter(function(x){return ks.indexOf(x.kind)>=0;}).map(function(x){
        var seen=x.last_seen?(typeof x.last_seen==='number'?x.last_seen:Date.parse(x.last_seen)):0,hs=(x.hosts||[]).length;
        return {id:x.id,name:x.label||x.id,info:'collector '+(x.match_ip||'?')+(x.site?' · '+x.site:'')+' · '+(x.events_24h||0)+' events in 24 h'+(hs?' · '+hs+' device(s) behind it':''),cred:'n/a',
          last:seen?{at:seen,errors:x.state==='receiving'?[]:['nothing forwarded recently ('+x.state+') - check the forwarding destination on the collector and the firewall to the SIEM']}:{at:Date.parse(x.created_at)||Date.now(),errors:['waiting for the first forwarded event - add the forwarding destination on the NewEvol collector (Steps)']}};});});},
@@ -592,10 +596,10 @@
      add:function(){var self=this;openForm('Add a NewEvol log collector','During the parallel run each NewEvol collector forwards a copy of what it receives to this SIEM; every event is credited to the device that sent it (read from the message), so SIEM Cutover compares NewEvol and this SIEM device by device. One source per collector, by its IP.',[
        {k:'name',label:'Collector name',placeholder:'NEV-COLL-HQ',required:true,hint:'as you call it'},
        {k:'match_ip',label:'Collector IP',placeholder:'10.0.1.60',required:true,hint:'the IP the forwarded syslog comes from - only from this IP is the original device read from the message'},
-       {k:'site',label:'Site (optional)',placeholder:'Riyadh HQ'}
+       siteSel()
      ],function(v){var ip=String(v.match_ip||'').trim();if(!IP4.test(ip))throw new Error('Collector IP: an IPv4 address, e.g. 10.0.1.60');
        var nm=String(v.name||'').trim(),slug=nm.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,30)||ip.replace(/\./g,'-'),id='nev-'+slug;
-       return req(self.api,'POST','/onboard/sources',{id:id,kind:'newevol-collector',match_ip:ip,label:nm,site:v.site||undefined}).then(function(r){self.showSteps(r.siem||{},ip,id);return 'Registered '+id+' - now add the forwarding destination on the collector';});},null,'Register');},
+       return req(self.api,'POST','/onboard/sources',{id:id,kind:'newevol-collector',match_ip:ip,label:nm,site:needSite(v)}).then(function(r){self.showSteps(r.siem||{},ip,id);return 'Registered '+id+' - now add the forwarding destination on the collector';});},null,'Register');},
      extras:[{act:'steps',label:'Steps',icon:'list-numbers',role:'admin'}],
      extra:function(act,id){var self=this;return Promise.all([req(self.api,'GET','/onboard/sources'),req(self.api,'GET','/onboard/catalog').catch(function(){return {};})]).then(function(R){var x=((R[0].sources)||[]).filter(function(y){return y.id===id;})[0];if(!x)throw new Error('collector not found');self.showSteps((R[1]&&R[1].siem)||{},x.match_ip,id);});},
      test:function(id){return req(this.api,'POST','/onboard/sources/'+encodeURIComponent(id)+'/test').then(function(r){var hs=(r.hosts||[]).length;return r.state==='receiving'?('Receiving - '+(r.events_24h||0)+' events in 24 h'+(hs?' from '+hs+' device(s) behind the collector':'')):('Not receiving yet ('+r.state+') - check the forwarding destination on the collector and the firewall to the SIEM');});},
@@ -746,7 +750,7 @@
      del:function(){return req(this.api,'PUT','/cloud/mimecast',{enabled:false}).then(function(){return 'Mimecast collection stopped (the application stays stored until replaced)';});} },
    { id:'esglog', icon:'mail-forward',tone:'teal', name:'Libraesva ESG - mail log to the SIEM (syslog)', group:'Email security (every message the gateway passed, blocked or quarantined)', api:'/api/soc', detail:'email-route-map.html', svc:'sentra-siem', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
      // the gateway PUSHES its mail / Amavis log to the SIEM by remote syslog: a connection here is a registered sender (IP + the Libraesva parser), no password
-     load:function(){return req(this.api,'GET','/onboard/sources').then(function(d){return (d.sources||[]).filter(function(x){return x.kind==='email-security-gateway'&&(!x.type||x.type==='libraesva');}).map(function(x){
+     load:function(){return req(this.api,'GET','/onboard/sources').then(function(d){if(d.sites&&d.sites.length)SITES=d.sites;return (d.sources||[]).filter(function(x){return x.kind==='email-security-gateway'&&(!x.type||x.type==='libraesva');}).map(function(x){
        var seen=x.last_seen?(typeof x.last_seen==='number'?x.last_seen:Date.parse(x.last_seen)):0;
        return {id:x.id,name:x.label||x.id,info:'Libraesva mail / Amavis log'+(x.match_ip?' · sender '+x.match_ip:'')+(x.site?' · '+x.site:'')+' · '+(x.events_24h||0)+' messages in 24 h',cred:'n/a',
          last:seen?{at:seen,errors:x.state==='receiving'?[]:['no mail log received recently ('+x.state+') - check Admin → System → Log settings on the gateway']}:{at:Date.parse(x.created_at)||Date.now(),errors:['waiting for the first log line - add the remote syslog server on the gateway']}};});});},
@@ -754,8 +758,8 @@
        {k:'id',label:'Source id',placeholder:'esg-hq',required:true,hint:'lower-case letters, digits and - ; it starts with esg-'},
        {k:'label',label:'Label',placeholder:'Libraesva ESG - HQ node 1'},
        {k:'match_ip',label:'Gateway IP (the address the syslog comes from)',placeholder:'10.0.20.25',required:true,hint:'the gateway\'s internal address as the SIEM sees it'},
-       {k:'site',label:'Site (optional)',placeholder:'hq'}
-     ],function(v){var id=v.id.indexOf('esg-')===0?v.id:'esg-'+v.id,body={id:id,kind:'email-security-gateway',match_ip:v.match_ip,label:v.label||undefined,site:v.site||undefined};
+       siteSel()
+     ],function(v){var id=v.id.indexOf('esg-')===0?v.id:'esg-'+v.id,body={id:id,kind:'email-security-gateway',match_ip:v.match_ip,label:v.label||undefined,site:needSite(v)};
        return req(self.api,'POST','/onboard/sources',body).then(function(r){var sv=r.siem||{};setTimeout(function(){alert('Libraesva source '+id+' registered.\n\nOn the gateway: Admin → System → Log settings → remote syslog server:\n  Host: '+(sv.ip||sv.host||'the SIEM server')+'\n  Port: '+(sv.syslog_port||5514)+'   Protocol: TCP'+(sv.tls_port?'\n  (or TLS: '+(sv.host||sv.ip||'the SIEM')+' : '+sv.tls_port+')':'')+'\nForward the mail / Amavis log.\n\nMail counts appear on the Email Route Map and Email Security within a few minutes of the first message.');},50);return 'Registered - now set the remote syslog on the gateway';});});},
      test:function(id){return req(this.api,'POST','/onboard/sources/'+encodeURIComponent(id)+'/test').then(function(r){return r.state==='receiving'?('Receiving - '+(r.events_24h||0)+' messages in 24 h'):('Not receiving yet ('+r.state+') - check the remote syslog on the gateway and the firewall between the gateway and the SIEM (TCP '+(r.syslog_port||5514)+')');});},
      sync:function(id){return this.test(id);},
@@ -764,7 +768,7 @@
      // DLP consoles PUSH their incidents to the SIEM over syslog: a connection here is a registered log source (sender IP + parser), no password is stored
      KINDS:[{v:'somansa-privacy-i',l:'Somansa Privacy-i (endpoint DLP)',p:'somansa-'},{v:'somansa-mail-i',l:'Somansa Mail-i (e-mail / network DLP)',p:'somansa-ml'},{v:'somansa-server-i',l:'Somansa Server-i (server DLP)',p:'somansa-sv'},
        {v:'forcepoint-dlp',l:'Forcepoint DLP (CEF)',p:'fpdlp-'},{v:'symantec-dlp',l:'Symantec (Broadcom) DLP',p:'symdlp-'},{v:'digital-guardian',l:'Digital Guardian',p:'dg-'},{v:'trellix-dlp',l:'Trellix (McAfee) DLP via ePO',p:'epo-'}],
-     load:function(){var self=this,ks=self.KINDS.map(function(k){return k.v;});return req(this.api,'GET','/onboard/sources').then(function(d){return (d.sources||[]).filter(function(x){return ks.indexOf(x.kind)>=0;}).map(function(x){
+     load:function(){var self=this,ks=self.KINDS.map(function(k){return k.v;});return req(this.api,'GET','/onboard/sources').then(function(d){if(d.sites&&d.sites.length)SITES=d.sites;return (d.sources||[]).filter(function(x){return ks.indexOf(x.kind)>=0;}).map(function(x){
        var lab=(self.KINDS.filter(function(k){return k.v===x.kind;})[0]||{}).l||x.kind, seen=x.last_seen?(typeof x.last_seen==='number'?x.last_seen:Date.parse(x.last_seen)):0;
        return {id:x.id,name:x.label||x.id,info:lab+(x.match_ip?' · sender '+x.match_ip:'')+(x.site?' · '+x.site:'')+' · '+(x.events_24h||0)+' events in 24 h',cred:'n/a',
          last:seen?{at:seen,errors:x.state==='receiving'?[]:['no incidents received recently ('+x.state+') - check the syslog export on the DLP console']}:{at:Date.parse(x.created_at)||Date.now(),errors:['waiting for the first incident - point the DLP syslog export at the SIEM']}};});});},
@@ -773,9 +777,9 @@
        {k:'id',label:'Source id',placeholder:'somansa-hq',required:true,hint:'lower-case letters, digits and - ; it starts with the product prefix (somansa-, somansa-ml, fpdlp- …)'},
        {k:'label',label:'Label',placeholder:'Somansa policy server - HQ'},
        {k:'match_ip',label:'Sender IP (the DLP policy server)',placeholder:'10.0.12.40',required:true,hint:'the fixed IP the syslog comes from'},
-       {k:'site',label:'Site (optional)',placeholder:'hq'}
+       siteSel()
      ],function(v){var k=self.KINDS.filter(function(x){return x.v===v.kind;})[0],id=v.id;if(k&&id.indexOf(k.p)!==0)id=k.p+(k.p.slice(-1)==='-'?'':'-')+id;
-       var body={id:id,kind:v.kind,match_ip:v.match_ip,label:v.label||undefined,site:v.site||undefined};
+       var body={id:id,kind:v.kind,match_ip:v.match_ip,label:v.label||undefined,site:needSite(v)};
        return req(self.api,'POST','/onboard/sources',body).then(function(r){var sv=r.siem||{};setTimeout(function(){alert('DLP source '+id+' registered.\n\nOn the DLP console, set the SIEM / syslog export to:\n  Server: '+(sv.ip||sv.host||'the SIEM server')+'\n  Port: '+(sv.syslog_port||514)+' (TCP)'+(sv.tls_port?'  or '+sv.tls_port+' (TLS)':'')+'\n\nIncidents appear on the DLP page within a few minutes of the first one.');},50);return 'Registered - now set the syslog export on the DLP console';});});},
      test:function(id){return req(this.api,'POST','/onboard/sources/'+encodeURIComponent(id)+'/test').then(function(r){return r.state==='receiving'?('Receiving - '+(r.events_24h||0)+' incidents in 24 h'):('Not receiving yet ('+r.state+') - check the syslog export and the firewall between the DLP server and the SIEM');});},
      sync:function(id){return this.test(id);},
