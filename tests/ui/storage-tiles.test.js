@@ -7,6 +7,7 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
+const siemQ = [];
 const plat = (id, label, kind) => ({ id, label, kind, base_url: 'https://10.8.0.' + id.slice(1), credentials_set: true, last_sync: { ok: true, at: Date.now() } });
 const V = { settings: { pool_warn_pct: 80, pool_crit_pct: 90, volume_warn_pct: 85 }, kinds: { ontap: 'NetApp ONTAP', msa: 'HPE MSA' },
   summary: { arrays: 2, read: 2, used_pct: 72, used_bytes: 72e12, size_bytes: 100e12, failed_disks: 1, critical: 2, high: 1, not_in_inventory: 1, storage_assets: 1 },
@@ -22,6 +23,8 @@ const V = { settings: { pool_warn_pct: 80, pool_crit_pct: 90, volume_warn_pct: 8
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, { user: 'omar.syn', role: 'operator' });
     if (u.pathname === '/api/itam/storage') return json(200, V);
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q);
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.ip === '10.8.0.1' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 2200 } : { state: 'none', why: 'no log from this system in 30 days <b>x</b>' })) }); }); return; }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not found' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : 'text/html' }); res.end(d); });
@@ -35,6 +38,12 @@ const V = { settings: { pool_warn_pct: 80, pool_crit_pct: 90, volume_warn_pct: 8
     const probRows = () => page.evaluate(() => [...document.querySelectorAll('#prob tbody tr')].map((r) => r.innerText));
     const shown = (id) => page.evaluate((id) => !document.getElementById(id).hidden, id);
     ok((await page.$$('#kk button[data-act]')).length === 6, 'six clickable tiles');
+    // SIEM: does each storage system send its syslog - a column in the systems table, a tile
+    await page.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    ok(/1 \/ 2/.test(await page.textContent('#siemt')) && /1 not sending syslog/.test(await page.textContent('#siemt')), 'the tile: storage systems sending syslog');
+    ok(/SIEM ✓/.test(await page.textContent('#plats [data-siem="p1"]')) && /not in SIEM/.test(await page.textContent('#plats [data-siem="p2"]')), 'each system: its syslog in the SIEM or not');
+    ok(siemQ.length >= 1 && JSON.stringify(siemQ[0].servers) === JSON.stringify([{ name: 'NTAP-SYN', ip: '10.8.0.1' }, { name: 'MSA-SYN', ip: '10.8.0.2' }]), 'asked by the address it is read at: ' + JSON.stringify(siemQ[0]));
+    ok(/no log from this system in 30 days <b>x<\/b>/.test(await page.getAttribute('#plats [data-siem="p2"] .pill', 'title')) && !(await page.$('#plats [data-siem] b')), 'why on hover, escaped');
     await page.click('#kk [data-act="tab:vol"]'); ok(await shown('tab-vol') && /vol_syn/.test(await page.textContent('#vol')), 'Capacity used → fullest volumes');
     await page.click('#kk [data-act="prob:disk"]'); let r = await probRows();
     ok(await shown('tab-prob') && r.length === 1 && /disk 1\.0\.3 failed/.test(r[0]) && /failed disks only/.test(await page.textContent('#pfl')), 'Failed disks → only the disk problem');
