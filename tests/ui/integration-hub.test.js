@@ -18,7 +18,7 @@ const P = [
 let NEW = null, pinned = false, wrongPass = true, KSC = [], ZS = [], kscTries = 0, ssoTries = 0, SG = { connection: { ok: true, base_dn: 'DC=synthetic,DC=test' }, settings: { claim: 'sam' }, groups: null, open: null, applied: null }, ADM = { enabled: false, delete_enabled: false, create_ou: '', protected: [] }, adTries = 0;
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
-const calls = [];
+const calls = []; let NET = [], HW = [];
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0], json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -75,6 +75,16 @@ const calls = [];
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/credentials$/.test(u)) return body(() => json(200, { ok: true }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/test$/.test(u)) return body(() => json(200, { zia: { ok: true, counts: { users: 900, url_categories: 41 } }, zpa: { ok: false, error: 'HTTP 401 invalid client secret' } }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/sync$/.test(u)) return body(() => { ZS[0].last = { at: Date.now(), errors: [] }; json(200, { synced: true, errors: [] }); });
+    if (u === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: NET });
+    if (u === '/api/soc/netops/devices' && req.method === 'POST') return body((b) => { NET = NET.filter((x) => x.id !== b.id).concat([Object.assign({ credentials: {} }, b)]); json(200, b); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/credentials$/.test(u)) return body((b) => { NET[0].credentials = { snmp: b.snmp ? 'v3' : null, ssh: b.ssh ? 'user ' + b.ssh.username : null }; json(200, { credentials: NET[0].credentials }); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/hostkey$/.test(u)) return body(() => json(200, { fingerprint: 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', matches: null }));
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/trust$/.test(u)) return body((b) => { NET[0].ssh_hostkey = true; json(200, { fingerprint: b.fingerprint }); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/poll$/.test(u)) return body(() => { NET[0].last = { at: Date.now(), errors: [] }; json(200, { ok: true }); });
+    if (u === '/api/itam/hw' && req.method === 'GET') return json(200, { sources: HW });
+    if (u === '/api/itam/hw/sources' && req.method === 'POST') return body((b) => { HW = [{ id: 'hw-001', kind: b.kind, label: b.label, host: b.host, location: b.location, pinned: false }]; json(200, HW[0]); });
+    if (/^\/api\/itam\/hw\/sources\/hw-001\/test$/.test(u)) return body(() => json(200, HW[0].pinned ? { ok: true, message: 'Connected: PowerEdge R740 SYN0001.' } : { ok: false, message: 'certificate not trusted', presented: { fingerprint256: 'cd'.repeat(32), subject: 'CN=idrac-syn', issuer: 'CN=idrac-syn' } }));
+    if (/^\/api\/itam\/hw\/sources\/hw-001\/pin$/.test(u)) return body(() => { HW[0].pinned = true; json(200, HW[0]); });
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' });
       // the hub is tested with every card: the customer's brand (pages_off / connections_off) hides some - e.g. Safari has no VMware / Nutanix (pages_off / connections_off / platforms_off)
@@ -290,6 +300,27 @@ const calls = [];
     await page.click('#cn-ksc [data-act=add]'); await page.waitForSelector('#gz-n');
     const arTxt = await txt('#modal'); ok(/ربط Kaspersky Security Center/.test(arTxt) && /المستخدمون والأدوار/.test(arTxt) && /حساب القراءة فقط/.test(arTxt) && /التالي/.test(arTxt), 'the Kaspersky wizard in Arabic');
     await page.click('[data-gz=close]'); await page.evaluate(() => localStorage.setItem('zyb-dash-prefs', JSON.stringify({ lang: 'en' })));
+    // network devices: an H3C switch with SNMPv3 and a read-only SSH login; its SSH host key confirmed in the hub's own modal
+    await page.click('#cn-net [data-act=add]'); await page.waitForSelector('#mf select[name=vendor]');
+    ok(await page.$('#mf select[name=vendor] option[value="h3c-comware"]'), 'H3C / Comware is a vendor in the hub');
+    await page.fill('#mf [name=id]', 'sw-syn-core-01'); await page.fill('#mf [name=ip]', '10.99.0.2'); await page.selectOption('#mf [name=vendor]', 'h3c-comware'); await page.selectOption('#mf [name=role]', 'core');
+    await page.fill('#mf [name=snmp_user]', 'ro-snmp'); await page.fill('#mf [name=snmp_auth]', 'Synthetic-Auth-1'); await page.fill('#mf [name=snmp_priv]', 'Synthetic-Priv-1');
+    await page.fill('#mf [name=ssh_user]', 'ro-ssh'); await page.fill('#mf [name=ssh_password]', 'Synthetic-Ssh-1'); await page.click('#msave');
+    ok(await wait(() => /SyntheticH3cHostKey/.test((document.getElementById('modal') || {}).innerText || '')), 'the SSH host key shown to confirm');
+    const cr = calls.find((c) => /sw-syn-core-01\/credentials$/.test(c[1])); ok(cr && cr[2].ssh.username === 'ro-ssh' && cr[2].snmp.version === '3' && cr[2].snmp.authProto === 'sha', 'SNMPv3 and the SSH login sent');
+    ok(!calls.some((c) => /ssh\/trust$/.test(c[1])), 'not trusted before the person confirms');
+    await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
+    ok(await wait(() => /host key trusted/.test(document.getElementById('cn-net').innerText)), 'trusted after the confirmation, shown on the card');
+    ok(calls.find((c) => /ssh\/trust$/.test(c[1]))[2].fingerprint === 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', 'the key that was shown is the key trusted');
+    // server hardware: an iDRAC added, its certificate pinned after the person confirms
+    await page.click('#cn-srvhw [data-act=add]'); await page.waitForSelector('#mf select[name=kind]');
+    await page.selectOption('#mf [name=kind]', 'idrac'); await page.fill('#mf [name=label]', 'R740 SYN'); await page.fill('#mf [name=host]', 'idrac-syn.synthetic.test'); await page.fill('#mf [name=username]', 'ro'); await page.fill('#mf [name=password]', 'Synthetic-Ro-1'); await page.fill('#mf [name=location]', 'Rack A3');
+    await page.click('#msave'); ok(await wait(() => /cdcdcdcd/.test((document.getElementById('modal') || {}).innerText || '')), 'the controller certificate shown to confirm');
+    ok(!calls.some((c) => /hw-001\/pin$/.test(c[1])), 'not pinned before the person confirms');
+    await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
+    ok(await wait(() => /certificate pinned/.test(document.getElementById('cn-srvhw').innerText)), 'pinned, shown on the card');
+    ok(calls.find((c) => c[1] === '/api/itam/hw/sources')[2].kind === 'idrac' && calls.find((c) => /hw-001\/pin$/.test(c[1]))[2].fingerprint === 'cd'.repeat(32), 'iDRAC registered; the fingerprint shown is the one pinned');
+    ok(!dialogs, 'no browser pop-ups for either');
     // a viewer
     const v = await browser.newPage(); await v.route('**/dashboards/whoami.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"user":"vera","role":"viewer"}' }));
     await v.goto('http://127.0.0.1:' + srv.address().port + '/dashboards/connections.html?standalone=1'); await v.waitForSelector('#cn-virt');

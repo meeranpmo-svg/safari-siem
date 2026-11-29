@@ -57,6 +57,8 @@
       var sv=$('msave');sv.disabled=true;sv.innerHTML='<span class="spinner-border spinner-border-sm me-2"></span>Working…';
       Promise.resolve(onSubmit(v)).then(function(msg){closeModal();toast(msg||'Done');load();}).catch(function(er){sv.disabled=false;sv.innerHTML='<i class="ti ti-plug-connected me-1"></i>'+BTN;toast(er.message);});});
   }
+  // a yes / no question in the hub's own modal, opened after the current form has closed (the hub never uses browser pop-ups)
+  function askAfter(title,sub,yesLabel,onYes){var t0=Date.now();(function w(){if($('ov').style.display==='block'&&Date.now()-t0<120000){setTimeout(w,200);return;}openForm(title,sub,[{k:'ok',label:'Your answer',type:'select',value:'no',options:[{v:'no',l:'No - leave it untrusted'},{v:'yes',l:yesLabel}]}],function(v){if(v.ok!=='yes')return 'Left untrusted: nothing is read until it is trusted';return onYes();},'','Confirm');})();}
   $('ov').addEventListener('click',function(e){if(e.target===$('ov'))closeModal();});
   document.addEventListener('keydown',function(e){if(e.key==='Escape'&&$('ov').style.display==='block')closeModal();});
 
@@ -548,6 +550,33 @@
      sync:function(id){return req(this.api,'POST','/virt/'+id+'/sync').then(function(s){var y=s.sync||{};return 'Synced — '+(y.hosts||0)+' hosts, '+(y.vms||0)+' VMs';});},
      del:function(id){return req(this.api,'POST','/virt/'+id+'/delete').then(function(){return 'Removed';});} },
 
+   { id:'srvhw', icon:'server-bolt',tone:'blue', name:'Server hardware (HPE OneView, iLO, Dell iDRAC, Supermicro BMC)', group:'Servers & capacity', api:'/api/itam', detail:'server-hardware.html?view=servers', svc:'sentra-itam', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-itam/install/add-duty.sh"',
+     // each management controller (or OneView for HPE blade enclosures) is read through its REST / Redfish API with a READ-ONLY account; the
+     // certificate is pinned after Test shows it (controllers ship self-signed); power / UID actions need a separate action login and four-eyes
+     NM:{oneview:'HPE OneView',ilo:'HPE iLO',idrac:'Dell iDRAC',supermicro:'Supermicro BMC'},
+     load:function(){var NM=this.NM;return req(this.api,'GET','/hw').then(function(d){return (d.sources||[]).map(function(x){var t=x.last_test,ta=t?Date.parse(t.at):0,ra=x.read_at?Date.parse(x.read_at):0;
+       var cur=x.error&&(!ra||ra<ta||!t)?{at:ta||Date.now(),errors:[x.error]}:ra>=ta&&ra?{at:ra,errors:[]}:t?{at:ta,errors:t.ok?[]:[t.message||'failed']}:null;
+       return {id:x.id,name:x.label,info:(NM[x.kind]||x.kind)+' · '+(x.host||'')+(x.location?' · '+x.location:'')+(x.enclosure?' · '+x.enclosure+(x.bay?' bay '+x.bay:''):'')+(x.pinned?' · certificate pinned':' · certificate not pinned yet')+(x.action_login?' · action login set':''),cred:true,last:cur};});});},
+     pin:function(id,r){var self=this,p=r&&r.presented;if(!p||!p.fingerprint256)return Promise.resolve(null);
+       askAfter('Pin the controller\'s certificate?','The controller presented: '+(p.subject||'')+', issued by '+(p.issuer||'')+', SHA-256 '+p.fingerprint256+'. Compare it with the one the controller itself shows (iLO: Security -> SSL Certificate; iDRAC: iDRAC Settings -> Services -> Web Server; Supermicro: Configuration -> SSL Certificates).','Yes - it matches the controller, pin it',function(){
+         return req(self.api,'POST','/hw/sources/'+encodeURIComponent(id)+'/pin',{fingerprint:p.fingerprint256}).then(function(){return req(self.api,'POST','/hw/sources/'+encodeURIComponent(id)+'/test');}).then(function(t2){return t2.ok?'Pinned - '+t2.message:'Pinned, but: '+t2.message;});});
+       return Promise.resolve('Certificate shown - confirm it to pin');},
+     add:function(){var self=this;openForm('Connect server hardware','Read-only: give an account that can only read - HPE OneView role "Read only" (for c7000 / Synergy enclosures and their blades), iLO privilege "Login", iDRAC role "Read Only", Supermicro BMC privilege "User". The platform then shows health, temperatures, power supplies, fans, DIMMs, firmware and the event log, and learns what is normal for each server. Power and UID actions need a separate action login (set on the Server hardware page) and a second administrator\'s approval.',[
+       {k:'kind',label:'Kind',type:'select',value:'ilo',options:[{v:'ilo',l:'HPE iLO 4 / 5 / 6 (one server)'},{v:'idrac',l:'Dell iDRAC 8 / 9 (one server)'},{v:'supermicro',l:'Supermicro BMC / IPMI (one server, X11 or newer)'},{v:'oneview',l:'HPE OneView / Synergy Composer (enclosures and their blades)'}]},
+       {k:'label',label:'Label',placeholder:'e.g. HQ rack 3 - PowerEdge R740',required:true},
+       {k:'host',label:'Address',placeholder:'the controller\'s IP address or name (HTTPS 443)',required:true,hint:'only the address - no https:// or path'},
+       {k:'username',label:'Read-only account',required:true},
+       {k:'password',label:'Password',type:'password',required:true,hint:'stored sealed on this server, never shown again'},
+       {k:'domain',label:'Directory (OneView only)',placeholder:'leave empty for a local OneView account'},
+       {k:'location',label:'Location (rack servers)',placeholder:'e.g. DC-1 Row 2 Rack 4'},
+       {k:'enclosure',label:'Enclosure (a blade read through its own iLO / iDRAC)',placeholder:'e.g. ENC-HQ-1'},
+       {k:'bay',label:'Bay (a blade)',placeholder:'1 - 16'}],
+       function(v){var b={kind:v.kind,label:v.label,host:v.host,username:v.username,password:v.password};['domain','location','enclosure'].forEach(function(k){if(v[k])b[k]=v[k];});if(v.bay){if(!/^\d{1,2}$/.test(v.bay))throw new Error('Bay: a number from 1 to 16');b.bay=Number(v.bay);}
+         return req(self.api,'POST','/hw/sources',b).then(function(src){return req(self.api,'POST','/hw/sources/'+encodeURIComponent(src.id)+'/test').then(function(r){return r.presented?self.pin(src.id,r):(r.ok?r.message:'Added, but the test failed: '+r.message);});});});},
+     test:function(id){var self=this;return req(this.api,'POST','/hw/sources/'+encodeURIComponent(id)+'/test').then(function(r){return r.presented?self.pin(id,r):(r.ok?r.message:'Failed: '+r.message);});},
+     sync:function(){return req(this.api,'POST','/hw/sync').then(function(r){var L=r.sources||[];return 'Read '+L.filter(function(x){return x.ok;}).length+' of '+L.length+' source(s)';});},
+     del:function(id){return req(this.api,'POST','/hw/sources/'+encodeURIComponent(id)+'/remove').then(function(){return 'Removed';});} },
+
    { id:'oracle', icon:'database',tone:'orange', name:'Oracle databases', group:'Databases (AI Oracle DBA)', api:'/api/itam', detail:'ai-dba.html', svc:'sentra-itam', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-itam/install/add-db-health.sh"',
      load:function(){return req(this.api,'GET','/db-health/databases').then(function(d){return (d.databases||[]).map(function(x){var t=x.last_test;return {id:x.id,name:x.label,info:x.host+':'+x.port+' / '+x.service+(t&&t.ok&&t.instance?' · instance '+t.instance:''),cred:!!x.cred_id,
        last:t?{at:Date.parse(t.at),errors:t.ok?[]:[(t.error||'failed')+(x.paused?' — paused: test again after fixing the login':'')]}:null};});});},
@@ -717,16 +746,32 @@
      sync:function(id){return this.test(id);},
      del:function(id){return req(this.api,'POST','/fortimanager/direct/'+encodeURIComponent(id)+'/remove',{}).then(function(){return 'Removed '+id;});} },
    { id:'net', icon:'shield-lock',tone:'red', name:'Firewalls & network devices', group:'Network & firewalls', api:'/api/soc', detail:'ai-security-engineer.html', svc:'sentra-siem', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
-     load:function(){return req(this.api,'GET','/netops/devices').then(function(d){return (d.items||[]).map(function(x){return {id:x.id,name:x.name,info:(x.vendor||'')+' · '+(x.ip||''),cred:!!(x.credentials&&(x.credentials.api||x.credentials.snmp)),last:x.last?{at:x.last.at,errors:x.last.errors||[]}:null};});});},
-     add:function(){var self=this;openForm('Add a firewall / network device','SNMP or vendor API, read-only. Firewalls appear on the AI Security Engineer.',[
-       {k:'id',label:'Device id',placeholder:'fw-ruh-01',required:true},{k:'name',label:'Name',placeholder:'RUH Perimeter FW'},
-       {k:'vendor',label:'Vendor',type:'select',value:'fortigate',options:[{v:'fortigate',l:'FortiGate'},{v:'paloalto',l:'Palo Alto'},{v:'cisco-asa',l:'Cisco ASA'},{v:'cisco-ios',l:'Cisco IOS'},{v:'other',l:'Other'}]},
+     load:function(){return req(this.api,'GET','/netops/devices').then(function(d){return (d.items||[]).map(function(x){return {id:x.id,name:x.name,info:(x.vendor==='h3c-comware'?'H3C / Comware':x.vendor||'')+' · '+(x.ip||'')+(x.credentials&&x.credentials.ssh?' · SSH '+(x.ssh_hostkey?'host key trusted':'host key not trusted yet'):''),cred:!!(x.credentials&&(x.credentials.api||x.credentials.snmp||x.credentials.ssh)),last:x.last?{at:x.last.at,errors:x.last.errors||[]}:null};});});},
+     add:function(){var self=this;openForm('Add a firewall / network device','Read-only. FortiGate / Palo Alto: SNMP or the vendor API (firewalls appear on the AI Security Engineer). H3C / HPE Comware and Cisco switches: SNMP for health, plus a read-only SSH login for ports, VLANs, MAC tables and neighbours (H3C Switch Manager) - its SSH host key is shown to you to confirm before anything is sent.',[
+       {k:'id',label:'Device id',placeholder:'sw-hq-core-01',required:true,hint:'letters, digits and - (stays the same)'},{k:'name',label:'Name',placeholder:'HQ core switch 1'},
+       {k:'vendor',label:'Vendor',type:'select',value:'fortigate',options:[{v:'fortigate',l:'FortiGate'},{v:'h3c-comware',l:'H3C / HPE Comware switch or router'},{v:'paloalto',l:'Palo Alto'},{v:'cisco-asa',l:'Cisco ASA'},{v:'cisco-ios',l:'Cisco IOS switch or router'},{v:'other',l:'Other'}]},
        {k:'ip',label:'Management IP',placeholder:'10.0.1.1',required:true},
-       {k:'role',label:'Role',type:'select',value:'firewall',options:[{v:'firewall',l:'Firewall'},{v:'core',l:'Core switch'},{v:'access',l:'Access switch'},{v:'wan-edge',l:'WAN edge'},{v:'other',l:'Other'}]},
-       {k:'token',label:'API token / key (FortiGate / PAN-OS)',type:'password',hint:'leave blank to use SNMP only'},{k:'fingerprint256',label:'API certificate SHA-256 to pin (optional)'}
-     ],function(v){return req(self.api,'POST','/netops/devices',{id:v.id,name:v.name||v.id,vendor:v.vendor,ip:v.ip,role:v.role,poll:{ping:true,api:!!v.token}})
-         .then(function(){if(!v.token)return;var api={token:v.token};if(v.fingerprint256)api.fingerprint256=v.fingerprint256;return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(v.id)+'/credentials',{api:api});})
-         .then(function(){return req(self.api,'POST','/netops/devices/'+encodeURIComponent(v.id)+'/poll');}).then(function(){return 'Added';}).catch(function(e){if(/poll/i.test(e.message))return 'Added (poll pending)';throw e;});});},
+       {k:'role',label:'Role',type:'select',value:'firewall',options:[{v:'firewall',l:'Firewall'},{v:'core',l:'Core switch'},{v:'distribution',l:'Distribution switch'},{v:'access',l:'Access switch'},{v:'router',l:'Router'},{v:'branch-router',l:'Branch router'},{v:'wan-edge',l:'WAN edge'},{v:'other',l:'Other'}]},
+       {k:'token',label:'API token / key (FortiGate / PAN-OS)',type:'password',hint:'leave blank for switches, or to use SNMP only'},{k:'fingerprint256',label:'API certificate SHA-256 to pin (optional)'},
+       {k:'snmp_user',label:'SNMPv3 user (switches)',placeholder:'read-only SNMPv3 user',hint:'SHA authentication, AES privacy - or fill the v2c community below instead'},{k:'snmp_auth',label:'SNMPv3 authentication password',type:'password'},{k:'snmp_priv',label:'SNMPv3 privacy password',type:'password'},
+       {k:'snmp_community',label:'SNMP v2c community (if no SNMPv3)',type:'password'},
+       {k:'ssh_user',label:'SSH read-only user (H3C / Cisco)',placeholder:'H3C: a user with user-role network-operator',hint:'only "display" / "show" commands from a fixed list are ever sent'},{k:'ssh_password',label:'SSH password',type:'password'}
+     ],function(v){var sw=v.vendor==='h3c-comware'||v.vendor==='cisco-ios';
+         if(v.vendor==='h3c-comware'&&v.role==='firewall')throw new Error('Role: an H3C device is a core / distribution / access switch or a router');
+         if(v.snmp_user&&(!v.snmp_auth||v.snmp_auth.length<8))throw new Error('SNMPv3 authentication password: at least 8 characters');
+         if(v.ssh_user&&!v.ssh_password)throw new Error('SSH password: needed with the SSH user');
+         var cred={};if(v.token){cred.api={token:v.token};if(v.fingerprint256)cred.api.fingerprint256=v.fingerprint256;}
+         if(v.snmp_user)cred.snmp={version:'3',user:v.snmp_user,authProto:'sha',authKey:v.snmp_auth,privKey:v.snmp_priv||undefined};else if(v.snmp_community)cred.snmp={version:'2c',community:v.snmp_community};
+         if(v.ssh_user)cred.ssh={username:v.ssh_user,password:v.ssh_password};
+         var note='';
+         return req(self.api,'POST','/netops/devices',{id:v.id,name:v.name||v.id,vendor:v.vendor,ip:v.ip,role:v.role,poll:{ping:true,api:!!v.token,snmp:!!cred.snmp}})
+         .then(function(){if(!Object.keys(cred).length)return;return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(v.id)+'/credentials',cred);})
+         .then(function(){if(!cred.ssh)return;return req(self.api,'POST','/netops/devices/'+encodeURIComponent(v.id)+'/ssh/hostkey').then(function(k){
+           if(!k||!k.fingerprint){note=' - SSH host key not read: check TCP 22 from the platform';return;}
+           note=' - confirm its SSH host key';
+           askAfter('Trust the switch\'s SSH host key?','The device at '+v.ip+' presented the SSH host key '+k.fingerprint+'. Compare it with the switch itself (H3C: display public-key local rsa public; Cisco: show crypto key mypubkey rsa) or the fingerprint your team recorded.','Yes - it matches the switch, trust it',function(){
+             return req(self.api,'POST','/netops/devices/'+encodeURIComponent(v.id)+'/ssh/trust',{fingerprint:k.fingerprint}).then(function(){return req(self.api,'POST','/netops/devices/'+encodeURIComponent(v.id)+'/poll').then(function(){return 'SSH host key trusted - the switch is read now';},function(){return 'SSH host key trusted';});});});}).catch(function(e){note=' - SSH host key: '+e.message;});})
+         .then(function(){return req(self.api,'POST','/netops/devices/'+encodeURIComponent(v.id)+'/poll');}).then(function(){return 'Added'+note+(sw?' - it appears in H3C Switch Manager / the AI Network Engineer':'');}).catch(function(e){if(/poll/i.test(e.message))return 'Added (poll pending)'+note;throw e;});});},
      test:function(id){return req(this.api,'POST','/netops/devices/'+encodeURIComponent(id)+'/poll').then(function(s){return s&&s.ok===false?'Polled with errors':'Polled OK';});},
      sync:function(id){return this.test(id);},
      del:function(id){return req(this.api,'DELETE','/netops/devices/'+encodeURIComponent(id)).then(function(){return 'Removed';});} }
