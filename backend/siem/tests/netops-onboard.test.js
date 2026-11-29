@@ -39,6 +39,25 @@ test('Cisco UCS collector: read-only login recorded, admin login flagged, faults
   await assert.rejects(C.ucs({ ip: '1.1.1.1' }, { username: 'a', password: 'b' }, { post: async () => ({ status: 200, text: '<aaaLogin response="yes" errorCode="551" errorDescr="Authentication failed" />' }) }), /login failed: Authentication failed/);
 });
 
+test('onboarding an H3C switch with SSH instead of SNMP: not blocked; waits for the host key, then reads over SSH; facts from display version; no SNMP poll', async () => {
+  const { N, call, W, snaps } = await setup();
+  W.out = { 'display version': 'H3C Comware Software, Version 7.1.070, Release 7585P05\nH3C S7503X-M-G uptime is 12 weeks, 1 day, 3 hours, 5 minutes' };
+  let r = await call('POST', '/onboard', Object.assign({ body: { vendor: 'h3c-comware', name: 'HQ-CORE-SYN', ip: '10.9.6.2', role: 'core', credentials: { ssh: { username: 'ro-syn', password: 'Read-only-1' } } } }, ADMIN));
+  assert.equal(r.status, 200, JSON.stringify(r)); const id = r.body.id;
+  assert.equal(N.inventory.get(id).poll.snmp, false, 'no SNMP poll without an SNMP user');
+  assert.notEqual(r.body.status, 'blocked', 'SSH only is not blocked'); assert.equal(step(r.body, 'read').state, 'pending'); assert.match(step(r.body, 'read').detail, /SSH only .* host key/);
+  assert.equal(step(r.body, 'hostkey').state, 'pending'); assert.match(step(r.body, 'hostkey').detail, /SHA256:corekey/);
+  N.cli.trustHostKey(id, 'SHA256:corekey', 'syed');
+  r = await call('POST', '/onboard/:id/verify', Object.assign({ params: { id } }, ADMIN)); assert.equal(r.status, 200, JSON.stringify(r));
+  assert.equal(step(r.body, 'read').state, 'ok'); assert.match(step(r.body, 'read').detail, /read over SSH \(no SNMP\): display version answered/);
+  assert.equal(step(r.body, 'facts').detail, 'S7503X-M-G · 7.1.070, Release 7585P05'); assert.equal(step(r.body, 'baseline').state, 'skip'); assert.notEqual(r.body.status, 'blocked');
+  // the login works but the user may not read: said, and it blocks
+  W.out = { 'display version': "% Permission denied." }; r = await call('POST', '/onboard/:id/verify', Object.assign({ params: { id } }, ADMIN));
+  assert.equal(step(r.body, 'read').state, 'fail'); assert.match(step(r.body, 'read').fix, /network-operator/); assert.equal(r.body.status, 'blocked');
+  // neither SSH nor SNMP: refused
+  r = await call('POST', '/onboard', Object.assign({ body: { vendor: 'h3c-comware', name: 'NOCRED-SYN', ip: '10.9.6.3' } }, ADMIN)); assert.equal(r.status, 400); assert.ok(snaps);
+});
+
 test('IOS hardening tasks: SSH-only refuses when SSH is off or already done, plans every VTY block with its rollback; HTTP off', () => {
   const V = T.TEMPLATES['vty-ssh-only'], Hh = T.TEMPLATES['http-server-off'];
   const cfg = 'line vty 0 4\n transport input telnet ssh\nline vty 5 15\n exec-timeout 5 0\n';
@@ -62,7 +81,7 @@ async function setup() {
   const poller = { snapshot: (id) => snaps[id] || null, snapshots: () => snaps, stats: () => ({}), forget() {}, start() {}, pollDevice: async (id) => { snaps[id] = Object.assign({ device_id: id, at: Date.now(), ok: true, errors: [], sources: ['ping'] }, SNAP[id] || {}); return snaps[id]; } };
   const W = { priv: 15 };
   const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' } : q.op === 'hostkey' ? { ok: true, type: 'ssh-rsa', key: 'AAAAKEY1', fingerprint: 'SHA256:corekey' }
-    : q.op === 'run' ? { ok: true, prompt: 'CORE#', results: q.commands.map((c) => ({ command: c, output: c === 'show privilege' ? 'Current privilege level is ' + W.priv : '' })) } : { ok: false, error: 'bad op' });
+    : q.op === 'run' ? { ok: true, prompt: 'CORE#', results: q.commands.map((c) => ({ command: c, output: c === 'show privilege' ? 'Current privilege level is ' + W.priv : (W.out && W.out[c]) || '' })) } : { ok: false, error: 'bad op' });
   const N = routes.createNetops({ state, config, log: { info() {}, warn() {}, error() {} }, poller, cliRunner: runner });
   const R = {}, audits = []; routes.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { state, config, log: { error() {}, info() {} }, netops: N });
   const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };

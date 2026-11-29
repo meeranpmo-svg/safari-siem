@@ -26,6 +26,7 @@ const { body: check } = require('../util/check');
 const bad = (msg, code = 400) => Object.assign(new Error(msg), { code });
 const low = (s) => String(s == null ? '' : s).toLowerCase();
 const DAY = 86400000;
+const SSH_VER = { 'h3c-comware': 'display version', 'cisco-ios': 'show version' };   // the read-only command that proves an SSH-only login
 const SIEM = (config) => (config && config.netops && config.netops.syslog_target) || '<SIEM collector IP>';
 
 const GUIDES = {
@@ -53,11 +54,11 @@ const GUIDES = {
       'For the daily configuration audit allow only "show running-config" at that level, e.g. a parser view with "commands exec include show running-config" - never configure / enable.'],
     logs: (c) => ['logging host ' + SIEM(c), 'logging trap informational', 'service timestamps log datetime msec localtime show-timezone', 'ntp server <your NTP>'] },
   'h3c-comware': { label: 'H3C / HPE Comware switch or router', roles: ['core', 'distribution', 'access', 'router', 'branch-router'], role: 'access', creds: ['snmp', 'ssh'], poll: { ping: true, snmp: true },
-    account: ['SNMPv3 (monitoring, encrypted):', 'snmp-agent', 'snmp-agent mib-view included SENTRA-RO iso', 'snmp-agent group v3 SENTRA-RO privacy read-view SENTRA-RO',
-      'snmp-agent usm-user v3 sentra-snmp SENTRA-RO simple authentication-mode sha <auth-password> privacy-mode aes128 <priv-password>',
-      'SSH login for the display commands (role network-operator: read-only - never network-admin; the platform cannot read the role back, so check it here):', 'ssh server enable',
+    account: ['SSH login for the display commands - enough on its own: ports, VLANs, MAC tables, neighbours, CPU, memory, configuration audit (role network-operator: read-only - never network-admin; the platform cannot read the role back, so check it here):', 'ssh server enable',
       'local-user sentra-ro class manage', ' password simple <password>   (stored hashed by the switch)', ' service-type ssh', ' authorization-attribute user-role network-operator',
-      'line vty 0 63', ' authentication-mode scheme', ' protocol inbound ssh'],
+      'line vty 0 63   (only if the vty lines do not use scheme already - this affects every login)', ' authentication-mode scheme', ' protocol inbound ssh',
+      'Optional - SNMPv3 for per-minute port use and errors (H3C Switch Manager → the switch → Set up gives the full block for its version):', 'snmp-agent', 'snmp-agent mib-view included SENTRA-RO iso', 'snmp-agent group v3 SENTRA-RO privacy read-view SENTRA-RO',
+      'snmp-agent usm-user v3 sentra-snmp SENTRA-RO simple authentication-mode sha <auth-password> privacy-mode aes128 <priv-password>'],
     logs: (c) => ['info-center enable', 'info-center loghost ' + SIEM(c) + ' port 5514 facility local7', 'info-center source default loghost level informational', 'info-center timestamp loghost date', 'ntp-service enable', 'ntp-service unicast-server <your NTP>'] },
   'cisco-asa': { label: 'Cisco ASA', roles: ['firewall'], role: 'firewall', creds: ['snmp', 'ssh'], poll: { ping: true, snmp: true },
     account: ['snmp-server group SENTRA-RO v3 priv', 'snmp-server user sentra-snmp SENTRA-RO v3 auth sha <auth> priv aes 128 <priv>', 'username sentra-ro password <password> privilege 2 (show only)'],
@@ -122,12 +123,22 @@ function createOnboarding({ inventory, poller, cli, tasks, changes, routemap, st
   async function verify(id, who) {
     const d = inventory.get(id); if (!d) throw bad('device not found', 404);
     const G = GUIDES[d.vendor] || null, steps = [], add = (key, label, st, detail, fix) => steps.push({ key, label, state: st, detail: String(detail || '').slice(0, 400), fix: fix || null });
-    let snap = null; try { snap = await poller.pollDevice(id, { forceSecurity: true }); } catch (e) { add('poll', 'First poll', 'fail', e.message); }
+    let snap = null, sshFacts = null; try { snap = await poller.pollDevice(id, { forceSecurity: true }); } catch (e) { add('poll', 'First poll', 'fail', e.message); }
     const sum = inventory.credentialSummary(id) || {};
     if (snap) {
       add('reach', 'Reachable from the SIEM', snap.reach && snap.reach.received > 0 ? 'ok' : snap.reach ? 'fail' : 'skip', snap.reach ? (snap.reach.received > 0 ? 'ping ' + Math.round(snap.reach.rtt_avg_ms || 0) + ' ms' : 'no reply to ping - check the route and that ICMP from the SIEM is allowed') : 'ping not enabled');
       const read = snap.sources.filter((s) => s !== 'ping'), errs = snap.errors.filter((e) => !/^security checks/.test(e));
-      add('read', 'Read with the monitoring account', read.length ? (errs.length ? 'warn' : 'ok') : 'fail', read.length ? 'read over ' + read.join(' + ') + (errs.length ? '; ' + errs.slice(0, 3).join('; ') : '') : (errs[0] || 'nothing read') , read.length ? null : 'Check the credentials, the account\'s rights and that the SIEM\'s address is allowed (trusted hosts / management ACL).');
+      if (!read.length && sum.ssh && !sum.snmp && SSH_VER[d.vendor]) {
+        // SSH instead of SNMP: one read-only command proves the login; it waits for the host key, it does not fail on it
+        if (!cli.hostKey(id)) add('read', 'Read with the monitoring account', 'pending', 'SSH only (no SNMP): read once the SSH host key is trusted (the step below)');
+        else {
+          try { const r = await cli.run(id, [SSH_VER[d.vendor]], { by: (who && who.user) || 'system:onboarding', via: 'onboarding' }), out = (r.results[0] || {}).output || '';
+            sshFacts = d.vendor === 'h3c-comware' ? require('./h3c').parseVersion(out) : { model: ((/^[Cc]isco (\S+)/m.exec(out) || [])[1] || ''), version: ((/Version ([^,\s]+)/.exec(out) || [])[1] || '') };
+            if (!out.trim() || /unrecognized|invalid input|denied|not authorized/i.test(out)) add('read', 'Read with the monitoring account', 'fail', 'SSH login works, but "' + SSH_VER[d.vendor] + '" returned: ' + out.trim().slice(0, 160), 'Give the SSH user read rights (H3C: user-role network-operator; Cisco: privilege 1), then verify again.');
+            else add('read', 'Read with the monitoring account', 'ok', 'read over SSH (no SNMP): ' + SSH_VER[d.vendor] + ' answered' + (d.vendor === 'h3c-comware' ? '; ports, VLANs, CPU and memory are read every 30 minutes (H3C Switch Manager → Read now for the first time)' : ''));
+          } catch (e) { add('read', 'Read with the monitoring account', 'fail', 'SSH: ' + e.message, 'Check the SSH user and password, and that TCP 22 is open from the SIEM to ' + d.ip + '.'); }
+        }
+      } else add('read', 'Read with the monitoring account', read.length ? (errs.length ? 'warn' : 'ok') : 'fail', read.length ? 'read over ' + read.join(' + ') + (errs.length ? '; ' + errs.slice(0, 3).join('; ') : '') : (errs[0] || 'nothing read') , read.length ? null : 'Check the credentials, the account\'s rights and that the SIEM\'s address is allowed (trusted hosts / management ACL).');
     }
     // least privilege
     if (d.vendor === 'cisco-ucs') {
@@ -158,10 +169,11 @@ function createOnboarding({ inventory, poller, cli, tasks, changes, routemap, st
       add('privilege', 'Read-only account', 'manual', 'give the SSH user the role network-operator only ("authorization-attribute user-role network-operator"); the platform only ever sends display commands, and every command is logged on the switch');
     } else if (G) add('privilege', 'Read-only account', 'manual', 'a ' + G.label + ' does not tell its account\'s rights to a read - use the read-only role in the guide; the account is audited on the device');
     // facts, baseline, route map
-    const sys = snap && snap.system;
+    const sys = sshFacts && (sshFacts.model || sshFacts.version) ? sshFacts : snap && snap.system;
     add('facts', 'Model and version', sys && (sys.model || sys.version) ? 'ok' : 'warn', sys ? [sys.model, sys.version].filter(Boolean).join(' · ') || 'not reported' : 'not reported yet');
     const items = (snap && snap.security && snap.security.items) || [], high = items.filter((x) => x.severity === 'high').length;
-    add('baseline', 'Security baseline', !snap || !snap.security ? 'pending' : high ? 'fail' : items.length ? 'warn' : 'ok', !snap || !snap.security ? 'checked on the first poll' : items.length ? items.length + ' finding(s), ' + high + ' high - see Configuration architecture' : 'no finding');
+    if ((!snap || !snap.security) && sum.ssh && !sum.snmp && SSH_VER[d.vendor]) add('baseline', 'Security baseline', 'skip', 'SSH only: the configuration is checked by the daily configuration audit (read-only, over SSH) instead of the SNMP poll');
+    else add('baseline', 'Security baseline', !snap || !snap.security ? 'pending' : high ? 'fail' : items.length ? 'warn' : 'ok', !snap || !snap.security ? 'checked on the first poll' : items.length ? items.length + ' finding(s), ' + high + ' high - see Configuration architecture' : 'no finding');
     const inMap = routemap.map().nodes.some((n) => n.device === id);
     add('routemap', 'In the WAN / LAN route map', inMap ? 'ok' : 'pending', inMap ? 'placed' : 'not placed yet - "Add to the route map" adds it with the links the platform can see', null);
     const failed = steps.some((s) => s.state === 'fail' && ['privilege', 'read', 'poll'].includes(s.key));

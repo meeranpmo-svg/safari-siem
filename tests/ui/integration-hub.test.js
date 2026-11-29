@@ -312,6 +312,16 @@ const calls = []; let NET = [], HW = [];
     await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
     ok(await wait(() => /host key trusted/.test(document.getElementById('cn-net').innerText)), 'trusted after the confirmation, shown on the card');
     ok(calls.find((c) => /ssh\/trust$/.test(c[1]))[2].fingerprint === 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', 'the key that was shown is the key trusted');
+    // an H3C switch with SSH only (no SNMP): accepted; nothing about SNMP sent; neither SSH nor SNMP: refused before anything is sent
+    await page.click('#cn-net [data-act=add]'); await page.waitForSelector('#mf select[name=vendor]');
+    await page.fill('#mf [name=id]', 'sw-syn-none'); await page.fill('#mf [name=ip]', '10.99.0.4'); await page.selectOption('#mf [name=vendor]', 'h3c-comware'); await page.selectOption('#mf [name=role]', 'access'); await page.click('#msave');
+    ok(await wait(() => /needs a read-only SSH user/.test(document.body.innerText)) && !calls.some((c) => c[1] === '/api/soc/netops/devices' && c[2].id === 'sw-syn-none'), 'a switch with neither SSH nor SNMP: refused, nothing sent');
+    ok(/SSH read-only user .* enough on its own/.test(await page.$eval('#mf', (f) => f.innerText.replace(/\s+/g, ' '))) && /optional/.test(await page.$eval('#mf', (f) => f.innerText)), 'SSH first, SNMP marked optional');
+    await page.fill('#mf [name=id]', 'sw-syn-ssh'); await page.fill('#mf [name=ssh_user]', 'ro-ssh'); await page.fill('#mf [name=ssh_password]', 'Synthetic-Ssh-2'); await page.click('#msave');
+    ok(await wait(() => /SyntheticH3cHostKey/.test((document.getElementById('modal') || {}).innerText || '')), 'SSH only: its host key shown to confirm');
+    const dv = calls.filter((c) => c[1] === '/api/soc/netops/devices' && c[2].id === 'sw-syn-ssh').pop(), cr2 = calls.filter((c) => /sw-syn-ssh\/credentials$/.test(c[1])).pop();
+    ok(dv && dv[2].poll.snmp === false && cr2 && cr2[2].ssh.username === 'ro-ssh' && !cr2[2].snmp, 'SSH only: no SNMP poll, no SNMP credentials');
+    await page.selectOption('#mf [name=ok]', 'no'); await page.click('#msave'); await page.waitForTimeout(300);
     // server hardware: an iDRAC added, its certificate pinned after the person confirms
     await page.click('#cn-srvhw [data-act=add]'); await page.waitForSelector('#mf select[name=kind]');
     await page.selectOption('#mf [name=kind]', 'idrac'); await page.fill('#mf [name=label]', 'R740 SYN'); await page.fill('#mf [name=host]', 'idrac-syn.synthetic.test'); await page.fill('#mf [name=username]', 'ro'); await page.fill('#mf [name=password]', 'Synthetic-Ro-1'); await page.fill('#mf [name=location]', 'Rack A3');
