@@ -13,7 +13,7 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-fgtadmin.js'), 'utf8'))(win);
 const FLEET = win.ZYB_POC[0].data(), DEVV = (n0) => JSON.parse(JSON.stringify(win.ZYB_POC[1].data({ pathname: '/x/' + encodeURIComponent(n0) })));
-let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok';
+let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [];
 function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3].name = XSS; if (WHO.role === 'viewer') { delete d.rules; delete d.tests; d.rules_note = 'The rule base is shown to analysts and above.'; }
   d.changes = [{ id: 'FGCH-000001', type: 'policy-edit', title: 'Disable the rule 4 on ' + name, devices: [name], reason: 'unused (synthetic)', status: 'proposed', proposed_by: 'ai:security-admin', requested_by: 'nora.syn', executed_here: true, history: [] },
     { id: 'FGCH-000002', type: 'policy-edit', title: 'Log all traffic of the rule 3', devices: [name], reason: 'no logging (synthetic)', status: 'proposed', proposed_by: 'omar.syn', executed_here: true, history: [] },
@@ -21,12 +21,15 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
-    if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }));
+    if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }, AION ? {} : { ai: { enabled: false, reason: 'AI switched off in config' } }));
     const m = /^\/api\/soc\/netops\/fortigate-admin\/devices\/(.+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, dev(decodeURIComponent(m[1])));
     if (req.method === 'POST' && u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
       if (/\/ask$/.test(u.pathname)) return json(200, { answer: 'Disable rule 4: ' + XSS, proposed: ['FGCH-000009'] });
       if (/\/run$/.test(u.pathname)) return json(200, { id: 'FGCH-000003', status: 'done', history: [{ what: 'status enable → disable in package branch-POC - install the package to send it to the FortiGate' }] });
       return json(200, { id: 'FGCH-000010', title: 'synthetic', status: 'proposed' }); }); return; }
+    if (u.pathname === '/api/soc/duty/items') { duty.push({ engineer: u.searchParams.get('engineer'), status: u.searchParams.get('status') });
+      return json(200, { total: 2, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-JED-01-POC changed outside FortiManager ' + XSS, target: 'FGT-JED-01-POC', status: 'investigating' },
+        { id: 'DI-2', engineer: 'fortigate', severity: 'medium', title: 'FortiOS behind on FGT-HQ-01-POC', target: 'FGT-HQ-01-POC', status: 'open' }] }); }
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -40,7 +43,13 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     ok(/FortiGates 5/.test(kp) && /Not connected 1/.test(kp) && /Any-to-any rules 1/.test(kp), 'tiles: ' + kp.slice(0, 160));
     ok((await p.$$('#cards .fg')).length === 5 && /not connected/.test(await p.textContent('#ins')), 'five FortiGates and the insights');
     await p.click('#kp [data-f="down"]'); ok((await p.$$('#cards .fg')).length === 1, 'a tile filters'); await p.click('#clr'); ok((await p.$$('#cards .fg')).length === 5, '✕ show all');
+    // the AI Security Administrator: status and its open work across the fleet
+    await p.waitForFunction(() => /FortiOS behind/.test(document.getElementById('aiw').innerText));
+    ok(/AI on/.test(await p.textContent('#aistat')) && /changed outside FortiManager/.test(await p.textContent('#aiw')) && /FGT-HQ-01-POC/.test(await p.textContent('#aiw')) && duty.some((d) => d.engineer === 'fortigate' && d.status === 'open'), 'AI: status and its open work, the whole fleet');
+    ok(/ai-team\.html#engineer=AI%20Firewall%20Engineer%20\(FortiGate\)/.test(await p.$eval('#aiw a', (a) => a.getAttribute('href'))) && !(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#aiw')), 'AI: link to all its work; its titles stay text');
+    await p.click('[data-aiq="Why is the audit score low, and what fixes it fastest?"]'); ok((await p.inputValue('#q')) === 'Why is the audit score low, and what fixes it fastest?', 'AI: a suggested question'); await p.fill('#q', '');
     await p.click('.fg[data-dev="FGT-JED-01-POC"]'); await p.waitForSelector('#dev:not([hidden])');
+    ok(/on FGT-JED-01-POC/.test(await p.textContent('#aiwf')) && /changed outside FortiManager/.test(await p.textContent('#aiw')) && !/FGT-HQ-01-POC/.test(await p.textContent('#aiw')), 'AI: on a FortiGate, only its work');
     ok(/FGT-JED-01-POC/.test(await p.textContent('#h1')) && /package Sites\/branch-POC/.test(await p.textContent('#sub')), 'the FortiGate with its package');
     ok(/Changed outside FortiManager|changed outside/i.test(await p.textContent('#next')), 'next steps');
     const rows = await p.$$('#tab tbody tr'); ok(rows.length >= 5 && /unused/.test(await p.textContent('#tab')) && /no-log/.test(await p.textContent('#tab')), 'the rule base with each rule\'s problems');
@@ -66,7 +75,9 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     await p.close();
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open('?standalone=1#FGT-HQ-01-POC', '#dev:not([hidden])');
     ok(/analysts and above/.test(await p.textContent('#tab')) && await p.$eval('#pollb', (e) => e.hidden) && await p.$eval('#askc', (e) => e.hidden), 'a viewer: no rule base, no poll, no AI');
+    await p.waitForFunction(() => /FortiOS behind on FGT-HQ-01-POC/.test(document.getElementById('aiw').innerText) && !/changed outside/.test(document.getElementById('aiw').innerText)); ok(!(await p.$eval('#aiview', (e) => e.hidden)), 'a viewer reads the AI\'s work, told asking needs an operator');
     await p.click('#tabs [data-tab="changes"]'); ok(!(await p.$('#tab [data-dec]')) && !(await p.$('#tab [data-run]')), 'a viewer has no change controls'); await p.close();
+    WHO = { user: 'nora.syn', role: 'operator' }; AION = false; p = await open(); ok(/AI off - AI switched off in config/.test(await p.textContent('#aistat')) && await p.$eval('#askb', (b) => b.disabled), 'AI off: said, Ask disabled'); await p.close(); AION = true;
     MODE = 'off'; p = await browser.newPage(); p.on('pageerror', (x) => errs.push(x.message)); await p.goto(base + '?standalone=1'); await p.waitForTimeout(1200); ok(/not set up/.test(await p.textContent('#err')), 'FortiManager not set up: says so'); await p.close(); MODE = 'ok';
     WHO = { user: 'nora.syn', role: 'operator' }; p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .fg')).length === 5, 'POC: illustrative FortiGates, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "fortigate-admin.html"') && / fortigate-admin\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
