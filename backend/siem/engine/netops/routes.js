@@ -33,6 +33,8 @@ const { body: check } = require('../util/check');
  *   GET  {P}/netops/cli/log                  operator who ran which commands on which device (portal and AI)
  *   GET  {P}/netops/devices/:id/ssh          viewer   trusted SSH host key fingerprint
  *   POST {P}/netops/devices/:id/ssh/hostkey  admin    read the device's host key (no login) → fingerprint to compare
+ *   POST {P}/netops/devices/:id/tls/peek     admin    {port?} the device's HTTPS certificate (a TLS handshake only, nothing sent) →
+ *                                            fingerprint to compare before it is pinned with the API key (FortiGate / Palo Alto)
  *   POST {P}/netops/devices/:id/ssh/trust    admin    {fingerprint} pin the key just read
  *   DELETE {P}/netops/devices/:id/ssh/hostkey admin
  *   POST {P}/netops/devices/:id/cli          operator {commands[]} run allowlisted show commands
@@ -478,6 +480,20 @@ function register(api, deps) {
     audit(ctx, 'netops.device.credentials', ctx.params.id, { set: Object.keys(b).filter((k) => b[k]) }); return { credentials: r };
   }));
   api.route('POST', `${P}/netops/devices/seed`, wrap(deps, 'admin', (ctx) => { const r = inventory.seedFromSources(ctx.user); audit(ctx, 'netops.device.seed', '', r); return r; }));
+  // the HTTPS certificate a device presents, to pin with its API key: a TLS handshake to an inventory device only, no request sent
+  const tlsPeek = deps.tlsPeek || ((host, port) => new Promise((ok, bad) => { let done = false;
+    const s = require('node:tls').connect({ host, port, rejectUnauthorized: false, servername: net.isIP(host) ? undefined : host, timeout: 6000 }, () => { if (done) return; done = true; const c = s.getPeerCertificate() || {}; s.end(); ok(c); });
+    s.on('timeout', () => { if (done) return; done = true; s.destroy(); bad(new HttpError(504, 'no answer from ' + host + ':' + port + ' within 6 s - check that HTTPS is open from the SIEM')); });
+    s.on('error', (e) => { if (done) return; done = true; bad(new HttpError(502, host + ':' + port + ': ' + String(e.code || e.message).slice(0, 80))); }); }));
+  api.route('POST', `${P}/netops/devices/:id/tls/peek`, wrap(deps, 'admin', async (ctx) => {
+    const d = inventory.get(ctx.params.id); if (!d) throw new HttpError(404, 'device not found');
+    const b = check(body(ctx)).int('port', { min: 1, max: 65535 }).done(), host = d.api_host || d.ip;
+    if (!host || !/^[A-Za-z0-9.:-]{1,253}$/.test(host)) throw new HttpError(400, 'the device has no address to reach');
+    const c = await tlsPeek(host, b.port || 443), fp = String(c.fingerprint256 || '').toUpperCase(), dn = (o) => (o && (o.CN || o.O)) || '';
+    if (!/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fp)) throw new HttpError(502, host + ' presented no certificate');
+    const r = { fingerprint256: fp, subject: String(dn(c.subject)).slice(0, 120), issuer: String(dn(c.issuer)).slice(0, 120), valid_to: c.valid_to || null, self_signed: !!(c.subject && c.issuer && dn(c.subject) === dn(c.issuer)), host, port: b.port || 443 };
+    audit(ctx, 'netops.tls.peek', d.id, { fingerprint: fp, host }); return r;
+  }));
   api.route('POST', `${P}/netops/devices/:id/poll`, wrap(deps, 'operator', async (ctx) => { if (!inventory.get(ctx.params.id)) throw new HttpError(404, 'device not found'); return poller.pollDevice(ctx.params.id, { forceSecurity: String((ctx.query || {}).security || '') === '1' }); }));
   api.route('GET', `${P}/netops/findings`, wrap(deps, null, (ctx) => { const q = ctx.query || {}; return { items: findings().filter((f) => (!q.site || f.site === q.site) && (!q.device || f.device === q.device)) }; }));
   api.route('POST', `${P}/netops/diagnose`, wrap(deps, null, (ctx) => { atLeast(ctx, 'analyst'); const b = body(ctx); return N.diagnose({ site: b.site, device: b.device, target_ip: b.target_ip, symptom: String(b.symptom || '').slice(0, 500), minutes: b.minutes }); }), { anyRole: 'a read-only diagnosis; analyst or above is checked inside (atLeast)' });

@@ -82,6 +82,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (u === '/api/soc/fortimanager/setup') { const q = new URL(req.url, 'http://x').searchParams; calls.push(['GET', u, { ip: q.get('ip'), fleet: q.get('fleet') }]);
       return json(200, { siem_ip: '10.0.0.50', netflow_port: 2055, sflow_port: 6343, syslog: ['config log syslogd2 setting', '    set server "10.0.0.50"', '    set mode reliable', '    set port 5514', 'end'], netflow: ['config system netflow', '    config collectors', '        edit 1', '            set collector-ip 10.0.0.50', '        next', '    end', 'end'], netflow_old: ['config system netflow', '    set collector-ip 10.0.0.50', 'end'],
         sflow: ['config system sflow', 'end'], interfaces: { netflow: ['config system interface', '    edit "<WAN_PORT>"', '        set netflow-sampler both', '    next', 'end'], sflow: ['config system interface', 'end'] }, rollback_syslog: ['config log syslogd2 setting', '    set status disable', 'end'], rollback_netflow: ['config system netflow', 'end'], notes: [q.get('fleet') ? 'Through FortiManager: a CLI template (synthetic).' : 'syslogd2 (synthetic).'] }); }
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/tls\/peek$/.test(u)) return body((b) => json(200, { fingerprint256: 'EF:'.repeat(31) + 'EF', subject: 'FGT-SYN', issuer: 'FGT-SYN', self_signed: true, host: '10.50.0.1', port: b.port || 443 }));
     if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: OB, sites: [{ id: 'hq', name: 'HQ (synthetic)' }, { id: 'dc', name: 'DC (synthetic)' }] });
     if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { OB.push({ id: b.id, kind: b.kind, match_ip: b.match_ip, site: b.site, state: 'waiting' }); json(200, { source: b }); });
     if (u === '/api/soc/netflow/status') return json(200, { settings: { enabled: NF.enabled, ports: { sflow: 6343 } }, exporters: NF.exporters, unknown_senders: [] });
@@ -93,7 +94,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (/^\/api\/soc\/netops\/h3c\/switches\/[^/]+\/read$/.test(u)) return body(() => { const d = NET.find((x) => u.includes('/' + x.id + '/')); if (d) d.read_at = Date.now(); json(200, { ports: 96, vlans: 14, macs: 1210 }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+$/.test(u) && req.method === 'GET') { const d = NET.find((x) => u.endsWith('/' + x.id)); return d ? json(200, { device: d }) : json(404, { error: 'device not found' }); }
     if (u === '/api/soc/netops/devices' && req.method === 'POST') return body((b) => { const o = NET.find((x) => x.id === b.id); NET = NET.filter((x) => x.id !== b.id).concat([Object.assign({ credentials: {} }, o || {}, b)]); json(200, b); });
-    if (/^\/api\/soc\/netops\/devices\/[^/]+\/credentials$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.credentials = { snmp: b.snmp ? 'v3' : null, ssh: b.ssh ? 'user ' + b.ssh.username : null }; json(200, { credentials: d.credentials }); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/credentials$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.credentials = Object.assign({}, d.credentials, b.snmp ? { snmp: 'v3' } : {}, b.ssh ? { ssh: 'user ' + b.ssh.username } : {}, b.api ? { api: 'token' } : {}); json(200, { credentials: d.credentials }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/hostkey$/.test(u)) return body(() => json(200, { fingerprint: 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', matches: null }));
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/trust$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.ssh_hostkey = true; json(200, { fingerprint: b.fingerprint }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/poll$/.test(u)) return body(() => { NET[0].last = { at: Date.now(), errors: [] }; json(200, { ok: true }); });
@@ -391,6 +392,18 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.reload(); await page.waitForSelector('#cn-net');
     ok(await wait(() => !!document.querySelector('#cn-net [data-act="x-flows"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-flows"][data-id="pa-syn"]')), 'network devices: Syslog / Flows on FortiGate rows only');
     ok(/syslog: registered|syslog: not set up/.test(await txt('#cn-net')), 'a FortiGate row shows its syslog state');
+    // a FortiGate without an API key: Add API key - the read-only API admin lines, the key, its certificate confirmed and pinned with it, a poll
+    ok(!!(await page.$('#cn-net [data-act="x-apikey"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-apikey"][data-id="pa-syn"]')), 'Add API key on a FortiGate without one');
+    await page.click('#cn-net [data-act="x-apikey"][data-id="fw-syn"]'); await page.waitForSelector('#mf [name=token]');
+    ok(/config system api-user/.test(await page.textContent('#modal')) && /set ipv4-trusthost 10\.0\.0\.50 255\.255\.255\.255/.test(await page.textContent('#modal')) && /execute api-user generate-key zyb-ro/.test(await page.textContent('#modal')), 'the read-only API admin, trusted from the SIEM only');
+    await page.fill('#mf [name=token]', 'short'); await page.click('#msave'); ok(await wait(() => /API key: the 20-64/.test(document.body.innerText)) && !calls.some((c) => /fw-syn\/tls\/peek$/.test(c[1])), 'a bad key: refused, nothing sent');
+    await page.fill('#mf [name=token]', 'SyntheticFortiKey0123456789ab'); await page.click('#msave');
+    ok(await wait(() => /EF:EF:EF/.test((document.getElementById('modal') || {}).innerText || '')), 'its certificate shown to confirm');
+    ok(!calls.some((c) => /fw-syn\/credentials$/.test(c[1])), 'the key is not saved before the certificate is confirmed');
+    await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
+    for (let i = 0; i < 50 && !calls.some((c) => /fw-syn\/poll$/.test(c[1])); i++) await page.waitForTimeout(100);
+    const ak = calls.find((c) => /fw-syn\/credentials$/.test(c[1])); ok(ak && ak[2].api.token === 'SyntheticFortiKey0123456789ab' && ak[2].api.fingerprint256 === 'EF:'.repeat(31) + 'EF' && !ak[2].ssh, 'the key saved with the certificate pinned');
+    ok(calls.some((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'fw-syn' && c[2].poll.api === true) && calls.some((c) => /fw-syn\/poll$/.test(c[1])), 'API polling on, polled');
     await page.click('#cn-net [data-act="x-flows"][data-id="fw-syn"]'); await page.waitForSelector('#mf select[name=allow]');
     ok(calls.some((c) => c[1] === '/api/soc/fortimanager/setup' && c[2].ip === '10.50.0.1' && !c[2].fleet), 'one FortiGate: its own source-ip'); await page.click('#mcancel');
     ok(!dialogs, 'still no browser pop-ups');

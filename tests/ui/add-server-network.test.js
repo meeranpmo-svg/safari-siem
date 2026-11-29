@@ -32,8 +32,10 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
       if (u.pathname === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: LIST });
       let m = /^\/api\/soc\/netops\/devices\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return DEV[m[1]] ? json(200, { device: DEV[m[1]] }) : json(404, { error: 'device not found' });
       if (u.pathname === '/api/soc/netops/devices' && req.method === 'POST') { DEV[body.id] = body; return json(200, body); }
-      if (/\/credentials$/.test(u.pathname)) return json(200, { credentials: { ssh: 'user ' + body.ssh.username } });
+      if (/\/credentials$/.test(u.pathname)) return json(200, { credentials: body.ssh ? { ssh: 'user ' + body.ssh.username } : { api: 'token' } });
       if (/\/ssh\/hostkey$/.test(u.pathname)) return json(200, { fingerprint: FP, matches: null });
+      if (/\/tls\/peek$/.test(u.pathname)) return json(200, { fingerprint256: 'CD:'.repeat(31) + 'CD', subject: 'FGT-HQ-SYN', issuer: 'FGT-HQ-SYN', self_signed: true, host: '10.20.0.1', port: (body && body.port) || 443 });
+      if (/\/poll$/.test(u.pathname)) return json(200, { ok: true, sources: ['ping', 'api'], errors: [] });
       if (/\/ssh\/trust$/.test(u.pathname)) return json(200, { fingerprint: body.fingerprint });
       if (/\/h3c\/switches\/[a-z0-9-]+\/read$/.test(u.pathname)) return json(200, { ports: 96, vlans: 14, macs: 1210 });
       if (/\/h3c\/switches\/[a-z0-9-]+\/setup$/.test(u.pathname)) return json(200, { detected: 7, sets: { 7: { syslog: ['system-view', 'info-center loghost 10.0.0.50 port 5514 facility local7', 'save force'], syslog_notes: ['to 10.0.0.50 UDP 5514 (synthetic)'], rollback_syslog: ['undo info-center loghost 10.0.0.50'], sflow: ['system-view', 'sflow collector 1 ip 10.0.0.50 port 6343 description ZYBERON-FLOWS', 'save force'], sflow_notes: ['1 in 4096 (synthetic)'], rollback_sflow: ['undo sflow collector 1'] } } });
@@ -112,6 +114,18 @@ const FP = 'SHA256:SyntheticCoreSwitchKey0123456789abcdefABCD';
     await p.click('#ss-login'); await p.waitForSelector('#sl-go'); await p.fill('#sl-u', 'zyb-ro'); await p.fill('#sl-p', 'Synthetic-Ssh-5'); await p.click('#sl-go'); await p.waitForSelector('#sl-yes');
     const nd = soc.find((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices'); ok(nd && nd.body.id === 'new-sw-syn' && nd.body.ip === '10.99.0.31' && nd.body.vendor === 'h3c-comware' && nd.body.poll.snmp === false && /Approved by it\.manager\.syn/.test(nd.body.notes), 'not in the inventory yet: added with the approval');
     await p.click('#sl-no'); ok(/Key not trusted/.test(await p.textContent('#sl-out')) && !soc.some((x) => /ssh\/trust$/.test(x.p)), 'It does not match: nothing trusted'); await p.close();
+    // a FortiGate: Add API key - the API admin lines, the key, the certificate confirmed in the page and pinned with it, a poll (never SSH)
+    soc.length = 0; p = await open(); await p.selectOption('#dvend', 'fortigate'); await p.dispatchEvent('#dvend', 'change'); await p.selectOption('#site', { index: 1 }); await p.fill('#appr', 'it.manager.syn'); await p.fill('#soc', 'soc.lead.syn');
+    await p.evaluate(() => { document.getElementById('f').insertAdjacentHTML('afterend', '<button type="button" class="pri" id="ss-apikey" data-ip="10.20.0.1" data-nm="FGT-HQ-SYN">Add API key</button><div id="ss-panel"></div>'); });
+    await p.click('#ss-apikey'); await p.waitForSelector('#ak-go');
+    ok(/config system api-user/.test(await p.textContent('#ss-panel')) && /execute api-user generate-key zyb-ro/.test(await p.textContent('#ss-panel')), 'the read-only API admin lines');
+    await p.fill('#ak-t', 'short'); await p.click('#ak-go'); ok(/API key: the 20-64/.test(await p.textContent('#ak-out')) && !soc.some((x) => /tls\/peek$/.test(x.p)), 'a bad key: refused, nothing sent');
+    await p.fill('#ak-t', 'SyntheticFortiKey0123456789ab'); await p.fill('#ak-p', '8443'); await p.click('#ak-go'); await p.waitForSelector('#ak-yes');
+    const nf = soc.find((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices'); ok(nf && nf.body.vendor === 'fortigate' && nf.body.role === 'firewall' && nf.body.ip === '10.20.0.1' && /Approved by it\.manager\.syn/.test(nf.body.notes), 'not in the inventory yet: added as a FortiGate firewall with the approval');
+    ok(await p.textContent('#ak-fp') === 'CD:'.repeat(31) + 'CD' && soc.some((x) => /tls\/peek$/.test(x.p) && x.body.port === 8443) && !soc.some((x) => /credentials$/.test(x.p)), 'the certificate on its admin port shown; the key not saved yet');
+    await p.click('#ak-yes'); await p.waitForSelector('#ak-out .pill');
+    const ac = soc.find((x) => /credentials$/.test(x.p)); ok(ac && ac.body.api.token === 'SyntheticFortiKey0123456789ab' && ac.body.api.fingerprint256 === 'CD:'.repeat(31) + 'CD' && ac.body.api.port === 8443 && !ac.body.ssh, 'the key saved with the certificate pinned and its port');
+    ok(/read over the API/.test(await p.textContent('#ak-out')) && soc.some((x) => x.m === 'POST' && x.p === '/api/soc/netops/devices' && x.body.poll && x.body.poll.api === true), 'API polling on, read'); await p.close();
     ok(!dialogs, 'no browser pop-ups'); ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); await e.close(); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' add-server network checks'); process.exit(bad ? 1 : 0);
