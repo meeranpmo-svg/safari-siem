@@ -22,6 +22,8 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0], json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    // like the SIEM's server: a write that is not marked JSON is refused (a POST without a body included)
+    if (req.method !== 'GET' && u.startsWith('/api/') && !/^application\/json/.test(req.headers['content-type'] || '')) { res.writeHead(415, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Content-Type must be application/json' })); }
     const body = (fn) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const j = b ? JSON.parse(b) : {}; calls.push([req.method, u, j]); fn(j); }); };
     if (u === '/dashboards/whoami.json') return json(200, { user: 'syed', role: 'admin' });
     if (u === '/api/itam/virt' && req.method === 'GET') return json(200, { platforms: P.concat(NEW ? [NEW] : []), kinds: {}, sites: [] });

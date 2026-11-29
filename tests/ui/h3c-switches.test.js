@@ -23,6 +23,8 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     if (u.pathname === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, fleet());
     let m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)\/setup$/.exec(u.pathname); if (m && req.method === 'GET') return WHO.role === 'operator' || WHO.role === 'admin' ? json(200, win.ZYB_POC[2].data({ pathname: u.pathname })) : json(403, { error: 'forbidden' });
     m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, view(m[1]));
+    // like the SIEM's server: a write that is not marked JSON is refused - a body-less POST (Read now) included
+    if (req.method !== 'GET' && u.pathname.startsWith('/api/') && !/^application\/json/.test(req.headers['content-type'] || '')) { res.writeHead(415, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Content-Type must be application/json' })); }
     if (u.pathname.startsWith('/api/soc/netops/') && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
       if ((m = /\/h3c\/switches\/([a-z0-9-]+)\/troubleshoot$/.exec(u.pathname))) { try { return json(200, H.troubleshoot(view(m[1]), body.kind, body.port)); } catch (e) { return json(e.status || 500, { error: e.message }); } }
       if (/\/port$/.test(u.pathname)) return json(200, { port: body.port, state: 'UP', protocol: 'UP', speed_duplex: '10Gbps-speed mode, full-duplex mode', last_flap: '2 hours', input: { bps: 8e8 }, output: { bps: 3e8 }, in_errors: 0, crc: 41, out_errors: 0, optics: { rx_dbm: -15.2, tx_dbm: -2.1, temp_c: 37 }, hints: ['41 CRC errors: replace the patch lead / cable, clean or replace the SFP', 'RX power -15.2 dBm is too weak (below -14 dBm)'] });
@@ -40,6 +42,9 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     await p.goto(base + (q || '?standalone=1')); await p.waitForSelector(sel || '#fleet:not([hidden])', { timeout: 15000 }); await p.waitForTimeout(300); return p; };
   try {
     let p = await open();
+    // every page (vendor/zyb-errors.js): a write with a JSON body but no Content-Type is sent as JSON - a body-less POST ('{}') included
+    const st415 = await p.evaluate(() => new Promise((r) => { const x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/find'); x.onload = () => r(x.status); x.send('{}'); }));
+    ok(st415 !== 415, 'a body-less POST is sent as JSON (got ' + st415 + ')');
     const kp = (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ');
     ok(/Switches 6/.test(kp) && /Not reachable 1/.test(kp) && /Ports with errors 1/.test(kp), 'tiles: ' + kp.slice(0, 160));
     ok((await p.$$('#cards .swc')).length === 6 && (await p.$$('canvas')).length === 2, 'six switch cards and two charts');

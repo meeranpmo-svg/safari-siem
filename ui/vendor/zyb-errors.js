@@ -130,8 +130,14 @@
   try {
     var XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function (m, u) { this.__zyb = { m: String(m || 'GET').toUpperCase(), u: u }; return XO.apply(this, arguments); };
-    XMLHttpRequest.prototype.send = function () {
+    // a write whose body is JSON ("{}" included, as pages send for a write without fields) but that did not say so: say it - the SIEM and
+    // IT Asset Management refuse a write that is not application/json (their protection against cross-site forms), so a page that
+    // set no Content-Type would get "Content-Type must be application/json" for every body-less POST. A type a page set is kept.
+    var XH = XMLHttpRequest.prototype.setRequestHeader;
+    XMLHttpRequest.prototype.setRequestHeader = function (k) { if (/^content-type$/i.test(String(k))) (this.__zyb || (this.__zyb = {})).ct = true; return XH.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function (b) {
       var x = this, info = x.__zyb || { m: 'GET', u: '' }, to = false, ab = false;
+      if (info.m !== 'GET' && info.m !== 'HEAD' && !info.ct && typeof b === 'string' && /^\s*[\[{]/.test(b)) { try { XH.call(x, 'Content-Type', 'application/json'); } catch (e) { /* the request is not open: sent as it is */ } }
       x.addEventListener('timeout', function () { to = true; });
       x.addEventListener('abort', function () { ab = true; });
       x.addEventListener('loadend', function () { if (ab || x.zybQuiet) return; if (to || x.status === 0 || x.status === 401 || x.status >= 500) onHttp(x.status, info.u, info.m, to); });
