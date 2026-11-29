@@ -9,6 +9,7 @@ const net = require('node:net');
 const tls = require('node:tls');
 const fs = require('node:fs');
 const { createSourceMap, normPeer } = require('./sources');
+const { unwrap } = require('./relay');
 
 const MAX_PEERS = 10000;
 
@@ -120,10 +121,23 @@ function createSyslog({ config, parser, pipeline, log }) {
       if (log) log.every('syslog-unregistered-' + peerIp, 3600000, 'warn', sc.unknown_sources === 'drop' ? 'syslog: dropped events from an unregistered sender' : 'syslog: events from an unregistered sender (add it to config.json "sources")', { peer: peerIp, collector });
       if (sc.unknown_sources === 'drop') { counters.dropped_unregistered = (counters.dropped_unregistered || 0) + 1; return; }
     }
-    const meta = { collector, src_id: src.id, src_type: src.type || 'syslog', peer_ip: peerIp, rts: now, tz_offset_min: src.tz_offset_min !== undefined ? src.tz_offset_min : sc.tz_offset_min };
+    let meta = { collector, src_id: src.id, src_type: src.type || 'syslog', peer_ip: peerIp, rts: now, tz_offset_min: src.tz_offset_min !== undefined ? src.tz_offset_min : sc.tz_offset_min };
+    // a trusted relay (another collector forwarding its devices' logs): the event is credited to the ORIGINAL device - its own
+    // registered source when there is one, else the relay with the device's name / IP kept - and the original message is parsed
+    let relay = null;
+    if (src.type === 'syslog-relay') {
+      const u = unwrap(line); line = u.line; counters.relayed = (counters.relayed || 0) + 1;
+      let orig = u.ip ? sources.lookup(u.ip, collector) : null; if (orig && (orig.id === src.id || orig.id === 'unknown' || (def && orig.id === def.id) || orig.type === 'syslog-relay')) orig = null;
+      if (!orig && u.host) orig = sources.byName(u.host);
+      relay = { id: src.id, ip: peerIp, host: u.host, via: u.via, matched: !!orig };
+      const oip = u.ip || (orig && orig.match && [].concat(orig.match.ip || [])[0]) || '';
+      meta = { collector, src_id: orig ? orig.id : src.id, src_type: orig ? orig.type || 'syslog' : (src.relay_type || 'syslog'), peer_ip: oip, rts: now,
+        tz_offset_min: orig && orig.tz_offset_min !== undefined ? orig.tz_offset_min : src.tz_offset_min !== undefined ? src.tz_offset_min : sc.tz_offset_min };
+      if (!u.host) counters.relay_unknown = (counters.relay_unknown || 0) + 1;
+    }
     counters.messages++;
     counters.bytes += frame.length;
-    const p = peerStat(peerIp, collector, src.id);
+    const p = peerStat(relay ? (relay.host || peerIp) : peerIp, relay ? 'relay:' + relay.id : collector, meta.src_id);
     p.messages++;
     p.bytes += frame.length;
     p.last_seen = now;
@@ -140,6 +154,8 @@ function createSyslog({ config, parser, pipeline, log }) {
     }
     if (truncated) { counters.truncated++; p.truncated++; ev.fields.truncated = '1'; }
     if (unregistered && sc.unknown_sources !== 'accept') { if (!Array.isArray(ev.tags)) ev.tags = []; ev.tags.push('unregistered-source'); }
+    if (relay) { if (!ev.fields) ev.fields = {}; ev.fields.relay = relay.id; ev.fields.relay_ip = relay.ip; if (relay.host) { ev.fields.relay_host = relay.host; if (!ev.host && !net.isIP(relay.host)) ev.host = relay.host; }
+      if (!Array.isArray(ev.tags)) ev.tags = []; ev.tags.push(relay.matched ? 'via-relay' : 'via-relay-unmatched'); }
     pipeline.emit(ev);
   }
 

@@ -1144,6 +1144,79 @@
      ]
     },
     {
+      "kind": "newevol-collector",
+      "category": "other",
+      "type": "syslog-relay",
+      "parser": "syslog",
+      "parser_status": "generic",
+      "mode": "syslog",
+      "icon": "🔁",
+      "id_prefix": "nev-",
+      "sama": [
+        "3.3.14"
+      ],
+      "title": {
+        "en": "NewEvol log collector (forwarded copy, parallel run)",
+        "ar": "مُجمِّع سجلات NewEvol (نسخة مُعاد توجيهها، تشغيل متوازٍ)"
+      },
+      "gives": {
+        "en": "A copy of everything the NewEvol collector receives, credited to the original device that sent it (read from the syslog header, from the inner header when the collector wraps the message, or from the device name inside it) - so the SIEM Cutover page compares NewEvol and this SIEM device by device while NewEvol keeps working unchanged.",
+        "ar": "نسخة من كل ما يستقبله مُجمِّع NewEvol، تُنسب إلى الجهاز الأصلي الذي أرسلها (من ترويسة syslog، أو من الترويسة الداخلية إذا غلّف المُجمِّع الرسالة، أو من اسم الجهاز داخلها) - فتقارن صفحة SIEM Cutover بين NewEvol وهذا الـ SIEM جهازاً بجهاز بينما يستمر NewEvol في العمل دون تغيير."
+      },
+      "detects": [
+        {
+          "en": "Sources NewEvol receives that this SIEM does not yet (cutover blockers)",
+          "ar": "المصادر التي يستقبلها NewEvol ولا يستقبلها هذا الـ SIEM بعد (عوائق الانتقال)"
+        },
+        {
+          "en": "Every detection of the devices behind the collector, as if they sent to this SIEM directly",
+          "ar": "كل اكتشافات الأجهزة خلف المُجمِّع كما لو أرسلت إلى هذا الـ SIEM مباشرة"
+        }
+      ],
+      "prerequisites": [
+        {
+          "en": "The IP address of each NewEvol log collector (it is the sender: register one source per collector); NewEvol administrator rights to add a forwarding destination",
+          "ar": "عنوان IP لكل مُجمِّع سجلات NewEvol (هو المُرسِل: سجّل مصدراً لكل مُجمِّع)؛ صلاحية مسؤول NewEvol لإضافة وجهة إعادة توجيه"
+        },
+        {
+          "en": "Register the devices behind the collector here too (their own IP and name) where you can: their events are then credited to them; a device not registered stays on the collector's source with its name and IP kept",
+          "ar": "سجّل الأجهزة خلف المُجمِّع هنا أيضاً (عنوانها واسمها) حيث أمكن: تُنسب أحداثها إليها؛ والجهاز غير المسجّل يبقى على مصدر المُجمِّع مع الاحتفاظ باسمه وعنوانه"
+        }
+      ],
+      "network": {
+        "port": 5514,
+        "proto": "tcp",
+        "from": "{{device_ip}}",
+        "to": "{{siem_ip}}",
+        "en": "TCP (preferred: no loss under load) or UDP {{syslog_port}} from the NewEvol collector {{device_ip}} to {{siem_ip}}.",
+        "ar": "TCP (مفضّل: بلا فقد تحت الضغط) أو UDP {{syslog_port}} من مُجمِّع NewEvol {{device_ip}} إلى {{siem_ip}}."
+      },
+      "steps": [
+        {
+          "en": "Register this source with the collector's IP (one source per NewEvol collector).",
+          "ar": "سجّل هذا المصدر بعنوان IP المُجمِّع (مصدر لكل مُجمِّع NewEvol)."
+        },
+        {
+          "en": "On the NewEvol collector, add a syslog forwarding destination: {{siem_ip}}, port {{syslog_port}}, TCP; forward the messages as received (raw / original) - not re-formatted or summarised - and keep the original sender's header. The menu name differs between NewEvol versions: verify in yours.",
+          "ar": "على مُجمِّع NewEvol أضف وجهة إعادة توجيه syslog: {{siem_ip}} والمنفذ {{syslog_port}} عبر TCP؛ أعد توجيه الرسائل كما وردت (الأصلية) دون إعادة تنسيق أو تلخيص، مع الإبقاء على ترويسة المُرسِل الأصلي. يختلف اسم القائمة بين إصدارات NewEvol: تحقق في إصداركم."
+        },
+        {
+          "en": "Check here: the source shows events, and Log Sources lists the devices behind it (via relay). Then on SIEM Cutover, import NewEvol's source export and compare.",
+          "ar": "تحقق هنا: يظهر للمصدر أحداث، وتعرض مصادر السجلات الأجهزة خلفه (via relay). ثم في SIEM Cutover استورد تصدير مصادر NewEvol وقارن."
+        }
+      ],
+      "instructions": [
+        {
+          "title": {
+            "en": "What the forwarding must look like",
+            "ar": "الشكل المطلوب لإعادة التوجيه"
+          },
+          "lang": "text",
+          "body": "Destination   {{siem_ip}}\nPort          {{syslog_port}} (TCP preferred)\nFormat        as received / raw (the device's own message)\nHeader        keep the original sender (its host name or IP)\nFilter        everything (the comparison needs all of it)\n\nAccepted forms (the SIEM finds the device in each):\n  <pri>Mmm dd hh:mm:ss DEVICE message              the device's own header\n  <pri>Mmm dd hh:mm:ss COLLECTOR <pri>original     the collector's header around the original\n  <pri>date=... devname=DEVICE ...                 FortiGate, no header\n  CEF:...|dvc=DEVICE-IP ...                        CEF"
+        }
+      ]
+    },
+    {
       "kind": "cisco-asa-ftd",
       "category": "firewall",
       "type": "cisco",
