@@ -10,7 +10,7 @@ const http = require('http'), fs = require('fs'), os = require('os'), path = req
 const ITAM = path.resolve(__dirname, '../../backend/itam'), DASH = path.resolve(__dirname, '../../ui');
 const SIEM = process.env.SENTRA_SIEM_DIR || path.resolve(__dirname, '../../backend/siem');
 const H = require(path.join(ITAM, 'tests/helpers.js'));
-let WHO = { user: 'syed', role: 'admin' };
+let WHO = { user: 'syed', role: 'admin' }; const siemQ = [];
 const COMM = 'Synthetic-Community-6620', TOKEN = 'synthetic-fgt-token-4471', DBP = 'Synthetic-DbPass-3390';
 
 (async () => {
@@ -45,6 +45,9 @@ const COMM = 'Synthetic-Community-6620', TOKEN = 'synthetic-fgt-token-4471', DBP
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
       req.pipe(up); return;
     }
+    // is each device a stored login reaches sending its own logs (synthetic: FGT-HQ does, the rest not)
+    if (u === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q); res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'fgt-hq' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 10 } : { state: 'none', why: 'no log from this device in 30 days' })) })); }); return; }
     if (u.startsWith('/api/soc/')) {
       const fn = sroutes[req.method + ' ' + u]; let out = null; req.resume();
       if (!fn) { res.writeHead(404); res.end('{}'); return; }
@@ -70,6 +73,12 @@ const COMM = 'Synthetic-Community-6620', TOKEN = 'synthetic-fgt-token-4471', DBP
   ok(/stored in clear/.test(st), 'statement names values in clear: ' + st);
   ok(/encryption self-test passed/i.test(st), 'self-test passed');
   ok(/not encrypted in transit/.test(st), 'SNMPv2c / Oracle without TLS called out');
+  // each device a stored login reaches: are its own logs in the SIEM (a misuse of the login on it would be seen) - '–' when no address
+  await page.waitForFunction(() => document.querySelector('[data-siem="fgt-hq"] .pill') && !/SIEM …/.test(document.getElementById('engines').innerText), null, { timeout: 15000 });
+  ok(/SIEM ✓/.test(await page.innerText('[data-siem="fgt-hq"]')) && /not in SIEM/.test(await page.innerText('[data-siem="sw-br1"]')), 'devices: their own logs in the SIEM or not');
+  ok(/would not be seen/.test(await page.getAttribute('[data-siem="sw-br1"] .pill', 'title')), 'why it matters, on hover');
+  ok(siemQ.length === 1 && siemQ[0].servers.some((x) => x.name === 'fgt-hq'), 'asked once, by the device names on the page: ' + JSON.stringify(siemQ[0]));
+  ok(/Its logs in the SIEM/.test(await page.innerText('#engines')), 'the column is named');
   const find = await page.innerText('#find');
   ok(/secrets\.json/.test(find) && /SNMPv1\/v2c: SW-BR1/.test(find) && /Oracle ERP/.test(find), 'findings from both engines: ' + find.slice(0, 300));
   ok(/SAMA CSF 3\.3\.9/.test(find), 'controls named');
