@@ -338,6 +338,26 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     ok(calls.some((c) => /h3c\/switches\/sw-syn-core-01\/read$/.test(c[1])), 'trusted, then the first read');
     ok(calls.find((c) => /ssh\/trust$/.test(c[1]))[2].fingerprint === 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', 'the key that was shown is the key trusted');
     ok(await wait(() => /host key trusted/.test(document.getElementById('cn-h3c').innerText) && /96 ports, 14 VLANs/.test(document.getElementById('cn-h3c').innerText)), 'on the card: host key trusted, ports and VLANs');
+    // a switch with no login (it came from Asset Discovery - logins are never copied): Add SSH login, then confirm its host key, then read
+    NET.push({ id: 'sw-syn-synced', name: 'SW-SYN-SYNCED', vendor: 'h3c-comware', ip: '10.99.0.20', role: 'access', credentials: { snmp: 'v3' } });
+    NET.push({ id: 'sw-syn-nokey', name: 'SW-SYN-NOKEY', vendor: 'h3c-comware', ip: '10.99.0.21', role: 'access', credentials: { ssh: 'user ro' } });
+    NET[NET.length - 2].credentials = {};
+    await page.reload(); await page.waitForSelector('#cn-h3c');
+    ok(await wait(() => !!document.querySelector('#cn-h3c [data-act="x-sshlogin"][data-id="sw-syn-synced"]')) && !(await page.$('#cn-h3c [data-act="x-sshlogin"][data-id="sw-syn-core-01"]')), 'Add SSH login only on a switch without an SSH login');
+    ok(!!(await page.$('#cn-h3c [data-act="x-hostkey"][data-id="sw-syn-nokey"]')) && !(await page.$('#cn-h3c [data-act="x-hostkey"][data-id="sw-syn-synced"]')), 'Confirm host key only on a switch with a login and an untrusted key');
+    ok(/no SSH or SNMP login - press Add SSH login/.test(await txt('#cn-h3c')), 'the row says what to press');
+    await page.click('#cn-h3c [data-act="x-sshlogin"][data-id="sw-syn-synced"]'); await page.waitForSelector('#mf [name=ssh_user]');
+    await page.fill('#mf [name=ssh_user]', 'bad user'); await page.fill('#mf [name=ssh_password]', 'x'); await page.click('#msave');
+    ok(await wait(() => /SSH user: letters/.test(document.body.innerText)) && !calls.some((c) => /sw-syn-synced\/credentials$/.test(c[1])), 'a bad user name: refused, nothing sent');
+    await page.fill('#mf [name=ssh_user]', 'zyb-ro'); await page.fill('#mf [name=ssh_password]', 'Synthetic-Ssh-3'); await page.click('#msave');
+    ok(await wait(() => /SyntheticH3cHostKey/.test((document.getElementById('modal') || {}).innerText || '')), 'then its host key shown to confirm');
+    const lc = calls.filter((c) => /sw-syn-synced\/credentials$/.test(c[1])).pop(); ok(lc && lc[2].ssh.username === 'zyb-ro' && !('snmp' in lc[2]), 'only the SSH login sent (a stored SNMP login is kept)');
+    await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
+    for (let i = 0; i < 50 && !calls.some((c) => /h3c\/switches\/sw-syn-synced\/read$/.test(c[1])); i++) await page.waitForTimeout(100);
+    ok(calls.some((c) => /ssh\/trust$/.test(c[1]) && /sw-syn-synced/.test(c[1])) && calls.some((c) => /h3c\/switches\/sw-syn-synced\/read$/.test(c[1])), 'trusted, then read');
+    ok(await wait(() => !document.querySelector('#cn-h3c [data-act="x-sshlogin"][data-id="sw-syn-synced"]')), 'the button goes once the login is there');
+    await page.click('#cn-h3c [data-act="x-hostkey"][data-id="sw-syn-nokey"]'); ok(await wait(() => /SyntheticH3cHostKey/.test((document.getElementById('modal') || {}).innerText || '')), 'Confirm host key: the key shown');
+    await page.selectOption('#mf [name=ok]', 'no'); await page.click('#msave'); await page.waitForTimeout(300); ok(!calls.some((c) => /sw-syn-nokey\/ssh\/trust$/.test(c[1])), 'not confirmed: not trusted');
     // syslog and sFlow on the H3C card: the state per switch, the switch-side commands, the SIEM side registered in one go
     ok(/syslog: not set up/.test(await txt('#cn-h3c')) && /sFlow: flow collection is off/.test(await txt('#cn-h3c')), 'the card: syslog and sFlow state per switch');
     await page.click('#cn-h3c [data-act="x-syslog"][data-id="sw-syn-core-01"]'); await page.waitForSelector('#mf select[name=site]');

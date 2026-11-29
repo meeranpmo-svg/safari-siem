@@ -790,7 +790,7 @@
      // every H3C / HPE Comware switch: a read-only SSH login is enough (ports, VLANs, MAC tables, neighbours, CPU, memory), SNMPv3 is
      // optional; the SSH host key is confirmed in the hub's own modal before anything is read; then the first read runs
      LAYERS:[{v:'access',l:'Access switch'},{v:'distribution',l:'Distribution switch'},{v:'core',l:'Core switch'},{v:'router',l:'Router'},{v:'branch-router',l:'Branch router'}],
-     extras:[{act:'syslog',label:'Syslog',icon:'file-text',role:'admin'},{act:'sflow',label:'sFlow',icon:'chart-dots-3',role:'admin'}],
+     extras:[{act:'sshlogin',label:'Add SSH login',icon:'key',role:'admin',when:function(r){return !r.ssh;}},{act:'hostkey',label:'Confirm host key',icon:'fingerprint',role:'admin',when:function(r){return r.ssh&&!r.hostkey;}},{act:'syslog',label:'Syslog',icon:'file-text',role:'admin'},{act:'sflow',label:'sFlow',icon:'chart-dots-3',role:'admin'}],
      // syslog: the log source registered for the switch's IP (Log Sources & Agents) and whether it receives; sFlow: the switch on the
      // flow exporter allow-list (NetFlow Analytics) and whether flows arrive - each read from its own module, unknown when it does not answer
      side:function(){var a=this.api,q=function(p){return req(a,'GET',p).catch(function(){return null; /* that module is not answering: its state shows as unknown */});};return Promise.all([q('/onboard/sources'),q('/netflow/status')]).then(function(r){return {ob:r[0],nf:r[1]};});},
@@ -799,8 +799,8 @@
      flowState:function(S,ip){if(!S.nf)return {text:'sFlow: unknown',ex:null};var ex=(S.nf.exporters||[]).filter(function(x){return x.ip===ip;})[0],unk=(S.nf.unknown_senders||[]).some(function(x){return x.ip===ip;}),on=S.nf.settings&&S.nf.settings.enabled;
        return {text:'sFlow: '+(!on?'flow collection is off':ex?(ex.last_seen&&Date.now()-ex.last_seen<600000?'receiving':'allowed, nothing yet'):unk?'arriving but NOT allowed':'not set up'),ex:ex,on:!!on};},
      load:function(){var self=this;return Promise.all([req(this.api,'GET','/netops/h3c'),self.side()]).then(function(R){var d=R[0],S=R[1];self.S=S;return (d.switches||[]).map(function(x){var c=x.counts||{},ra=x.read_at?Number(x.read_at)||Date.parse(x.read_at):0,lg=self.logState(S,x.ip),fl=self.flowState(S,x.ip);
-       var errs=x.read_error?[x.read_error]:!x.ssh&&!x.snmp?['no SSH or SNMP login - Edit to add the read-only SSH user']:x.ssh&&!x.hostkey?['SSH host key not trusted yet - press Test to read and confirm it']:x.reach==='down'?['not reachable (ping)']:[];
-       return {id:x.id,name:x.name,info:'Comware · '+(x.ip||'')+' · '+(x.site||'')+(x.role?' · '+x.role:'')+(x.model?' · '+x.model:'')+' · '+(x.ssh?'SSH'+(x.hostkey?' (host key trusted)':' (host key NOT trusted)'):'no SSH')+(x.snmp?' + SNMP':'')+(ra?' · '+(c.ports||0)+' ports, '+(x.vlans||0)+' VLANs':'')+' · '+lg.text+' · '+fl.text,cred:!!(x.ssh||x.snmp),last:ra||errs.length?{at:ra||Date.now(),errors:errs}:null};});});},
+       var errs=x.read_error?[x.read_error]:!x.ssh&&!x.snmp?['no SSH or SNMP login - press Add SSH login']:x.ssh&&!x.hostkey?['SSH host key not trusted yet - press Confirm host key']:x.reach==='down'?['not reachable (ping)']:[];
+       return {id:x.id,name:x.name,ssh:!!x.ssh,hostkey:!!x.hostkey,info:'Comware · '+(x.ip||'')+' · '+(x.site||'')+(x.role?' · '+x.role:'')+(x.model?' · '+x.model:'')+' · '+(x.ssh?'SSH'+(x.hostkey?' (host key trusted)':' (host key NOT trusted)'):'no SSH')+(x.snmp?' + SNMP':'')+(ra?' · '+(c.ports||0)+' ports, '+(x.vlans||0)+' VLANs':'')+' · '+lg.text+' · '+fl.text,cred:!!(x.ssh||x.snmp),last:ra||errs.length?{at:ra||Date.now(),errors:errs}:null};});});},
      form:function(cur){var L=this.LAYERS;return [
        {k:'name',label:'Name',placeholder:'HQ-CORE-01',required:true,value:cur?cur.name:'',hint:'the device id is made from it (letters, digits and -)'},
        {k:'ip',label:'Management IP',placeholder:'10.0.1.2',required:true,value:cur?cur.ip:''},
@@ -828,7 +828,15 @@
      // the switch-side commands (from its Set up: its Comware version, the SIEM's address and ports filled in) and the SIEM side in one go
      setup:function(id){return req(this.api,'GET','/netops/h3c/switches/'+encodeURIComponent(id)+'/setup').then(function(j){var x=(j.sets&&(j.sets[j.detected]||j.sets[7]))||{};return {j:j,x:x};});},
      block:function(lines){return '<pre class="small p-2 mb-3" style="white-space:pre;overflow-x:auto;background:var(--tblr-bg-surface-secondary,#1b2230);border-radius:6px">'+esc((lines||[]).join('\n'))+'</pre>';},
-     extra:function(act,id){var self=this;return Promise.all([self.cur(id),self.setup(id),self.side()]).then(function(R){var c=R[0],x=R[1].x,S=R[2];if(!c)throw new Error('switch not found');
+     // the read-only SSH login of a switch that has none (e.g. it came from Asset Discovery: logins are never copied between services);
+     // saved with the SNMP login it may have kept, then its host key confirmed and the first read run
+     login:function(id){var self=this;return self.cur(id).then(function(c){if(!c)throw new Error('switch not found');
+       openForm('Add the SSH login - '+c.name,'A read-only local user on the switch (Comware 7: local-user zyb-ro class manage, service-type ssh, authorization-attribute user-role network-operator; Comware 5: level 1). Only "display" commands from a fixed list are ever sent. The password is stored on the SIEM, encrypted, and never shown again. Next, the switch\'s SSH host key is shown to you to confirm.',
+         [{k:'ssh_user',label:'SSH read-only user',placeholder:'zyb-ro',required:true},{k:'ssh_password',label:'SSH password',type:'password',required:true}],function(v){
+           if(!/^[A-Za-z0-9._@\\-]{1,64}$/.test(v.ssh_user||''))throw new Error('SSH user: letters, digits . _ @ -');if(!v.ssh_password)throw new Error('SSH password: needed');
+           return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(id)+'/credentials',{ssh:{username:v.ssh_user,password:v.ssh_password}}).then(function(){return self.trust(id,c.ip);});},null,'Save &amp; confirm the key');});},
+     extra:function(act,id){var self=this;if(act==='sshlogin')return self.login(id);if(act==='hostkey')return self.cur(id).then(function(c){if(!c)throw new Error('switch not found');return self.trust(id,c.ip).then(toast);});
+       return Promise.all([self.cur(id),self.setup(id),self.side()]).then(function(R){var c=R[0],x=R[1].x,S=R[2];if(!c)throw new Error('switch not found');
        if(act==='syslog'){var lg=self.logState(S,c.ip),sites=(S.ob&&S.ob.sites)||[];
          var html='<p class="small">'+esc(lg.text)+'</p><div class="fw-semibold small mb-1">On the switch (system view):</div>'+self.block(x.syslog)+'<ul class="small text-secondary">'+(x.syslog_notes||[]).map(function(n){return '<li>'+esc(n)+'</li>';}).join('')+'</ul><div class="fw-semibold small mb-1">Rollback:</div>'+self.block(x.rollback_syslog);
          var f=lg.src?[]:[{k:'reg',label:'Register the switch as a log source here',type:'select',value:'yes',options:[{v:'yes',l:'Yes - H3C / HPE Comware, IP '+c.ip},{v:'no',l:'No - only show the commands'}]},{k:'site',label:'Site',type:'select',value:(sites[0]||{}).id||'',options:sites.map(function(t){return {v:t.id,l:t.name||t.id};})}];
