@@ -13,10 +13,13 @@
 .frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}.frm label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
 .bar{display:inline-block;width:70px;height:7px;border-radius:5px;background:rgba(255,255,255,.08);vertical-align:middle;overflow:hidden;margin-right:4px}.bar i{display:block;height:100%}
 tr.sel td{background:rgba(87,148,242,.08)}
+/* the AI Security Administrator */
+#aisa .ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}#aisa textarea{width:100%;min-height:60px;box-sizing:border-box}#aisa .chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}#aisa .chips button{font-size:12px;padding:3px 9px;border-radius:12px}#aisa .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}@media (max-width:900px){#aisa .grid{grid-template-columns:1fr}}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network · Firewalls · FortiManager</div><h1>FortiGate Fleet</h1></div><span class="sp"></span><span class="muted" id="up"></span><a class="btn" href="connections.html#cn-fmg">Connection</a><button type="button" id="poll" hidden>⟳ Poll now</button><button type="button" id="rf">⟳ Refresh</button></div>
 <div class="k" id="kp"><div class="empty">Loading…</div></div>
 <div id="body"></div>
+<section class="card" id="aisa"><h2>🤖 AI Security Administrator <span class="c" id="aist">checking…</span></h2><div class="sm mut">Reads FortiManager, the poll and the firewall audit. It answers and proposes; every change is a plan a different person with the firewall approval scope approves - never the AI, never you.</div><div class="grid"><div><h3 class="sm" style="margin:10px 0 4px">What it is working on</h3><div id="aiw"><div class="sm mut">Loading…</div></div></div><div id="aiask" hidden><h3 class="sm" style="margin:10px 0 4px">Ask it <span class="sm mut" id="aisel"></span></h3><div class="chips"><button type="button" class="btn" data-aiq="Which FortiGates need attention first, and why?">Attention first</button><button type="button" class="btn" data-aiq="Which FortiGates are behind on firmware, and what is the upgrade plan?">Firmware plan</button><button type="button" class="btn" data-aiq="Which licences expire soon?">Licences</button><button type="button" class="btn" data-aiq="Which firewall rules are risky or unused and can be fixed safely?">Risky rules</button></div><textarea id="aiq" maxlength="2000" aria-label="Question for the AI Security Administrator" placeholder="Why is FGT-HQ-01 out of sync? Which SD-WAN links fail their SLA?"></textarea><p><button type="button" id="aib">Ask</button></p><div id="aians" aria-live="polite"></div></div><div id="aiview" class="sm mut" hidden>Asking the AI Security Administrator needs the operator role.</div></div></section>
 </main>
 <script>
 (function () {
@@ -114,7 +117,33 @@ tr.sel td{background:rgba(87,148,242,.08)}
     if (t.id === 'fm') { F.model = t.value; draw(); }
   });
   document.addEventListener('input', function (ev) { if (ev.target.id === 'q') { F.q = ev.target.value; var pos = ev.target.selectionStart; draw(); var q = $('q'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } } });
-  S.ready(load);
-  setInterval(function () { if (!document.hidden) load(); }, 5 * 60000);
+  // ---- the AI Security Administrator: its open work (the AI Firewall Engineer's patrol), AI status, questions (operator) ----
+  var AIW = 'AI Firewall Engineer (FortiGate)';
+  function aiLoad() {
+    $('aiask').hidden = !S.can('operator'); $('aiview').hidden = S.can('operator');
+    S.req('GET', '/netops/fortigate-admin').then(function (v) { var a = (v && v.ai) || {}; $('aist').textContent = a.enabled ? 'AI on' : 'AI off' + (a.reason ? ' - ' + a.reason : ''); $('aib').disabled = !a.enabled; },
+      function (e) { $('aist').textContent = e.status === 404 ? 'not on this SIEM yet - run the platform update' : 'status not read (' + e.message + ')'; $('aib').disabled = e.status === 404; });
+    S.req('GET', '/duty/items?status=open&engineer=fortigate&limit=12').then(function (r) { var it = (r && r.items) || [];
+      $('aiw').innerHTML = it.length ? it.map(function (x) { return '<div class="act ' + (x.severity === 'critical' || x.severity === 'high' ? 'bad' : x.severity === 'medium' ? 'warn' : '') + '">' + S.sev(x.severity) + ' ' + esc(x.title || x.kind || x.id)
+        + (x.target ? ' <span class="sm mut">' + esc(x.target) + '</span>' : '') + ' <span class="sm mut">· ' + esc(x.status || '') + '</span></div>'; }).join('')
+        + ((r.total || 0) > it.length ? '<div class="sm mut">' + esc(r.total - it.length) + ' more</div>' : '') + '<p class="sm"><a href="ai-team.html#engineer=' + encodeURIComponent(AIW) + '">All its work in AI Team →</a></p>'
+        : '<div class="sm mut">Nothing open - every FortiGate it watches is fine' + (V && V.status && V.status.configured ? '' : ' (it starts once FortiManager or a standalone FortiGate is connected)') + '.</div>'; },
+      function (e) { $('aiw').innerHTML = '<div class="sm mut">Its work could not be read (' + esc(e.message) + ').</div>'; });
+  }
+  function aiSel() { var n = Object.keys(SEL); $('aisel').textContent = n.length ? '- about the ' + n.length + ' selected FortiGate(s)' : ''; return n; }
+  function aiAsk() {
+    var q = $('aiq').value.trim(); if (q.length < 3) { S.toast('Type a question first'); return; }
+    var sel = aiSel(); if (sel.length) q = 'About FortiGate' + (sel.length > 1 ? 's ' : ' ') + sel.slice(0, 20).join(', ') + ': ' + q;
+    $('aib').disabled = true; $('aians').innerHTML = '<div class="ans">Thinking…</div>';
+    S.req('POST', '/netops/fortigate-admin/ask', { question: q.slice(0, 2000) }).then(function (r) {
+      $('aians').innerHTML = '<div class="ans">' + esc(r.answer || '') + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: <b>' + r.proposed.map(esc).join(', ') + '</b> - in Change plans below; a different person approves.</p>' : '');
+      if (r.proposed && r.proposed.length) load(); }, function (e) { $('aians').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('aib').disabled = false; });
+  }
+  document.addEventListener('click', function (ev) { var t = ev.target, c = t.closest && t.closest('[data-aiq]');
+    if (c) { $('aiq').value = c.getAttribute('data-aiq'); $('aiq').focus(); return; }
+    if (t.id === 'aib') aiAsk(); });
+  document.addEventListener('change', function (ev) { if (ev.target.hasAttribute && ev.target.hasAttribute('data-sel')) aiSel(); });
+  S.ready(load); S.ready(aiLoad);
+  setInterval(function () { if (!document.hidden) { load(); aiLoad(); } }, 5 * 60000);
 })();
 </script></body></html>

@@ -3,6 +3,8 @@
 // FortiGate Fleet page: not connected says what to connect; connected shows the KPIs, what to fix first, the device list
 // (health filter, search, model), SD-WAN link state and firmware by model; an operator selects FortiGates and proposes a change;
 // another person approves; an approved package install runs; hostile text stays text; a viewer sees no change buttons.
+// The AI Security Administrator on the page: its open work (the AI Firewall Engineer), AI status, a question (operator) about the selected
+// FortiGates, the answer as text, a proposal named and the change plans re-read; a viewer reads its work but cannot ask.
 // Stub SIEM; FortiGates, serials and people are SYNTHETIC.
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node fortigate-fleet.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
@@ -18,7 +20,7 @@ const FLEET = () => ({ status: { configured: CONNECTED, devices: 3, last_poll_at
   models: [{ model: 'FortiGate-40F', devices: 2, versions: { '7.2.8': 1, '7.2.4': 1 }, target: null, newest: '7.2.8' }, { model: 'FortiGate-60F', devices: 1, versions: { '7.2.10': 1 }, target: '7.2.10', newest: '7.2.10' }],
   links: [{ device: 'FGT-SITE-07', site: 'Site 7', check: 'hc-internet', member: 'wan2', state: 'down', latency: null, jitter: null, loss: null, sla_ok: null }],
   findings: [{ device: 'FGT-SITE-09', severity: 'critical', title: 'FortiManager cannot reach the FortiGate', fix: 'Check FGFM' }, { device: 'FGT-SITE-07', severity: 'critical', title: 'Memory 91 %', fix: 'x' }], changes_open: 0 });
-let CHANGES = [];
+let CHANGES = [], AION = true;
 const posts = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -30,6 +32,10 @@ const posts = [];
     if (u === '/api/soc/fortimanager/changes' && req.method === 'POST') return body((b) => { const c = Object.assign({ id: 'FGCH-000001', title: 'Install a policy package', status: 'proposed', proposed_by: USER, executed_here: b.type === 'install-package' }, b); CHANGES = [c]; json(200, c); });
     if (/\/decide$/.test(u)) return body((b) => { CHANGES[0].status = b.decision; CHANGES[0].decided_by = USER; json(200, CHANGES[0]); });
     if (/\/run$/.test(u)) return body(() => { CHANGES[0].status = 'running'; CHANGES[0].task = 77; json(200, CHANGES[0]); });
+    if (u === '/api/soc/netops/fortigate-admin') return json(200, { ai: AION ? { enabled: true } : { enabled: false, reason: 'AI switched off in config' } });
+    if (u === '/api/soc/duty/items') { const q = new URL(req.url, 'http://x').searchParams; posts.push(['GET', u, { engineer: q.get('engineer'), status: q.get('status') }]);
+      return json(200, { total: 3, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-SITE-09 offline <img src=x onerror=alert(1)>', target: 'FGT-SITE-09', status: 'investigating' }, { id: 'DI-2', engineer: 'fortigate', severity: 'medium', title: 'FortiOS behind on FGT-SITE-07', target: 'FGT-SITE-07', status: 'open' }] }); }
+    if (u === '/api/soc/netops/fortigate-admin/ask') return body(() => json(200, { answer: 'FGT-SITE-07 is in conserve mode <img src=x onerror=alert(2)>', proposed: ['FGCH-000042'] }));
     if (u === '/api/soc/fortimanager/poll') return body(() => json(200, { devices: 3, last_error: '' }));
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -58,6 +64,20 @@ const posts = [];
   await p.click('[data-h="attention"]'); ok((await p.$$('#x-dev tbody tr')).length === 1, 'health filter');
   await p.click('[data-h=""]'); await p.fill('#q', 'HQ'); ok((await p.$$('#x-dev tbody tr')).length === 1, 'search');
   await p.fill('#q', ''); await p.selectOption('#fm', 'FortiGate-40F'); ok((await p.$$('#x-dev tbody tr')).length === 2, 'model filter');
+  // the AI Security Administrator
+  await p.waitForFunction(() => /FGT-SITE-09 offline/.test(document.getElementById('aiw').innerText));
+  ok(/AI on/.test(await p.textContent('#aist')) && /FortiOS behind on FGT-SITE-07/.test(await p.textContent('#aiw')) && /1 more/.test(await p.textContent('#aiw')), 'AI: status and its open work');
+  ok(posts.some((x) => x[1] === '/api/soc/duty/items' && x[2].engineer === 'fortigate' && x[2].status === 'open'), 'AI: the AI Firewall Engineer\'s open work asked for');
+  ok(/ai-team\.html#engineer=AI%20Firewall%20Engineer%20\(FortiGate\)/.test(await p.$eval('#aiw a', (a) => a.getAttribute('href'))), 'AI: link to all its work');
+  await p.check('[data-sel="FGT-SITE-07"]'); ok(/about the 1 selected/.test(await p.textContent('#aisel')), 'AI: asks about the selected FortiGates');
+  await p.click('[data-aiq="Which FortiGates need attention first, and why?"]'); ok((await p.inputValue('#aiq')) === 'Which FortiGates need attention first, and why?', 'AI: a suggested question');
+
+  await p.click('#aib'); await p.waitForFunction(() => /conserve mode/.test(document.getElementById('aians').innerText));
+  const ask = posts.find((x) => x[1] === '/api/soc/netops/fortigate-admin/ask');
+  ok(ask && ask[2].question === 'About FortiGate FGT-SITE-07: Which FortiGates need attention first, and why?', 'AI: the question sent: ' + JSON.stringify(ask && ask[2]));
+  ok(/FGCH-000042/.test(await p.textContent('#aians')) && /different person approves/.test(await p.textContent('#aians')), 'AI: the proposal named, approved by another person');
+  ok(!(await p.$('img[src="x"]')) && /<img/.test(await p.textContent('#aians')) && /<img/.test(await p.textContent('#aiw')), 'AI: the answer and its work stay text');
+  await p.uncheck('[data-sel="FGT-SITE-07"]'); ok((await p.textContent('#aisel')) === '', 'AI: selection cleared');
   // propose
   await p.check('[data-sel="FGT-SITE-07"]'); await p.check('[data-sel="FGT-SITE-09"]');
   ok(/2 selected/.test(await p.textContent('#selc')), 'selection counted');
@@ -77,7 +97,12 @@ const posts = [];
   // viewer: no buttons
   ROLE = 'viewer'; USER = 'view.syn'; p = await open(); await p.waitForSelector('#x-dev table');
   ok(!(await p.$('[data-sel]')) && !(await p.$('#plan')) && await p.$eval('#poll', (b) => b.hidden), 'viewer: read only');
+  await p.waitForFunction(() => /FGT-SITE-09 offline/.test(document.getElementById('aiw').innerText));
+  ok(await p.$eval('#aiask', (e) => e.hidden) && !(await p.$eval('#aiview', (e) => e.hidden)), 'viewer: reads the AI\'s work, cannot ask');
   await p.close();
+  // the AI switched off: said, Ask disabled
+  ROLE = 'operator'; USER = 'op.syn'; AION = false; p = await open(); await p.waitForFunction(() => /AI off/.test(document.getElementById('aist').textContent));
+  ok(/switched off in config/.test(await p.textContent('#aist')) && await p.$eval('#aib', (b) => b.disabled), 'AI off: said, Ask disabled'); await p.close();
   ok(!errs.length, 'errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log(bad ? `${bad}/${n} FAILED` : `OK ${n}/${n} checks`); process.exit(bad ? 1 : 0);
