@@ -70,8 +70,11 @@ const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
     ok(/Open cases/.test(await txt(p, '#kpis')) && /No clock overdue/.test(await txt(p, '#ring')), 'KPIs and clocks ring');
     await p.click('tr[data-case]'); ok(await wait(p, () => /Incident facts/.test(document.getElementById('cw').textContent)), 'case workspace opens');
     ok(await wait(p, (id) => { const e = document.getElementById('sim'); return e && e.textContent.includes(id) && /true-positive/.test(e.textContent) && /SENTRA-EXFIL-SYN/.test(e.textContent) && /T1567/.test(e.textContent); }, old.id), 'cases like this one: the earlier case, what they share and how it ended');
-    await p.selectOption('#ovtype', 'data-breach'); await p.fill('#ovaware', new Date(NOW - 20 * H).toISOString().slice(0, 16)); await p.check('#ovpd'); await p.check('[data-reg="sama"]'); await p.click('#ovsave');
-    ok(await wait(p, () => /SDAIA \(PDPL\) · 72 h/.test(document.getElementById('cw').textContent) && /hours not set/.test(document.getElementById('cw').textContent)), 'PDPL 72 h clock runs; SAMA waits for its hours');
+    await p.selectOption('#ovtype', 'data-breach'); await p.fill('#ovaware', new Date(NOW - 20 * H).toISOString().slice(0, 16)); await p.check('#ovpd');
+    // the sector profile (brand): Safari is not regulated by SAMA or the Insurance Authority - those choices are not offered; NCA is
+    ok(!(await p.isVisible('[data-reg="sama"]')) && !(await p.isVisible('[data-reg="ia"]')) && await p.isVisible('[data-reg="nca"]'), 'regulators: NCA offered, SAMA / Insurance Authority not (sector profile)');
+    await p.check('[data-reg="nca"]'); await p.click('#ovsave');
+    ok(await wait(p, () => /SDAIA \(PDPL\) · 72 h/.test(document.getElementById('cw').textContent) && /hours not set/.test(document.getElementById('cw').textContent)), 'PDPL 72 h clock runs; NCA waits for its hours');
     ok(/Data theft/.test(await txt(p, '#attn')) || /hours are not set/.test(await txt(p, '#attn')), 'attention lists the case');
     await p.click('#phgo'); ok(await wait(p, () => document.querySelector('.steps .cur') && document.querySelector('.steps .cur').textContent === 'preservation'), 'phase moved one step');
     await p.fill('#evdesc', 'pc-syn-7 disk image (synthetic)'); await p.fill('#evsha', 'a'.repeat(64)); await p.fill('#evloc', 'Evidence safe SYN'); await p.click('#evadd');
@@ -106,7 +109,7 @@ const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
     ok(AUD.some((x) => x.a === 'dfir.evidence.custody' && x.d.integrity === 'mismatch') && AUD.some((x) => x.a === 'dfir.analyse'), 'actions and reads are audited');
     // administrator: settings
     ROLE = 'admin'; USER = 'sara.syn'; const a = await ctx.newPage(); a.on('pageerror', (e) => errs.push(e.message)); await a.goto(url); await wait(a, () => document.querySelectorAll('tr[data-case]').length === 1);
-    await a.click('[data-tab="ready"]'); await a.fill('[data-rh="sama"]', '24'); await a.fill('#stor', 'Evidence safe SYN'); await a.click('#setsave');
+    await a.click('[data-tab="ready"]'); await a.fill('[data-rh="nca"]', '24'); await a.fill('#stor', 'Evidence safe SYN'); await a.click('#setsave');
     ok(await wait(a, () => /Settings saved/.test(document.body.textContent)), 'administrator saves the reporting hours');
     // viewer: board only
     ROLE = 'viewer'; USER = 'vera.syn'; const v = await ctx.newPage(); v.on('pageerror', (e) => errs.push(e.message)); await v.goto(url); await wait(v, () => document.querySelectorAll('tr[data-case]').length === 1);
