@@ -135,7 +135,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
         + '<div class="sm mut">' + c.up + ' up · ' + c.down + ' no link · ' + c.adm + ' shut' + (c.err ? ' · <b style="color:#ff7b72">' + c.err + ' errors</b>' : '') + (s.uplink_util != null ? ' · uplink ' + esc(s.uplink_util) + '%' : '') + '</div>'
         + '<div class="meters" style="margin-top:8px">' + meter('CPU', s.system.cpu_pct, '%', 70, 85) + meter('Memory', s.system.mem_pct, '%', 80, 90) + meter('Temp', s.system.temp_c, '°C', 55, 65) + '</div>'
         + '<div class="sm" style="margin-top:8px;min-height:16px">' + (top ? '<span class="pill ' + esc(top.severity) + '">' + esc(top.severity) + '</span> ' + esc(top.title) : '<span class="mut">No issues</span>') + '</div></button>';
-    }).join('') : '<div class="empty">' + esc(F.switches.length ? 'No switch matches the filter.' : 'No H3C switch yet. Add each switch in the AI Network Engineer → Devices with vendor "h3c-comware", its SNMPv3 login (read only) and, for ports / VLANs / troubleshooting, a read-only SSH login and its trusted host key.') + '</div>';
+    }).join('') : '<div class="empty">' + esc(F.switches.length ? 'No switch matches the filter.' : 'No H3C switch yet. Add each switch in the Integration Hub → Firewalls & network devices → Add: vendor "H3C / HPE Comware", its SNMPv3 login (read only) and, for ports / VLANs / troubleshooting, a read-only SSH login (user-role network-operator) - then confirm its SSH host key.') + '</div>';
   }
   function setKind(k) { FILTER.kind = FILTER.kind === k ? '' : k; drawFleet(); }
 

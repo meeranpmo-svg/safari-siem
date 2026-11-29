@@ -79,7 +79,7 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     ok(await p.$eval('#readb', (e) => e.hidden) && await p.$eval('#tsc', (e) => e.hidden), 'a viewer has no Read now / troubleshooting');
     await p.click('#tabs [data-tab="macs"]'); ok(/for analysts and above/.test(await p.textContent('#tab')), 'a viewer gets counts, not MAC addresses');
     await p.click('#panel .pt'); ok(!(await p.$('#drawer [data-act]')) && !(await p.$('#pdb')), 'a viewer has no change or read buttons'); await p.close();
-    EMPTY = true; p = await open(); ok(/vendor "h3c-comware"/.test(await p.textContent('#cards')), 'no switch yet: how to add one'); await p.close(); EMPTY = false;
+    EMPTY = true; p = await open(); ok(/Integration Hub → Firewalls & network devices/.test(await p.textContent('#cards')) && /H3C \/ HPE Comware/.test(await p.textContent('#cards')), 'no switch yet: how to add one (in the Integration Hub)'); await p.close(); EMPTY = false;
     p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .swc')).length === 6, 'POC: illustrative switches, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "h3c-switches.html"') && / h3c-switches\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
