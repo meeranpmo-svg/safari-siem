@@ -19,6 +19,7 @@ tr.rx{cursor:pointer}tr.rx:hover td,tr.rx:focus td{background:rgba(88,166,255,.0
 .fx-r{margin:4px 0;font-size:12.5px;color:#e3b341}.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}
 .k .t[data-f]{cursor:pointer}.k .t[data-f]:hover{outline:2px solid rgba(88,166,255,.55)}.chipf{display:inline-flex;gap:6px;align-items:center;padding:2px 4px 2px 10px;border-radius:14px;background:rgba(88,166,255,.15);color:#8db0ff;font-size:12px;margin-left:6px}.chipf button{font-size:11px;padding:1px 7px}
 .cv canvas{cursor:default}.anr{cursor:pointer}.anr:hover td{background:rgba(127,140,160,.08)}.mv{cursor:pointer}
+.sd{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:#6e7681;vertical-align:middle}.sd.ok{background:#2fb344}.sd.warn{background:#f59f00}.sd.bad{background:#e5484d}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Servers & VMs · Hyper-V · optimization</div><h1>Hyper-V Optimization</h1><div class="mut sm">What to give back, move or plan across the Hyper-V hosts - CPU, memory, storage and network - each from the hosts' own history</div></div><span class="sp"></span>
  <span class="muted" id="up"></span><a class="btn" href="hyperv.html">Hyper-V Servers</a><a class="btn" href="capacity.html">Capacity Planning</a><button type="button" id="refresh">⟳ Refresh</button></div>
@@ -60,12 +61,33 @@ tr.rx{cursor:pointer}tr.rx:hover td,tr.rx:focus td{background:rgba(88,166,255,.0
   function table(head, rows, emptyText) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(emptyText) + '</div>'; }
   var PAL = ['acc', 'purple', 'teal', 'warn', 'ok', 'crit'];
   function raw(id, cfg) { var Ch = window.Chart, cv = $(id); if (!Ch) return; var o = Ch.getChart && Ch.getChart(cv); if (o) o.destroy(); cv.hidden = false; var em = cv.parentNode.querySelector('.zyb-chart-empty'); if (em) em.hidden = true; new Ch(cv.getContext('2d'), cfg); }
+  /* SIEM: does each Hyper-V host send its logs to the SIEM - the same state as Hyper-V Servers and the other pages (POST
+     /api/soc/netops/siem-presence by name): a dot beside the host in the recommendations and the unusual readings, why on hover, and a
+     tile. A host should send, so "none" is red; the SIEM not answering is grey "?". */
+  var SP = {}, SPAT = 0, SPC = { receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' }, SPL = { receiving: 'SIEM connected', silent: 'SIEM silent', registered: 'SIEM set up, no logs', none: 'not in SIEM', unknown: 'SIEM unknown' };
+  function spTip(x) { if (!x) return 'checking the SIEM…'; if (x.state === 'receiving') { var a = Math.round((Date.now() - x.last_log) / 60000); return 'SIEM connected - last log ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h'; } return SPL[x.state] + (x.why ? ' - ' + x.why : ''); }
+  function siemDot(host) { var k = String(host || '').toLowerCase(), x = SP[k]; return '<i class="sd ' + (x ? SPC[x.state] || '' : '') + '" data-siemdot="' + esc(k) + '" title="' + esc(spTip(x)) + '"></i>'; }
+  function siemPaint() { [].forEach.call(document.querySelectorAll('[data-siemdot]'), function (el) { var x = SP[el.getAttribute('data-siemdot')]; el.className = 'sd ' + (x ? SPC[x.state] || '' : ''); el.title = spTip(x); });
+    var all = ((V && V.hosts) || []).map(function (h) { return SP[String(h.name).toLowerCase()]; }).filter(Boolean), okn = all.filter(function (x) { return x.state === 'receiving'; }).length, known = all.filter(function (x) { return x.state !== 'unknown'; }).length, t = $('siemt');
+    if (t && all.length) { t.className = 't ' + (!known ? '' : okn === all.length ? 'ok' : 'warn'); t.querySelector('.v').textContent = known ? okn + ' / ' + all.length : '?'; t.querySelector('.s').textContent = known ? (all.length - okn ? (all.length - okn) + ' not sending logs' : 'Hyper-V hosts') : 'the SIEM did not answer'; } }
+  function siemLoad() {
+    var hs = ((V && V.hosts) || []).slice(0, 500); if (!hs.length) return;
+    if (Date.now() - SPAT < 120000 && Object.keys(SP).length) { siemPaint(); return; }
+    var keys = hs.map(function (h) { return String(h.name).toLowerCase(); });
+    var x = new XMLHttpRequest(); x.open('POST', '/api/soc/netops/siem-presence'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true; x.setRequestHeader('Content-Type', 'application/json');
+    var fail = function (why) { keys.forEach(function (k) { SP[k] = { state: 'unknown', why: why }; }); siemPaint(); };
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (x.status >= 200 && x.status < 300 && j && j.servers) { SPAT = Date.now(); j.servers.forEach(function (r, i) { if (keys[i]) SP[keys[i]] = r; }); siemPaint(); }
+      else fail(x.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + x.status); };
+    x.onerror = x.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
+    x.send(JSON.stringify({ servers: hs.map(function (h) { return { name: String(h.name || '').slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(h.ip || '') ? h.ip : '' }; }) }));
+  }
   function draw() {
     var v = V, K = v.kpis, C = window.zybCharts, sc = v.score, col = sc == null ? '#4a5162' : sc >= 85 ? '#2fd47a' : sc >= 60 ? '#e3b341' : '#ff7b72', R = 54, L = 2 * Math.PI * R;
     $('up').textContent = 'as of ' + new Date(v.at).toLocaleString();
     $('gauge').innerHTML = '<svg width="150" height="150" viewBox="0 0 150 150" role="img" aria-label="Optimization score ' + (sc == null ? 'not measured' : sc) + '"><circle cx="75" cy="75" r="' + R + '" fill="none" stroke="rgba(127,140,160,.2)" stroke-width="13"/><circle cx="75" cy="75" r="' + R + '" fill="none" stroke="' + col + '" stroke-width="13" stroke-linecap="round" stroke-dasharray="' + (L * (sc || 0) / 100).toFixed(1) + ' ' + L.toFixed(1) + '" transform="rotate(-90 75 75)"/><text x="75" y="80" text-anchor="middle" fill="#e7eaf0" font-size="34" font-weight="800">' + (sc == null ? '–' : sc) + '</text><text x="75" y="100" text-anchor="middle" fill="#8b93a4" font-size="11">optimized</text></svg>';
     $('kp').innerHTML = tile('Hosts', K.hosts, K.vms + ' VMs · ' + K.running + ' running') + tile('Memory to give back', K.mem_back_gb == null ? '–' : K.mem_back_gb + ' GB', 'oversized VMs', K.mem_back_gb ? 'ok' : '', 'memory-down') + tile('Memory needed', K.mem_need_gb ? K.mem_need_gb + ' GB' : '0', 'VMs running short', K.mem_need_gb ? 'crit' : '', 'memory-up')
-      + tile('vCPUs to remove', K.vcpu_back, 'idle vCPUs', K.vcpu_back ? 'ok' : '', 'vcpu-down') + tile('Disk to reclaim', K.disk_back_gb ? K.disk_back_gb + ' GB' : '0', 'VMs off 30+ days', '', 'idle') + tile('Recommendations', K.recommendations, K.high + ' high' + (K.learning ? ' · ' + K.learning + ' VM(s) learning' : ''), K.high ? 'warn' : '', 'high');
+      + tile('vCPUs to remove', K.vcpu_back, 'idle vCPUs', K.vcpu_back ? 'ok' : '', 'vcpu-down') + tile('Disk to reclaim', K.disk_back_gb ? K.disk_back_gb + ' GB' : '0', 'VMs off 30+ days', '', 'idle') + tile('Recommendations', K.recommendations, K.high + ' high' + (K.learning ? ' · ' + K.learning + ' VM(s) learning' : ''), K.high ? 'warn' : '', 'high') + '<div class="t" id="siemt"><div class="l">Sending to SIEM</div><div class="v">…</div><div class="s">Hyper-V hosts</div></div>'; setTimeout(siemLoad, 0);
     $('ins').innerHTML = v.insights.map(function (t) { return '<li><i></i><div>' + esc(t) + '</div></li>'; }).join('');
     var H = v.hosts;
     if (!C) return;
@@ -94,13 +116,13 @@ tr.rx{cursor:pointer}tr.rx:hover td,tr.rx:focus td{background:rgba(88,166,255,.0
     else { C.empty($('cv-vol'), 'No volume reported.'); C.empty($('cv-over'), 'No volume reported.'); }
     var N = v.nics.filter(function (n) { return n.peak_pct != null; }); if (N.length) C.bars($('cv-nic'), N.map(function (n) { return n.host + ' ' + n.name; }), [{ label: 'Peak % of link', data: N.map(function (n) { return n.peak_pct; }), colors: N.map(function (n) { return n.peak_pct >= 90 ? 'crit' : n.peak_pct >= 70 ? 'warn' : 'ok'; }) }], { horizontal: true, title: 'NIC peaks', onClick: function (i) { var n = N[i]; focus('NIC ' + n.host + ' ' + n.name, function (r) { return r.kind === 'nic-busy' && r.host === n.host && r.target === n.name; }, n.host + ' ' + n.name + ' peaked at ' + n.peak_pct + '% of its link - under the 70 % mark, nothing to change.'); } }); else C.empty($('cv-nic'), 'No NIC readings yet.');
     recs();
-    $('anom').innerHTML = table(['Host', 'Reading', 'Now', 'Usually', 'Robust z', 'When'], v.anomalies.map(function (a) { return '<tr class="anr" tabindex="0" role="button" data-host="' + esc(a.host) + '"><td><b>' + esc(a.host) + '</b></td><td>' + esc(a.metric) + '</td><td>' + esc(a.value) + '</td><td>' + esc(a.usual) + '</td><td>' + esc(a.z) + '</td><td class="sm">' + esc(new Date(a.at).toLocaleString()) + '</td></tr>'; }), 'Every host is within its own last 48 hours.');
+    $('anom').innerHTML = table(['Host', 'Reading', 'Now', 'Usually', 'Robust z', 'When'], v.anomalies.map(function (a) { return '<tr class="anr" tabindex="0" role="button" data-host="' + esc(a.host) + '"><td>' + siemDot(a.host) + '<b>' + esc(a.host) + '</b></td><td>' + esc(a.metric) + '</td><td>' + esc(a.value) + '</td><td>' + esc(a.usual) + '</td><td>' + esc(a.z) + '</td><td class="sm">' + esc(new Date(a.at).toLocaleString()) + '</td></tr>'; }), 'Every host is within its own last 48 hours.');
     $('note').textContent = v.note;
   }
   function recs() { var fp = $('fp').value, fk = $('fk').value, L = V.recommendations.filter(function (r) { return (!fp || r.priority === fp) && (!fk || r.kind === fk) && (!FOCUS || FOCUS.fn(r)); });
     $('rc').innerHTML = esc(L.length + ' of ' + V.recommendations.length + ' · most important first') + (FOCUS ? '<span class="chipf">' + esc(FOCUS.label) + ' <button type="button" id="clrf">✕ show all</button></span>' : '');
     REC = L;
-    $('rec').innerHTML = table(['', 'What', 'Why', 'Host', ''], L.map(function (r, i) { return '<tr class="rx" tabindex="0" role="button" aria-expanded="' + (OPEN === key(r) ? 'true' : 'false') + '" data-rx="' + i + '"><td><span class="pill ' + esc(r.priority) + '">' + esc(r.priority) + '</span></td><td><b>' + esc(r.title) + '</b></td><td class="sm">' + esc(r.why) + '</td><td class="sm">' + esc(r.host) + '</td><td class="sm fx-h">' + (r.fix ? (OPEN === key(r) ? 'Hide ▴' : 'How to fix ▾') : '') + '</td></tr>'
+    $('rec').innerHTML = table(['', 'What', 'Why', 'Host', ''], L.map(function (r, i) { return '<tr class="rx" tabindex="0" role="button" aria-expanded="' + (OPEN === key(r) ? 'true' : 'false') + '" data-rx="' + i + '"><td><span class="pill ' + esc(r.priority) + '">' + esc(r.priority) + '</span></td><td><b>' + esc(r.title) + '</b></td><td class="sm">' + esc(r.why) + '</td><td class="sm">' + siemDot(r.host) + esc(r.host) + '</td><td class="sm fx-h">' + (r.fix ? (OPEN === key(r) ? 'Hide ▴' : 'How to fix ▾') : '') + '</td></tr>'
       + (OPEN === key(r) && r.fix ? '<tr class="fxr"><td colspan="5">' + fixHtml(r.fix) + '</td></tr>' : ''); }), FOCUS && FOCUS.empty ? FOCUS.empty : 'Nothing to optimize in this view.'); }
   // how to fix a recommendation (engine/hyperv-fix.js): checks, the change, how to confirm - commands a person runs, copied from here
   // a click on a chart, tile or row shows the recommendations behind it, with the first one's fix open

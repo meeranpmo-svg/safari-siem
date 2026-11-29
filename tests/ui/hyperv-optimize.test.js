@@ -21,10 +21,12 @@ function world() {
   return { latest: [A, B], daily, samples, now: NOW };
 }
 (async () => {
-  let V = O.analyse(world());
+  let V = O.analyse(world()), SIEMUP = true; const siemQ = [];
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, { user: 'vera.syn', role: 'viewer' });
     if (u.pathname === '/api/itam/hyperv/optimize') return json(200, V);
+    if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q); if (!SIEMUP) return json(502, { error: 'down' });
+      json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'HV-SYN-01' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 4000 } : { state: 'none', why: 'no log from this server in 30 days <b>x</b>' })) }); }); return; }
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -36,6 +38,11 @@ function world() {
     const kp = (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ');
     ok(/Hosts 2/.test(kp) && /Memory to give back 51\.5 GB/.test(kp) && /vCPUs to remove 4/.test(kp), 'tiles: ' + kp);
     ok(/optimized/.test(await p.textContent('#gauge')) && /can be given back/.test(await p.textContent('#ins')), 'score and what the AI noticed');
+    // SIEM: does each Hyper-V host send its logs - a tile, a dot beside the host in the recommendations and readings
+    await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
+    ok(/1 \/ 2/.test(await p.textContent('#siemt')) && /1 not sending logs/.test(await p.textContent('#siemt')) && siemQ.length >= 1 && siemQ[0].servers.map((x) => x.name).join() === 'HV-SYN-01,HV-SYN-02', 'the tile; asked for the hosts');
+    ok(await p.$('#rec .sd.ok[data-siemdot="hv-syn-01"]') && /SIEM connected - last log 1 min ago/.test(await p.getAttribute('#rec .sd[data-siemdot="hv-syn-01"]', 'title')), 'a recommendation: its host\'s SIEM state, why on hover');
+    ok((await p.$$('#anom .sd[data-siemdot]')).length >= 1, 'the unusual readings: the same dot');
     ok((await p.$$('canvas')).length === 8, 'eight charts');
     ok(!(await p.$eval('#mvc', (x) => x.hidden)) && /HV-SYN-01/.test(await p.textContent('#mv')) && /HV-SYN-02/.test(await p.textContent('#mv')), 'the move between two hosts of one site');
     await p.selectOption('#fk', 'memory-down'); ok((await p.$$('#rec tbody tr')).length >= 1 && /BIG-SYN/.test(await p.textContent('#rec')), 'filter by kind');
