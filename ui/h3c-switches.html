@@ -158,12 +158,12 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   }
   function panel() {
     var P = S.ports, members = {};
-    P.forEach(function (p) { (members[p.member] = members[p.member] || []).push(p); });
-    var keys = Object.keys(members).sort(function (a, b) { return a - b; });
+    P.forEach(function (p) { var k = p.card || String(p.member); (members[k] = members[k] || []).push(p); });
+    var keys = Object.keys(members).sort(function (a, b) { var x = members[a][0], y = members[b][0]; return x.member - y.member || x.slot - y.slot; });
     $('panel').innerHTML = keys.length ? keys.map(function (m) {
       var L = members[m], cu = L.filter(function (p) { return !p.fibre; }), fi = L.filter(function (p) { return p.fibre; });
       var port = function (p) { return '<button type="button" class="pt ' + esc(p.state) + (p.fibre ? ' fibre' : '') + (p.uplink ? ' ul' : '') + (PORT === p.name ? ' sel' : '') + '" data-port="' + esc(p.name) + '" title="' + esc(p.short + ' · ' + p.state + (p.description ? ' · ' + p.description : '') + (p.neighbour ? ' · → ' + p.neighbour.system : '')) + '" aria-label="' + esc(p.short + ', ' + p.state) + '">' + esc(p.index) + '</button>'; };
-      return '<div class="chassis"><div class="hd"><b>' + esc(S.name) + (keys.length > 1 ? ' · IRF member ' + esc(m) : '') + '</b><span>' + esc(S.model || 'H3C') + '</span></div><div class="panel"><div class="blk">' + cu.map(port).join('') + '</div>' + (fi.length ? '<div class="blk">' + fi.map(port).join('') + '</div>' : '') + '</div></div>';
+      return '<div class="chassis"><div class="hd"><b>' + esc(S.name) + (keys.length > 1 ? ' · ' + esc(members[m][0].card || 'IRF member ' + m) : '') + '</b><span>' + esc(S.model || 'H3C') + '</span></div><div class="panel"><div class="blk">' + cu.map(port).join('') + '</div>' + (fi.length ? '<div class="blk">' + fi.map(port).join('') + '</div>' : '') + '</div></div>';
     }).join('') : (S.no_ports ? '<div class="empty" id="noports"><b>No ports: ' + esc(S.no_ports.text) + '</b><div class="sm" style="margin-top:6px">' + esc(S.no_ports.fix) + '</div></div>' : '<div class="empty">No ports yet: ' + esc(S.can_read ? 'press Read now (operator), or wait for the next poll.' : 'the switch has no SNMP poll or read-only SSH login yet.') + '</div>');
   }
   function tab() {

@@ -28,7 +28,7 @@ const VENDOR = 'h3c-comware';
 const LONG = { Eth: 'Ethernet', GE: 'GigabitEthernet', XGE: 'Ten-GigabitEthernet', WGE: 'Twenty-FiveGigE', FGE: 'FortyGigE', HGE: 'HundredGigE', BAGG: 'Bridge-Aggregation', MGE: 'M-GigabitEthernet', 'M-GE': 'M-GigabitEthernet' };
 const SHORT = Object.fromEntries(Object.entries(LONG).filter(([k]) => k !== 'MGE').map(([k, v]) => [v.toLowerCase(), k]));
 // Ethernet / Eth: the 100 Mbit/s ports of older Comware 5 switches (S3100, S5120-SI ...)
-const PORT_RE = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|Bridge-Aggregation|Ethernet|GE|XGE|WGE|FGE|HGE|BAGG|Eth)(\d+(?:\/\d+){0,2})$/i;
+const PORT_RE = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|Bridge-Aggregation|Ethernet|GE|XGE|WGE|FGE|HGE|BAGG|Eth)(\d+(?:\/\d+){0,3})$/i;   // up to 4 numbers: member/slot/subslot/port on an IRF of chassis (S7500X)
 const MAC_RE = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/;
 const READ_A = ['display interface brief', 'display vlan brief', 'display lldp neighbor-information list', 'display mac-address', 'display stp brief', 'display link-aggregation summary', 'display arp', 'display irf'];
 const READ_B = ['display stp tc', 'display power', 'display fan', 'display environment', 'display version'];
@@ -165,8 +165,17 @@ function parsePortDetail(iface, diag) {   // display interface X + display trans
 
 /* ---------- views (pure) ---------- */
 function speedMbps(s) { const m = /^(\d+(?:\.\d+)?)([MG])/i.exec(String(s || '')); return m ? Number(m[1]) * (m[2].toUpperCase() === 'G' ? 1000 : 1) : null; }
+// a modular chassis (S7500X / S7600 / S10500 / S12500 / S9800): GE3/0/1 is slot 3, not IRF member 3; an IRF of chassis adds the member first
+const CHASSIS = /^(?:LS-)?S(?:7[56]|10[05]|12[5-9]|98)\d{2}/i;
+function placeOf(name, chassis) {
+  const n = (/(\d+(?:\/\d+){0,3})$/.exec(name) || [, ''])[1].split('/').map(Number);
+  if (n.length === 4) return { member: n[0], slot: n[1], index: n[3], card: 'IRF member ' + n[0] + ' · slot ' + n[1] };
+  if (n.length === 3) return chassis ? { member: 1, slot: n[0], index: n[2], card: 'slot ' + n[0] } : { member: n[0], slot: n[1], index: n[2], card: 'IRF member ' + n[0] };
+  return { member: 1, slot: 0, index: n[n.length - 1] || 0, card: '' };
+}
 function portsOf(d, snap, rd) {
-  const byName = new Map();
+  const byName = new Map(), model = String((rd && rd.version && rd.version.model) || (d.cli_facts && d.cli_facts.model) || d.model || (snap && snap.system && snap.system.descr) || '');
+  const chassis = CHASSIS.test(model) || /\bS(?:7[56]|10[05]|12[5-9]|98)\d{2}/i.test(model);
   for (const i of (snap && snap.interfaces) || []) if (isPort(i.name)) byName.set(longName(i.name), { name: longName(i.name), oper: i.oper, admin: i.admin, speed_mbps: i.speed_mbps || null, description: i.alias || '', util: i.util_in == null && i.util_out == null ? null : Math.max(i.util_in || 0, i.util_out || 0), in_bps: i.in_bps, out_bps: i.out_bps, err_per_min: i.err_per_min == null ? null : i.err_per_min, disc_per_min: i.disc_per_min == null ? null : i.disc_per_min, errors: (i.in_errors || 0) + (i.out_errors || 0), changed: i.changed || '' });
   const r = rd || {};
   for (const b of r.ports || []) {
@@ -181,11 +190,11 @@ function portsOf(d, snap, rd) {
   const macCount = {}; for (const m of r.macs || []) macCount[m.port] = (macCount[m.port] || 0) + 1;
   const aggMember = new Set(); for (const v of r.agg_members || []) aggMember.add(v);
   const out = [...byName.values()].map((p) => {
-    const m = /(\d+)\/(\d+)\/(\d+)$/.exec(p.name) || [], nb = lldp.get(p.name), st = stp.get(p.name);
+    const pl = placeOf(p.name, chassis), nb = lldp.get(p.name), st = stp.get(p.name);
     const state = p.admin === 'down' || p.link === 'adm' ? 'adm' : p.oper === 'up' ? ((p.err_per_min || 0) > 0 ? 'err' : (p.util || 0) >= 80 ? 'hot' : 'up') : 'down';
     const fibre = /^(Ten|Twenty|Forty|Hundred)/i.test(p.name);   // before the first read (no link type yet) a 10G+ port on a switch is taken as its uplink
     const uplink = (p.type && p.type !== 'access') || aggMember.has(p.name) || !!(nb && !/^SEP|phone|cam|ap\b/i.test(nb.system) && st && st.role === 'ROOT') || (!p.type && fibre);
-    return { name: p.name, short: shortName(p.name), member: m[1] ? +m[1] : 1, slot: m[2] ? +m[2] : 0, index: m[3] ? +m[3] : 0, fibre,
+    return { name: p.name, short: shortName(p.name), member: pl.member, slot: pl.slot, index: pl.index, card: pl.card, fibre,
       state, oper: p.oper || 'unknown', admin: p.admin || 'unknown', speed_mbps: p.speed_mbps, speed: p.speed || '', duplex: p.duplex || '', type: p.type || '', pvid: p.pvid == null ? null : p.pvid,
       description: p.description || '', util: p.util, in_bps: p.in_bps == null ? null : p.in_bps, out_bps: p.out_bps == null ? null : p.out_bps, err_per_min: p.err_per_min, disc_per_min: p.disc_per_min, errors: p.errors || 0,
       changed: p.changed || '', uplink, neighbour: nb ? { system: nb.system, port: nb.remote_port } : null, macs: macCount[p.name] || 0, stp: st ? { role: st.role, state: st.state } : null, tc: tc[p.name] || 0 };
@@ -308,7 +317,7 @@ function createH3c({ N, state, log, now }) {
     const moves = [];
     for (const m of macs) { const p0 = was.get(m.mac + '|' + m.vlan); if (p0 && p0 !== m.port && !up.has(p0) && !up.has(m.port)) moves.push({ mac: m.mac, vlan: m.vlan, from: p0, to: m.port }); }
     const rec = { id: d.id, at: clock(), by: by || '', ports, vlans: parseVlans(o(a, 1)), lldp: parseLldp(o(a, 2)), macs: macs.slice(0, 8000), stp: parseStp(o(a, 4)), agg,
-      agg_members: (o(a, 5).match(/\b(?:GE|XGE|WGE|FGE|HGE)\d+\/\d+\/\d+/g) || []).map(longName), arp: parseArp(o(a, 6)).slice(0, 8000), irf: parseIrf(o(a, 7)), irf_prev: prev.irf && prev.irf.length ? prev.irf : null,
+      agg_members: (o(a, 5).match(/\b(?:GE|XGE|WGE|FGE|HGE)\d+(?:\/\d+){2,3}/g) || []).map(longName), arp: parseArp(o(a, 6)).slice(0, 8000), irf: parseIrf(o(a, 7)), irf_prev: prev.irf && prev.irf.length ? prev.irf : null,
       tc: parseTc(o(b, 0)), power: parseUnits(o(b, 1), 'PSU|Power(?:ID)?'), fans: parseUnits(o(b, 2), 'Fan(?:ID)?'), temps: parseTemps(o(b, 3)), version: parseVersion(o(b, 4)),
       moves: moves.slice(0, 50), mac_ports: macs.map((m) => ({ mac: m.mac, vlan: m.vlan, port: m.port })).slice(0, 8000), diag: ports.length ? null : briefDiag(briefOut) };
     col.put(rec); errs.remove(d.id);

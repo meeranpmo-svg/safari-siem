@@ -205,7 +205,8 @@ const TEMPLATES = {
    "save force". Same rules as IOS: exact lines built here from validated parameters, uplinks (trunk / hybrid / aggregation)
    refused for anything that could cut traffic, prechecks, backup, verification, automatic rollback. */
 const CW_LONG = { GE: 'GigabitEthernet', XGE: 'Ten-GigabitEthernet', WGE: 'Twenty-FiveGigE', FGE: 'FortyGigE', HGE: 'HundredGigE', BAGG: 'Bridge-Aggregation' };
-const CW_IF = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|GE|XGE|WGE|FGE|HGE)(\d{1,2}\/\d{1,2}\/\d{1,3})$/i;
+// 3 numbers (member or slot / subslot / port) or 4 (an IRF of chassis: member / slot / subslot / port)
+const CW_IF = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|GE|XGE|WGE|FGE|HGE)(\d{1,2}(?:\/\d{1,2}){1,2}\/\d{1,3})$/i;
 const CW_AGG = /^(Bridge-Aggregation|BAGG)(\d{1,4})$/i;
 function cwIf(v, { agg } = {}) {   // → the full Comware name (GE1/0/3 → GigabitEthernet1/0/3)
   const s = String(v == null ? '' : v).trim();

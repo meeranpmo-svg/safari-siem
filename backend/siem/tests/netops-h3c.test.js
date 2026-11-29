@@ -203,6 +203,28 @@ test('h3c no ports, said with the next step: no SSH, host key not trusted, not r
   sw.S.override = null; assert.equal((await R()).status, 200); assert.equal((await V()).body.no_ports, null);
 });
 
+test('h3c chassis S7503X-M-G: slot / subslot / port standalone, member / slot / subslot / port in IRF; front panel by line card; changes accept both', async () => {
+  const { api, N, sw } = await setup();
+  N.inventory.put({ id: 'core-syn', name: 'CORE-SYN', vendor: 'h3c-comware', ip: '10.9.4.2', role: 'core' }, 'admin'); N.inventory.setCredentials('core-syn', { ssh: { username: 'ro-syn', password: 'Read-only-1' } }, 'admin');
+  await N.cli.fetchHostKey('core-syn'); N.cli.trustHostKey('core-syn', 'SHA256:h3c', 'admin');
+  const BR = (rows) => 'Brief information on interfaces in bridge mode:\nInterface            Link Speed   Duplex Type PVID Description\n' + rows.join('\n');
+  const V = 'H3C Comware Software, Version 7.1.070, Release 7585P05\nH3C S7503X-M-G uptime is 12 weeks, 1 day, 3 hours, 5 minutes';
+  // standalone chassis: GE3/0/1 is slot 3
+  sw.S.override = { 'display version': V, 'display interface brief': BR(['GE3/0/1              UP   1G(a)   F(a)   A    10   SRV-SYN-1', 'GE3/0/2              DOWN auto    A      A    10', 'XGE4/0/1             UP   10G     F      T    1    to-ACC-SYN', 'XGE4/0/2             UP   10G     F      T    1    to-ACC-SYN-2']) };
+  let r = await api.call('POST', U + '/switches/core-syn/read', { role: 'operator', user: 'nora.syn' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.ports, 4);
+  let v = await api.call('GET', U + '/switches/core-syn', { role: 'viewer' });
+  assert.deepEqual([...new Set(v.body.ports.map((p) => p.card))], ['slot 3', 'slot 4'], 'line cards, not IRF members'); assert.ok(v.body.ports.every((p) => p.member === 1));
+  // IRF of two chassis: member / slot / subslot / port
+  sw.S.override = { 'display version': V, 'display interface brief': BR(['GE1/3/0/1            UP   1G(a)   F(a)   A    10   SRV-SYN-1', 'XGE1/4/0/1           UP   10G     F      T    1    to-ACC-SYN', 'GE2/3/0/1            UP   1G(a)   F(a)   A    10   SRV-SYN-2', 'XGE2/4/0/1           UP   10G     F      T    1    to-ACC-SYN']),
+    'display link-aggregation summary': 'AGG        AGG           Partner ID              Selected  Unselected  Individual  Share\nInterface  Mode                                  Ports     Ports       Ports       Type\nBAGG1      D             0x8000, 3c8c-4012-0009  2         0           0           Shar\n XGE1/4/0/1 XGE2/4/0/1' };
+  r = await api.call('POST', U + '/switches/core-syn/read', { role: 'operator', user: 'nora.syn' }); assert.equal(r.body.ports, 4);
+  v = await api.call('GET', U + '/switches/core-syn', { role: 'viewer' }); const P = Object.fromEntries(v.body.ports.map((p) => [p.short, p]));
+  assert.equal(P['GE2/3/0/1'].member, 2); assert.equal(P['GE2/3/0/1'].slot, 3); assert.equal(P['GE2/3/0/1'].card, 'IRF member 2 · slot 3'); assert.equal(P['XGE1/4/0/1'].uplink, true);
+  assert.equal(v.body.ports.map((p) => p.short).join(' '), 'GE1/3/0/1 XGE1/4/0/1 GE2/3/0/1 XGE2/4/0/1', 'member, then slot');
+  assert.equal(cwIf('GE2/3/0/12'), 'GigabitEthernet2/3/0/12'); assert.equal(cwIf('XGE3/0/1'), 'Ten-GigabitEthernet3/0/1'); assert.throws(() => cwIf('GE1/2/3/4/5'));
+  sw.S.override = null;
+});
+
 test('h3c read refused without the read-only SSH login / trusted host key (409 with what to do)', async () => {
   const { api, N } = await setup();
   N.inventory.put({ id: 'br-sw-syn', name: 'BR-SW-SYN', vendor: 'h3c-comware', ip: '10.9.1.2' }, 'admin');
