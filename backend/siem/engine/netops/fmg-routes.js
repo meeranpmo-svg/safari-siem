@@ -8,6 +8,8 @@
  *   POST {P}/fortimanager/test               sign in, list ADOMs and devices (read key)                                admin
  *   POST {P}/fortimanager/poll               poll now                                                                 operator
  *   GET  {P}/fortimanager/fleet              KPIs, devices with health + findings, models / firmware, SD-WAN links     viewer
+ *   GET  {P}/fortimanager/setup?ip=&fleet=1  syslog / NetFlow / sFlow commands for a FortiGate (fleet=1 or no ip: a template), the operator
+ *                                            SIEM's address towards it and its ports filled in (netops/fgt-setup.js)
  *   GET  {P}/fortimanager/devices/:id        one FortiGate                                                            viewer
  *   GET  {P}/fortimanager/changes            change plans                                                             viewer
  *   POST {P}/fortimanager/changes            propose {type, devices[], package?, version?, window?, policyid?, op?, reason} operator
@@ -23,6 +25,7 @@ const { body, param } = require('../util/check');
 const { HttpError, wrap, audit, prefixOf } = require('../soc/routeutil');
 const { guard } = require('../util/errors');
 const { createFmg, NAME } = require('./fmg');
+const { fortigateCommands } = require('./fgt-setup');
 
 const FP = /^(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/;
 function register(api, deps) {
@@ -99,6 +102,17 @@ function register(api, deps) {
     const s = await F.poll(); audit(ctx, 'netops.fortimanager.poll', '', { devices: s.devices, error: s.last_error ? 'yes' : 'no' }); return s;
   }));
   api.route('GET', `${P}/fortimanager/fleet`, wrap(deps, null, () => F.fleet()));
+  // the SIEM's address as the FortiGate sees it: configured (onboard.siem_ip), else the route's source address (a UDP "connect" sends nothing)
+  const srcIp = deps.fgtLocalIp || ((ip) => new Promise((ok) => { let s; const done = (v) => { try { s.close(); } catch (e) { /* never opened: nothing to free */ } ok(v); };
+    try { s = require('node:dgram').createSocket('udp4'); s.on('error', () => done(null)); s.connect(9, ip, () => { let a = null; try { a = s.address().address; } catch (e) { a = null; /* no route */ } done(a); }); } catch (e) { ok(null); /* no route from here */ } }));
+  api.route('GET', `${P}/fortimanager/setup`, wrap(deps, 'operator', async (ctx) => {
+    const ip = String((ctx.query && ctx.query.ip) || '').trim(); if (ip && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) throw new HttpError(400, 'ip: a FortiGate IPv4 address');
+    const ob = cfg.onboard || {}, sl = cfg.syslog || {}, nfc = cfg.netflow || {}, st = deps.state ? (deps.state.collection('netflow_cfg').get('settings') || {}) : {};
+    let siem = ob.siem_ip || null; if (!siem && ip) siem = await Promise.race([srcIp(ip), new Promise((r) => setTimeout(() => r(null), 1500))]);
+    if (!siem && sl.host && !/^(0\.0\.0\.0|127\.0\.0\.1|::)$/.test(sl.host)) siem = sl.host;
+    const ports = Object.assign({ netflow: 2055, ipfix: 4739, sflow: 6343 }, nfc.ports || {}, st.ports || {});
+    return fortigateCommands({ siemIp: siem, syslogPort: (sl.tcp && sl.tcp.port) || 5514, netflowPort: ports.netflow, sflowPort: ports.sflow, sourceIp: ip || null, fleet: !ip || String((ctx.query && ctx.query.fleet) || '') === '1' });
+  }));
   api.route('GET', `${P}/fortimanager/devices/:id`, wrap(deps, null, (ctx) => { const id = String(ctx.params.id || ''); if (!/^[A-Za-z0-9 ._()-]{1,63}$/.test(id)) throw new HttpError(400, 'id: a FortiGate serial or name'); return F.device(id); }));
   api.route('GET', `${P}/fortimanager/changes`, wrap(deps, null, () => ({ changes: F.changes(), types: F.TYPES, write_enabled: F.status().write_enabled })));
   api.route('POST', `${P}/fortimanager/changes`, wrap(deps, 'operator', async (ctx) => {

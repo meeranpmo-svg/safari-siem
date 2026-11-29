@@ -232,3 +232,29 @@ test('a FortiManager that does not answer: the test and the poll say why (droppe
   r = await F2.testConnection(); assert.equal(r.steps[0].text, 'FortiManager refused the API key (HTTP 401)'); assert.equal(probes.length, n0);
   assert.match(M.netExplain('unresolved', 'fmg.corp.example', 443), /does not resolve/);
 });
+
+test('FortiGate set-up commands: syslogd2 over TCP, NetFlow v9 (recommended) and sFlow in both FortiOS forms, rollbacks; the SIEM address and ports filled in; operator only', async () => {
+  const S = require('../engine/netops/fgt-setup');
+  const x = S.fortigateCommands({ siemIp: '10.0.0.50', syslogPort: 5514, netflowPort: 2055, sflowPort: 6343, sourceIp: '10.20.0.1' });
+  assert.ok(x.syslog.includes('config log syslogd2 setting') && x.syslog.includes('    set server "10.0.0.50"') && x.syslog.includes('    set mode reliable') && x.syslog.includes('    set port 5514') && x.syslog.includes('    set source-ip 10.20.0.1'));
+  assert.ok(!x.syslog.some((l) => /^config log syslogd setting/.test(l)), 'the first syslog destination (e.g. NewEvol) is never touched');
+  assert.ok(x.netflow.includes('            set collector-ip 10.0.0.50') && x.netflow.includes('            set collector-port 2055') && x.netflow_old.includes('    set collector-ip 10.0.0.50'));
+  assert.ok(x.sflow.includes('            set collector-port 6343') && x.interfaces.netflow.includes('        set netflow-sampler both') && x.interfaces.sflow.includes('        set sflow-sampler enable'));
+  assert.deepEqual(x.rollback_syslog, ['config log syslogd2 setting', '    set status disable', 'end']); assert.ok(x.rollback_netflow.includes('        delete 1'));
+  assert.ok(x.notes.some((n) => /NetFlow v9 .* recommended/.test(n)) && x.notes.some((n) => /syslogd3/.test(n)));
+  const fl = S.fortigateCommands({ siemIp: '10.0.0.50', fleet: true, sourceIp: '10.20.0.1' }); assert.ok(!fl.syslog.some((l) => /source-ip/.test(l)), 'a fleet template has no per-device source-ip'); assert.ok(fl.notes.some((n) => /CLI template/.test(n)));
+  const bad = S.fortigateCommands({ siemIp: '10.0.0.50"; execute reboot', syslogPort: '5514; x', sourceIp: 'x' }); assert.equal(bad.siem_ip, '<SIEM_IP>'); assert.equal(bad.syslog_port, 5514); assert.ok(!bad.syslog.some((l) => /source-ip/.test(l)), 'only checked values are filled in');
+  // the route
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgts-')), cfgFile = path.join(dir, 'config.json'), secFile = path.join(dir, 'secrets.json'); fs.writeFileSync(cfgFile, '{}'); fs.writeFileSync(secFile, '{}');
+  const config = { syslog: { tcp: { port: 5514 } }, netflow: { ports: { netflow: 2056 } } }; Object.defineProperty(config, '_paths', { value: { config: cfgFile, secrets: secFile } }); Object.defineProperty(config, 'secrets', { value: {}, writable: true });
+  const state = createState({ dir }), R = {};
+  require('../engine/netops/fmg-routes').register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { config, state, log: { error() {}, info() {}, warn() {} }, noTimer: true, fgtLocalIp: async () => '10.0.0.77' });
+  const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
+  const call = async (role, query) => { const o = {}; const ctx = { role, user: role + '.syn', query, params: {}, ok(v) { o.s = 200; o.b = v; }, fail(c, m) { o.s = c; o.e = m; }, need(r) { if ((RANK[role] || 0) >= (RANK[r] || 0)) return true; o.s = 403; return false; }, audit() {} };
+    const rv = await R['GET /api/soc/fortimanager/setup'](ctx); if (o.s === undefined) { o.s = 200; o.b = rv; } return o; };
+  assert.equal((await call('viewer', { ip: '10.20.0.1' })).s, 403);
+  assert.equal((await call('operator', { ip: '10.20.0.1; reboot' })).s, 400);
+  let r = await call('operator', { ip: '10.20.0.1' }); assert.equal(r.s, 200); assert.equal(r.b.siem_ip, '10.0.0.77', 'the SIEM address towards the FortiGate'); assert.equal(r.b.netflow_port, 2056, 'the collector port from the configuration');
+  state.collection('netflow_cfg').put({ id: 'settings', ports: { sflow: 6400 } }); r = await call('operator', {}); assert.equal(r.b.sflow_port, 6400, 'the port from the NetFlow settings'); assert.ok(r.b.notes.some((n) => /CLI template/.test(n)), 'no ip: the fleet');
+  r = await call('operator', { ip: '10.20.0.1', fleet: '1' }); assert.equal(r.b.siem_ip, '10.0.0.77'); assert.ok(!r.b.syslog.some((l) => /source-ip/.test(l)), 'fleet=1: the address from one FortiGate, no per-device source-ip');
+});

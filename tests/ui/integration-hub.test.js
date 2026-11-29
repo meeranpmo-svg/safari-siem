@@ -76,6 +76,12 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/test$/.test(u)) return body(() => json(200, { zia: { ok: true, counts: { users: 900, url_categories: 41 } }, zpa: { ok: false, error: 'HTTP 401 invalid client secret' } }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/sync$/.test(u)) return body(() => { ZS[0].last = { at: Date.now(), errors: [] }; json(200, { synced: true, errors: [] }); });
     if (u === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: NET });
+    if (u === '/api/soc/fortimanager/settings' && req.method === 'GET') return json(200, { enabled: true, api_key_set: true, base_url: 'https://10.0.100.2', status: { devices: 2, last_poll_at: new Date().toISOString() } });
+    if (u === '/api/soc/fortimanager/fleet') return json(200, { devices: [{ name: 'FGT-HQ-SYN', ip: '10.20.0.1', site: 'HQ', via: 'fmg' }, { name: 'FGT-JED-SYN', ip: '10.30.0.1', site: 'JED', via: 'fmg' }, { name: 'FGT-BR-SYN', ip: 'br.fortiddns.example', via: 'direct' }] });
+    if (u === '/api/soc/fortimanager/direct') return json(200, { devices: [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true }] });
+    if (u === '/api/soc/fortimanager/setup') { const q = new URL(req.url, 'http://x').searchParams; calls.push(['GET', u, { ip: q.get('ip'), fleet: q.get('fleet') }]);
+      return json(200, { siem_ip: '10.0.0.50', netflow_port: 2055, sflow_port: 6343, syslog: ['config log syslogd2 setting', '    set server "10.0.0.50"', '    set mode reliable', '    set port 5514', 'end'], netflow: ['config system netflow', '    config collectors', '        edit 1', '            set collector-ip 10.0.0.50', '        next', '    end', 'end'], netflow_old: ['config system netflow', '    set collector-ip 10.0.0.50', 'end'],
+        sflow: ['config system sflow', 'end'], interfaces: { netflow: ['config system interface', '    edit "<WAN_PORT>"', '        set netflow-sampler both', '    next', 'end'], sflow: ['config system interface', 'end'] }, rollback_syslog: ['config log syslogd2 setting', '    set status disable', 'end'], rollback_netflow: ['config system netflow', 'end'], notes: [q.get('fleet') ? 'Through FortiManager: a CLI template (synthetic).' : 'syslogd2 (synthetic).'] }); }
     if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: OB, sites: [{ id: 'hq', name: 'HQ (synthetic)' }, { id: 'dc', name: 'DC (synthetic)' }] });
     if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { OB.push({ id: b.id, kind: b.kind, match_ip: b.match_ip, site: b.site, state: 'waiting' }); json(200, { source: b }); });
     if (u === '/api/soc/netflow/status') return json(200, { settings: { enabled: NF.enabled, ports: { sflow: 6343 } }, exporters: NF.exporters, unknown_senders: [] });
@@ -345,6 +351,28 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.selectOption('#mf [name=on]', 'yes'); await page.click('#msave');
     ok(await wait(() => /sFlow: allowed, nothing yet/.test(document.getElementById('cn-h3c').innerText)), 'sFlow: allowed and collection on, on the card');
     const ex = calls.find((c) => c[1] === '/api/soc/netflow/exporters'); ok(ex && ex[2].ip === '10.99.0.2' && ex[2].sampling === 4096 && calls.some((c) => c[1] === '/api/soc/netflow/settings' && c[2].enabled === true), 'sFlow: the exporter allowed with its sampling, the listeners on');
+    ok(!dialogs, 'still no browser pop-ups');
+    // FortiGate syslog and flows: the FortiManager fleet in one go; a standalone FortiGate known by a DDNS name asks for its IP
+    ok(await wait(() => !!document.querySelector('#cn-fmg [data-act="x-syslog"]')), 'FortiManager: Syslog and Flows buttons');
+    await page.click('#cn-fmg [data-act="x-syslog"]'); await page.waitForSelector('#mf select[name=reg]');
+    let mt = await page.textContent('#modal'); ok(/FGT-HQ-SYN/.test(mt) && /FGT-JED-SYN/.test(mt) && !/FGT-BR-SYN/.test(mt) && /config log syslogd2 setting/.test(mt) && /CLI template/.test(mt), 'the fleet: its FortiGates (not the standalone one), syslogd2, the CLI template note');
+    ok(calls.some((c) => c[1] === '/api/soc/fortimanager/setup' && c[2].ip === '10.20.0.1' && c[2].fleet === '1'), 'the SIEM address from one FortiGate, as a fleet template');
+    await page.selectOption('#mf [name=site]', 'hq'); await page.click('#msave'); await page.waitForTimeout(500);
+    const fs2 = calls.filter((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST' && c[2].kind === 'fortigate'); ok(fs2.length === 2 && fs2.map((c) => c[2].match_ip).join() === '10.20.0.1,10.30.0.1' && fs2[0][2].id === 'fgt-fgt-hq-syn', 'both FortiGates registered as FortiGate log sources by IP');
+    await page.click('#cn-fmg [data-act="x-flows"]'); await page.waitForSelector('#mf select[name=allow]'); mt = await page.textContent('#modal');
+    ok(/NetFlow v9 \(recommended/.test(mt) && /set netflow-sampler both/.test(mt) && /Older FortiOS/.test(mt) && /sFlow instead/.test(mt), 'flows: NetFlow v9 in both forms, the interfaces, sFlow as the alternative');
+    await page.click('#msave'); await page.waitForTimeout(500); ok(calls.filter((c) => c[1] === '/api/soc/netflow/exporters' && /^10\.(20|30)\.0\.1$/.test(c[2].ip)).length === 2, 'both allowed as flow exporters');
+    await page.click('#cn-fgdirect [data-act="x-syslog"]'); await page.waitForSelector('#mf [name=ip]');
+    ok(/br\.fortiddns\.example is a name/.test(await page.textContent('#modal')), 'a standalone FortiGate by DDNS name: its IP is asked');
+    await page.selectOption('#mf [name=site]', 'dc'); await page.click('#msave'); ok(await wait(() => /IP address: like/.test(document.body.innerText)), 'no IP: refused');
+    await page.fill('#mf [name=ip]', '10.40.0.1'); await page.click('#msave'); await page.waitForTimeout(400);
+    ok(calls.some((c) => c[1] === '/api/soc/onboard/sources' && c[0] === 'POST' && c[2].match_ip === '10.40.0.1' && c[2].label === 'FGT-BR-SYN'), 'registered with the IP given');
+    NET.push({ id: 'fw-syn', name: 'FW-SYN', vendor: 'fortigate', ip: '10.50.0.1', credentials: {} }, { id: 'pa-syn', name: 'PA-SYN', vendor: 'paloalto', ip: '10.50.0.2', credentials: {} });
+    await page.reload(); await page.waitForSelector('#cn-net');
+    ok(await wait(() => !!document.querySelector('#cn-net [data-act="x-flows"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-flows"][data-id="pa-syn"]')), 'network devices: Syslog / Flows on FortiGate rows only');
+    ok(/syslog: registered|syslog: not set up/.test(await txt('#cn-net')), 'a FortiGate row shows its syslog state');
+    await page.click('#cn-net [data-act="x-flows"][data-id="fw-syn"]'); await page.waitForSelector('#mf select[name=allow]');
+    ok(calls.some((c) => c[1] === '/api/soc/fortimanager/setup' && c[2].ip === '10.50.0.1' && !c[2].fleet), 'one FortiGate: its own source-ip'); await page.click('#mcancel');
     ok(!dialogs, 'still no browser pop-ups');
     // SSH only: no SNMP poll, no SNMP credentials; an id already used by another IP is refused
     await page.click('#cn-h3c [data-act=add]'); await page.waitForSelector('#mf select[name=role]');
