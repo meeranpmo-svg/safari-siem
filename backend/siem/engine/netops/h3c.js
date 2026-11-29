@@ -358,7 +358,7 @@ function setupCommands({ comware, release, chassis, platformIp, acl = 2090, siem
     'Rollback switches SNMP v1 / v2c back on only if you add "snmp-agent sys-info version v2c" - do it if something still needs a community.',
     ip === '<PLATFORM_IP>' ? 'Replace <PLATFORM_IP> with the platform server\'s address as the switch sees it.' : 'The ACL allows ' + ip + ' - the platform server\'s address towards this switch.',
   ].filter(Boolean);
-  const hub = ['Integration Hub → Firewalls & network devices: vendor H3C / HPE Comware, the SSH read-only user zyb-ro with its password, then confirm the SSH host key it shows (compare: display public-key local rsa public).', 'If you set up SNMP: the SNMPv3 user zyb-snmp (SHA authentication, AES privacy) with its two passwords, on the same device.', 'Log Sources & Agents: add the switch as H3C / HPE Comware with its IP (needed on Comware 5, recommended on Comware 7).', 'If you set up sFlow: NetFlow Analytics → Settings - flow collection on, the switch added as an exporter.'];
+  const hub = ['Integration Hub → H3C switches: the SSH read-only user zyb-ro with its password, then confirm the SSH host key it shows (compare: display public-key local rsa public).', 'If you set up SNMP: the SNMPv3 user zyb-snmp (SHA authentication, AES privacy) with its two passwords, on the same device.', 'Log Sources & Agents: add the switch as H3C / HPE Comware with its IP (needed on Comware 5, recommended on Comware 7).', 'If you set up sFlow: NetFlow Analytics → Settings - flow collection on, the switch added as an exporter.'];
   const syslog_notes = ['The switch sends its log to ' + siem + ' UDP ' + sp + ': logins and failed logins, every command typed, configuration saves, link up / down, spanning-tree changes, power supply and fan alarms - as they happen.',
     'The switch clock must be right (display ntp-service status shows "synchronized"); otherwise events land at the wrong time.',
     v === 5 ? 'Comware 5 logs are recognised only from a registered source: add this switch in Log Sources & Agents (H3C / HPE Comware, its IP ' + agent + ').' : 'Comware 7 logs are recognised on their own; register the switch in Log Sources & Agents (H3C / HPE Comware) to see it by name and get an alarm when it goes silent.'];
@@ -379,7 +379,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
 
   async function read(id, by) {
     const d = sw(id);
-    if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key - an administrator adds them (Integration Hub → Firewalls & network devices, or AI Network Engineer → Devices → ${d.name})`), { status: 409 });
+    if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key - an administrator adds them (Integration Hub → H3C switches, or AI Network Engineer → Devices → ${d.name})`), { status: 409 });
     let a, b;
     try { a = await cli.run(d.id, READ_A, { by, via: 'h3c' }); b = await cli.run(d.id, READ_B, { by, via: 'h3c' }); }
     catch (e) { errs.put({ id: d.id, at: clock(), error: String(e.message || e).slice(0, 300) }); throw e; }
@@ -424,7 +424,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
   // why a switch shows no port, the first cause that applies, with the next step
   function noPorts(d, rd) {
     const c = inventory.credentialSummary(d.id) || {}, snap = poller.snapshot(d.id), e = errs.get(d.id);
-    if (!c.ssh) return { code: 'no_ssh', text: 'no read-only SSH login' + (c.snmp ? '' : ' and no SNMP login'), fix: 'An administrator adds a read-only SSH user (user-role network-operator) in Integration Hub → Firewalls & network devices.' };
+    if (!c.ssh) return { code: 'no_ssh', text: 'no read-only SSH login' + (c.snmp ? '' : ' and no SNMP login'), fix: 'An administrator adds a read-only SSH user (user-role network-operator) in Integration Hub → H3C switches.' };
     if (!cli || !cli.hostKey(d.id)) return { code: 'no_hostkey', text: 'the SSH host key is not trusted yet, so the switch is not read', fix: 'An administrator reads the host key and confirms it (AI Network Engineer → Devices → ' + d.name + ' → SSH host key).' };
     if (e && (!rd || e.at > rd.at)) return { code: 'read_failed', text: 'the last read failed: ' + e.error, fix: /auth|password|denied|login/i.test(e.error) ? 'Check the SSH user and password on the switch (local-user ... service-type ssh).' : /timed out|timeout|refused|unreachable|EHOSTUNREACH|ECONNREFUSED/i.test(e.error) ? 'Check that TCP 22 is open from the platform to ' + d.ip + ' (ACL on the vty lines, firewall).' : /host key/i.test(e.error) ? 'The switch presents a different SSH host key: check why, then trust the new one.' : 'Press Read now again; if it repeats, check the switch log for the SSH session.', at: e.at };
     if (!rd) return { code: 'not_read', text: 'not read yet', fix: 'Press Read now (operator), or wait for the next 30-minute read.' };
@@ -443,7 +443,8 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
       const uplinkUtil = ports.filter((p) => p.uplink && p.util != null).reduce((m, p) => Math.max(m, p.util), null);
       const temp = sys.temp_c != null ? sys.temp_c : rd && rd.temps && rd.temps.length ? Math.max(...rd.temps.map((x) => x.temp)) : null;
       return { id: d.id, name: d.name, ip: d.ip, site: d.site || 'Unassigned', role: d.role || '', criticality: d.criticality || 2, model: f.model, version: f.version, serials: (d.cli_facts && d.cli_facts.serials) || [],
-        reach, polled_at: snap ? snap.at : null, read_at: rd ? rd.at : null, can_read: canRead(d), backup: bk.get(d.id) || 'never',
+        reach, polled_at: snap ? snap.at : null, read_at: rd ? rd.at : null, can_read: canRead(d), backup: bk.get(d.id) || 'never', read_error: ((e) => (e && (!rd || e.at > rd.at) ? e.error : null))(errs.get(d.id)),
+        ssh: !!(inventory.credentialSummary(d.id) || {}).ssh, snmp: !!(inventory.credentialSummary(d.id) || {}).snmp, hostkey: !!(cli && cli.hostKey(d.id)),
         system: { cpu_pct: sys.cpu_pct == null ? null : Math.round(sys.cpu_pct), mem_pct: sys.mem_pct == null ? null : Math.round(sys.mem_pct), temp_c: temp, uptime_s: sys.uptime_s == null ? null : sys.uptime_s, source: sys.source },
         counts: { ports: ports.length, up: c('up') + c('err') + c('hot'), down: c('down'), adm: c('adm'), err: c('err'), hot: c('hot'), uplinks: ports.filter((p) => p.uplink).length },
         uplink_util: uplinkUtil, irf_members: rd && rd.irf ? rd.irf.length : null, vlans: rd && rd.vlans ? rd.vlans.length : null,

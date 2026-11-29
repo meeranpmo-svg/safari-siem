@@ -76,10 +76,13 @@ const calls = []; let NET = [], HW = [];
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/test$/.test(u)) return body(() => json(200, { zia: { ok: true, counts: { users: 900, url_categories: 41 } }, zpa: { ok: false, error: 'HTTP 401 invalid client secret' } }));
     if (/^\/api\/soc\/zscaler\/tenants\/[^/]+\/sync$/.test(u)) return body(() => { ZS[0].last = { at: Date.now(), errors: [] }; json(200, { synced: true, errors: [] }); });
     if (u === '/api/soc/netops/devices' && req.method === 'GET') return json(200, { items: NET });
-    if (u === '/api/soc/netops/devices' && req.method === 'POST') return body((b) => { NET = NET.filter((x) => x.id !== b.id).concat([Object.assign({ credentials: {} }, b)]); json(200, b); });
-    if (/^\/api\/soc\/netops\/devices\/[^/]+\/credentials$/.test(u)) return body((b) => { NET[0].credentials = { snmp: b.snmp ? 'v3' : null, ssh: b.ssh ? 'user ' + b.ssh.username : null }; json(200, { credentials: NET[0].credentials }); });
+    if (u === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, { switches: NET.filter((d) => d.vendor === 'h3c-comware').map((d) => ({ id: d.id, name: d.name, ip: d.ip, site: d.site, role: d.role, reach: 'up', ssh: !!(d.credentials && d.credentials.ssh), snmp: !!(d.credentials && d.credentials.snmp), hostkey: !!d.ssh_hostkey, read_at: d.read_at || null, counts: { ports: d.read_at ? 96 : 0 }, vlans: d.read_at ? 14 : null })) });
+    if (/^\/api\/soc\/netops\/h3c\/switches\/[^/]+\/read$/.test(u)) return body(() => { const d = NET.find((x) => u.includes('/' + x.id + '/')); if (d) d.read_at = Date.now(); json(200, { ports: 96, vlans: 14, macs: 1210 }); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+$/.test(u) && req.method === 'GET') { const d = NET.find((x) => u.endsWith('/' + x.id)); return d ? json(200, { device: d }) : json(404, { error: 'device not found' }); }
+    if (u === '/api/soc/netops/devices' && req.method === 'POST') return body((b) => { const o = NET.find((x) => x.id === b.id); NET = NET.filter((x) => x.id !== b.id).concat([Object.assign({ credentials: {} }, o || {}, b)]); json(200, b); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/credentials$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.credentials = { snmp: b.snmp ? 'v3' : null, ssh: b.ssh ? 'user ' + b.ssh.username : null }; json(200, { credentials: d.credentials }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/hostkey$/.test(u)) return body(() => json(200, { fingerprint: 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', matches: null }));
-    if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/trust$/.test(u)) return body((b) => { NET[0].ssh_hostkey = true; json(200, { fingerprint: b.fingerprint }); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/trust$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.ssh_hostkey = true; json(200, { fingerprint: b.fingerprint }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/poll$/.test(u)) return body(() => { NET[0].last = { at: Date.now(), errors: [] }; json(200, { ok: true }); });
     if (u === '/api/itam/hw' && req.method === 'GET') return json(200, { sources: HW });
     if (u === '/api/itam/hw/sources' && req.method === 'POST') return body((b) => { HW = [{ id: 'hw-001', kind: b.kind, label: b.label, host: b.host, location: b.location, pinned: false }]; json(200, HW[0]); });
@@ -300,28 +303,38 @@ const calls = []; let NET = [], HW = [];
     await page.click('#cn-ksc [data-act=add]'); await page.waitForSelector('#gz-n');
     const arTxt = await txt('#modal'); ok(/ربط Kaspersky Security Center/.test(arTxt) && /المستخدمون والأدوار/.test(arTxt) && /حساب القراءة فقط/.test(arTxt) && /التالي/.test(arTxt), 'the Kaspersky wizard in Arabic');
     await page.click('[data-gz=close]'); await page.evaluate(() => localStorage.setItem('zyb-dash-prefs', JSON.stringify({ lang: 'en' })));
-    // network devices: an H3C switch with SNMPv3 and a read-only SSH login; its SSH host key confirmed in the hub's own modal
+    // H3C switches: their own card; SNMPv3 + SSH; the SSH host key confirmed in the hub's own modal, then the first read
     await page.click('#cn-net [data-act=add]'); await page.waitForSelector('#mf select[name=vendor]');
-    ok(await page.$('#mf select[name=vendor] option[value="h3c-comware"]'), 'H3C / Comware is a vendor in the hub');
-    await page.fill('#mf [name=id]', 'sw-syn-core-01'); await page.fill('#mf [name=ip]', '10.99.0.2'); await page.selectOption('#mf [name=vendor]', 'h3c-comware'); await page.selectOption('#mf [name=role]', 'core');
+    ok(!(await page.$('#mf select[name=vendor] option[value="h3c-comware"]')) && /H3C switches have their own card/.test(await page.textContent('#modal')), 'the generic card points to the H3C card');
+    await page.click('#mcancel');
+    ok(await wait(() => !!document.getElementById('cn-h3c')) && /H3C switches/.test(await txt('#cn-h3c')), 'a separate H3C switches card');
+    await page.click('#cn-h3c [data-act=add]'); await page.waitForSelector('#mf select[name=role]');
+    ok(/SSH read-only user - enough on its own/.test(await page.$eval('#mf', (f) => f.innerText)) && /SNMPv3 user \(optional\)/.test(await page.$eval('#mf', (f) => f.innerText)), 'SSH first, SNMP optional');
+    await page.fill('#mf [name=name]', 'SW-SYN-NONE'); await page.fill('#mf [name=ip]', '10.99.0.4'); await page.click('#msave');
+    ok(await wait(() => /A read-only SSH user/.test(document.body.innerText)) && !calls.some((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'sw-syn-none'), 'neither SSH nor SNMP: refused, nothing sent');
+    await page.fill('#mf [name=name]', 'SW-SYN-CORE-01'); await page.fill('#mf [name=ip]', '10.99.0.2'); await page.fill('#mf [name=site]', 'HQ (synthetic)'); await page.selectOption('#mf [name=role]', 'core');
     await page.fill('#mf [name=snmp_user]', 'ro-snmp'); await page.fill('#mf [name=snmp_auth]', 'Synthetic-Auth-1'); await page.fill('#mf [name=snmp_priv]', 'Synthetic-Priv-1');
     await page.fill('#mf [name=ssh_user]', 'ro-ssh'); await page.fill('#mf [name=ssh_password]', 'Synthetic-Ssh-1'); await page.click('#msave');
     ok(await wait(() => /SyntheticH3cHostKey/.test((document.getElementById('modal') || {}).innerText || '')), 'the SSH host key shown to confirm');
-    const cr = calls.find((c) => /sw-syn-core-01\/credentials$/.test(c[1])); ok(cr && cr[2].ssh.username === 'ro-ssh' && cr[2].snmp.version === '3' && cr[2].snmp.authProto === 'sha', 'SNMPv3 and the SSH login sent');
+    const dv0 = calls.filter((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST').pop(), cr = calls.find((c) => /sw-syn-core-01\/credentials$/.test(c[1]));
+    ok(dv0 && dv0[2].id === 'sw-syn-core-01' && dv0[2].vendor === 'h3c-comware' && dv0[2].role === 'core' && dv0[2].poll.snmp === true, 'added as an H3C core switch, the id from the name');
+    ok(cr && cr[2].ssh.username === 'ro-ssh' && cr[2].snmp.version === '3' && cr[2].snmp.authProto === 'sha', 'SNMPv3 and the SSH login sent');
     ok(!calls.some((c) => /ssh\/trust$/.test(c[1])), 'not trusted before the person confirms');
     await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
-    ok(await wait(() => /host key trusted/.test(document.getElementById('cn-net').innerText)), 'trusted after the confirmation, shown on the card');
+    for (let i = 0; i < 50 && !calls.some((c) => /h3c\/switches\/sw-syn-core-01\/read$/.test(c[1])); i++) await page.waitForTimeout(100);
+    ok(calls.some((c) => /h3c\/switches\/sw-syn-core-01\/read$/.test(c[1])), 'trusted, then the first read');
     ok(calls.find((c) => /ssh\/trust$/.test(c[1]))[2].fingerprint === 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', 'the key that was shown is the key trusted');
-    // an H3C switch with SSH only (no SNMP): accepted; nothing about SNMP sent; neither SSH nor SNMP: refused before anything is sent
-    await page.click('#cn-net [data-act=add]'); await page.waitForSelector('#mf select[name=vendor]');
-    await page.fill('#mf [name=id]', 'sw-syn-none'); await page.fill('#mf [name=ip]', '10.99.0.4'); await page.selectOption('#mf [name=vendor]', 'h3c-comware'); await page.selectOption('#mf [name=role]', 'access'); await page.click('#msave');
-    ok(await wait(() => /needs a read-only SSH user/.test(document.body.innerText)) && !calls.some((c) => c[1] === '/api/soc/netops/devices' && c[2].id === 'sw-syn-none'), 'a switch with neither SSH nor SNMP: refused, nothing sent');
-    ok(/SSH read-only user .* enough on its own/.test(await page.$eval('#mf', (f) => f.innerText.replace(/\s+/g, ' '))) && /optional/.test(await page.$eval('#mf', (f) => f.innerText)), 'SSH first, SNMP marked optional');
-    await page.fill('#mf [name=id]', 'sw-syn-ssh'); await page.fill('#mf [name=ssh_user]', 'ro-ssh'); await page.fill('#mf [name=ssh_password]', 'Synthetic-Ssh-2'); await page.click('#msave');
+    ok(await wait(() => /host key trusted/.test(document.getElementById('cn-h3c').innerText) && /96 ports, 14 VLANs/.test(document.getElementById('cn-h3c').innerText)), 'on the card: host key trusted, ports and VLANs');
+    // SSH only: no SNMP poll, no SNMP credentials; an id already used by another IP is refused
+    await page.click('#cn-h3c [data-act=add]'); await page.waitForSelector('#mf select[name=role]');
+    await page.fill('#mf [name=name]', 'sw-syn-core-01'); await page.fill('#mf [name=ip]', '10.99.0.9'); await page.fill('#mf [name=ssh_user]', 'ro-ssh'); await page.fill('#mf [name=ssh_password]', 'Synthetic-Ssh-2'); await page.click('#msave');
+    ok(await wait(() => /already used by 10\.99\.0\.2/.test(document.body.innerText)), 'a name used by another switch: refused');
+    await page.fill('#mf [name=name]', 'SW-SYN-SSH'); await page.click('#msave');
     ok(await wait(() => /SyntheticH3cHostKey/.test((document.getElementById('modal') || {}).innerText || '')), 'SSH only: its host key shown to confirm');
-    const dv = calls.filter((c) => c[1] === '/api/soc/netops/devices' && c[2].id === 'sw-syn-ssh').pop(), cr2 = calls.filter((c) => /sw-syn-ssh\/credentials$/.test(c[1])).pop();
+    const dv = calls.filter((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'sw-syn-ssh').pop(), cr2 = calls.filter((c) => /sw-syn-ssh\/credentials$/.test(c[1])).pop();
     ok(dv && dv[2].poll.snmp === false && cr2 && cr2[2].ssh.username === 'ro-ssh' && !cr2[2].snmp, 'SSH only: no SNMP poll, no SNMP credentials');
     await page.selectOption('#mf [name=ok]', 'no'); await page.click('#msave'); await page.waitForTimeout(300);
+    ok(!calls.some((c) => /sw-syn-ssh\/read$/.test(c[1])), 'not confirmed: not read');
     // server hardware: an iDRAC added, its certificate pinned after the person confirms
     await page.click('#cn-srvhw [data-act=add]'); await page.waitForSelector('#mf select[name=kind]');
     await page.selectOption('#mf [name=kind]', 'idrac'); await page.fill('#mf [name=label]', 'R740 SYN'); await page.fill('#mf [name=host]', 'idrac-syn.synthetic.test'); await page.fill('#mf [name=username]', 'ro'); await page.fill('#mf [name=password]', 'Synthetic-Ro-1'); await page.fill('#mf [name=location]', 'Rack A3');
