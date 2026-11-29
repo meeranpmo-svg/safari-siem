@@ -44,7 +44,29 @@ let getCfg = () => null, localKey = () => '', fetchFn = (...a) => globalThis.fet
 function setFeature(f) { try { ALS.enterWith({ feature: String(f || '').slice(0, 80) }); } catch (e) { /* no async context (very old Node): calls use the default engine */ } }
 function currentFeature() { const s = ALS.getStore(); return (s && s.feature) || ''; }
 
-function err(status, msg) { return Object.assign(new Error(msg), { status }); }
+function err(status, msg) { return Object.assign(new Error(msg), { status, ai_reason: 'setup' }); }
+// A failed model call in words a person can act on. Without this, a refused key, a firewall in the way or an empty account
+// reached the page as "internal error" (no status) or as 401 (which a page takes for an expired sign-in). Never 401 / 403
+// here; the original error is kept as .cause for the log. Our own errors (err() above, with ai_reason) pass unchanged.
+const SET_KEY = 'SIEM: sudo bash ~/safari-siem/backend/siem/install/netops-setup.sh --set-key --restart · IT Asset Management: sudo bash ~/safari-siem/backend/itam/install/add-virt-ai.sh --set-key';
+function explain(e, mode, p, L) {
+  if (!e || e.ai_reason) return e;
+  const st = Number(e.status) || 0, raw = String((e.error && e.error.error && e.error.error.message) || e.message || e).replace(/sk-ant-[\w-]+/g, '[key]').slice(0, 200);
+  const code = String(e.code || (e.cause && e.cause.code) || ''), name = String((e.constructor && e.constructor.name) || e.name || '');
+  const out = (status, reason, msg) => Object.assign(new Error(msg), { status, ai_reason: reason, cause: e });
+  const where = mode === 'local' ? 'the local model' + (L && L.base_url ? ' at ' + L.base_url : '') : 'the AI service (api.anthropic.com)';
+  if (!st && (/Connection|Timeout/i.test(name) || /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|CERT|SELF_SIGNED/.test(code) || /connection error|timed? ?out|fetch failed|socket hang up/i.test(raw))) {
+    if (mode === 'local') return out(502, 'unreachable', where + ' did not answer (' + (code || raw) + ') - check that it runs and its address in Platform Administration → AI Engine');
+    return out(502, 'unreachable', where + ' could not be reached from the SIEM server (' + (code || raw) + '). Allow HTTPS (TCP 443) from the SIEM server to api.anthropic.com in the firewall / web proxy, or, if the server must use a proxy: sudo bash ~/safari-siem/backend/siem/install/netops-setup.sh --proxy http://<proxy>:<port> --restart');
+  }
+  if (st === 401 || st === 403) return out(502, 'key', where + ' refused the API key (HTTP ' + st + ': ' + raw + '). Store a valid key on the server: ' + SET_KEY);
+  if (/credit balance|billing|purchase credits/i.test(raw)) return out(502, 'credit', 'the Anthropic account has no credit left (' + raw + ') - add credit in the Anthropic Console → Plans & Billing');
+  if (st === 404 || /not_found|model:/i.test(raw) && st === 400) return out(502, 'model', 'the model "' + String((p && p.model) || '').slice(0, 60) + '" is not available to this API key (' + raw + ')');
+  if (st === 429) return out(503, 'rate', where + ' is rate-limiting this API key (' + raw + ') - try again in a minute');
+  if (st === 529 || st >= 500) return out(503, 'busy', where + ' is busy or unavailable (HTTP ' + st + ') - try again in a minute');
+  if (st >= 400) return out(502, 'rejected', where + ' rejected the request (HTTP ' + st + ': ' + raw + ')');
+  return e;
+}
 function norm(c0) {
   const c = c0 && typeof c0 === 'object' ? c0 : {}, L = Object.assign({}, DEFAULTS.local, c.local || {});
   const routes = (Array.isArray(c.routes) ? c.routes : []).filter((r) => r && MATCH_RE.test(String(r.match)) && MODES.includes(r.engine)).map((r) => ({ match: String(r.match), engine: r.engine }));
@@ -180,7 +202,7 @@ async function dispatch(Ctor, opts, p, ro) {
     const client = new Ctor(opts);
     out = await (p && p.betas && client.beta ? client.beta.messages.create(p, ro) : client.messages.create(p, ro));
   }
-  } catch (e) { emit({ ok: false, mode, feature: st.force ? '' : feature, model: mode === 'local' ? L.model : (p && p.model) || '', ms: Date.now() - t0, status: e.status || 500, error: String(e.message || e).slice(0, 200) }); throw e; }
+  } catch (e) { emit({ ok: false, mode, feature: st.force ? '' : feature, model: mode === 'local' ? L.model : (p && p.model) || '', ms: Date.now() - t0, status: e.status || 500, error: String(e.message || e).slice(0, 200) }); throw explain(e, mode, p, L); }
   const u = (out && out.usage) || {};
   emit({ ok: true, mode, feature: st.force ? '' : feature, model: (out && out.model) || '', ms: Date.now() - t0, input_tokens: Number(u.input_tokens) || 0, output_tokens: Number(u.output_tokens) || 0 });
   if (onCall) { try { onCall({ mode, feature: st.force ? '' : feature, rule: st.force ? null : r.rule, model: out && out.model, ms: Date.now() - t0 }); } catch (e) { /* statistics only: never fail a call over them */ } }
@@ -259,4 +281,4 @@ async function probe1(Ctor, apiKey, engine) {
   return out;
 }
 
-module.exports = { MODES, APIS, PLACEHOLDER, DEFAULTS, configure, status, allowed, wrap, listen, validate, probe, toOpenAI, fromOpenAI, setFeature, currentFeature, engineFor, _norm: norm };
+module.exports = { explain, MODES, APIS, PLACEHOLDER, DEFAULTS, configure, status, allowed, wrap, listen, validate, probe, toOpenAI, fromOpenAI, setFeature, currentFeature, engineFor, _norm: norm };
