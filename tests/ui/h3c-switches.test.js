@@ -21,7 +21,8 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, fleet());
-    let m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, view(m[1]));
+    let m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)\/setup$/.exec(u.pathname); if (m && req.method === 'GET') return WHO.role === 'operator' || WHO.role === 'admin' ? json(200, win.ZYB_POC[2].data({ pathname: u.pathname })) : json(403, { error: 'forbidden' });
+    m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, view(m[1]));
     if (u.pathname.startsWith('/api/soc/netops/') && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
       if ((m = /\/h3c\/switches\/([a-z0-9-]+)\/troubleshoot$/.exec(u.pathname))) { try { return json(200, H.troubleshoot(view(m[1]), body.kind, body.port)); } catch (e) { return json(e.status || 500, { error: e.message }); } }
       if (/\/port$/.test(u.pathname)) return json(200, { port: body.port, state: 'UP', protocol: 'UP', speed_duplex: '10Gbps-speed mode, full-duplex mode', last_flap: '2 hours', input: { bps: 8e8 }, output: { bps: 3e8 }, in_errors: 0, crc: 41, out_errors: 0, optics: { rx_dbm: -15.2, tx_dbm: -2.1, temp_c: 37 }, hints: ['41 CRC errors: replace the patch lead / cable, clean or replace the SFP', 'RX power -15.2 dBm is too weak (below -14 dBm)'] });
@@ -74,9 +75,17 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     WHO = { user: 'syed.syn', role: 'admin' }; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])');
     await p.click('#tabs [data-tab="plans"]'); await p.click('#tab [data-dec="approved"]'); await p.waitForTimeout(300);
     ok(posted.some((x) => x.url === '/api/soc/netops/changes/NCHG-000041/decide' && x.body.decision === 'approved'), 'an administrator approves another person\'s plan'); await p.close();
+    // the set-up commands: for this switch's Comware, the platform address filled in, passwords as placeholders; both versions when not read yet
+    p = await open('?standalone=1#hq-core-01', '#sw:not([hidden])'); await p.click('#tabs [data-tab="setup"]'); await p.waitForSelector('#cp-snmp');
+    let st = await p.textContent('#tab'); ok(/rule 5 permit source 10\.20\.0\.250 0/.test(st) && /acl basic 2090/.test(st) && /privacy-mode aes128 <PRIV_PASS>/.test(st) && /user-role network-operator/.test(st) && /undo acl basic 2090/.test(st), 'set-up: SNMPv3 and SSH for this switch, the platform address filled in');
+    ok(!(await p.$('#cwpick')) && /SNMP: not set · SSH: reading/.test(await p.textContent('#setst')), 'set-up: the version known, what is set up already');
+    ok(/\nsnmp-agent sys-info version v3\n/.test(await p.getAttribute('#cp-snmp', 'data-copy')), 'set-up: the whole block copied'); await p.close();
+    p = await open('?standalone=1#nm-site-acc', '#sw:not([hidden])'); await p.click('#tabs [data-tab="setup"]'); await p.waitForSelector('#cwpick');
+    ok(/user-role network-operator/.test(await p.textContent('#tab')), 'not read yet: Comware 7 first'); await p.click('#cwpick [data-cw="5"]'); await p.waitForTimeout(100);
+    st = await p.textContent('#tab'); ok(/authorization-attribute level 1/.test(st) && /acl number 2090/.test(st) && !/simple authentication-mode/.test(st), 'Comware 5 picked: its wording'); await p.close();
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open();
     ok(await p.$eval('#findc', (e) => e.hidden), 'a viewer cannot search for devices'); await p.click('.swc[data-sw="hq-fl1-acc"]'); await p.waitForSelector('#sw:not([hidden])');
-    ok(await p.$eval('#readb', (e) => e.hidden) && await p.$eval('#tsc', (e) => e.hidden), 'a viewer has no Read now / troubleshooting');
+    ok(await p.$eval('#readb', (e) => e.hidden) && await p.$eval('#tsc', (e) => e.hidden) && await p.$eval('#tb-setup', (e) => e.hidden), 'a viewer has no Read now / troubleshooting / set-up');
     await p.click('#tabs [data-tab="macs"]'); ok(/for analysts and above/.test(await p.textContent('#tab')), 'a viewer gets counts, not MAC addresses');
     await p.click('#panel .pt'); ok(!(await p.$('#drawer [data-act]')) && !(await p.$('#pdb')), 'a viewer has no change or read buttons'); await p.close();
     NOPORTS = true; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])'); await p.waitForSelector('#noports');

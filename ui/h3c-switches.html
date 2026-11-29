@@ -5,6 +5,7 @@
      drawer (counters, optics, VLAN, neighbour, MACs), guided troubleshooting (port down, slow, errors, loop, find a device), and port
      changes as change plans a second person approves (enable, shut down, bounce, description, access VLAN; uplinks refused). -->
 <style>
+pre.cfg{white-space:pre;overflow-x:auto;background:rgba(127,140,160,.1);border-radius:8px;padding:10px;font-size:12px;margin:4px 0 12px}#cwpick button.on{outline:2px solid rgba(88,166,255,.7)}
 .g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:0 0 12px}.g2 .card,.g3 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
 .cv{position:relative;height:230px}.mut{color:#8b93a4}.sm{font-size:12px}.hero{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.hero svg{flex:none}
 .k .t{cursor:pointer}.k .t:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
@@ -70,7 +71,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
  <section class="card" id="tsc"><h2>Guided troubleshooting</h2>
   <div class="flt"><button type="button" data-ts="port-down">Port is down</button><button type="button" data-ts="slow">Slow network</button><button type="button" data-ts="errors">Errors / drops</button><button type="button" data-ts="loop">Loop / storm</button>
    <select id="tsp" aria-label="Port"><option value="">(any port)</option></select></div><div id="tsr" class="sm mut">Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.</div></section>
- <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="ports" class="on">Ports</button><button type="button" data-tab="vlans">VLANs</button><button type="button" data-tab="nbr">Neighbours</button><button type="button" data-tab="macs">MAC table</button><button type="button" data-tab="hw">Hardware</button><button type="button" data-tab="plans">Change plans</button></div>
+ <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="ports" class="on">Ports</button><button type="button" data-tab="vlans">VLANs</button><button type="button" data-tab="nbr">Neighbours</button><button type="button" data-tab="macs">MAC table</button><button type="button" data-tab="hw">Hardware</button><button type="button" data-tab="plans">Change plans</button><button type="button" data-tab="setup" id="tb-setup" hidden>Set up SNMP / SSH</button></div>
   <div class="flt" id="pflt"><select id="pf" aria-label="Ports"><option value="">All ports</option><option value="up">Up</option><option value="down">No link</option><option value="adm">Shut down</option><option value="err">Errors</option><option value="hot">Above 80%</option><option value="uplink">Uplinks</option></select><input id="pq" placeholder="Search port, description, neighbour" aria-label="Search ports"></div>
   <div class="tw" id="tab"></div></section>
  <section class="card"><h2>Ask the AI Network Engineer about this switch</h2><textarea id="q" placeholder="Why is GE1/0/5 flapping? Which VLAN is the printer on? Is this switch on the same firmware as the others?" aria-label="Question"></textarea>
@@ -166,10 +167,25 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
       return '<div class="chassis"><div class="hd"><b>' + esc(S.name) + (keys.length > 1 ? ' · ' + esc(members[m][0].card || 'IRF member ' + m) : '') + '</b><span>' + esc(S.model || 'H3C') + '</span></div><div class="panel"><div class="blk">' + cu.map(port).join('') + '</div>' + (fi.length ? '<div class="blk">' + fi.map(port).join('') + '</div>' : '') + '</div></div>';
     }).join('') : (S.no_ports ? '<div class="empty" id="noports"><b>No ports: ' + esc(S.no_ports.text) + '</b><div class="sm" style="margin-top:6px">' + esc(S.no_ports.fix) + '</div></div>' : '<div class="empty">No ports yet: ' + esc(S.can_read ? 'press Read now (operator), or wait for the next poll.' : 'the switch has no SNMP poll or read-only SSH login yet.') + '</div>');
   }
+  // the set-up commands for this switch (operator and above): SNMPv3 read-only, read-only SSH, checks, rollback - passwords stay placeholders
+  var SET = null, CW = null;
+  function block(title, lines, id) { var t = lines.join('\n'); return '<h3>' + esc(title) + ' <button type="button" class="sm" data-copy="' + esc(t) + '" id="' + id + '">Copy</button></h3><pre class="cfg">' + esc(t) + '</pre>'; }
+  function setupTab(T) {
+    if (!SET || SET.switch !== S.id) { T.innerHTML = '<div class="empty">Loading the commands…</div>'; req('GET', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/setup').then(function (j) { SET = j; CW = j.detected || 7; if (TAB === 'setup') tab(); }, function (e) { T.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }); return; }
+    var x = SET.sets[CW] || SET.sets[Object.keys(SET.sets)[0]], st = SET.status;
+    T.innerHTML = '<p class="sm">' + esc(SET.name + ' · ' + (SET.model || 'model not read yet') + ' · ' + (SET.version ? 'Comware ' + SET.version : 'Comware version not read yet')) + (SET.chassis ? ' · chassis' : '') + '</p>'
+      + '<p class="sm" id="setst">SNMP: <b>' + esc(st.snmp) + '</b> · SSH: <b>' + esc(st.ssh) + '</b></p>'
+      + (SET.detected ? '' : '<div class="flt" id="cwpick"><span class="sm">Which Comware? (display version)</span> <button type="button" data-cw="7"' + (CW === 7 ? ' class="on"' : '') + '>Comware 7</button> <button type="button" data-cw="5"' + (CW === 5 ? ' class="on"' : '') + '>Comware 5</button></div>')
+      + '<ul class="sm">' + x.notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'
+      + block('1. Before - read only', x.before, 'cp-before') + block('2. SNMPv3, read only, from ' + x.platform_ip + ' only', x.snmp, 'cp-snmp') + block('3. Read-only SSH user (ports, VLANs, MAC tables)', x.ssh, 'cp-ssh')
+      + block('4. Check', x.check, 'cp-check') + '<h3>5. In the Integration Hub → Firewalls & network devices</h3><ul class="sm">' + x.hub.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>'
+      + block('Rollback', x.rollback, 'cp-rollback') + '<p class="sm mut">These change the switch: record them as a change with a named approver.</p>';
+  }
   function tab() {
     document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === TAB); });
-    $('pflt').hidden = TAB !== 'ports';
+    $('pflt').hidden = TAB !== 'ports'; $('tb-setup').hidden = !can('operator');
     var rd = S.read || {}, T = $('tab');
+    if (TAB === 'setup') { setupTab(T); return; }
     if (TAB === 'ports') {
       var f = $('pf').value, q = ($('pq').value || '').toLowerCase();
       var L = S.ports.filter(function (p) { return (!f || (f === 'uplink' ? p.uplink : f === 'up' ? p.oper === 'up' : p.state === f)) && (!q || (p.name + ' ' + p.short + ' ' + p.description + ' ' + (p.neighbour ? p.neighbour.system : '')).toLowerCase().indexOf(q) >= 0); });
@@ -246,7 +262,8 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   function keyClick(e) { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return false; return true; }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('drawer').hidden) { $('drawer').hidden = true; PORT = null; panel(); return; } var t = e.target.closest && e.target.closest('[data-f],[data-fi]'); if (t && keyClick(e)) { e.preventDefault(); t.click(); } });
   document.addEventListener('click', function (e) {
-    var t = e.target.closest && e.target.closest('[data-sw],[data-f],[data-fi],[data-port],[data-tab],[data-ts],[data-pts],[data-act],[data-fix],[data-copy],[data-dec],[data-run],#dx,#clr'); if (!t) return;
+    var t = e.target.closest && e.target.closest('[data-sw],[data-f],[data-fi],[data-port],[data-tab],[data-ts],[data-pts],[data-act],[data-fix],[data-copy],[data-dec],[data-run],[data-cw],#dx,#clr'); if (!t) return;
+    if (t.hasAttribute('data-cw')) { CW = Number(t.getAttribute('data-cw')); tab(); return; }
     if (t.id === 'clr') { FILTER = { site: '', kind: '' }; drawFleet(); }
     else if (t.id === 'dx') { $('drawer').hidden = true; PORT = null; panel(); }
     else if (t.hasAttribute('data-sw')) { var gp = t.getAttribute('data-goport'); openSwitch(t.getAttribute('data-sw')).then(function () { if (gp) drawer(gp); }); }

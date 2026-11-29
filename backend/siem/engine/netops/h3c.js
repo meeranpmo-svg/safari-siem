@@ -12,6 +12,8 @@
  *   GET  {P}/netops/h3c/switches/:id                 viewer   one switch: ports (front panel), VLANs, neighbours, IRF,
  *                                                             power / fans / temperature, findings, change plans
  *                                                             (MAC and ARP entries for analyst and above)
+ *   GET  {P}/netops/h3c/switches/:id/setup           operator the SNMPv3 read-only and read-only SSH commands for this switch's Comware
+ *                                                             version, the platform's address towards it filled in; checks, rollback
  *   POST {P}/netops/h3c/switches/:id/read            operator read the switch now (fixed display commands)       audited
  *   POST {P}/netops/h3c/switches/:id/port            operator {port} one port's counters + optical levels         audited
  *   POST {P}/netops/h3c/switches/:id/troubleshoot    analyst  {kind: port-down|slow|errors|loop, port?}
@@ -294,7 +296,36 @@ function troubleshoot(view, kind, portName) {
 }
 
 /* ---------- the manager ---------- */
-function createH3c({ N, state, log, now }) {
+/* ---------- set-up commands (pure): SNMPv3 read-only and a read-only SSH user for one switch ----------
+   Only placeholders for the passwords - they are typed on the switch and in the Integration Hub, never shown or stored here. */
+function setupCommands({ comware, release, chassis, platformIp, acl = 2090 } = {}) {
+  const v = comware === 5 ? 5 : 7, ip = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(platformIp || '')) ? platformIp : '<PLATFORM_IP>';
+  const basic = v === 7 && (chassis || (release || 0) >= 6000), aclLine = (basic ? 'acl basic ' : 'acl number ') + acl;
+  const snmp = ['system-view', aclLine, ' description ZYBERON-SNMP-READ', ' rule 5 permit source ' + ip + ' 0', ' rule 100 deny', ' quit', 'snmp-agent', 'snmp-agent sys-info version v3', 'undo snmp-agent sys-info version v1 v2c',
+    'snmp-agent mib-view included ZYB-RO iso', 'snmp-agent mib-view excluded ZYB-RO 1.3.6.1.6.3.15', 'snmp-agent mib-view excluded ZYB-RO 1.3.6.1.6.3.16', 'snmp-agent group v3 ZYB-RO privacy read-view ZYB-RO acl ' + acl,
+    'snmp-agent usm-user v3 zyb-snmp ZYB-RO ' + (v === 7 ? 'simple ' : '') + 'authentication-mode sha <AUTH_PASS> privacy-mode aes128 <PRIV_PASS> acl ' + acl, 'quit', 'save force'];
+  const ssh = v === 7
+    ? ['system-view', 'public-key local create rsa', 'ssh server enable', 'local-user zyb-ro class manage', ' password simple <SSH_PASS>', ' service-type ssh', ' authorization-attribute user-role network-operator', ' undo authorization-attribute user-role network-admin', ' quit', 'quit', 'save force']
+    : ['system-view', 'public-key local create rsa', 'ssh server enable', 'local-user zyb-ro', ' password cipher <SSH_PASS>', ' service-type ssh', ' authorization-attribute level 1', ' quit', 'quit', 'save force'];
+  const rollback = ['system-view', 'undo snmp-agent usm-user v3 zyb-snmp ZYB-RO', 'undo snmp-agent group v3 ZYB-RO privacy', 'undo snmp-agent mib-view ZYB-RO', 'undo ' + aclLine, v === 7 ? 'undo local-user zyb-ro class manage' : 'undo local-user zyb-ro', 'quit', 'save force'];
+  const before = ['display version', 'display snmp-agent community', 'display acl ' + acl, 'display current-configuration | include authentication-mode'];
+  const check = ['display snmp-agent usm-user', 'display snmp-agent group', 'display acl ' + acl, 'display local-user user-name zyb-ro'];
+  const notes = [
+    'Replace <AUTH_PASS>, <PRIV_PASS> and <SSH_PASS> with your own passwords (8+ characters, all different). Type them on the switch and in the Integration Hub only - never in chat or e-mail.',
+    'Before: "display snmp-agent community" - the set-up switches SNMP v1 / v2c off, so anything still polling with a community stops. "display acl ' + acl + '" must be empty; otherwise use a free number from 2000 to 2999 (all four places).',
+    basic ? 'This switch takes "acl basic"; if it refuses it, use "acl number ' + acl + '".' : (v === 7 ? 'If the switch refuses "acl number", use "acl basic ' + acl + '".' : ''),
+    'public-key local create rsa: answer 2048. If a key exists already, answer N - a new key changes the host key the platform trusts.',
+    'The SSH login works only if the vty lines use "authentication-mode scheme" (check with the last "Before" command); changing that affects every login, so make it a separate change.',
+    v === 5 ? 'Some Comware 5 releases refuse "display current-configuration" at level 1: the configuration backup then fails, ports and VLANs still work.' : '',
+    chassis ? 'Chassis: if the platform reaches the switch through M-GigabitEthernet0/0/0 bound to a VPN instance ("display ip vpn-instance"), SNMP and SSH need that instance - tell your platform administrator before you apply this.' : '',
+    'Rollback switches SNMP v1 / v2c back on only if you add "snmp-agent sys-info version v2c" - do it if something still needs a community.',
+    ip === '<PLATFORM_IP>' ? 'Replace <PLATFORM_IP> with the platform server\'s address as the switch sees it.' : 'The ACL allows ' + ip + ' - the platform server\'s address towards this switch.',
+  ].filter(Boolean);
+  const hub = ['Vendor: H3C / HPE Comware', 'SNMPv3 user: zyb-snmp (SHA authentication, AES privacy) with the two SNMP passwords', 'SSH read-only user: zyb-ro with the SSH password', 'Then confirm the SSH host key the hub shows (compare: display public-key local rsa public)'];
+  return { comware: v, acl: aclLine, platform_ip: ip, before, snmp, ssh, check, rollback, notes, hub };
+}
+
+function createH3c({ N, state, log, now, localIp, platformIp }) {
   const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads'), errs = state.collection('h3c_read_errors');
   const { inventory, poller, cli, tasks, changes } = N;
   const switches = () => inventory.list().filter((d) => d.vendor === VENDOR);
@@ -427,13 +458,25 @@ function createH3c({ N, state, log, now }) {
     }
     return { read: n };
   }
-  return { fleet, view, read, portDetail, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead };
+  // the platform's source address towards an IP: a UDP "connect" picks the route and sends nothing
+  const srcIp = localIp || ((ip) => new Promise((ok) => { let s; const done = (v) => { try { s.close(); } catch (e) { /* closing a socket that never opened: nothing to free */ } ok(v); };
+    try { s = require('node:dgram').createSocket('udp4'); s.on('error', () => done(null)); s.connect(9, ip, () => { let a = null; try { a = s.address().address; } catch (e) { a = null; /* not connected: no route */ } done(a); }); } catch (e) { ok(null); /* no route to the switch from here */ } }));
+  async function setup(id) {
+    const d = sw(id), rd = col.get(d.id) || null, ver = (rd && rd.version) || {}, model = String(ver.model || (d.cli_facts && d.cli_facts.model) || ''), vs = String(ver.version || (d.cli_facts && d.cli_facts.version) || '');
+    const comware = /^7\./.test(vs) ? 7 : /^5\./.test(vs) ? 5 : null, rel = +((/Release\s+(\d{4})/i.exec(vs) || [])[1] || 0), chassis = CHASSIS.test(model);
+    let pip = platformIp || null; if (!pip && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(d.ip || ''))) pip = await Promise.race([srcIp(d.ip), new Promise((r) => setTimeout(() => r(null), 1500))]);
+    const c = inventory.credentialSummary(d.id) || {}, snap = poller.snapshot(d.id);
+    const status = { snmp: c.snmp ? (snap && snap.ok !== false && (snap.sources || []).includes('snmp') ? 'answering' : 'set, not answering yet') : 'not set', ssh: c.ssh ? (cli && cli.hostKey(d.id) ? (rd && rd.at ? 'reading' : 'set, host key trusted') : 'set, host key not trusted') : 'not set' };
+    const one = (v) => setupCommands({ comware: v, release: rel, chassis, platformIp: pip });
+    return { switch: d.id, name: d.name, ip: d.ip, model: model || null, version: vs || null, detected: comware, chassis, status, sets: comware ? { [comware]: one(comware) } : { 7: one(7), 5: one(5) } };
+  }
+  return { fleet, view, read, portDetail, setup, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead };
 }
 
 function register(api, deps) {
   const P = prefixOf(deps), N = deps.netopsInstance || null;
   if (!N || !deps.state) return;
-  const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now });
+  const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now, localIp: deps.h3cLocalIp, platformIp: ((deps.config || {}).netops || {}).platform_ip });
   deps.h3cInstance = H;
   if (deps.config && deps.config.netops && deps.config.netops.enabled !== false && !deps.netops && !deps.h3c) {
     const run = guard('netops.h3c.autoRead', () => H.autoRead());
@@ -443,6 +486,7 @@ function register(api, deps) {
   const id = (ctx) => param(ctx.params.id, 'switch id');
   api.route('GET', `${P}/netops/h3c`, wrap(deps, null, (ctx) => Object.assign(H.fleet(), { role: ctx.role || 'viewer' })));
   api.route('GET', `${P}/netops/h3c/switches/:id`, wrap(deps, null, (ctx) => Object.assign(H.view(id(ctx), ctx.role), { role: ctx.role || 'viewer' })));
+  api.route('GET', `${P}/netops/h3c/switches/:id/setup`, wrap(deps, 'operator', (ctx) => H.setup(id(ctx))));
   api.route('POST', `${P}/netops/h3c/switches/:id/read`, wrap(deps, 'operator', async (ctx) => {
     const sid = id(ctx); audit(ctx, 'netops.h3c.read', sid, {});
     const r = await H.read(sid, ctx.user);
@@ -473,4 +517,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { register, createH3c, longName, shortName, macNorm, parseBrief, briefDiag, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };

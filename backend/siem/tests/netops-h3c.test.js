@@ -225,6 +225,32 @@ test('h3c chassis S7503X-M-G: slot / subslot / port standalone, member / slot / 
   sw.S.override = null;
 });
 
+test('h3c set-up commands: SNMPv3 read only from the platform address, read-only SSH, per Comware version; operator only; never a password', async () => {
+  const { api, N, sw } = await setup(), S = (id, who) => api.call('GET', U + '/switches/' + id + '/setup', who || { role: 'operator', user: 'nora.syn' });
+  assert.equal((await S('acc-sw-syn', { role: 'viewer', user: 'vera.syn' })).status, 403); assert.equal((await S('acc-sw-syn', { role: 'analyst', user: 'ana.syn' })).status, 403);
+  assert.equal((await S('cisco-syn')).status, 404, 'not an H3C switch'); assert.equal((await S(encodeURIComponent('../x'))).status, 400);
+  // never read: both versions offered, the platform address towards the switch filled in
+  let r = await S('acc-sw-syn'); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.detected, null); assert.deepEqual(Object.keys(r.body.sets).sort(), ['5', '7']);
+  const ip = r.body.sets[7].platform_ip; assert.ok(/^\d+\.\d+\.\d+\.\d+$/.test(ip) || ip === '<PLATFORM_IP>');
+  // after a read: Comware 7, S5130S release 6616 → acl basic; the address from the route; SSH reading
+  await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  r = await S('acc-sw-syn'); const x = r.body.sets[7]; assert.equal(r.body.detected, 7); assert.deepEqual(Object.keys(r.body.sets), ['7']); assert.equal(r.body.status.ssh, 'reading');
+  assert.equal(x.acl, 'acl basic 2090'); assert.ok(x.snmp.includes('undo snmp-agent sys-info version v1 v2c') && x.snmp.includes('snmp-agent group v3 ZYB-RO privacy read-view ZYB-RO acl 2090'));
+  assert.ok(x.snmp.some((l) => /^snmp-agent usm-user v3 zyb-snmp ZYB-RO simple authentication-mode sha <AUTH_PASS> privacy-mode aes128 <PRIV_PASS> acl 2090$/.test(l)), 'SHA + AES, placeholders');
+  assert.ok(!x.snmp.some((l) => /write-view|notify-view|md5|des56/i.test(l)), 'read only, no weak crypto');
+  assert.ok(x.ssh.includes(' authorization-attribute user-role network-operator') && x.ssh.includes(' undo authorization-attribute user-role network-admin'));
+  assert.ok(x.rollback.includes('undo acl basic 2090') && x.rollback.includes('undo snmp-agent usm-user v3 zyb-snmp ZYB-RO'));
+  assert.ok(!JSON.stringify(r.body).includes('Read-only-1'), 'the stored SSH password never appears');
+  // Comware 5 wording; a chassis; a fixed address from the configuration
+  const c5 = H3C.setupCommands({ comware: 5, platformIp: '10.0.9.9' });
+  assert.equal(c5.acl, 'acl number 2090'); assert.ok(c5.snmp.includes(' rule 5 permit source 10.0.9.9 0')); assert.ok(c5.snmp.some((l) => /^snmp-agent usm-user v3 zyb-snmp ZYB-RO authentication-mode sha /.test(l)), 'no "simple" on Comware 5');
+  assert.ok(c5.ssh.includes(' authorization-attribute level 1') && c5.rollback.includes('undo local-user zyb-ro'));
+  const ch = H3C.setupCommands({ comware: 7, release: 3115, chassis: true }); assert.equal(ch.acl, 'acl basic 2090'); assert.ok(ch.notes.some((n) => /VPN instance/.test(n))); assert.equal(ch.platform_ip, '<PLATFORM_IP>');
+  assert.equal(H3C.setupCommands({ comware: 7, release: 3115 }).acl, 'acl number 2090', 'an older fixed switch: acl number');
+  assert.equal(H3C.setupCommands({ comware: 7, platformIp: '10.0.0.1; reboot' }).platform_ip, '<PLATFORM_IP>', 'only an IP address is ever filled in');
+  sw.S.override = null;
+});
+
 test('h3c read refused without the read-only SSH login / trusted host key (409 with what to do)', async () => {
   const { api, N } = await setup();
   N.inventory.put({ id: 'br-sw-syn', name: 'BR-SW-SYN', vendor: 'h3c-comware', ip: '10.9.1.2' }, 'admin');
