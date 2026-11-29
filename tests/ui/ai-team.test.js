@@ -29,6 +29,7 @@ const ITAM = [eng('desk', 'AI Desktop Support', { open: 3, by_status: { open: 3 
     if (u.pathname === '/dashboards/whoami.json') return json(200, { user: 'syn.op', role: 'operator' });
     // the AI Security Administrator (stubbed; its engine and adversarial tests are in the SIEM suite)
     if (u.pathname === '/api/soc/netops/fortigate-admin') return json(200, { ai: { enabled: true } });
+    if (u.pathname === '/api/soc/netops/avail') return json(200, { items: [{ id: 'a', name: 'SRV-SYN-01', siem: { state: 'receiving', last_log: Date.now(), events_24h: 10 } }, { id: 'b', name: 'SRV-SYN-02', critical: true, siem: { state: 'silent', why: 'no log for 30 h <b>x</b>' } }, { id: 'c', name: 'SRV-SYN-03', siem: { state: 'none', why: 'no log in 30 days' } }] });
     if (u.pathname === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { aiAsked.push(JSON.parse(b)); json(200, { answer: 'Two firewall items wait <img src=x onerror=window.PWN=1>', proposed: ['NAC-00008'] }); }); return; }
     if (u.pathname === '/api/soc/duty/items' && u.searchParams.get('engineer') === 'fortigate') return json(200, { total: 2, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-SYN-01 offline <img src=x onerror=window.PWN=1>', status: 'open' }, { id: 'DI-2', engineer: 'fortigate', severity: 'low', title: 'licence due', status: 'open' }] });
     const m = /^\/api\/(soc|itam)\/duty\/(\w+)/.exec(u.pathname);
@@ -155,6 +156,11 @@ const ITAM = [eng('desk', 'AI Desktop Support', { open: 3, by_status: { open: 3 
     ok(await wait(p, () => document.getElementById('cmov').getClientRects().length > 0 && !document.getElementById('apprs').getClientRects().length), 'and to the previous view and part');
     await p.click('#attabs [data-t="eng"]');
     ok(await vis('#team') && /\(\d+\)/.test(await p.textContent('#tc-eng')), 'Engineers view, counted on its tab');
+    // servers sending logs to the SIEM, on the Engineers view
+    ok(await vis('#siemcov') && await wait(p, () => /1 of 3 monitored servers send logs/.test(document.getElementById('sc-sub').textContent)), 'SIEM coverage: how many send logs');
+    ok(/Silent · 1/.test(await p.textContent('#sc-counts')) && /Not connected · 1/.test(await p.textContent('#sc-counts')), 'the counts per state');
+    const scL = await p.$$eval('#sc-list > div', (L) => L.map((d) => d.querySelector('b') && d.querySelector('b').textContent).filter(Boolean));
+    ok(JSON.stringify(scL) === JSON.stringify(['SRV-SYN-02', 'SRV-SYN-03']) && /<b>x<\/b>/.test(await p.textContent('#sc-list')), 'the one that stopped first, then the one that never sent; why escaped: ' + JSON.stringify(scL));
     // the AI Security Administrator on the Engineers view
     ok(await vis('#aisa') && await wait(p, () => /AI on/.test(document.getElementById('aistat').textContent) && /2 open · 1 high \/ critical/.test(document.getElementById('aiw').innerText) && /FGT-SYN-01 offline/.test(document.getElementById('aiw').innerText)), 'AI Security Administrator: the security engineers with their open work');
     await p.click('[data-aisec="AI Firewall Engineer (FortiGate)"]'); ok(await wait(p, () => [...document.querySelectorAll('.toast-zyb')].some((t) => /not on duty on this platform/.test(t.textContent))) && await vis('#team'), 'AI: an engineer not on duty here is said, the view stays');
