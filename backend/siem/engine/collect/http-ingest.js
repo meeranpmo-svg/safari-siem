@@ -82,6 +82,9 @@ function createHttpIngest({ config, parser, pipeline, log, getRelayConfig }) {
   function handler(ctx) {
     const srcId = ctx.params.src_id;
     const src = sources.byId(srcId);
+    // switched off by an administrator (Log Sources / Integration Hub): answered OK with nothing accepted, so the agent drops the
+    // batch instead of retrying it for ever; counted, never parsed or stored
+    if (src && src.receive_off) { st.dropped_off = (st.dropped_off || 0) + 1; return ctx.ok({ ok: true, accepted: 0, rejected: 0, switched_off: true, errors: [] }); }
     const rawBatch = ctx.headers['x-sentra-batch-id'];
     const batchId = typeof rawBatch === 'string' && BATCH_ID_RE.test(rawBatch) ? rawBatch : '';
     if (rawBatch !== undefined && !batchId) { st.bad_requests++; return ctx.fail(400, 'invalid X-Sentra-Batch-Id'); }

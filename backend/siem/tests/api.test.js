@@ -152,6 +152,23 @@ test('api server: default audit appends JSON lines to <data>/state/audit.jsonl',
   } finally { await api.stop(); }
 });
 
+test('http ingest: a source switched off is answered OK with nothing accepted (the agent drops the batch), counted, nothing parsed; on again: accepted', async () => {
+  const { api, events, ingest } = ingestSetup();
+  const { port } = await api.start();
+  const W = { Channel: 'Security', EventID: 4625, TimeCreated: '2024-05-01T10:00:00Z', Computer: 'TEST-WS-01', EventData: { TargetUserName: 'a', IpAddress: '203.0.113.5', Status: '0xc000006d' } };
+  try {
+    ingest._config.sources[0].receive_off = true; ingest.reload();
+    let r = await req(port, 'POST', '/ingest/test-win', { body: JSON.stringify(W) + '\n', headers: { 'X-Sentra-Token': 'synthetic-token-1' } });
+    assert.equal(r.status, 200); assert.deepEqual(r.json, { ok: true, accepted: 0, rejected: 0, switched_off: true, errors: [] });
+    assert.equal(events.length, 0, 'nothing parsed or stored'); assert.equal(ingest.stats().dropped_off, 1);
+    r = await req(port, 'POST', '/ingest/test-win', { body: JSON.stringify(W) + '\n', headers: { 'X-Sentra-Token': 'synthetic-token-2' } });
+    assert.equal(r.status, 401, 'switched off does not skip the token check');
+    delete ingest._config.sources[0].receive_off; ingest.reload();
+    r = await req(port, 'POST', '/ingest/test-win', { body: JSON.stringify(W) + '\n', headers: { 'X-Sentra-Token': 'synthetic-token-1' } });
+    assert.equal(r.json.accepted, 1); assert.equal(events.length, 1);
+  } finally { await api.stop(); }
+});
+
 function ingestSetup() {
   const config = { sources: [{ id: 'test-win', type: 'windows' }], syslog: { tz_offset_min: 0 }, ingest: { max_mb: 5 } };
   Object.defineProperty(config, 'secrets', { value: { ingest_tokens: { 'test-win': 'synthetic-token-1', 'test-json': 'synthetic-token-2' } } });
@@ -161,6 +178,7 @@ function ingestSetup() {
   const ingest = createHttpIngest({ config, parser: createParser(), pipeline });
   const api = createApi({ port: 0, audit: () => {}, proxySecret: SECRET });
   ingest.register(api);
+  ingest._config = config;   // the tests switch a source off / on in the config the engine reads
   return { api, events, ingest };
 }
 
