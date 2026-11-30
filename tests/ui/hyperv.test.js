@@ -37,6 +37,12 @@ const posts = [];
     if (u === '/api/soc/netops/siem-presence' && req.method === 'POST') { if (!SIEMUP) return json(502, { error: 'down (synthetic)' }); let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemAsked.push(q);
       const st = { 'HV-SYN-01': { state: 'receiving', last_log: Date.now() - 120000, events_24h: 4200, source: { id: 'win-hv-syn-01' } }, 'DB-SYN-01': { state: 'none', why: 'no log from this server in 30 days <b>x</b>' }, 'APP-SYN-01': { state: 'silent', last_log: Date.now() - 2 * 86400000, why: 'no log for 48 h' } };
       json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, st[x.name] || { state: 'none' })) }); }); return; }
+    // Connect to SIEM (vendor/zyb-siem-connect.js): IT Asset Management finds / adds the VM, then registers the SIEM log source
+    if (u === '/api/itam/assets' && req.method === 'GET') return json(200, { assets: [] });
+    if (u === '/api/itam/discovery/connect' && req.method === 'GET') return ROLE === 'admin' ? json(200, { connections: [], candidates: [], kinds: [] }) : json(403, { error: 'admin only' });
+    if (u === '/api/soc/onboard/catalog') return json(200, { siem: { host: 'siem.synthetic.test', ip: '10.0.0.50' } });
+    if (u === '/api/itam/assets' && req.method === 'POST') return body((b) => json(200, { asset: { id: 'as_syn0001', name: b.name, site: b.site, type: b.type } }));
+    if (u === '/api/itam/discovery/connect' && req.method === 'POST') return body((b) => json(200, { source_id: 'itam-db-syn-01', token: 'synthetic-token-once', instructions: [{ title: 'Install the agent', body: 'install-agent.ps1 -Token synthetic-token-once <b>x</b>' }], steps: ['Run it on the server'] }));
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
   });
@@ -53,11 +59,24 @@ const posts = [];
   await p.waitForFunction(() => /SIEM connected/.test(document.querySelector('#hvhost-hv-syn-01 h3').innerText));
   ok(/2 min ago · 4,200 in 24 h/.test(await p.textContent('#hvhost-hv-syn-01 h3')), 'the host: SIEM connected, last log and the 24 h count');
   const vmSiem = await p.$$eval('#hvhost-hv-syn-01 tbody tr', (L) => L.filter((r) => r.querySelector(':scope > td[data-siem]')).map((r) => r.cells[0].querySelector('b').textContent + '|' + r.querySelector(':scope > td[data-siem]').textContent.trim()));
-  ok(vmSiem.some((x) => /^DB-SYN-01\|● Not in SIEM$/.test(x)) && vmSiem.some((x) => /^APP-SYN-01\|● SIEM silent last log 2 d ago$/.test(x)), 'each VM in its own SIEM column: ' + JSON.stringify(vmSiem));
+  ok(vmSiem.some((x) => /^DB-SYN-01\|● Not in SIEM Connect$/.test(x)) && vmSiem.some((x) => /^APP-SYN-01\|● SIEM silent last log 2 d ago Connect$/.test(x)), 'each VM in its own SIEM column: ' + JSON.stringify(vmSiem));
   ok((await p.$$eval('#hvhost-hv-syn-01 thead tr', (L) => L.map((r) => [...r.cells].map((c) => c.textContent)).find((h) => h[0] === 'VM') || [])).slice(3, 5).join() === 'IP,SIEM', 'the SIEM column after IP');
   ok(/1 \/ 3/.test(await p.textContent('#siemt')) && /2 not sending logs/.test(await p.textContent('#siemt')), 'the tile: hosts and VMs sending to the SIEM');
   ok(siemAsked.length === 1 && siemAsked[0].servers.length === 3 && siemAsked[0].servers[0].name === 'HV-SYN-01', 'one question for the host and its VMs');
   ok(!(await p.$('[data-siem] b')) && /why|30 days/.test(await p.$eval('[data-siem="vm|db-syn-01"] .pill', (e) => e.title)), 'why on hover, escaped');
+  ok(!(await p.$('[data-siem="host|hv-syn-01"] [data-siemc]')), 'a connected host: no Connect button');
+  // Connect a VM that is not in the SIEM: the shared flow - the VM added to IT Asset Management as a VM, connected as the Windows agent, the install command once
+  ROLE = 'admin';
+  await p.click('[data-siem="vm|db-syn-01"] [data-siemc]'); await p.waitForSelector('[data-zsc="go"]', { timeout: 10000 });
+  ok(/DB-SYN-01/.test(await p.textContent('#zd')) && /not registered yet - it will be added as a virtual machine/.test(await p.textContent('#zd')) && await p.$eval('#zsc-kind', (e) => e.value) === 'windows', 'Connect: the VM, added as a VM, the Windows agent chosen');
+  await p.click('[data-zsc="go"]'); await p.waitForFunction(() => /install-agent\.ps1/.test((document.getElementById('zsc-out') || {}).textContent || ''), null, { timeout: 10000 });
+  const pa = posts.find((x) => x[1] === '/api/itam/assets' && x[0] === 'POST'), pc = posts.find((x) => x[1] === '/api/itam/discovery/connect' && x[0] === 'POST');
+  ok(pa && pa[2].type === 'vm' && pa[2].name === 'DB-SYN-01' && pc && pc[2].asset_id === 'as_syn0001' && pc[2].kind === 'windows', 'added as a VM, connected with the Windows agent');
+  ok(/shown only once/.test(await p.textContent('#zsc-out')) && !(await p.$('#zsc-out b:not(:first-child) b')) && /<b>x<\/b>/.test(await p.textContent('#zsc-out')), 'the install command once, escaped');
+  ok(siemAsked.length === 2, 'the SIEM state asked again after connecting');
+  await p.close();
+  ROLE = 'operator'; p = await open(); await p.waitForSelector('.host'); await p.waitForSelector('[data-siem="vm|db-syn-01"] [data-siemc]');
+  await p.click('[data-siem="vm|db-syn-01"] [data-siemc]'); ok(await p.waitForFunction(() => /Only IT Asset Management administrators/.test(document.getElementById('zd').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'not an administrator: says who can connect');
   await p.close();
   SIEMUP = false; p = await open(); await p.waitForSelector('.host'); await p.waitForFunction(() => /SIEM unknown/.test(document.querySelector('#hvhost-hv-syn-01 h3').innerText));
   ok(!/Not in SIEM/.test(await p.textContent('.host')) && /\?/.test(await p.textContent('#siemt')), 'the SIEM not answering: unknown, never "not in SIEM"'); await p.close(); SIEMUP = true;
