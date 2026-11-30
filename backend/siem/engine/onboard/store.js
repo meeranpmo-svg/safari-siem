@@ -86,7 +86,8 @@ function writeJsonAtomicRaw(file, obj) {
 
 // extra fields a creator may set: parsing hints, silence threshold, and the asset-inventory link (onboard/collection.js)
 const EXTRA_KEYS = ['tz_offset_min', 'silent_after_s', 'collector', 'asset_id', 'origin', 'auto_onboarded', 'sla_min', 'sla_class'];
-const UPDATABLE = ['paused', 'paused_at', 'paused_by', 'paused_reason', 'sla_min', 'sla_class'];
+// receive_off: an administrator switched the source OFF - the syslog listener drops what it sends before parsing (collect/syslog.js)
+const UPDATABLE = ['paused', 'paused_at', 'paused_by', 'paused_reason', 'sla_min', 'sla_class', 'receive_off', 'receive_off_at', 'receive_off_by', 'receive_off_reason'];
 const digest = (tok) => 'sha256:' + crypto.createHash('sha256').update(String(tok)).digest('hex');
 
 function createOnboardStore({ config, log, paths, now = Date.now, random = () => crypto.randomBytes(32).toString('hex'), onReload } = {}) {

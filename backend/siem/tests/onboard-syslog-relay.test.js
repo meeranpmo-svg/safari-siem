@@ -78,3 +78,45 @@ test('the syslog listener stats unreadable: the list still answers (waiting), th
   assert.equal(l.s, 200); assert.equal(l.b.sources.find((x) => x.id === 'nev-coll-syn').state, 'waiting');
   assert.ok(e.warns.some((m) => /syslog listener stats not readable/.test(m)), 'logged');
 });
+
+test('the on / off switch: an administrator switches a collector off (reason, audited) and on; refused cases name what is wrong', async () => {
+  const e = setup();
+  await e.call('POST /api/soc/onboard/sources', { body: NEV });
+  const K = 'POST /api/soc/onboard/sources/:id/receive';
+  assert.equal((await e.call(K, { params: { id: 'nev-coll-syn' }, body: { on: false }, role: 'operator' })).s, 403, 'an operator cannot switch it');
+  const nb = await e.call(K, { params: { id: 'nev-coll-syn' }, body: {} }); assert.equal(nb.s, 400); assert.match(nb.e, /on is required/);
+  const bt = await e.call(K, { params: { id: 'nev-coll-syn' }, body: { on: 'no' } }); assert.equal(bt.s, 400); assert.match(bt.e, /on must be true or false/);
+  assert.equal((await e.call(K, { params: { id: 'nev-missing' }, body: { on: false } })).s, 404);
+  const off = await e.call(K, { params: { id: 'nev-coll-syn' }, body: { on: false, reason: 'load test' } });
+  assert.equal(off.s, 200, off.e); assert.equal(off.b.receiving_on, false); assert.equal(off.b.receive_off_by, 'admin.syn');
+  assert.deepEqual(e.audit.at(-1), ['onboard.source.receive_off', 'nev-coll-syn', { was_on: true, reason: 'load test' }]);
+  const row = (await e.call('GET /api/soc/onboard/sources')).b.sources.find((x) => x.id === 'nev-coll-syn');
+  assert.equal(row.receive_off.by, 'admin.syn'); assert.equal(row.receive_off.reason, 'load test');
+  const on = await e.call(K, { params: { id: 'nev-coll-syn' }, body: { on: true } });
+  assert.equal(on.b.receiving_on, true); assert.equal(e.audit.at(-1)[0], 'onboard.source.receive_on');
+  assert.equal((await e.call('GET /api/soc/onboard/sources')).b.sources.find((x) => x.id === 'nev-coll-syn').receive_off, undefined);
+});
+
+test('switched off: the syslog listener drops the sender before parsing (counted, nothing stored); switched on: received again', async () => {
+  const net = require('node:net');
+  const { createSyslog } = require('../engine/collect/syslog');
+  const { createParser } = require('../engine/parse');
+  const { createPipeline } = require('../engine/pipeline');
+  const src = { id: 'nev-lo', type: 'syslog-relay', match: { ip: '127.0.0.1' }, receive_off: true };
+  const cfg = { syslog: { host: '127.0.0.1', udp: { enabled: false }, tcp: { enabled: true, port: 0 }, tls: { enabled: false }, tz_offset_min: 0 }, sources: [src] };
+  const events = []; const pipeline = createPipeline(); pipeline.use((ev) => events.push(ev));
+  let parsed = 0; const parser = createParser(); const realParse = parser.parse; parser.parse = (...a) => { parsed++; return realParse(...a); };
+  const sys = createSyslog({ config: cfg, parser, pipeline });
+  await sys.start();
+  const send = async (txt) => { const s = net.connect(sys.stats().listeners.tcp.port, '127.0.0.1'); await new Promise((r) => s.on('connect', r)); s.end(txt + '\n'); await new Promise((r) => s.on('close', r)); };
+  const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); };
+  try {
+    await send('<38>May  1 10:00:00 fw-syn-01 sshd[1]: Accepted password for alice from 192.0.2.1 port 1 ssh2');
+    await until(() => sys.stats().dropped_off === 1);
+    assert.equal(sys.stats().dropped_off, 1, 'counted as dropped'); assert.equal(parsed, 0, 'never parsed'); assert.equal(events.length, 0, 'nothing stored');
+    delete src.receive_off; sys.reloadSources();
+    await send('<38>May  1 10:00:01 fw-syn-01 sshd[1]: Accepted password for bob from 192.0.2.2 port 2 ssh2');
+    await until(() => events.length === 1);
+    assert.equal(events.length, 1, 'switched on: received again'); assert.equal(parsed, 1);
+  } finally { await sys.stop(); }
+});

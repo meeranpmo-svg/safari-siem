@@ -28,6 +28,7 @@ const SF = require('../secretfile');   // secrets.json sealed at rest
 const net = require('node:net');
 const fs = require('node:fs');
 const { HttpError, wrap, audit, body, prefixOf } = require('../soc/routeutil');
+const { body: chk } = require('../util/check');
 const catalog = require('./catalog');
 const { createOnboardStore, validateId, isPrivate, writeJsonAtomic, StoreError } = require('./store');
 const { sourceState, summarize, collectAgg, lastEvents } = require('./state');
@@ -101,6 +102,7 @@ function register(api, deps) {
       const sr = s.type === 'syslog-relay' ? srelays.get(s.id) || null : null;
       const row = sourceState({ cfg: s, live: live.get(s.id), agg: agg.get(s.id), relay: s.type === 'relay' ? relays.get(s.id) : sr, now, windowMs, tokenSet: store.tokenSet(s.id) });
       if (s.type === 'relay' && relays.get(s.id)) row.relay = { batches: relays.get(s.id).batches, peers_seen: relays.get(s.id).peers_seen, rejected: relays.get(s.id).rejected };
+      if (s.receive_off) row.receive_off = { at: s.receive_off_at || null, by: s.receive_off_by || null, reason: s.receive_off_reason || '' };
       if (s.type === 'syslog-relay') row.relay = { forwarded_since_start: sr ? sr.events : 0, devices: sr ? sr.devices : 0, last_forwarded: sr ? sr.last_batch || null : null };
       return row;
     });
@@ -178,6 +180,24 @@ function register(api, deps) {
     try { r = store.remove(sid, ctx.user); } catch (e) { if (e instanceof StoreError) throw new HttpError(e.code, e.message, e.errors); throw e; }
     audit(ctx, 'onboard.source.remove', sid, {});
     return ctx.ok(r);
+  }));
+
+  // the on / off switch: OFF = the syslog listener drops this sender's logs before parsing (a test, a noisy sender); the source,
+  // its settings and its history stay. Administrator only, audited with the reason.
+  api.route('POST', `${B}/sources/:id/receive`, wrap(deps, 'admin', (ctx) => {
+    let sid;
+    try { sid = validateId(ctx.params.id); } catch (e) { throw new HttpError(400, e.message); }
+    const b = chk(ctx.body).bool('on', { required: true }).str('reason', { max: 200 }).done();
+    const s = store.get(sid);
+    if (!s) throw new HttpError(404, `source "${sid}" not found`);
+    const was = !s.receive_off;
+    let r;
+    try {
+      r = store.update(sid, b.on ? { receive_off: null, receive_off_at: null, receive_off_by: null, receive_off_reason: null }
+        : { receive_off: true, receive_off_at: new Date(clock()).toISOString(), receive_off_by: ctx.user, receive_off_reason: b.reason || 'switched off' }, ctx.user);
+    } catch (e) { if (e instanceof StoreError) throw new HttpError(e.code, e.message, e.errors); throw e; }
+    audit(ctx, b.on ? 'onboard.source.receive_on' : 'onboard.source.receive_off', sid, { was_on: was, reason: b.reason || '' });
+    return ctx.ok({ id: sid, receiving_on: !r.source.receive_off, receive_off_at: r.source.receive_off_at || null, receive_off_by: r.source.receive_off_by || null });
   }));
 
   api.route('POST', `${B}/sources/:id/test`, wrap(deps, 'operator', async (ctx) => {

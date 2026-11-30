@@ -98,6 +98,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (u === '/api/soc/onboard/sources' && req.method === 'GET') return json(200, { sources: OB, sites: [{ id: 'hq', name: 'HQ (synthetic)' }, { id: 'dc', name: 'DC (synthetic)' }] });
     if (u === '/api/soc/onboard/sources' && req.method === 'POST') return body((b) => { if (!['hq', 'dc'].includes(b.site)) return json(400, { error: 'site required — pick the site this device or server belongs to' }); OB.push({ id: b.id, kind: b.kind, match_ip: b.match_ip, site: b.site, label: b.label, state: 'waiting' }); json(200, { source: b, siem: { host: 'siem.synthetic.test', ip: '10.0.0.50', syslog_port: 5514 } }); });
     if (/^\/api\/soc\/onboard\/sources\/[^/]+\/test$/.test(u)) return body(() => json(200, NEVTEST));
+    if (/^\/api\/soc\/onboard\/sources\/[^/]+\/receive$/.test(u)) return body((b) => { const id = decodeURIComponent(u.split('/')[5]), o = OB.find((x) => x.id === id); calls.push(['POST', u, b]); if (o) { if (b.on) delete o.receive_off; else o.receive_off = { by: 'admin.syn', at: new Date().toISOString(), reason: b.reason || '' }; } json(200, { id, receiving_on: !!b.on }); });
     if (u === '/api/soc/onboard/firewall-check') return body((b) => { calls.push(['POST', u, b]); json(200, { ip: b.ip, ports: [{ port: 5514, proto: 'tcp', service: 'syslog', bind: '10.0.0.50', listener_enabled: true, reachable_by_config: true }] }); });
     if (/^\/api\/soc\/onboard\/sources\/[^/]+$/.test(u) && req.method === 'DELETE') { const id = decodeURIComponent(u.split('/').pop()); calls.push(['DELETE', u]); OB = OB.filter((x) => x.id !== id); return json(200, { removed: id }); }
     if (u === '/api/soc/netflow/status') return json(200, { settings: { enabled: NF.enabled, ports: { sflow: 6343 } }, exporters: NF.exporters, unknown_senders: [] });
@@ -429,6 +430,14 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     ok(calls.some((c) => c[1] === '/api/soc/onboard/firewall-check' && c[2].ip === '10.70.0.9'), 'the listener checked for the collector IP');
     NEVTEST = { id: 'x', state: 'receiving', events_24h: 0, hosts: ['FGT-SYN-01'], relay: { forwarded_since_start: 1234, devices: 2 } };
     await page.click('#cn-newevol [data-act=test][data-id="nev-nev-coll-syn"]'); ok(await wait(() => /Receiving - 1,234 forwarded since the SIEM started from 2 device\(s\)/.test(document.body.innerText)), 'Test: receiving, counted from what it forwarded (its events are credited to the devices)');
+    // the on / off switch: Switch off asks why, the card says SWITCHED OFF and offers Switch on; Switch on brings it back
+    await page.click('#cn-newevol [data-act="x-off"][data-id="nev-nev-coll-syn"]'); await page.waitForSelector('#mf [name=reason]');
+    await page.fill('#mf [name=reason]', 'load test'); await page.click('#msave');
+    ok(await wait(() => /SWITCHED OFF by admin\.syn.*load test/.test(document.getElementById('cn-newevol').innerText)), 'switched off: shown on the card with who and why');
+    const rv = calls.filter((c) => /\/receive$/.test(c[1])).pop(); ok(rv && rv[2].on === false && rv[2].reason === 'load test', 'the switch sent with the reason');
+    ok(await wait(() => !!document.querySelector('#cn-newevol [data-act="x-on"][data-id="nev-nev-coll-syn"]') && !document.querySelector('#cn-newevol [data-act="x-off"][data-id="nev-nev-coll-syn"]')), 'Switch on offered, Switch off not');
+    await page.click('#cn-newevol [data-act="x-on"][data-id="nev-nev-coll-syn"]');
+    ok(await wait(() => !/SWITCHED OFF/.test(document.getElementById('cn-newevol').innerText) && !!document.querySelector('#cn-newevol [data-act="x-off"][data-id="nev-nev-coll-syn"]')), 'switched on again');
     ok(!dialogs, 'NewEvol: no browser pop-ups');
     // standalone FortiGates: Add API key / Replace API key - the key, the certificate read and confirmed (a changed one said loudly), saved, polled
     ok(await wait(() => !!document.querySelector('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]')) && !!(await page.$('#cn-fgdirect [data-act="x-rekey"][data-id="FGT-BR-SYN"]')) && !(await page.$('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-BR-SYN"]')), 'Add API key without a key, Replace API key with one');

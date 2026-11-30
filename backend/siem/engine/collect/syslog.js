@@ -115,6 +115,8 @@ function createSyslog({ config, parser, pipeline, log }) {
     let line = frame.toString('utf8');
     if (collector === 'syslog-udp') { line = line.replace(/[\r\n\0]+$/, ''); if (!line) return; }
     const src = sources.lookup(peerIp, collector);
+    // switched off by an administrator (Integration Hub / Log Sources): dropped here, before any parsing - counted, never stored
+    if (src.receive_off) { counters.dropped_off = (counters.dropped_off || 0) + 1; return; }
     const def = (sc.default_sources || {})[collector];
     const unregistered = src.id === 'unknown' || (def && src.id === def.id);
     if (unregistered && sc.unknown_sources !== 'accept') {
