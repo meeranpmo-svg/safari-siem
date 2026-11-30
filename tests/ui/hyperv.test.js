@@ -8,7 +8,7 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 let USER = 'nora.syn', ROLE = 'operator', HOSTS = false, ACTS = [], INVITED = [], SIEMUP = true; const siemAsked = [];
-const VERBS = { start: 'Start', shutdown: 'Shut down (guest)', 'turn-off': 'Turn off', restart: 'Restart (reset)', checkpoint: 'Take a checkpoint' };
+const VERBS = { start: 'Start', shutdown: 'Shut down (guest)', 'turn-off': 'Turn off', restart: 'Restart (reset)', checkpoint: 'Take a checkpoint', 'set-vcpu': 'Change vCPUs', 'set-memory': 'Change memory' };
 const VIEW = () => (HOSTS ? { kpis: { hosts: 1, vms: 2, running: 2, high: 1, stale_hosts: 0 }, verbs: VERBS, actions: ACTS, note: '',
   findings: [{ severity: 'high', code: 'heartbeat', host: 'HV-SYN-01', target: 'DB-SYN-01', title: 'DB-SYN-01: heartbeat LostCommunication <img src=x onerror=alert(1)>', fix: 'Check it from the console' }],
   hosts: [{ name: 'HV-SYN-01', at: new Date().toISOString(), stale: false, cores: 8, cpu_pct: 35, mem_total_mb: 262144, mem_free_mb: 60000,
@@ -126,6 +126,19 @@ const posts = [];
   await p.waitForFunction(() => !document.getElementById('onb').hidden, null, { timeout: 10000 }).catch(() => {}); ok(!(await p.$eval('#onb', (e) => e.hidden)), '?add=1 opens Add Hyper-V hosts for an admin'); await p.close();
   ROLE = 'viewer'; p = await browser.newPage(); await p.goto(URL0 + (URL0.includes('?') ? '&' : '?') + 'add=1'); await p.waitForSelector('.host'); ok(await p.$eval('#onb', (e) => e.hidden), '... and not for a viewer'); await p.close();
   USER = 'vera.syn'; ROLE = 'viewer'; p = await open(); await p.waitForSelector('.host'); ok(!(await p.$('[data-vm]')), 'viewer: no action menu'); await p.close();
+  // change vCPUs / memory: the new value asked (the current one shown), then why; vCPUs refused on a running VM before anything is sent
+  { USER = 'nora.syn'; ROLE = 'operator'; ACTS = []; HOSTS = true; const answers = [], asked2 = [];
+    const q = await browser.newPage({ viewport: { width: 1400, height: 900 } }); q.on('pageerror', (x) => errs.push(x.message)); q.on('dialog', (d) => { asked2.push(d.message()); d.accept(answers.shift() || ''); });
+    await q.goto(URL0); await q.waitForSelector('[data-vm="DB-SYN-01"]');
+    const n0 = posts.filter((x) => x[1] === '/api/itam/hyperv/actions').length;
+    await q.selectOption('[data-vm="DB-SYN-01"]', 'set-vcpu'); ok(/is running - Hyper-V changes vCPUs only on a VM that is off\. Propose a shut down first/.test(await toast(q)) && posts.filter((x) => x[1] === '/api/itam/hyperv/actions').length === n0, 'vCPUs on a running VM: said, nothing sent');
+    answers.push('20480', 'capacity review after the demand finding (synthetic)'); await q.selectOption('[data-vm="DB-SYN-01"]', 'set-memory');
+    ok(/HVAC-00001 proposed/.test(await toast(q)), 'memory change proposed');
+    ok(/New memory in MB for DB-SYN-01 \(now 16384 MB assigned/.test(asked2[0]) && /change memory DB-SYN-01 to 20480 MB\?/.test(asked2[1]), 'asked the new value (the current one shown), then why: ' + JSON.stringify(asked2));
+    const pm = posts.filter((x) => x[1] === '/api/itam/hyperv/actions').pop(); ok(pm[2].action === 'set-memory' && pm[2].value === 20480 && /capacity review/.test(pm[2].reason), 'sent with the value: ' + JSON.stringify(pm[2]));
+    await q.waitForFunction(() => /Change memory → 20480 MB/.test(document.body.innerText), null, { timeout: 8000 }).then(() => ok(true, ''), () => ok(false, 'the proposal shows the new value'));
+    answers.push('lots'); await q.selectOption('[data-vm="DB-SYN-01"]', 'set-memory'); ok(/the value must be a whole number/.test(await toast(q)), 'not a number: refused on the page');
+    await q.close(); }
   ok(!errs.length, 'errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log(bad ? `${bad}/${n} FAILED` : `OK ${n}/${n} checks`); process.exit(bad ? 1 : 0);

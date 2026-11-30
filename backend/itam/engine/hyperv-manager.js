@@ -16,12 +16,15 @@ const { isHuman } = require('./approve-scopes');
  *                90 %; a VM at 90 %+ CPU in its snapshots
  *   health       heartbeat lost on a running VM, replication not healthy, checkpoints older than 7 days (they grow the disk and
  *                slow the VM), a VM off for 30+ days (a zombie - reclaim it), a VHD over 90 % of its maximum, vCPU:core over 4:1
- * ACT (four-eyes): start, shut down (guest), turn off, restart, checkpoint - proposed by an operator, approved by a different
+ * ACT (four-eyes): start, shut down (guest), turn off, restart, checkpoint, change vCPUs (the VM must be off - Hyper-V does not
+ * change the processor count of a running VM), change memory (MB: the startup memory of a static VM, the maximum of a dynamic
+ * one; a running VM is resized only where Hyper-V allows it, else the host reports why) - proposed by an operator, approved by a different
  * administrator, then FETCHED by the host's own report script (GET /agent/hyperv/actions) which runs only these verbs on that VM
  * and reports the result (POST /agent/hyperv/actions/:id/result). Nothing runs without the approval; a host never receives
  * another host's actions.
  *   GET  /hyperv                       viewer    hosts, VMs, findings, capacity
- *   POST /hyperv/actions               operator  {host, vm, action, reason}
+ *   POST /hyperv/actions               operator  {host, vm, action, reason, value? (vCPUs 1..the host's logical processors / memory MB
+ *                                                512..the host's memory, even)}
  *   POST /hyperv/actions/:id/decide    admin     {decision, comment}   never the proposer
  *   GET  /agent/hyperv/actions?host=   agent key approved actions for that host (marked taken)
  *   POST /agent/hyperv/actions/:id/result  agent key  {ok, message}
@@ -29,7 +32,8 @@ const { isHuman } = require('./approve-scopes');
 const DAY = 86400000;
 // the same machine: names compared without case and without the DNS domain (HQPSUPERM01 = hqpsuperm01.safari.com.sa)
 const sameHost = (a, b) => { const k = (x) => String(x || '').trim().toLowerCase().split('.')[0]; return !!k(a) && k(a) === k(b); };
-const ACTIONS = { start: 'Start', shutdown: 'Shut down (guest)', 'turn-off': 'Turn off', restart: 'Restart (reset)', checkpoint: 'Take a checkpoint' };
+const ACTIONS = { start: 'Start', shutdown: 'Shut down (guest)', 'turn-off': 'Turn off', restart: 'Restart (reset)', checkpoint: 'Take a checkpoint', 'set-vcpu': 'Change vCPUs', 'set-memory': 'Change memory' };
+const SIZED = ['set-vcpu', 'set-memory'];   // the actions that carry a value
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
 const n = (v, max = 1e9) => { const x = Number(v); return Number.isFinite(x) && x >= 0 && x <= max ? x : null; };
 const s = (v, m = 200) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, m);
@@ -162,12 +166,28 @@ function createHypervManager(app, opts = {}) {
   function nextId() { let m = 0; for (const x of acts().all()) { const k = Number(String(x.id).slice(5)); if (k > m) m = k; } return 'HVAC-' + String(m + 1).padStart(5, '0'); }
   function propose(b0, who) {
     if (!isHuman(who.user)) throw httpErr(403, 'a person proposes an action');
-    const b = body(b0).str('host', { required: true, max: 120 }).str('vm', { required: true, max: 200 }).oneOf('action', Object.keys(ACTIONS), { required: true }).str('reason', { required: true, min: 10, max: 400 }).done();
+    const b = body(b0).str('host', { required: true, max: 120 }).str('vm', { required: true, max: 200 }).oneOf('action', Object.keys(ACTIONS), { required: true }).str('reason', { required: true, min: 10, max: 400 }).int('value', { min: 1, max: 4194304 }).done();
     const r = latest().get(b.host.toLowerCase()); if (!r) throw httpErr(404, 'host: ' + b.host + ' has not reported');
-    if (!r.vms.some((v) => v.name === b.vm)) throw httpErr(400, 'vm: ' + b.vm + ' is not on ' + r.host.name + ' in its last report');
+    const vm = r.vms.find((v) => v.name === b.vm);
+    if (!vm) throw httpErr(400, 'vm: ' + b.vm + ' is not on ' + r.host.name + ' in its last report');
+    if (SIZED.includes(b.action)) {
+      if (b.value == null) throw httpErr(400, 'value: ' + (b.action === 'set-vcpu' ? 'the number of vCPUs' : 'the memory in MB') + ' is required');
+      if (b.action === 'set-vcpu') {
+        const maxC = Math.min(240, r.host.cores || 240);
+        if (b.value > maxC) throw httpErr(400, 'value: at most ' + maxC + ' vCPUs (the host has ' + (r.host.cores || '?') + ' logical processors)');
+        if (b.value === vm.vcpus) throw httpErr(400, 'value: ' + b.vm + ' already has ' + b.value + ' vCPUs');
+        if (vm.state !== 'off') throw httpErr(409, b.vm + ' is ' + (vm.state || 'not off') + ': Hyper-V changes the vCPUs of a VM that is off - propose a shut down first, then this');
+      } else {
+        const maxM = r.host.mem_total_mb ? Math.floor(r.host.mem_total_mb / 2) * 2 : 4194304;
+        if (b.value < 512) throw httpErr(400, 'value: at least 512 MB');
+        if (b.value % 2) throw httpErr(400, 'value: Hyper-V needs an even number of MB');
+        if (b.value > maxM) throw httpErr(400, 'value: at most ' + maxM + ' MB (the host has ' + (r.host.mem_total_mb || '?') + ' MB)');
+      }
+    } else if (b.value != null) throw httpErr(400, 'value: only a vCPU or memory change carries a value');
     if (acts().all((a) => a.host === r.host.name && a.vm === b.vm && ['proposed', 'approved', 'taken'].includes(a.status)).length) throw httpErr(409, 'an action for ' + b.vm + ' is already waiting');
-    const a = acts().put({ id: nextId(), host: r.host.name, vm: b.vm, action: b.action, reason: b.reason, status: 'proposed', proposed_by: who.user, proposed_at: isoNow() });
-    audit(who, 'action.propose', a.id, { host: a.host, vm: a.vm, action: a.action }); return a;
+    const a = acts().put(Object.assign({ id: nextId(), host: r.host.name, vm: b.vm, action: b.action, reason: b.reason, status: 'proposed', proposed_by: who.user, proposed_at: isoNow() },
+      SIZED.includes(b.action) ? { value: b.value, was: b.action === 'set-vcpu' ? vm.vcpus : vm.mem_assigned_mb, dynamic: !!vm.dynamic } : {}));
+    audit(who, 'action.propose', a.id, Object.assign({ host: a.host, vm: a.vm, action: a.action }, a.value != null ? { value: a.value, was: a.was } : {})); return a;
   }
   function decide(id, b0, who) {
     if (!isHuman(who.user)) throw httpErr(403, 'only a person approves'); if (who.role !== 'admin') throw httpErr(403, 'an administrator approves Hyper-V actions');
@@ -183,7 +203,7 @@ function createHypervManager(app, opts = {}) {
     const h = s(host, 120).toLowerCase(); if (!h) throw httpErr(400, 'host is required');
     if (!sameHost(h, agent.name)) throw httpErr(403, 'this agent is enrolled as ' + s(agent.name, 120) + ' and cannot take the actions of ' + h);
     const out = acts().all((a) => a.status === 'approved' && a.host.toLowerCase() === h).map((a) => acts().patch(a.id, (o) => { o.status = 'taken'; o.taken_at = isoNow(); o.taken_by = agent.id; return o; }));
-    return { actions: out.map((a) => ({ id: a.id, vm: a.vm, action: a.action })) };
+    return { actions: out.map((a) => Object.assign({ id: a.id, vm: a.vm, action: a.action }, a.value != null ? { value: a.value } : {})) };
   }
   function result(id, b0, agent) {
     param(id); const a = acts().get(id); if (!a) throw httpErr(404, 'action not found'); if (a.status !== 'taken') throw httpErr(409, 'this action was not handed out');

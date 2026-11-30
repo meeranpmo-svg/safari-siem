@@ -80,6 +80,34 @@ test('reports, learned findings, capacity, four-eyes actions run by the host scr
   for (const a of ['hyperv.action.propose', 'hyperv.action.approve', 'hyperv.action.result']) assert.ok(audit(a).length && audit(a).every((x) => x.by && x.role), 'audited: ' + a);
 });
 
+test('resize: change vCPUs (VM off only, up to the host\'s processors) and memory (MB, even, up to the host) - four-eyes, value checked, handed to the host with it, audited', async (t) => {
+  const e = await startApp({ noAi: true }); t.after(() => e.close());
+  registerDuty(e.app.srv, e.app, { noTimer: true, python: process.env.PYTHON || 'python3' });
+  const call = (m, p, b, who) => e.req(m, p, Object.assign(b !== undefined ? { body: b } : {}, who));
+  const sc = (await call('POST', '/discovery/scopes', { name: 'HQ Hyper-V', site: 'Riyadh HQ', targets: ['10.20.8.0/24'], methods: { hyperv: { enabled: true } } }, ADM)).json.scope;
+  assert.equal((await call('POST', '/discovery/hyperv/import', { scope_id: sc.id, report: report(0) }, ADM)).status, 200);
+  const P = (b, who = OP) => call('POST', '/hyperv/actions', Object.assign({ host: 'HV-SYN-01', reason: 'resize after the capacity review (synthetic)' }, b), who);
+  let r = await P({ vm: 'OLD-SYN-01', action: 'set-vcpu' }); assert.equal(r.status, 400); assert.match(r.json.error, /value: the number of vCPUs is required/);
+  r = await P({ vm: 'OLD-SYN-01', action: 'set-vcpu', value: 9 }); assert.equal(r.status, 400); assert.match(r.json.error, /at most 8 vCPUs \(the host has 8 logical processors\)/);
+  r = await P({ vm: 'OLD-SYN-01', action: 'set-vcpu', value: 2 }); assert.equal(r.status, 400); assert.match(r.json.error, /already has 2 vCPUs/);
+  r = await P({ vm: 'DB-SYN-01', action: 'set-vcpu', value: 4 }); assert.equal(r.status, 409); assert.match(r.json.error, /DB-SYN-01 is running: Hyper-V changes the vCPUs of a VM that is off - propose a shut down first/);
+  r = await P({ vm: 'DB-SYN-01', action: 'set-memory', value: 256 }); assert.equal(r.status, 400); assert.match(r.json.error, /at least 512 MB/);
+  r = await P({ vm: 'DB-SYN-01', action: 'set-memory', value: 20481 }); assert.equal(r.status, 400); assert.match(r.json.error, /even number of MB/);
+  r = await P({ vm: 'DB-SYN-01', action: 'set-memory', value: 300000 }); assert.equal(r.status, 400); assert.match(r.json.error, /at most 262144 MB/);
+  r = await P({ vm: 'DB-SYN-01', action: 'restart', value: 4 }); assert.equal(r.status, 400); assert.match(r.json.error, /only a vCPU or memory change carries a value/);
+  r = await P({ vm: 'OLD-SYN-01', action: 'set-vcpu', value: 4 }, VIEW); assert.equal(r.status, 403, 'a viewer cannot propose');
+  r = await P({ vm: 'OLD-SYN-01', action: 'set-vcpu', value: 4 }); assert.equal(r.status, 200, r.text); const v1 = r.json;
+  assert.equal(v1.value, 4); assert.equal(v1.was, 2);
+  r = await P({ vm: 'DB-SYN-01', action: 'set-memory', value: 24576 }); assert.equal(r.status, 200, r.text); const m1 = r.json; assert.equal(m1.was, 16384);
+  const pa = e.app.store.auditTail(200).find((x) => /action\.propose$/.test(x.action) && x.detail && x.detail.vm === 'DB-SYN-01' && x.detail.action === 'set-memory');
+  assert.ok(pa && pa.detail && pa.detail.value === 24576 && pa.detail.was === 16384, 'the proposal audited with the value and the old one: ' + JSON.stringify(pa && pa.detail));
+  assert.equal((await call('POST', `/hyperv/actions/${v1.id}/decide`, { decision: 'approved' }, OP)).status, 403, 'the proposer never approves');
+  assert.equal((await call('POST', `/hyperv/actions/${v1.id}/decide`, { decision: 'approved' }, BOT)).status, 403, 'an AI identity never approves');
+  for (const id of [v1.id, m1.id]) assert.equal((await call('POST', `/hyperv/actions/${id}/decide`, { decision: 'approved' }, ADM2)).status, 200);
+  const view = (await call('GET', '/hyperv', undefined, VIEW)).json;
+  assert.ok(view.actions.some((a) => a.id === v1.id && a.status === 'approved' && a.value === 4), 'the page sees the value');
+});
+
 test('the host script: read-only report, only the approved verbs the manager knows, this host only', () => {
   const fs = require('node:fs'), path = require('node:path'), { ACTIONS } = require('../engine/hyperv-manager');
   const ps = fs.readFileSync(path.join(__dirname, '..', 'install', 'hyperv-report.ps1'), 'utf8');
@@ -88,6 +116,9 @@ test('the host script: read-only report, only the approved verbs the manager kno
   const verbs = [...actions.matchAll(/^\s*'([a-z-]+)'\s*\{/gm)].map((m) => m[1]).sort();
   assert.deepEqual(verbs, Object.keys(ACTIONS).sort(), 'the script runs exactly the manager\'s verbs');
   assert.match(actions, /default\s*\{\s*throw "not an allowed action/, 'anything else is refused');
+  assert.match(actions, /'set-vcpu'[\s\S]*?\$vm\.State -ne 'Off'[\s\S]*?throw[\s\S]*?Set-VMProcessor -VM \$vm -Count \$n/, 'vCPUs: refused unless the VM is off, then Set-VMProcessor');
+  assert.match(actions, /'set-memory'[\s\S]*?\(\$mb % 2\) -ne 0[\s\S]*?DynamicMemoryEnabled[\s\S]*?-MaximumBytes[\s\S]*?-StartupBytes/, 'memory: range checked again on the host; the maximum of dynamic memory, else the startup memory');
+  assert.ok(!/Remove-VM|Set-VMHardDiskDrive|Remove-VMHardDisk|Format-|Remove-Item/.test(actions), 'nothing destructive in the action part');
   assert.match(actions, /\/hyperv\/actions\?host=" \+ \[uri\]::EscapeDataString\(\$env:COMPUTERNAME\)/, 'asks for its own host only');
   const cmdlets = [...report.split('# ---- 1 the report (read-only)')[1].matchAll(/\b([A-Z][a-z]+-[A-Z][A-Za-z]+)\b/g)].map((m) => m[1]);
   const bad = cmdlets.filter((c) => !/^(Get|Measure|Where|ForEach|Select|Invoke|ConvertTo|Out)-/.test(c) && c !== 'Write-Warning');

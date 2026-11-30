@@ -3,7 +3,8 @@
 #   1 READ-ONLY report: host CPU / memory / volumes, network speed per NIC (link and rate), disk latency and every VM (incl. its network rate) (state, uptime, vCPUs, CPU, memory assigned / demand, heartbeat,
 #     virtual disks, checkpoints, replication, IPs, MACs) -> POST <server>/agent/hyperv with this host's agent key
 #   2 APPROVED actions only: GET <server>/agent/hyperv/actions?host=<this host> returns what a person proposed and a DIFFERENT
-#     administrator approved for a VM on THIS host; only start / shutdown / turn-off / restart / checkpoint are run, each result is
+#     administrator approved for a VM on THIS host; only start / shutdown / turn-off / restart / checkpoint / set-vcpu (VM off) /
+#     set-memory (MB: startup of a static VM, maximum of a dynamic one) are run, each result is
 #     reported back. The platform never connects into the host; -NoActions turns part 2 off entirely.
 # Easiest: Hyper-V Servers page -> "+ Add Hyper-V hosts" gives one command per host that does all of the below.
 # First run on a host:  .\hyperv-report.ps1 -Server https://<portal host>/agent -EnrolToken <token from Settings → Agent tokens>
@@ -138,9 +139,24 @@ foreach ($a in @($todo.actions)) {
       'turn-off'   { Stop-VM -VM $vm -TurnOff -Force }
       'restart'    { Restart-VM -VM $vm -Force }
       'checkpoint' { Checkpoint-VM -VM $vm -SnapshotName ('approved ' + $a.id) }
+      'set-vcpu'   {
+        $n = [int]$a.value
+        if ($n -lt 1 -or $n -gt 240) { throw "vCPUs out of range: $n" }
+        if ($vm.State -ne 'Off') { throw "the VM is $($vm.State): Hyper-V changes the vCPUs of a VM that is off - shut it down first" }
+        Set-VMProcessor -VM $vm -Count $n
+      }
+      'set-memory' {
+        $mb = [int64]$a.value
+        if ($mb -lt 512 -or ($mb % 2) -ne 0) { throw "memory out of range: $mb MB" }
+        $bytes = $mb * 1MB
+        if ($vm.DynamicMemoryEnabled) {
+          if ($vm.MemoryStartup -gt $bytes) { throw "dynamic memory: the maximum ($mb MB) would be below the startup memory ($([int64]($vm.MemoryStartup / 1MB)) MB)" }
+          Set-VMMemory -VM $vm -MaximumBytes $bytes
+        } else { Set-VMMemory -VM $vm -StartupBytes $bytes }   # a running VM: only where Hyper-V supports runtime resize, else the error is reported
+      }
       default      { throw "not an allowed action: $($a.action)" }
     }
-    $msg = "$($a.action) done on $($vm.Name)"
+    $msg = "$($a.action) done on $($vm.Name)" + $(if ($a.value) { " ($($a.value))" } else { '' })
   } catch { $ok = $false; $msg = $_.Exception.Message }
   if ($msg.Length -gt 390) { $msg = $msg.Substring(0, 390) }
   Invoke-RestMethod -Method Post -Uri "$Server/hyperv/actions/$($a.id)/result" -Headers $headers -ContentType 'application/json' -Body (@{ ok = $ok; message = $msg } | ConvertTo-Json -Compress) | Out-Null
