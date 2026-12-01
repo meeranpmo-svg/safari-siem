@@ -74,7 +74,7 @@ test('poll: ADOMs (system ones skipped), devices, batched proxy reads, assessmen
   assert.equal(s.devices, 4); assert.equal(s.last_error, '');
   assert.ok(!fk.calls.some((c) => c.url === '/dvmdb/adom/FortiAnalyzer/device'), 'system ADOMs are skipped');
   const prox = fk.calls.filter((c) => c.url === '/sys/proxy/json');
-  assert.equal(prox.length, 8, 'one batched proxy call per reading (resources, IPsec, SD-WAN, licences, devices, SSL VPN, FortiTokens, users), not one per device'); assert.ok(prox.every((c) => c.data.target.length === 3 && !c.write), 'the offline device is not queried');
+  assert.equal(prox.length, 9, 'one batched proxy call per reading (resources, IPsec, SD-WAN, licences, devices, SSL VPN, FortiTokens, users, firmware offered), not one per device'); assert.ok(prox.every((c) => c.data.target.length === 3 && !c.write), 'the offline device is not queried');
   const fl = F.fleet();
   assert.equal(fl.kpis.devices, 4); assert.equal(fl.kpis.down, 1); assert.equal(fl.kpis.out_of_sync, 1); assert.equal(fl.kpis.links_down, 1); assert.equal(fl.kpis.links_out_of_sla, 1); assert.deepEqual(fl.kpis.tunnels, { up: 3, down: 1 });
   const by = Object.fromEntries(fl.devices.map((d) => [d.name, d]));
@@ -130,7 +130,7 @@ test('changes: four-eyes, fixed operations, validated names, install runs only w
   assert.equal(fw.executed_here, false); assert.deepEqual(fw.from, ['7.2.4']);
   F.decide(fw.id, 'approved', 'sec.syn');
   await assert.rejects(F.run(fw.id, 'op.syn'), /carried out in FortiManager by a person/);
-  assert.equal(F.markDone(fw.id, 'op.syn', 'scheduled in FortiManager for the window').status, 'done');
+  assert.equal(F.markDone(fw.id, 'op.syn', 'scheduled in FortiManager for the window').status, 'verifying', 'a firmware plan waits for the poll to read the new FortiOS');
 });
 
 test('routes: roles and the refused case, validation, write-only keys, separate write key, audit', async () => {
@@ -210,7 +210,7 @@ test('standalone FortiGates (not in FortiManager, reached by DDNS): settings, pi
   assert.deepEqual([d.name, d.via, d.model, d.firmware, d.conf, d.site], ['SITE-77', 'direct', 'FortiGate-40F', '7.2.6', 'not managed', 'Project site 77']);
   assert.ok(d.findings.some((f) => f.code === 'conserve') && d.findings.some((f) => f.code === 'vpn') && !d.findings.some((f) => f.code === 'drift'));
   r = await call('POST', '/fortimanager/changes', { type: 'install-package', devices: ['SITE-77'], package: 'std', reason: 'synthetic reason text' }, 'operator'); assert.equal(r.s, 400); assert.match(r.e, /standalone/);
-  r = await call('POST', '/fortimanager/changes', { type: 'firmware-upgrade', devices: ['SITE-77'], version: '7.2.10', reason: 'synthetic reason text' }, 'operator'); assert.equal(r.s, 200, r.e);
+  r = await call('POST', '/fortimanager/changes', { type: 'firmware-upgrade', devices: ['SITE-77'], version: '7.2.10', window: '2026-12-05T02:00', reason: 'synthetic reason text' }, 'operator'); assert.equal(r.s, 200, r.e);
   assert.equal((await call('POST', '/fortimanager/direct/SITE-77/remove', {})).s, 200);
   assert.ok(audits.some((a) => a.a === 'netops.fortigate.direct.save' && a.d.api_key_changed) && audits.some((a) => a.a === 'netops.fortigate.direct.remove'));
 });
@@ -508,4 +508,43 @@ test('remove the FortiManager connection: address, ADOMs, pin, write switch and 
   assert.equal(cf.direct.length, 1); assert.equal(cf.access_lists.length, 1, 'allow / block lists kept'); assert.deepEqual(cf.firmware_targets, ['FortiGate-100F=7.2.10'], 'firmware targets kept (standalone FortiGates use them)');
   assert.equal(config.fortimanager.base_url, undefined, 'the running engine forgets it too'); assert.equal(config.secrets.fortimanager.api_key, undefined);
   assert.deepEqual(audits.at(-1).slice(0, 2), ['netops.fortimanager.remove', '10.0.100.2']);
+});
+
+test('firmware (plan and verify): versions FortiGuard offers, a patch on the branch, upgrade path, window required, verified by the poll - never run from here', async () => {
+  const off = M.normFirmware({ results: { current: { version: 'v7.2.8' }, available: [{ version: 'v7.2.10' }, { version: 'v7.2.9' }, { version: 'v7.4.7' }, { major: 7, minor: 6, patch: 2 }, { version: 'junk' }] } });
+  assert.deepEqual([off.current, off.latest, off.latest_branch, off.offered], ['7.2.8', '7.6.2', '7.2.10', 4]); assert.deepEqual(off.newer, ['7.6.2', '7.4.7', '7.2.10', '7.2.9']);
+  assert.equal(M.normFirmware({}, '7.2.8').latest, null, 'nothing offered (no FortiGuard): no version made up');
+  assert.equal(M.upgradePath('7.2.8', '7.2.10'), null); assert.equal(M.upgradePath('7.0.12', '7.2.10'), null, 'one branch up is the normal path');
+  assert.match(M.upgradePath('7.0.12', '7.4.7'), /skips 1 branch/); assert.match(M.upgradePath('6.4.15', '7.2.10'), /major version/);
+  const f = M.assess({ conn: 'up', model: 'FortiGate-100F', firmware: '7.2.8', fw: off, tunnels: [], links: [], licences: [] }, { targets: {}, newest: {}, now: NOW }).findings;
+  assert.ok(f.some((x) => x.code === 'firmware-patch' && /7\.2\.10/.test(x.title)), 'a patch on the running branch is shown');
+  // standalone FortiGate: the offered list is read with the poll, at most every 6 h; the plan needs a window; the poll verifies
+  let fwv = '7.2.8', t = Date.parse('2026-12-01T09:00:00Z'); const calls = [];
+  const directTransport = async (d, p) => { calls.push(p);
+    if (p.startsWith('/api/v2/monitor/system/status')) return { serial: 'FGT100FTK0000009', version: 'v' + fwv, build: 1, results: { hostname: 'FGT-HQ', model_name: 'FortiGate', model_number: '100F' } };
+    if (p === '/api/v2/monitor/system/firmware') return { results: { current: { version: 'v' + fwv }, available: [{ version: 'v7.2.10' }, { version: 'v7.4.7' }] } };
+    return { results: [] }; };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgfw-')), state = createState({ dir }), logs = [];
+  const config = { fortimanager: { firmware_targets: [], direct: [{ name: 'FGT-HQ', host: '10.0.100.2', port: 4443, tls_fingerprint: Array.from({ length: 32 }, () => 'CD').join(':'), enabled: true }] } };
+  const F = M.createFmg({ config, secrets: { fortimanager: { direct: { 'FGT-HQ': 'read-syn' } } }, state, directTransport, now: () => t, log: { info: (m, x) => logs.push([m, x]), warn: (m, x) => logs.push([m, x]), error() {} } });
+  await F.poll(); t += 600e3; await F.poll();
+  assert.equal(calls.filter((p) => p === '/api/v2/monitor/system/firmware').length, 1, 'FortiGuard is asked at most every 6 h');
+  const m = F.fleet().models.find((x) => x.model === 'FortiGate-100F'); assert.deepEqual([m.offered_branch, m.offered_latest], ['7.2.10', '7.4.7']);
+  assert.throws(() => F.propose({ type: 'firmware-upgrade', devices: ['FGT-HQ'], version: '7.2.10', reason: 'patch release for PSIRT (synthetic)' }, 'op.syn'), /window/);
+  assert.throws(() => F.propose({ type: 'firmware-upgrade', devices: ['FGT-HQ'], version: '7.2.10', window: '1 Dec 2am', reason: 'patch release for PSIRT (synthetic)' }, 'op.syn'), /window/);
+  const p = F.propose({ type: 'firmware-upgrade', devices: ['FGT-HQ'], version: '7.2.10', window: '2026-12-04T02:00', reason: 'patch release for PSIRT (synthetic)' }, 'op.syn');
+  assert.equal(p.offered, true, 'the version is one FortiGuard offers'); assert.equal(p.path_note, null); assert.match(p.rollback, /previous FortiOS image/);
+  const far = F.propose({ type: 'firmware-upgrade', devices: ['FGT-HQ'], version: '7.6.2', window: '2026-12-04T02:00', rollback: 'keep 7.2.8 image; restore backup (synthetic)', reason: 'branch change (synthetic text)' }, 'op.syn');
+  assert.equal(far.offered, false, 'not offered to this FortiGate: said'); assert.match(far.path_note, /skips 1 branch/); assert.equal(far.rollback, 'keep 7.2.8 image; restore backup (synthetic)');
+  assert.throws(() => F.decide(p.id, 'approved', 'op.syn'), /four-eyes/); F.decide(p.id, 'approved', 'sec.syn');
+  await assert.rejects(F.run(p.id, 'op.syn'), /by a person/, 'a reboot of the firewall is never started from here');
+  assert.equal(F.markDone(p.id, 'op.syn', 'upgraded in the window (synthetic)').status, 'verifying');
+  t += 600e3; await F.poll(); assert.equal(F.get(p.id).status, 'verifying', 'still 7.2.8: not done'); assert.deepEqual(F.get(p.id).pending, ['FGT-HQ']);
+  fwv = '7.2.10'; t += 600e3; await F.poll();
+  const c = F.get(p.id); assert.equal(c.status, 'done'); assert.deepEqual(c.verified, ['FGT-HQ 7.2.10']); assert.match(c.history.slice(-1)[0].what, /verified/);
+  // a plan whose FortiGate never reaches the version: failed after 48 h, naming it
+  const q = F.propose({ type: 'firmware-upgrade', devices: ['FGT-HQ'], version: '7.4.7', window: '2026-12-06T02:00', reason: 'next branch (synthetic text)' }, 'op.syn');
+  F.decide(q.id, 'approved', 'sec.syn'); F.markDone(q.id, 'op.syn', 'done (synthetic)');
+  t += 49 * 3600e3; await F.poll();
+  assert.equal(F.get(q.id).status, 'failed'); assert.match(F.get(q.id).error, /FGT-HQ/); assert.ok(logs.some((l) => /firmware plan failed/.test(l[0])));
 });

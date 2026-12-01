@@ -16,7 +16,11 @@
  *   install-package   FortiManager installs an approved policy package on named devices (exec /securityconsole/install/package
  *                     with the separate WRITE key, only when write_enabled is on); the task is followed to the end
  *   retrieve-config   a person runs "Retrieve Config" in FortiManager and marks it done (recorded plan, not run from here)
- *   firmware-upgrade  a person schedules the upgrade in FortiManager and marks it done (recorded plan, not run from here)
+ *   firmware-upgrade  a person schedules the upgrade in FortiManager (or on the standalone FortiGate) inside the maintenance window
+ *                     the plan names and marks it done; the plan then waits in "verifying" until the poll reads the new FortiOS
+ *                     on every named FortiGate (done), or 48 h pass without it (failed, naming the FortiGates still behind).
+ *                     Never run from here: a FortiOS upgrade reboots the firewall. The versions FortiGuard offers each FortiGate
+ *                     (monitor/system/firmware, read every 6 h) are shown beside the target: the newest on its branch and overall.
  *   policy-edit       one rule of the device's policy package: disable it, or log all its traffic (a fixed field and value); the
  *                     rule's present value is read first, the change is written to the package with the WRITE key, read back,
  *                     and put back as it was when the read-back does not show it; the FortiGate gets it with an install-package
@@ -83,7 +87,10 @@ const MON = {
   ssl: '/api/v2/monitor/vpn/ssl',
   tok: '/api/v2/cmdb/user/fortitoken',
   usr: '/api/v2/cmdb/user/local',
+  // the FortiOS images FortiGuard offers this FortiGate (read only, every 6 h: it asks FortiGuard)
+  fw: '/api/v2/monitor/system/firmware',
 };
+const FW_EVERY = 6 * 3600000, VERIFY_MS = 48 * 3600000;
 // the configuration the audit reads (GET only), and what is removed from it before it is kept
 const AUDIT_PATHS = {
   global: '/api/v2/cmdb/system/global', admins: '/api/v2/cmdb/system/admin', password_policy: '/api/v2/cmdb/system/password-policy',
@@ -212,6 +219,21 @@ function vpnPicture(sessions, tokens, users, now = Date.now()) {
     detail: { sessions: sess, without_mfa: noMfa, local_no_2fa: localNo2fa, tokens: tokens.map((t) => ({ serial: t.serial, status: t.status, expires: t.expires, user: (users.find((u) => u.token === t.serial) || {}).name || null })) } };
 }
 
+// the FortiOS versions FortiGuard offers (monitor/system/firmware): the newest on the running branch (a patch) and overall
+function normFirmware(r, current) {
+  const res = (r && r.results) || {}, cur = (String(current || ((res.current || {}).version) || '').match(/\d+\.\d+\.\d+/) || [''])[0];
+  const vs = [...new Set((Array.isArray(res.available) ? res.available : []).map((x) => (String(x.version || [x.major, x.minor, x.patch].join('.')).match(/\d+\.\d+\.\d+/) || [''])[0]).filter((v) => VER.test(v)))].sort((a, b) => verCmp(b, a));
+  const br = (v) => v.split('.').slice(0, 2).join('.'), newer = cur ? vs.filter((v) => verCmp(v, cur) > 0) : vs;
+  return { current: cur || null, latest: vs[0] || null, latest_branch: (cur && vs.find((v) => br(v) === br(cur))) || null, newer: newer.slice(0, 12), offered: vs.length };
+}
+// FortiOS goes up one branch at a time (7.0 → 7.2 → 7.4): a plan that skips one says so (Fortinet's upgrade path tool has the builds)
+function upgradePath(from, to) {
+  const b = (v) => String(v || '').split('.').map(Number), f = b(from), t = b(to);
+  if (f.length < 2 || t.length < 2 || f[0] !== t[0]) return f[0] !== t[0] && f.length > 1 ? 'a major version change (' + f[0] + ' → ' + t[0] + '): follow Fortinet\'s upgrade path tool step by step' : null;
+  const steps = (t[1] - f[1]) / 2;
+  return steps > 1 ? 'skips ' + Math.round(steps - 1) + ' branch(es) (' + f[0] + '.' + f[1] + ' → ' + t[0] + '.' + t[1] + '): upgrade through each branch in between - Fortinet\'s upgrade path tool lists the builds' : null;
+}
+
 /* ---------- assessment ---------- */
 const SEV = { critical: 4, high: 3, medium: 2, low: 1 };
 function assess(dev, { targets = {}, newest = {}, now = Date.now(), staleMin = 45 } = {}) {
@@ -241,6 +263,7 @@ function assess(dev, { targets = {}, newest = {}, now = Date.now(), staleMin = 4
   }
   const target = targets[dev.model] || newest[dev.model];
   if (dev.firmware && target && verCmp(dev.firmware, target) < 0) add(targets[dev.model] ? 'medium' : 'low', 'firmware', `FortiOS ${dev.firmware}, ${targets[dev.model] ? 'the target' : 'the newest in the fleet'} for ${dev.model} is ${target}`, 'Plan the upgrade (a four-eyes plan here, scheduled in FortiManager)');
+  else if (dev.firmware && dev.fw && dev.fw.latest_branch && verCmp(dev.firmware, dev.fw.latest_branch) < 0) add('low', 'firmware-patch', `FortiOS ${dev.fw.latest_branch} is offered for this branch (runs ${dev.firmware})`, 'Read its release notes (resolved issues, PSIRT advisories); set it as the model\'s target, then plan the upgrade');
   const z = dev.z || {};
   for (const [k, lbl] of [['cpu', 'CPU'], ['sessions', 'sessions'], ['mem', 'memory']]) if (z[k] != null && z[k] >= 4 && m[k] != null) add('low', 'unusual-' + k, `Unusual ${lbl} for this device: ${m[k]} (its own baseline: ${dev.baseline && dev.baseline[k] != null ? dev.baseline[k] : '?'})`, 'Compare with what changed: traffic, a new policy, an attack');
   f.sort((a, b) => SEV[b.severity] - SEV[a.severity]);
@@ -354,7 +377,9 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       const up = list.filter((d) => d.conn === 'up' && d.via !== 'direct'), tgt = (d) => (d.via === 'direct' ? 'direct/' + d.name : `adom/${d.adom}/device/${d.name}`);
       const [res, ips, sdw, lic, edv, ssl, tok, usr] = fmgOn ? await Promise.all([proxy(MON.res, up.map(tgt)), proxy(MON.ipsec, up.map(tgt)), proxy(MON.sdwan, up.map(tgt)), proxy(MON.lic, up.map(tgt)), C().endpoints === false ? new Map() : proxy(MON.dev, up.map(tgt)),
         C().sslvpn === false ? new Map() : proxy(MON.ssl, up.map(tgt)), C().sslvpn === false ? new Map() : proxy(MON.tok, up.map(tgt)), C().sslvpn === false ? new Map() : proxy(MON.usr, up.map(tgt))]) : [new Map(), new Map(), new Map(), new Map(), new Map(), new Map(), new Map(), new Map()];
-      for (const x of direct) { const k = 'direct/' + x.dev.name; res.set(k, x.R.res); ips.set(k, x.R.ips); sdw.set(k, x.R.sdwan); lic.set(k, x.R.lic); edv.set(k, x.R.dev); ssl.set(k, x.R.ssl); tok.set(k, x.R.tok); usr.set(k, x.R.usr); }
+      const fwDue = up.filter((d) => { const o = devs.get(d.id); return !(o && o.fw && NOW() - Date.parse(o.fw.at) < FW_EVERY); });
+      const fwr = fmgOn && fwDue.length ? await proxy(MON.fw, fwDue.map(tgt)) : new Map();
+      for (const x of direct) { const k = 'direct/' + x.dev.name; if (x.R.fw) fwr.set(k, x.R.fw); res.set(k, x.R.res); ips.set(k, x.R.ips); sdw.set(k, x.R.sdwan); lic.set(k, x.R.lic); edv.set(k, x.R.dev); ssl.set(k, x.R.ssl); tok.set(k, x.R.tok); usr.set(k, x.R.usr); }
       for (const d of list) {
         const prev = devs.get(d.id) || {}, t = tgt(d), hist = prev.history || { cpu: [], mem: [], sessions: [] };
         const rr = res.get(t), ir = ips.get(t), sr = sdw.get(t), lr = lic.get(t);
@@ -380,6 +405,9 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
           next.sslvpn = Object.assign({ at, tokens_read: !!(tR && tR.response), users_read: !!(uR && uR.response) }, pic.counts);
           vpn.put(Object.assign({ id: d.id, device: d.name, site: d.site || d.adom || '', at }, pic.detail));
         } else if (prev.sslvpn) next.sslvpn = Object.assign({}, prev.sslvpn, { stale: true });
+        const fR = fwr.get(t);
+        if (fR && fR.response) next.fw = Object.assign({ at }, normFirmware(fR.response, d.firmware));
+        else if (prev.fw) next.fw = Object.assign({}, prev.fw, { current: d.firmware || prev.fw.current, error: fR && fR.error ? String(fR.error).slice(0, 160) : prev.fw.error || null });
         devs.put(next);
         const er = edv.get(t); if (er && er.response) endpointsSeen(d, normEndpoints(er.response), at);
       }
@@ -387,6 +415,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       const seen = new Set(list.map((d) => d.id));
       for (const o of devs.all((x) => !seen.has(x.id))) { if (!o.removed_at) devs.patch(o.id, (c) => { c.removed_at = at; return c; }); else if (NOW() - Date.parse(o.removed_at) > 7 * 86400000) devs.remove(o.id); }
       st.devices = list.length;
+      verifyFirmware();
     } catch (e) { const m = await why(e); errors.push(m); L.warn('fortimanager: poll failed', { err: e.message, why: m.slice(0, 120) }); }
     st.polls++; st.last_poll_at = at; st.last_error = errors.join(' · ');
     return status();
@@ -432,6 +461,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
         try { const g = await dget(d, '/api/v2/cmdb/system/global'), gr = (g && g.results) || {}; dev.geo = gps(gr['gui-device-latitude'], gr['gui-device-longitude']); } catch (e) { dev.geo = null; /* the position is optional: the map places this FortiGate by its names instead */ }
         const [a, b, c, e, f, g1, g2, g3] = await Promise.all([MON.res, MON.ipsec, MON.sdwan, MON.lic, MON.dev].concat(C().sslvpn === false ? [] : [MON.ssl, MON.tok, MON.usr]).map((pp) => dget(d, pp).then((x) => ({ response: x }), (er) => ({ error: er.message }))));
         Object.assign(R, { res: a, ips: b, sdwan: c, lic: e, dev: C().endpoints === false ? undefined : f, ssl: g1, tok: g2, usr: g3 });
+        const o = devs.get(dev.id); if (!(o && o.fw && NOW() - Date.parse(o.fw.at) < FW_EVERY)) R.fw = await dget(d, MON.fw).then((x) => ({ response: x }), (er) => ({ error: er.message }));
       } catch (e) { errors.push(d.name + ': ' + e.message); L.warn('fortigate (direct): poll failed', { device: d.name, err: e.message }); }
       out.push({ dev, R });
     }
@@ -469,7 +499,9 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   function fleet() {
     const { all, newest, T } = assessed(), by = (k) => all.filter((d) => d.health === k).length;
     const models = {};
-    for (const d of all) { const m = models[d.model || 'unknown'] = models[d.model || 'unknown'] || { model: d.model || 'unknown', devices: 0, versions: {}, target: T[d.model] || null, newest: newest[d.model] || null }; m.devices++; m.versions[d.firmware || '?'] = (m.versions[d.firmware || '?'] || 0) + 1; }
+    for (const d of all) { const m = models[d.model || 'unknown'] = models[d.model || 'unknown'] || { model: d.model || 'unknown', devices: 0, versions: {}, target: T[d.model] || null, newest: newest[d.model] || null, offered_branch: null, offered_latest: null, fw_read_at: null }; m.devices++; m.versions[d.firmware || '?'] = (m.versions[d.firmware || '?'] || 0) + 1;
+      // what FortiGuard offers this model: the newest patch on a branch the fleet runs, and the newest overall
+      if (d.fw) { if (d.fw.latest_branch && (!m.offered_branch || verCmp(d.fw.latest_branch, m.offered_branch) > 0)) m.offered_branch = d.fw.latest_branch; if (d.fw.latest && (!m.offered_latest || verCmp(d.fw.latest, m.offered_latest) > 0)) m.offered_latest = d.fw.latest; if (!m.fw_read_at || d.fw.at > m.fw_read_at) m.fw_read_at = d.fw.at; } }
     const links = []; for (const d of all) for (const l of d.links || []) links.push(Object.assign({ device: d.name, serial: d.serial, site: d.site }, l));
     const tunnels = { up: 0, down: 0 }; for (const d of all) for (const t of d.tunnels || []) tunnels[t.up ? 'up' : 'down']++;
     const findings = []; for (const d of all) for (const f of d.findings) findings.push(Object.assign({ device: d.name, serial: d.serial, adom: d.adom }, f));
@@ -566,6 +598,12 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       plan.version = p.version; plan.model = models[0];
       plan.from = [...new Set(names.map((n) => known.get(n).firmware))];
       if (plan.from.every((v) => v && verCmp(v, p.version) >= 0)) throw bad('version: every device already runs ' + p.version + ' or newer');
+      // a FortiOS upgrade reboots the firewall: it is planned inside a maintenance window, with how to go back
+      if (!p.window) throw bad('window: the maintenance window (YYYY-MM-DDTHH:MM) - the upgrade reboots the FortiGate');
+      plan.rollback = String(p.rollback || '').trim().slice(0, 400) || 'Keep the configuration backup taken before the upgrade; to go back, load the previous FortiOS image (System → Firmware → upload) and restore that backup.';
+      plan.path_note = plan.from.map((v) => upgradePath(v, p.version)).find(Boolean) || null;
+      const off = names.map((n) => known.get(n).fw).filter((x) => x && x.offered);
+      plan.offered = off.length ? off.some((x) => [x.latest, x.latest_branch].concat(x.newer || []).includes(p.version)) : null;
     }
     if (p.window && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(p.window)) throw bad('window: YYYY-MM-DDTHH:MM');
     plan.window = p.window || null;
@@ -756,10 +794,30 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     const c = must(id);
     if (c.status !== 'approved') throw new FmgError(409, 'only an approved change is marked done (this one is ' + c.status + ')');
     if (c.executed_here) throw new FmgError(409, 'this change is run from here - press Run');
+    if (c.type === 'firmware-upgrade') {
+      // the upgrade is done when the poll reads the new FortiOS on every named FortiGate - not when someone says so
+      chg.patch(id, (x) => { x.status = 'verifying'; x.done_by = by; x.marked_at = new Date(NOW()).toISOString(); x.note = String(note || '').slice(0, 400); x.history.push({ at: x.marked_at, by, what: 'upgraded by a person - waiting for the poll to read FortiOS ' + x.version }); return x; });
+      verifyFirmware();
+      return chg.get(id);
+    }
     return chg.patch(id, (x) => { x.status = 'done'; x.done_by = by; x.done_at = new Date(NOW()).toISOString(); x.note = String(note || '').slice(0, 400); x.history.push({ at: x.done_at, by, what: 'done in FortiManager' }); return x; });
   }
+  // firmware plans waiting for the poll: every named FortiGate on the planned FortiOS (or newer) and reachable → done;
+  // 48 h after it was marked without that → failed, naming the FortiGates still behind
+  function verifyFirmware() {
+    const known = new Map(devs.all((d) => !d.removed_at).map((d) => [d.name, d])), out = [];
+    for (const c of chg.all((x) => x.type === 'firmware-upgrade' && x.status === 'verifying')) {
+      const left = c.devices.filter((n) => { const d = known.get(n); return !d || d.conn !== 'up' || !d.firmware || verCmp(d.firmware, c.version) < 0; });
+      const at = new Date(NOW()).toISOString(), got = c.devices.map((n) => n + ' ' + ((known.get(n) || {}).firmware || '?'));
+      if (!left.length) out.push(chg.patch(c.id, (x) => Object.assign(x, { status: 'done', done_at: at, verified: got, history: x.history.concat([{ at, by: 'poll', what: 'verified: ' + got.join(', ') }]) })));
+      else if (NOW() - Date.parse(c.marked_at) > VERIFY_MS) out.push(chg.patch(c.id, (x) => Object.assign(x, { status: 'failed', done_at: at, error: 'not on FortiOS ' + c.version + ' 48 h after the upgrade: ' + left.join(', '), history: x.history.concat([{ at, by: 'poll', what: 'not verified: ' + left.map((n) => n + ' ' + ((known.get(n) || {}).firmware || 'not reachable')).join(', ') }]) })));
+      else if (JSON.stringify(c.pending || []) !== JSON.stringify(left)) chg.patch(c.id, (x) => Object.assign(x, { pending: left }));
+    }
+    for (const c of out) L[c.status === 'failed' ? 'warn' : 'info']('fortigate: firmware plan ' + c.status, { id: c.id, version: c.version, devices: c.devices.length });
+    return out;
+  }
   const changes = () => chg.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
-  return { sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
+  return { verifyFirmware, sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
 }
 
-module.exports = { normSsl, normTokens, normUsers, vpnPicture, listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
+module.exports = { normFirmware, upgradePath, normSsl, normTokens, normUsers, vpnPicture, listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };

@@ -17,7 +17,7 @@ const FLEET = () => ({ status: { configured: CONNECTED, devices: 3, last_poll_at
   devices: [dev('FGT-SITE-09', 'down', { conn: 'down', metrics: null, findings: [{ severity: 'critical', code: 'offline', title: 'FortiManager cannot reach the FortiGate', fix: 'Check FGFM' }] }),
     dev('FGT-SITE-07', 'attention', { conf: 'modified', firmware: '7.2.4', metrics: { cpu: 20, mem: 91, sessions: 5000 }, findings: [{ severity: 'critical', code: 'conserve', title: 'Memory 91 % <img src=x onerror=alert(1)>', fix: 'x' }] }),
     dev('FGT-HQ-01', 'ok', { model: 'FortiGate-60F', firmware: '7.2.10', name: 'FGT-HQ-01' })],
-  models: [{ model: 'FortiGate-40F', devices: 2, versions: { '7.2.8': 1, '7.2.4': 1 }, target: null, newest: '7.2.8' }, { model: 'FortiGate-60F', devices: 1, versions: { '7.2.10': 1 }, target: '7.2.10', newest: '7.2.10' }],
+  models: [{ model: 'FortiGate-40F', devices: 2, versions: { '7.2.8': 1, '7.2.4': 1 }, target: null, newest: '7.2.8', offered_branch: '7.2.10', offered_latest: '7.4.7' }, { model: 'FortiGate-60F', devices: 1, versions: { '7.2.10': 1 }, target: '7.2.10', newest: '7.2.10' }],
   links: [{ device: 'FGT-SITE-07', site: 'Site 7', check: 'hc-internet', member: 'wan2', state: 'down', latency: null, jitter: null, loss: null, sla_ok: null }],
   findings: [{ device: 'FGT-SITE-09', severity: 'critical', title: 'FortiManager cannot reach the FortiGate', fix: 'Check FGFM' }, { device: 'FGT-SITE-07', severity: 'critical', title: 'Memory 91 %', fix: 'x' }], changes_open: 0 });
 let CHANGES = [], AION = true, SIEMUP = true; const siemQ = [];
@@ -111,6 +111,16 @@ const posts = [];
   await p.waitForFunction(() => /FGT-SITE-09 offline/.test(document.getElementById('aiw').innerText));
   ok(await p.$eval('#aiask', (e) => e.hidden) && !(await p.$eval('#aiview', (e) => e.hidden)), 'viewer: reads the AI\'s work, cannot ask');
   await p.close();
+  // firmware: what FortiGuard offers per model; an upgrade plan carries the window and how to go back; then the poll verifies it
+  ROLE = 'operator'; USER = 'op.syn'; p = await open(); await p.waitForSelector('#x-fw table');
+  ok(/branch 7\.2\.10 · newest 7\.4\.7/.test(await p.textContent('#x-fw')) && /not read yet/.test(await p.textContent('#x-fw')), 'offered by FortiGuard per model, or not read yet');
+  await p.check('[data-sel="FGT-SITE-07"]'); await p.click('#plan'); await p.waitForSelector('#pf'); await p.selectOption('#pt', 'firmware-upgrade');
+  ok(!(await p.$eval('#lrb', (e) => e.hidden)) && await p.$eval('#lpk', (e) => e.hidden), 'an upgrade asks how to go back, not for a package');
+  await p.fill('#vr', '7.2.10'); await p.fill('#wn', '2026-12-05T02:00'); await p.fill('#rb', 'previous image + backup (synthetic)'); await p.fill('#rs', 'patch release (synthetic text)'); await p.click('#psend'); await toast(p);
+  const fwp = posts.filter((x) => x[1] === '/api/soc/fortimanager/changes').pop()[2];
+  ok(fwp.type === 'firmware-upgrade' && fwp.version === '7.2.10' && fwp.window === '2026-12-05T02:00' && fwp.rollback === 'previous image + backup (synthetic)', 'upgrade plan body: ' + JSON.stringify(fwp));
+  Object.assign(CHANGES[0], { status: 'verifying', pending: ['FGT-SITE-07'], path_note: 'skips 1 branch(es) (synthetic)' }); await p.close(); p = await open(); await p.waitForSelector('#x-chg .act');
+  ok(/the poll checks FortiOS 7\.2\.10 - still behind: FGT-SITE-07/.test(await p.textContent('#x-chg')) && /upgrade path/.test(await p.textContent('#x-chg')), 'verifying: what the poll waits for, the upgrade path'); await p.close();
   // the AI switched off: said, Ask disabled
   ROLE = 'operator'; USER = 'op.syn'; AION = false; p = await open(); await p.waitForFunction(() => /AI off/.test(document.getElementById('aist').textContent));
   ok(/switched off in config/.test(await p.textContent('#aist')) && await p.$eval('#aib', (b) => b.disabled), 'AI off: said, Ask disabled'); await p.close();

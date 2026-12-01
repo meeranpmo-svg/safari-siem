@@ -403,3 +403,50 @@ test('cli-helper.py: only the Comware lines of the cw-* templates are accepted o
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), [true, true, true, true, true, true, false, false, false, false, false, false]);
 });
+
+test('h3c firmware (plan and verify): Comware releases, target per model, four-eyes plan with a window, verified by reading the switch - never upgraded or rebooted from here', async () => {
+  assert.deepEqual(H3C.cwRel('7.1.070, Release 6616P01'), { rel: 6616, p: 1, label: 'R6616P01' });
+  assert.equal(H3C.cwRel('5.20.99, Release 1117').label, 'R1117'); assert.equal(H3C.cwRel('R6343P05').label, 'R6343P05'); assert.equal(H3C.cwRel('latest'), null);
+  assert.ok(H3C.cwCmp('7.1.070, Release 6616P01', 'R6616P02') < 0 && H3C.cwCmp('R6728', 'R6616P09') > 0 && H3C.cwCmp('R6616P01', '6616P01') === 0); assert.equal(H3C.cwCmp('x', 'R1'), null);
+  const st5 = H3C.fwSteps({ comware: 5, image: 'S5120-CMW520-R1117.bin' }), st7 = H3C.fwSteps({ comware: 7, image: 'S5130S_EI-CMW710-R6728.ipe' });
+  assert.ok(st5.window[0] === 'boot-loader file flash:/S5120-CMW520-R1117.bin slot all main' && st7.window[0] === 'boot-loader file flash:/S5130S_EI-CMW710-R6728.ipe all main');
+  const { api, sw } = await setup();
+  await api.call('POST', U + '/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  // the target per model: admin only, validated, audited; a switch behind it gets a finding
+  assert.equal((await api.call('PUT', U + '/firmware/targets', { role: 'operator', user: 'nora.syn', body: { targets: ['S5130S-28S-EI=R6728'] } })).status, 403);
+  const bad = await api.call('PUT', U + '/firmware/targets', { role: 'admin', user: 'syed.syn', body: { targets: ['S5130S-28S-EI 6728'] } }); assert.equal(bad.status, 400); assert.match(JSON.stringify(bad.body), /targets/);
+  assert.equal((await api.call('PUT', U + '/firmware/targets', { role: 'admin', user: 'syed.syn', body: { targets: ['S5130S-28S-EI=6728'] } })).status, 200);
+  assert.ok(api.audits.some((a) => a.action === 'netops.h3c.firmware.targets'));
+  const fw = (await api.call('GET', U + '/firmware', { role: 'viewer', user: 'vera.syn' })).body;
+  const row = fw.switches.find((x) => x.id === 'acc-sw-syn'); assert.deepEqual([row.release, row.target, row.behind, row.comware], ['R6616P01', 'R6728', true, 7]); assert.equal(fw.kpis.behind, 1);
+  const fl = (await api.call('GET', U, { role: 'viewer', user: 'vera.syn' })).body; assert.ok(fl.switches.find((x) => x.id === 'acc-sw-syn').findings.some((f) => /target for S5130S-28S-EI is R6728/.test(f.title)));
+  // the plan: operator, validated (window, one model, a newer release, an H3C image name), audited
+  const P = (role, user, body) => api.call('POST', U + '/firmware/plans', { role, user, body });
+  const base = { switches: ['acc-sw-syn'], target: 'R6728', window: '2026-12-05T01:00', image: 'S5130S_EI-CMW710-R6728.ipe', reason: 'security fixes in R6728 (synthetic)' };
+  assert.equal((await P('analyst', 'ana.syn', base)).status, 403);
+  for (const [b, re] of [[{ window: undefined }, /window/], [{ window: 'Friday night' }, /window/], [{ target: 'R6600' }, /already runs/], [{ target: 'newest' }, /target/], [{ image: 'evil;reboot.ipe' }, /image/], [{ switches: ['cisco-syn'] }, /not found/], [{ reason: 'short' }, /reason/]]) {
+    const r = await P('operator', 'nora.syn', Object.assign({}, base, b)); assert.ok(r.status === 400 || r.status === 404, JSON.stringify(b) + ' ' + r.status); assert.match(JSON.stringify(r.body), re);
+  }
+  const p = await P('operator', 'nora.syn', base); assert.equal(p.status, 200, JSON.stringify(p.body));
+  assert.deepEqual([p.body.status, p.body.model, p.body.target, p.body.from[0]], ['proposed', 'S5130S-28S-EI', 'R6728', 'R6616P01']);
+  assert.match(p.body.rollback, /previous image/); assert.equal(p.body.steps.window[0], 'boot-loader file flash:/S5130S_EI-CMW710-R6728.ipe all main');
+  assert.ok(api.audits.some((a) => a.action === 'netops.h3c.firmware.propose' && a.target === p.body.id));
+  const D = (role, user, body) => api.call('POST', U + '/firmware/plans/' + p.body.id + '/decide', { role, user, body });
+  assert.equal((await D('operator', 'omar.syn', { decision: 'approved' })).status, 403, 'approving needs the network approver scope');
+  assert.equal((await D('admin', 'nora.syn', { decision: 'approved' })).status, 403, 'the proposer never approves');
+  assert.equal((await D('admin', 'ai:network-engineer', { decision: 'approved' })).status, 403, 'an AI identity never approves');
+  assert.equal((await D('admin', 'syed.syn', { decision: 'rejected' })).status, 400, 'a rejection says why');
+  assert.equal((await api.call('POST', U + '/firmware/plans/' + p.body.id + '/done', { role: 'operator', user: 'nora.syn', body: { note: 'too early' } })).status, 409, 'not approved yet');
+  assert.equal((await D('admin', 'syed.syn', { decision: 'approved' })).status, 200);
+  // done in the window, but the switch still answers the old release: verifying, pending; then the new release: done
+  const before = sw.calls.length;
+  let r = await api.call('POST', U + '/firmware/plans/' + p.body.id + '/done', { role: 'operator', user: 'nora.syn', body: { note: 'upgraded in the window (synthetic)' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.status, 'verifying'); assert.deepEqual(r.body.pending, ['ACC-SW-SYN']);
+  assert.ok(sw.calls.slice(before).filter((c) => c.op === 'run').every((c) => c.commands.every((x) => /^display /.test(x))), 'only display commands: nothing is upgraded or rebooted from here');
+  sw.S.override = { 'display version': 'H3C Comware Software, Version 7.1.070, Release 6728\nH3C S5130S-28S-EI uptime is 0 weeks, 0 days, 0 hours, 6 minutes' };
+  r = await api.call('POST', U + '/firmware/plans/' + p.body.id + '/verify', { role: 'operator', user: 'nora.syn' });
+  assert.equal(r.body.status, 'done'); assert.deepEqual(r.body.verified, ['ACC-SW-SYN R6728']);
+  assert.ok(['netops.h3c.firmware.approve', 'netops.h3c.firmware.done', 'netops.h3c.firmware.verify'].every((x) => api.audits.some((a) => a.action === x)));
+  assert.equal((await api.call('POST', U + '/firmware/plans/' + p.body.id + '/verify', { role: 'viewer', user: 'vera.syn' })).status, 403);
+  assert.equal((await api.call('POST', U + '/firmware/plans/nope/verify', { role: 'operator', user: 'nora.syn' })).status, 400);
+});

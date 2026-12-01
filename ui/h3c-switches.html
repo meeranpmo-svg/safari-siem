@@ -5,6 +5,7 @@
      drawer (counters, optics, VLAN, neighbour, MACs), guided troubleshooting (port down, slow, errors, loop, find a device), and port
      changes as change plans a second person approves (enable, shut down, bounce, description, access VLAN; uplinks refused). -->
 <style>
+.fwp{border:1px solid rgba(127,140,160,.25);border-radius:8px;padding:8px 10px;margin:6px 0}.fwp pre{white-space:pre-wrap;margin:2px 0 6px;padding:6px;border-radius:6px;background:rgba(127,140,160,.1)}
 pre.cfg{white-space:pre;overflow-x:auto;background:rgba(127,140,160,.1);border-radius:8px;padding:10px;font-size:12px;margin:4px 0 12px}#cwpick button.on{outline:2px solid rgba(88,166,255,.7)}
 .g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:0 0 12px}.g2 .card,.g3 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
 .cv{position:relative;height:230px}.mut{color:#8b93a4}.sm{font-size:12px}.hero{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.hero svg{flex:none}
@@ -59,6 +60,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
  <section class="card"><h2>Switches <span class="c" id="cnt"></span></h2>
   <div class="flt"><select id="fs" aria-label="Site"><option value="">All sites</option></select><select id="ff" aria-label="Show"><option value="">All switches</option><option value="down">Not reachable</option><option value="errors">Ports with errors</option><option value="hot">Hot uplinks</option><option value="hardware">Power / fan fault</option><option value="backup">No recent backup</option><option value="firmware">Firmware drift</option><option value="unread">Not readable (no SSH)</option></select><input id="fx" placeholder="Search name, IP, model" aria-label="Search"><span class="chip" id="chip" hidden></span></div>
   <div class="cards" id="cards"></div></section>
+ <section class="card" id="fwc"><h2>📦 Firmware <span class="c" id="fwcnt">plan and verify - the platform never upgrades or reboots a switch</span></h2><div id="fw"><div class="empty">Reading the firmware…</div></div></section>
  <p class="mut sm" id="note"></p>
 </div>
 
@@ -270,7 +272,62 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   }
 
   /* ---------- navigation ---------- */
-  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); }, function (e) {
+  /* ---------- firmware: target per model, four-eyes upgrade plans with a window, verified by reading the switch ---------- */
+  var FW = null, FSEL = {};
+  function fwPill(st) { return '<span class="pill ' + esc({ proposed: 'medium', approved: 'low', verifying: 'medium', done: 'ok', failed: 'high', rejected: 'high' }[st] || '') + '">' + esc(st) + '</span>'; }
+  function drawFw() {
+    var v = FW, K = v.kpis, el = $('fw');
+    $('fwcnt').textContent = K.switches + ' switch(es) · ' + K.behind + ' behind the target · ' + K.open_plans + ' open plan(s)';
+    var models = table(['Model', 'Switches', 'Releases in use', 'Target', 'Behind'], v.models.map(function (m) {
+      return '<tr><td><b>' + esc(m.model) + '</b></td><td>' + esc(m.switches) + '</td><td class="sm">' + Object.keys(m.releases).map(function (r) { return esc(r) + ' ×' + esc(m.releases[r]); }).join('<br>') + '</td><td>' + (m.target ? '<b>' + esc(m.target) + '</b>' : '<span class="sm mut">no target set</span>') + '</td><td>' + (m.behind ? '<span class="pill medium">' + esc(m.behind) + '</span>' : '<span class="pill ok">0</span>') + '</td></tr>'; }), 'No H3C switch with a read model yet - press Read now on a switch.');
+    var rows = v.switches.slice(0, 200).map(function (x) {
+      return '<tr><td>' + (can('operator') ? '<input type="checkbox" data-fsel="' + esc(x.id) + '"' + (FSEL[x.id] ? ' checked' : '') + ' aria-label="Select ' + esc(x.name) + '">' : '') + '</td><td><b>' + esc(x.name) + '</b><div class="sm mut">' + esc(x.site + (x.ip ? ' · ' + x.ip : '')) + '</div></td><td class="sm">' + esc(x.model || '–') + '</td><td class="sm">' + esc(x.release || x.version || 'not read') + (x.comware ? ' <span class="mut">Comware ' + esc(x.comware) + '</span>' : '') + '</td><td class="sm">' + esc(x.target || '–') + '</td><td>'
+        + (x.behind ? '<span class="pill medium">behind</span>' : x.target ? '<span class="pill ok">on target</span>' : '<span class="sm mut">no target</span>') + (x.can_read ? '' : ' <span class="sm mut">cannot be read (SSH)</span>') + '</td><td class="sm">' + esc(x.backup) + '</td></tr>'; });
+    var plans = v.plans.length ? v.plans.slice(0, 30).map(function (p) {
+      var b = '';
+      if (p.status === 'proposed') b = can('admin') && p.proposed_by !== ME.user && p.requested_by !== ME.user ? '<button type="button" data-fwdec="approved" data-id="' + esc(p.id) + '">Approve</button> <button type="button" data-fwdec="rejected" data-id="' + esc(p.id) + '">Reject</button>' : '<span class="sm mut">waiting for a second person (network approver)</span>';
+      if (p.status === 'approved' && can('operator')) b = '<button type="button" data-fwdone="' + esc(p.id) + '">Upgraded - check the switches</button>';
+      if (p.status === 'verifying' && can('operator')) b = '<button type="button" data-fwchk="' + esc(p.id) + '">Check now</button> <span class="sm mut">' + (p.pending && p.pending.length ? 'still behind: ' + esc(p.pending.join(', ')) : 'waiting for the read') + '</span>';
+      var st = p.steps || {}, list = function (t, a) { return a && a.length ? '<b class="sm">' + esc(t) + '</b><pre class="sm">' + esc(a.join('\n')) + '</pre>' : ''; };
+      return '<div class="fwp" id="fwp-' + esc(p.id) + '"><div><b>' + esc(p.id) + '</b> ' + esc(p.model) + ': ' + esc((p.from || []).join(', ')) + ' → <b>' + esc(p.target) + '</b> ' + fwPill(p.status) + '</div>'
+        + '<div class="sm mut">' + esc(p.names.join(', ')) + ' · window ' + esc(String(p.window || '').replace('T', ' ')) + (p.image ? ' · ' + esc(p.image) : '') + ' · proposed by ' + esc(p.proposed_by) + (p.decided_by ? ' · ' + esc(p.status === 'rejected' ? 'rejected' : 'approved') + ' by ' + esc(p.decided_by) : '') + '</div>'
+        + '<div class="sm">' + esc(p.reason) + '</div>' + (p.warnings || []).map(function (w) { return '<div class="sm"><span class="pill medium">check</span> ' + esc(w) + '</div>'; }).join('')
+        + (p.verified ? '<div class="sm"><span class="pill ok">verified</span> ' + esc(p.verified.join(', ')) + '</div>' : '') + (p.error ? '<div class="sm err">' + esc(p.error) + '</div>' : '')
+        + '<details><summary class="sm">Upgrade steps (Comware) and how to go back</summary>' + list('Before the window', st.before) + list('Copy the image', st.copy) + list('In the window', st.window) + list('After', st.after) + list('Go back', st.rollback) + '<div class="sm mut">' + esc(p.rollback || '') + '</div></details>'
+        + (b ? '<div style="margin-top:6px">' + b + '</div>' : '') + '</div>'; }).join('') : '<div class="empty">No firmware plan yet.</div>';
+    el.innerHTML = '<div class="k" style="margin-bottom:10px">' + tile('Behind the target', K.behind, 'of ' + K.switches + ' switch(es)', K.behind ? 'warn' : 'ok', null) + tile('No target set', K.no_target, 'switch(es) - an administrator sets one per model', K.no_target ? 'warn' : 'ok', null) + tile('Open plans', K.open_plans, 'proposed, approved or being verified', '', null) + '</div>'
+      + '<h3 class="sm">Release per model ' + (can('admin') ? '<button type="button" class="sm" id="fwtg">Set the targets</button>' : '') + '</h3>' + models
+      + '<h3 class="sm">Switches ' + (can('operator') ? '<button type="button" class="sm" id="fwplan" disabled>Plan an upgrade</button> <span class="sm mut" id="fwselc">tick switches of one model</span>' : '') + '</h3><div class="tw">' + table(['', 'Switch', 'Model', 'Release', 'Target', 'State', 'Backup'], rows, 'No H3C switch.') + '</div><div id="fwform"></div>'
+      + '<h3 class="sm">Upgrade plans</h3>' + plans + '<p class="sm mut">' + esc(v.note) + '</p>';
+    fwSel();
+  }
+  function fwSel() { var n = Object.keys(FSEL).length, b = $('fwplan'), c = $('fwselc'); if (b) b.disabled = !n; if (c) c.textContent = n ? n + ' selected' : 'tick switches of one model'; }
+  function loadFw() { return req('GET', '/netops/h3c/firmware').then(function (j) { FW = j; drawFw(); }, function (e) { $('fw').innerHTML = '<div class="empty">' + esc(e.status === 404 ? 'Firmware plans are not on this server yet - run the platform update.' : e.message) + '</div>'; }); }
+  function fwForm() {
+    var ids = Object.keys(FSEL), first = FW.switches.filter(function (x) { return x.id === ids[0]; })[0] || {};
+    $('fwform').innerHTML = '<div class="card" style="margin:10px 0"><h3>Plan an upgrade <span class="c">' + esc(ids.length) + ' switch(es)' + (first.model ? ', ' + esc(first.model) : '') + '</span></h3><div class="flt">'
+      + '<label class="sm">Target release<input id="fwt" value="' + esc(first.target || '') + '" placeholder="R6343P05"></label><label class="sm">Maintenance window<input id="fww" type="datetime-local"></label>'
+      + '<label class="sm">Image file (optional)<input id="fwi" placeholder="S5130S_EI-CMW710-R6343P05.ipe"></label><label class="sm" style="flex:1;min-width:220px">How to go back (optional)<input id="fwb" maxlength="400" placeholder="previous image as main boot image, reboot"></label></div>'
+      + '<label class="sm" style="display:block">Why (the approver reads this)<textarea id="fwr" rows="2" style="width:100%" maxlength="600"></textarea></label><p><button type="button" id="fwgo">Propose</button> <button type="button" id="fwx">Cancel</button> <span class="sm mut">A different person with the network approver scope approves it. The upgrade reboots the switch: it is done by your engineer in the window.</span></p></div>';
+  }
+  document.addEventListener('change', function (e) { var t = e.target; if (t && t.hasAttribute && t.hasAttribute('data-fsel')) { if (t.checked) FSEL[t.getAttribute('data-fsel')] = 1; else delete FSEL[t.getAttribute('data-fsel')]; fwSel(); } });
+  document.addEventListener('click', function (e) {
+    var t = e.target; if (!t || !t.closest || !t.closest('#fwc')) return;
+    if (t.id === 'fwplan') { fwForm(); return; }
+    if (t.id === 'fwx') { $('fwform').innerHTML = ''; return; }
+    if (t.id === 'fwtg') { var cur = Object.keys(FW.targets).map(function (m) { return m + '=' + FW.targets[m]; }).join(', ') || FW.models.filter(function (m) { return m.model !== 'unknown'; }).map(function (m) { return m.model + '=R'; }).join(', ');
+      var v = window.prompt('Target release per model, separated by commas (MODEL=RELEASE, e.g. S5130S-28S-EI=R6343P05):', cur); if (v == null) return;
+      req('PUT', '/netops/h3c/firmware/targets', { targets: v.split(',').map(function (x) { return x.trim(); }).filter(Boolean) }).then(function () { flash('Targets saved'); loadFw(); }, say); return; }
+    if (t.id === 'fwgo') { t.disabled = true; var b = { switches: Object.keys(FSEL), target: $('fwt').value.trim(), window: ($('fww').value || '').slice(0, 16), reason: $('fwr').value.trim() };
+      if ($('fwi').value.trim()) b.image = $('fwi').value.trim(); if ($('fwb').value.trim()) b.rollback = $('fwb').value.trim();
+      req('POST', '/netops/h3c/firmware/plans', b).then(function (p) { FSEL = {}; flash(p.id + ' proposed - waiting for a second person to approve'); loadFw(); }, function (er) { t.disabled = false; say(er); }); return; }
+    if (t.hasAttribute('data-fwdec')) { var d = t.getAttribute('data-fwdec'), cm = d === 'rejected' ? window.prompt('Why is it rejected?') : ''; if (d === 'rejected' && !cm) return;
+      req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-id')) + '/decide', { decision: d, comment: cm || undefined }).then(function (p) { flash(p.id + ' ' + p.status); loadFw(); }, say); return; }
+    if (t.hasAttribute('data-fwdone')) { var nt = window.prompt('Upgraded in the window? Say what was done (the switches are read again and the release checked):'); if (!nt) return; t.disabled = true;
+      req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwdone')) + '/done', { note: nt }).then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); return; }
+    if (t.hasAttribute('data-fwchk')) { t.disabled = true; req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwchk')) + '/verify').then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); }
+  });
+  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); loadFw(); }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The H3C Switch Manager is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function openSwitch(id, keep) { return req('GET', '/netops/h3c/switches/' + encodeURIComponent(id)).then(function (j) { S = j; if (!keep) { TAB = 'ports'; PORT = null; $('drawer').hidden = true; $('tsr').innerHTML = 'Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.'; $('ans').innerHTML = ''; }
     $('fleet').hidden = true; $('sw').hidden = false; $('back').hidden = false; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); drawSwitch(); if (keep && PORT && !$('drawer').hidden) drawer(PORT); }, say); }

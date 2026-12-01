@@ -20,7 +20,20 @@
  *   POST {P}/netops/h3c/find                         analyst  {q: MAC or IP} where a device is connected
  *   POST {P}/netops/h3c/switches/:id/changes         operator {action, port|ports, vlan?, name?, description?, reason}
  *                                                             → a cw-* change plan for four-eyes approval            audited
- * Background: switches with an SSH login and a trusted host key are read every 30 min (at most 10 per run), guarded.
+ *   GET  {P}/netops/h3c/firmware                     viewer   firmware per switch and model against the target per model, the
+ *                                                             upgrade plans, the Comware upgrade steps
+ *   PUT  {P}/netops/h3c/firmware/targets             admin    {targets: ["S5130S-28S-EI=R6343P05", ...]}                  audited
+ *   POST {P}/netops/h3c/firmware/plans               operator {switches[], target, window, image?, rollback?, reason}       audited
+ *   POST {P}/netops/h3c/firmware/plans/:id/decide    approve:eng:network  a different PERSON (four-eyes)                audited
+ *   POST {P}/netops/h3c/firmware/plans/:id/done      operator {note} the engineer upgraded in the window: the switches are
+ *                                                             read again and the plan waits in "verifying"               audited
+ *   POST {P}/netops/h3c/firmware/plans/:id/verify    operator read the switches now and check the release              audited
+ * FIRMWARE (plan and verify): an upgrade reboots the switch, so it is never run from here. The plan names the switches (one
+ * model), the target release, the maintenance window and how to go back; a second person approves; the engineer follows the
+ * Comware steps in the window; the platform then reads "display version" and closes the plan when every switch runs the
+ * target release (or newer), or fails it 48 h after it was marked, naming the switches still behind.
+ * Background: switches with an SSH login and a trusted host key are read every 30 min (at most 10 per run), guarded; the
+ * firmware plans waiting for verification are checked after each run.
  */
 const { HttpError, wrap, audit, prefixOf } = require('../soc/routeutil');
 const { body, param } = require('../util/check');
@@ -36,6 +49,31 @@ const READ_A = ['display interface brief', 'display vlan brief', 'display lldp n
 const READ_B = ['display stp tc', 'display power', 'display fan', 'display environment', 'display version', 'display cpu-usage', 'display memory'];   // CPU / memory: so SNMP is optional
 const ACTIONS = { enable: 'cw-port-enable', disable: 'cw-port-shutdown', bounce: 'cw-port-bounce', description: 'cw-port-description', vlan: 'cw-port-access-vlan', 'vlan-create': 'cw-vlan-create' };
 const KINDS = ['port-down', 'slow', 'errors', 'loop'];
+const VERIFY_MS = 48 * 3600000;
+const WINDOW = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,118}\.(ipe|bin)$/i;
+const TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{1,39})=(R?\d{3,5}(?:P\d{1,3})?)$/i;
+// a Comware release: "7.1.070, Release 6343P05" / "5.20.99, Release 1117P07" / "R6343P05" / "6343P05" → { rel, p, label }
+function cwRel(v) {
+  const s = String(v || '').trim(), m = /Release\s+(\d{3,5})(?:P(\d{1,3}))?/i.exec(s) || /^R?(\d{3,5})(?:P(\d{1,3}))?$/i.exec(s);
+  if (!m) return null;
+  const rel = Number(m[1]), p = m[2] ? Number(m[2]) : 0;
+  return { rel, p, label: 'R' + m[1] + (m[2] ? 'P' + m[2] : '') };
+}
+// compare two releases: < 0 older, 0 same, > 0 newer; null when either is not a release
+function cwCmp(a, b) { const x = typeof a === 'object' ? a : cwRel(a), y = typeof b === 'object' ? b : cwRel(b); if (!x || !y) return null; return x.rel - y.rel || x.p - y.p; }
+// the Comware upgrade steps for this plan: before, in the window, after, and how to go back
+function fwSteps({ comware, image, previous }) {
+  const img = image || '<image>.' + (comware === 5 ? 'bin' : 'ipe'), boot = (f) => comware === 5 ? 'boot-loader file flash:/' + f + ' slot all main' : 'boot-loader file flash:/' + f + ' all main';
+  return {
+    before: ['display version', 'display boot-loader', 'dir   (free flash space larger than ' + img + ')', 'display irf   (every member listed - the image goes to all of them)', 'save force',
+      'check the platform shows a configuration backup from today for this switch'],
+    copy: ['tftp <file-server> get ' + img + '   (or: sftp <file-server>, then get ' + img + ')', 'dir   (' + img + ' is on flash, the size as published by H3C)'],
+    window: [boot(img), 'display boot-loader   (the next main image is ' + img + ')', 'reboot   (answer Y; the switch is back in 5 - 10 minutes)'],
+    after: ['display version   (the target release)', 'display irf', 'display interface brief   (the uplinks are UP)', 'in the platform: Done - the switch is read again and the release checked'],
+    rollback: [boot(previous || '<previous image>'), 'reboot', 'keep the previous image on flash until the plan is verified'],
+  };
+}
 const DAY = 86400000;
 
 /* ---------- names ---------- */
@@ -250,7 +288,9 @@ function findingsOf(d, snap, rd, ports, ctx) {
   if ((r.moves || []).length) F.push(fix('high', `${r.moves.length} MAC address(es) moving between ports`, 'The same device seen on two ports between reads: a loop or a device moved. ' + r.moves.slice(0, 3).map((m) => m.mac + ' ' + shortName(m.from) + '→' + shortName(m.to)).join(', '), ['display mac-address', 'display stp brief'], { type: 'troubleshoot', kind: 'loop' }));
   const backup = ctx.backup;
   if (backup && backup !== 'ok') F.push(fix(backup === 'failing' ? 'high' : 'medium', `Configuration backup ${backup}`, 'The daily configuration read (read only) has not succeeded recently: check the SSH login and host key.', ['display current-configuration']));
-  if (ctx.majority && ctx.version && ctx.version !== ctx.majority) F.push(fix('low', `Firmware ${ctx.version} (most ${ctx.model || 'switches'}: ${ctx.majority})`, 'Different releases on the same model make behaviour inconsistent; plan an upgrade window.', ['display version']));
+  const cmpT = ctx.target ? cwCmp(ctx.version, ctx.target) : null;
+  if (cmpT != null && cmpT < 0) F.push(fix('medium', `Firmware ${cwRel(ctx.version).label}, the target for ${ctx.model || 'this model'} is ${cwRel(ctx.target).label}`, 'Plan the upgrade in the Firmware view: a second person approves, the engineer upgrades in the maintenance window, the platform checks the release after the reboot.', ['display version', 'display boot-loader']));
+  else if (ctx.majority && ctx.version && ctx.version !== ctx.majority) F.push(fix('low', `Firmware ${ctx.version} (most ${ctx.model || 'switches'}: ${ctx.majority})`, 'Different releases on the same model make behaviour inconsistent; plan an upgrade window.', ['display version']));
   if (!r.at) F.push(fix('low', 'Ports, VLANs and neighbours not read yet', ctx.canRead ? 'Press "Read now" (operator), or wait for the next 30-minute read.' : 'An administrator adds the read-only SSH login and trusts the host key (AI Network Engineer → Devices → this switch).', []));
   else if (t - r.at > DAY) F.push(fix('low', 'Last read over a day ago', 'The port details are older than a day.', []));
   return F;
@@ -438,7 +478,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     const majority = (m) => { const v = byModel[m]; if (!v) return ''; const e = Object.entries(v).sort((a, b) => b[1] - a[1]); return e.length > 1 && e[0][1] > e[1][1] ? e[0][0] : ''; };
     const rows = list.map((d) => {
       const snap = poller.snapshot(d.id), rd = col.get(d.id) || null, ports = portsOf(d, snap, rd), f = facts(d), sys = sysOf(snap, rd, t);
-      const F = findingsOf(d, snap, rd, ports, { now: t, backup: bk.get(d.id) || null, version: f.version, model: f.model, majority: majority(f.model), canRead: canRead(d) });
+      const F = findingsOf(d, snap, rd, ports, { now: t, backup: bk.get(d.id) || null, version: f.version, model: f.model, majority: majority(f.model), canRead: canRead(d), target: fwTargets()[f.model] || null });
       const reach = !snap ? 'unknown' : snap.ok === false ? 'down' : 'up', c = (s) => ports.filter((p) => p.state === s).length;
       const uplinkUtil = ports.filter((p) => p.uplink && p.util != null).reduce((m, p) => Math.max(m, p.util), null);
       const temp = sys.temp_c != null ? sys.temp_c : rd && rd.temps && rd.temps.length ? Math.max(...rd.temps.map((x) => x.temp)) : null;
@@ -501,6 +541,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
       if (!canRead(d) || (r && t - r.at < 25 * 60000)) continue;
       n++; try { await read(d.id, 'system:h3c-auto'); } catch (e) { log && log.every ? log.every('h3c.auto.' + d.id, 3600000, 'warn', 'h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }) : L.warn('h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
     }
+    try { verifyFw(); } catch (e) { L.warn('h3c: firmware verification failed', { err: String(e.message).slice(0, 200) }); }
     return { read: n };
   }
   // the platform's source address towards an IP: a UDP "connect" picks the route and sends nothing
@@ -521,7 +562,89 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     const one = (v) => setupCommands({ comware: v, release: rel, chassis, platformIp: pip, siemIp: siemIp || pip, syslogPort: (sl.udp && sl.udp.port) || 5514, sflowPort, agentIp: d.ip, uplinks });
     return { switch: d.id, name: d.name, ip: d.ip, model: model || null, version: vs || null, detected: comware, chassis, status, sets: comware ? { [comware]: one(comware) } : { 7: one(7), 5: one(5) } };
   }
-  return { fleet, view, read, portDetail, setup, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead };
+  /* ---------- firmware: plan and verify (never run from here: an upgrade reboots the switch) ---------- */
+  const fwc = state.collection('h3c_fw'), plans = state.collection('h3c_fw_plans');
+  function fwTargets() { return Object.assign({}, (fwc.get('targets') || {}).targets || {}); }
+  function setTargets(list) {
+    const t = {}, bad = [];
+    for (const x of list || []) { const m = TARGET.exec(String(x).trim()); if (!m) { bad.push(String(x).slice(0, 40)); continue; } t[m[1]] = cwRel(m[2]).label; }
+    if (bad.length) throw Object.assign(new Error('targets: MODEL=RELEASE, such as S5130S-28S-EI=R6343P05 (' + bad.slice(0, 3).join(', ') + ')'), { status: 400 });
+    fwc.put({ id: 'targets', targets: t, at: clock() }); return t;
+  }
+  const factsOf = (d) => { const rd = col.get(d.id) || {}; return { version: (rd.version && rd.version.version) || (d.cli_facts && d.cli_facts.version) || '', model: (rd.version && rd.version.model) || (d.cli_facts && d.cli_facts.model) || '', at: rd.at || null }; };
+  function firmware() {
+    const T = fwTargets(), bk = backups(), models = {};
+    const list = switches().map((d) => { const f = factsOf(d), r = cwRel(f.version), tg = T[f.model] || null, c = tg ? cwCmp(r, tg) : null;
+      const m = models[f.model || 'unknown'] = models[f.model || 'unknown'] || { model: f.model || 'unknown', switches: 0, releases: {}, target: tg, behind: 0 };
+      m.switches++; m.releases[r ? r.label : f.version || '?'] = (m.releases[r ? r.label : f.version || '?'] || 0) + 1; if (c != null && c < 0) m.behind++;
+      return { id: d.id, name: d.name, ip: d.ip, site: d.site || 'Unassigned', model: f.model || '', version: f.version || '', release: r ? r.label : null, comware: /^5\./.test(f.version) ? 5 : /^7\./.test(f.version) ? 7 : null,
+        target: tg, behind: c != null && c < 0, read_at: f.at, can_read: canRead(d), backup: bk.get(d.id) || 'never' }; });
+    const P = plans.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
+    return { targets: T, models: Object.values(models).sort((a, b) => b.behind - a.behind || a.model.localeCompare(b.model)), switches: list.sort((a, b) => Number(b.behind) - Number(a.behind) || a.name.localeCompare(b.name)),
+      plans: P, kpis: { switches: list.length, behind: list.filter((x) => x.behind).length, no_target: list.filter((x) => !x.target).length, open_plans: P.filter((x) => ['proposed', 'approved', 'verifying'].includes(x.status)).length },
+      note: 'Plan and verify: the platform never upgrades or reboots a switch. A second person approves the plan; the engineer upgrades in the window; the platform reads the release afterwards and closes the plan.' };
+  }
+  const planErr = (msg, status) => Object.assign(new Error(msg), { status: status || 400 });
+  function mustPlan(id) { const p = plans.get(id); if (!p) throw planErr('firmware plan not found', 404); return p; }
+  function nextPlanId() { let max = 0; for (const p of plans.all()) { const n = Number(String(p.id).slice(5)); if (n > max) max = n; } return 'H3FW-' + String(max + 1).padStart(6, '0'); }
+  const iso = () => new Date(clock()).toISOString();
+  function proposeFw(b, by) {
+    const ids = [...new Set(b.switches || [])]; if (!ids.length || ids.length > 50) throw planErr('switches: 1 - 50 H3C switches');
+    const ds = ids.map((x) => sw(x)), facts = ds.map(factsOf);
+    const models = [...new Set(facts.map((f) => f.model || ''))]; if (models.length > 1 || !models[0]) throw planErr('switches: one model per plan - the image is per model (' + (models.filter(Boolean).join(', ') || 'model not read yet: press Read now') + ')');
+    const tg = cwRel(b.target); if (!tg) throw planErr('target: the Comware release, such as R6343P05');
+    const from = facts.map((f) => cwRel(f.version)); if (from.every((r) => r && cwCmp(r, tg) >= 0)) throw planErr('target: every switch already runs ' + tg.label + ' or newer');
+    if (!WINDOW.test(String(b.window || ''))) throw planErr('window: the maintenance window (YYYY-MM-DDTHH:MM) - the upgrade reboots the switch');
+    if (b.image && !IMAGE.test(b.image)) throw planErr('image: the file name of the H3C image, such as S5130S_EI-CMW710-R6343P05.ipe');
+    if (!b.reason || String(b.reason).trim().length < 10) throw planErr('reason: say why, in at least 10 characters');
+    const noRead = ds.filter((d) => !canRead(d)); if (noRead.length) throw planErr('switches: ' + noRead.map((d) => d.name).join(', ') + ' cannot be read (read-only SSH login and trusted host key) - the platform could not check the release after the upgrade', 409);
+    const bk = backups(), comware = /^5\./.test(facts[0].version) ? 5 : 7;
+    const prechecks = ds.map((d) => { const snap = poller.snapshot(d.id), rd = col.get(d.id) || {}; return { switch: d.name, reach: !snap ? 'unknown' : snap.ok === false ? 'down' : 'up', backup: bk.get(d.id) || 'never', irf_members: rd.irf ? rd.irf.length : null }; });
+    const warnings = prechecks.filter((x) => x.reach === 'down').map((x) => x.switch + ' is not reachable now').concat(prechecks.filter((x) => x.backup !== 'ok').map((x) => x.switch + ': no recent configuration backup (' + x.backup + ') - take one before the window'));
+    const plan = { id: nextPlanId(), switches: ds.map((d) => d.id), names: ds.map((d) => d.name), model: models[0], target: tg.label, from: [...new Set(from.map((r, i) => (r ? r.label : facts[i].version || '?')))], window: b.window, image: b.image || null,
+      rollback: String(b.rollback || '').trim().slice(0, 400) || 'Set the previous image as the main boot image on every member (boot-loader file ... all main) and reboot; the previous image stays on flash until the plan is verified.',
+      reason: String(b.reason).trim().slice(0, 600), prechecks, warnings, steps: fwSteps({ comware, image: b.image }), status: 'proposed', proposed_by: by, requested_by: b.requested_by ? String(b.requested_by).slice(0, 120) : null, proposed_at: iso(), history: [{ at: iso(), by, what: 'proposed' }] };
+    return plans.put(plan);
+  }
+  const SERVICE = /^(ai:|system:|svc:|service:)/i;
+  function decideFw(id, decision, by, comment) {
+    const p = mustPlan(id);
+    if (p.status !== 'proposed') throw planErr('only a proposed plan is decided (this one is ' + p.status + ')', 409);
+    if (!['approved', 'rejected'].includes(decision)) throw planErr('decision: approved or rejected');
+    if (SERVICE.test(String(by))) throw planErr('four-eyes: a person approves, never a service or AI identity', 403);
+    const lo = (x) => String(x || '').toLowerCase();
+    if (lo(by) === lo(p.proposed_by)) throw planErr('four-eyes: the person who proposed a plan does not approve it', 403);
+    if (p.requested_by && lo(by) === lo(p.requested_by)) throw planErr('four-eyes: this was proposed by the AI at your request - another person approves it', 403);
+    if (decision === 'rejected' && !(comment && String(comment).trim().length >= 5)) throw planErr('comment: say why it is rejected');
+    return plans.patch(id, (x) => Object.assign(x, { status: decision, decided_by: by, decided_at: iso(), comment: String(comment || '').slice(0, 400), history: x.history.concat([{ at: iso(), by, what: decision }]) }));
+  }
+  function markFw(id, by, note) {
+    const p = mustPlan(id);
+    if (p.status !== 'approved') throw planErr('only an approved plan is marked done (this one is ' + p.status + ')', 409);
+    return plans.patch(id, (x) => Object.assign(x, { status: 'verifying', done_by: by, marked_at: clock(), note: String(note || '').slice(0, 400), history: x.history.concat([{ at: iso(), by, what: 'upgraded by a person - waiting for the release to be read' }]) }));
+  }
+  // every plan waiting: each switch read AFTER it was marked, on the target release or newer → done; 48 h without → failed
+  function verifyFw() {
+    const out = [];
+    for (const p of plans.all((x) => x.status === 'verifying')) {
+      const got = p.switches.map((sid, i) => { const rd = col.get(sid) || {}, r = rd.version && rd.at > p.marked_at ? cwRel(rd.version.version) : null; return { name: p.names[i], release: r ? r.label : null, ok: !!r && cwCmp(r, p.target) >= 0 }; });
+      const left = got.filter((g) => !g.ok);
+      if (!left.length) out.push(plans.patch(p.id, (x) => Object.assign(x, { status: 'done', done_at: iso(), verified: got.map((g) => g.name + ' ' + g.release), pending: [], history: x.history.concat([{ at: iso(), by: 'platform', what: 'verified: ' + got.map((g) => g.name + ' ' + g.release).join(', ') }]) })));
+      else if (clock() - p.marked_at > VERIFY_MS) out.push(plans.patch(p.id, (x) => Object.assign(x, { status: 'failed', done_at: iso(), error: 'not on ' + p.target + ' 48 h after the upgrade: ' + left.map((g) => g.name).join(', '), history: x.history.concat([{ at: iso(), by: 'platform', what: 'not verified: ' + left.map((g) => g.name + ' ' + (g.release || 'not read')).join(', ') }]) })));
+      else if (JSON.stringify(p.pending || []) !== JSON.stringify(left.map((g) => g.name))) plans.patch(p.id, (x) => Object.assign(x, { pending: left.map((g) => g.name) }));
+    }
+    for (const p of out) L[p.status === 'failed' ? 'warn' : 'info']('h3c: firmware plan ' + p.status, { id: p.id, target: p.target, switches: p.switches.length });
+    return out;
+  }
+  // read the plan's switches now (fixed display commands, read-only SSH), then check
+  async function checkFw(id, by) {
+    const p = mustPlan(id); if (p.status !== 'verifying') throw planErr('only a plan waiting for verification is checked (this one is ' + p.status + ')', 409);
+    const errors = [];
+    for (const sid of p.switches) { try { await read(sid, by); } catch (e) { errors.push(sid + ': ' + String(e.message).slice(0, 160)); } }
+    verifyFw();
+    return Object.assign({}, plans.get(id), { read_errors: errors });
+  }
+  return { fleet, view, read, portDetail, setup, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead, firmware, setTargets, proposeFw, decideFw, markFw, verifyFw, checkFw };
 }
 
 function register(api, deps) {
@@ -556,6 +679,37 @@ function register(api, deps) {
     const b = body(ctx.body).str('q', { max: 40, required: true }).done();
     return H.find(b.q);
   }));
+  // firmware: plan and verify (the platform never upgrades or reboots a switch)
+  api.route('GET', `${P}/netops/h3c/firmware`, wrap(deps, null, (ctx) => Object.assign(H.firmware(), { role: ctx.role || 'viewer' })));
+  api.route('PUT', `${P}/netops/h3c/firmware/targets`, wrap(deps, 'admin', (ctx) => {
+    const b = body(ctx.body).list('targets', { required: true, max: 80, item: 'str', itemMax: 60 }).done(), t = H.setTargets(b.targets);
+    audit(ctx, 'netops.h3c.firmware.targets', '', { targets: t }); return { targets: t };
+  }));
+  const pid = (ctx) => { const v = param(ctx.params.id, 'plan id'); if (!/^H3FW-\d{6}$/.test(v)) throw new HttpError(400, 'id: a firmware plan id (H3FW-000001)'); return v; };
+  api.route('POST', `${P}/netops/h3c/firmware/plans`, wrap(deps, 'operator', (ctx) => {
+    const b = body(ctx.body).list('switches', { required: true, max: 50, item: 'str', itemMax: 80 }).str('target', { required: true, max: 20 }).str('window', { required: true, max: 16 })
+      .str('image', { max: 120 }).str('rollback', { max: 400 }).str('reason', { required: true, max: 600 }).done();
+    const p = H.proposeFw(b, ctx.user);
+    audit(ctx, 'netops.h3c.firmware.propose', p.id, { switches: p.names, model: p.model, target: p.target, from: p.from, window: p.window });
+    return p;
+  }));
+  api.route('POST', `${P}/netops/h3c/firmware/plans/:id/decide`, wrap(deps, 'approve:eng:network', (ctx) => {
+    const b = body(ctx.body).oneOf('decision', ['approved', 'rejected'], { required: true }).str('comment', { max: 400 }).done();
+    const p = H.decideFw(pid(ctx), b.decision, ctx.user, b.comment);
+    audit(ctx, 'netops.h3c.firmware.' + (b.decision === 'approved' ? 'approve' : 'reject'), p.id, { proposed_by: p.proposed_by, target: p.target, switches: p.switches.length });
+    return p;
+  }));
+  api.route('POST', `${P}/netops/h3c/firmware/plans/:id/done`, wrap(deps, 'operator', async (ctx) => {
+    const b = body(ctx.body).str('note', { required: true, max: 400 }).done(), id2 = pid(ctx);
+    const p = H.markFw(id2, ctx.user, b.note);
+    audit(ctx, 'netops.h3c.firmware.done', p.id, { target: p.target, switches: p.switches.length });
+    return H.checkFw(id2, ctx.user);
+  }));
+  api.route('POST', `${P}/netops/h3c/firmware/plans/:id/verify`, wrap(deps, 'operator', async (ctx) => {
+    body(ctx.body).done(); const id2 = pid(ctx), r = await H.checkFw(id2, ctx.user);
+    audit(ctx, 'netops.h3c.firmware.verify', id2, { status: r.status, read_errors: r.read_errors.length });
+    return r;
+  }));
   api.route('POST', `${P}/netops/h3c/switches/:id/changes`, wrap(deps, 'operator', (ctx) => {
     const b = body(ctx.body).oneOf('action', Object.keys(ACTIONS), { required: true }).str('port', { max: 40 }).list('ports', { max: 48, item: 'str', itemMax: 40 })
       .int('vlan', { min: 2, max: 4094 }).str('name', { max: 32 }).str('description', { max: 80 }).str('reason', { max: 500, required: true }).done();
@@ -568,4 +722,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
