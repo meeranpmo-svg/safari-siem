@@ -10,7 +10,7 @@ const net = require('node:net');
 function peek(host, port) {
   return new Promise((ok, bad) => { let done = false;
     const s = tls.connect({ host, port, rejectUnauthorized: false, servername: net.isIP(host) ? undefined : host, timeout: 6000 }, () => { if (done) return; done = true; const c = s.getPeerCertificate() || {}; s.end(); ok(c); });
-    s.on('timeout', () => { if (done) return; done = true; s.destroy(); bad(Object.assign(new Error('no answer from ' + host + ':' + port + ' within 6 s - check that HTTPS is open from the SIEM'), { status: 504 })); });
+    s.on('timeout', () => { if (done) return; done = true; s.destroy(); bad(Object.assign(new Error('no answer from ' + host + ':' + port + ' within 6 s - the packets are dropped, not refused: the address is not the FortiGate interface that faces the SIEM, or HTTPS admin access is not enabled on that interface, or the HTTPS admin port is not ' + port + ' (with SSL VPN on 443 it is often 4443 / 8443 / 10443), or a local-in policy / trusted hosts drop the SIEM\'s address'), { status: 504 })); });
     s.on('error', (e) => { if (done) return; done = true; bad(Object.assign(new Error(why(host, port, e)), { status: 502, code: e.code || null })); });
   });
 }
