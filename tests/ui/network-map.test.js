@@ -60,6 +60,12 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     if (u.pathname === '/api/soc/onboard/sources') return json(200, { sources: SOURCES });
     if (u.pathname === '/api/soc/soc/usecases') return json(200, UCM.buildUseCases({ rules: [{ id: 'SENTRA-FGT-001', name: 'IPS detection ' + XSS, enabled: true, severity: 4, tactic: 'initial-access', type: 'single', mitre: ['T1190'], description: 'IPS' },
       { id: 'SENTRA-INTEL-002', name: 'Traffic to an IOC IP', enabled: true, severity: 3, tactic: 'command-and-control', type: 'single', mitre: ['T1071'], description: 'IOC' }, { id: 'SENTRA-AUTH-001', name: 'Brute force', enabled: true, severity: 3, tactic: 'credential-access', type: 'threshold', mitre: ['T1110'], description: 'x' }], alerts: [], sources: SOURCES }));
+    // browsing per FortiGate through the real browsing model (counts, no names) over synthetic web-filter rows
+    if (u.pathname === '/api/soc/web/browsing') { const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1500, blk: 75, users: 40, devices: 44, sites: 300, last5: 9 }],
+      bw_risky: [{ cat: 'Proxy Avoidance', site: 'free-proxy.example', blk: 10, ok: 30, u: 3 }], bw_apps: [{ app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }],
+      bw_devs: [{ dev: 'FW-SYN', n: 1200, blk: 60, gap: 30, u: 40, last: '2026-11-01 09:59:58' }, { dev: 'FGT-SYN-BR ' + XSS, n: 300, blk: 15, gap: 0, u: 5, last: '2026-11-01 09:59:58' }], bw_users: [{ who: 'nora.syn', n: 1 }] };
+      const BWM = require(path.join(SIEM, 'engine/soc/browsing')), ch = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]] || []).map((x) => Object.assign({}, x)) };
+      return BWM.model(ch, 'siem', BWM.options({ hours: 24 }, Date.now(), false), false).then((m) => json(200, m)); }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not found' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -104,6 +110,13 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     await p.click('[data-fgtnode="core-syn"]'); await p.waitForTimeout(200); await p.click('#map .node[data-node="core-syn"]');
     ok(await wait(p, () => /Logs & detections/.test(document.getElementById('side').textContent) && /configured, nothing received \(Core switches\)/.test(document.getElementById('side').textContent)), 'the node detail: its log state and the detections that read it');
     ok(!(await p.evaluate(() => window.__xss)), 'a hostile rule name stays text');
+    // browsing per FortiGate: the KPI, the Browsing tab (per firewall, the gap, Show on the map) and the node detail - counts, no names
+    ok(/30\s*risky browsing let through/i.test(await p.textContent('#kpis')), 'KPI: risky browsing let through');
+    await p.click('[data-tab="web"]'); const wv = await p.textContent('#view');
+    ok(/1,500 requests · 5% blocked · 40 users · 300 sites/.test(wv) && /FW-SYN\s*1,200\s*60\s*30 - a policy gap/.test(wv) && /Proxy Avoidance - free-proxy\.example · 30 allowed/.test(wv) && /not on the map/.test(wv) && /YouTube/.test(wv) && !/nora\.syn/.test(wv) && !(await p.evaluate(() => window.__xss)), 'the Browsing tab: per FortiGate, the gap, applications; no name, no markup');
+    await p.click('#view [data-fgtnode="fw-syn"]'); ok(await wait(p, () => !!document.querySelector('#map .node.sel[data-node="fw-syn"]')), 'Show on the map selects the FortiGate');
+    await p.click('#map .node[data-node="fw-syn"]');
+    ok(await wait(p, () => /Browsing through it/.test(document.getElementById('side').textContent) && /30 - a web-filter policy gap/.test(document.getElementById('side').textContent)), 'the node detail: browsing through that FortiGate');
     // a device
     await p.click('#map .node[data-node="core-syn"]');
     ok(await wait(p, () => /CORE-SYN/.test(document.getElementById('side').textContent) && /10\.0\.0\.2/.test(document.getElementById('side').textContent)), 'device detail with IP for an operator');
