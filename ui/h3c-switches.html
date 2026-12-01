@@ -61,6 +61,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   <div class="flt"><select id="fs" aria-label="Site"><option value="">All sites</option></select><select id="ff" aria-label="Show"><option value="">All switches</option><option value="down">Not reachable</option><option value="errors">Ports with errors</option><option value="hot">Hot uplinks</option><option value="hardware">Power / fan fault</option><option value="backup">No recent backup</option><option value="firmware">Firmware drift</option><option value="unread">Not readable (no SSH)</option></select><input id="fx" placeholder="Search name, IP, model" aria-label="Search"><span class="chip" id="chip" hidden></span></div>
   <div class="cards" id="cards"></div></section>
  <section class="card" id="ucs" hidden><h2>🎯 Detections from switch logs <span class="c">the Use Case Library's use cases that read H3C switch logs - whether they get them</span></h2><div id="uc"></div></section>
+ <section class="card" id="bws" hidden><h2>🌐 Browsing through the FortiGates <span class="c">the last 24 hours from the web-filter logs - what the users behind these switches reach on the Internet; counts only (names are on Browsing Traffic for operators, PDPL)</span></h2><div id="bw"></div></section>
  <section class="card" id="fgts" hidden><h2>🛡️ FortiGate firewalls <span class="c" id="fgtc">the firewalls these switches connect to (LLDP), from the platform's last FortiGate poll - read only</span></h2><div id="fgt"></div></section>
  <section class="card" id="fwc"><h2>📦 Firmware <span class="c" id="fwcnt">plan and verify - the platform never upgrades or reboots a switch</span></h2><div id="fw"><div class="empty">Reading the firmware…</div></div></section>
  <p class="mut sm" id="note"></p>
@@ -115,6 +116,24 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   var FGH = { ok: 'ok', watch: 'low', attention: 'medium', down: 'high' };
   // the detections that read H3C switch logs (GET /soc/usecases): which have their data, the 30-day outcome, how to send the logs
   var UC = null;
+  // browsing per FortiGate (GET /web/browsing?hours=24 → devices): requests, blocked, risky let through (a web-filter policy gap),
+  // the switch ports each FortiGate hangs off (LLDP, from the fleet), and the applications that use the uplinks most - counts only
+  var BW = null;
+  function loadBw() { req('GET', '/web/browsing?hours=24').then(function (j) { BW = j; drawBw(); }, function () { BW = null; $('bws').hidden = true; /* not on this SIEM yet: no card */ }); }
+  function gb(b) { b = Number(b || 0); return b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB'; }
+  function drawBw() {
+    if (!BW) { $('bws').hidden = true; return; } $('bws').hidden = false;
+    if (!BW.configured) { $('bw').innerHTML = '<div class="empty">' + esc(BW.note || 'No web-filter log yet - send the FortiGate web-filter logs to the SIEM.') + '</div>'; return; }
+    var n = function (x) { return Number(x || 0).toLocaleString('en-US'); }, T = BW.totals || {}, rk = BW.risky || {}, G = (F && F.fortigates && F.fortigates.items) || [];
+    var linksOf = function (name) { var k = String(name).toLowerCase(), g = G.filter(function (x) { return String(x.name).toLowerCase() === k; })[0]; return g ? g.links || [] : null; };
+    $('bw').innerHTML = '<p class="sm">' + esc(n(T.requests) + ' requests · ' + (T.blocked_pct != null ? T.blocked_pct + '% blocked' : '–') + ' · ' + n(T.users) + ' users · ' + n(T.sites) + ' sites') + ' · <span class="pill ' + (rk.allowed ? 'high' : 'ok') + '">' + esc(rk.allowed ? n(rk.allowed) + ' risky let through' : 'no risky request let through') + '</span></p>'
+      + table(['FortiGate', 'Requests', 'Blocked', 'Risky let through', 'Users', 'Behind switch ports'], (BW.devices || []).map(function (d) { var L = linksOf(d.device);
+        return '<tr><td><b>' + esc(d.device) + '</b></td><td>' + esc(n(d.requests)) + '</td><td>' + esc(n(d.blocked)) + '</td><td>' + (d.risky_allowed ? '<span class="pill high">' + esc(n(d.risky_allowed)) + ' - a policy gap</span>' : '<span class="pill ok">0</span>') + '</td><td>' + esc(n(d.users)) + '</td>'
+          + '<td class="sm">' + (L && L.length ? L.map(function (l) { return '<button type="button" class="sm" data-sw="' + esc(l.switch) + '">' + esc(l.switch_name + ' ' + l.short) + '</button>'; }).join(' ') : '<span class="mut">' + (L ? 'no switch sees it over LLDP' : 'not a polled FortiGate') + '</span>') + '</td></tr>'; }), 'No FortiGate has sent a web-filter log in 24 hours.')
+      + ((rk.gaps || []).length ? '<p class="sm"><b>Risky categories let through:</b> ' + rk.gaps.slice(0, 5).map(function (g) { return esc((g.category || '') + ' - ' + (g.site || '') + ' (' + n(g.allowed) + ')'); }).join(' · ') + ' <span class="mut">- close it in the FortiGate web filter profile (a FortiGate Administration plan a second person approves)</span></p>' : '')
+      + ((BW.apps || []).length ? '<p class="sm"><b>Applications using the uplinks most:</b> ' + BW.apps.slice(0, 6).map(function (a) { return esc(a.app + ' ' + gb(a.bytes)) + (a.risky ? ' <span class="pill high">risky</span>' : ''); }).join(' · ') + '</p>' : '')
+      + '<p class="sm mut">' + esc(BW.note || '') + ' <a href="browsing-monitor.html">Browsing Traffic →</a></p>';
+  }
   function loadUc() { req('GET', '/soc/usecases').then(function (j) { UC = j; drawUc(); }, function () { UC = null; $('ucs').hidden = true; /* not on this SIEM yet: no card */ }); }
   function drawUc() {
     var L = UC ? (UC.usecases || []).filter(function (u) { return u.status !== 'disabled' && (u.source === 'switch' || (u.src_types || []).indexOf('h3c') >= 0); }) : [];
@@ -354,7 +373,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
       req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwdone')) + '/done', { note: nt }).then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); return; }
     if (t.hasAttribute('data-fwchk')) { t.disabled = true; req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwchk')) + '/verify').then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); }
   });
-  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); drawFgt(); loadFw(); loadUc(); }, function (e) {
+  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); drawFgt(); loadFw(); loadUc(); loadBw(); }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The H3C Switch Manager is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function openSwitch(id, keep) { return req('GET', '/netops/h3c/switches/' + encodeURIComponent(id)).then(function (j) { S = j; if (!keep) { TAB = 'ports'; PORT = null; $('drawer').hidden = true; $('tsr').innerHTML = 'Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.'; $('ans').innerHTML = ''; }
     $('fleet').hidden = true; $('sw').hidden = false; $('back').hidden = false; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); drawSwitch(); if (keep && PORT && !$('drawer').hidden) drawer(PORT); }, say); }

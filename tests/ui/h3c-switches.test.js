@@ -46,6 +46,12 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
       if (/\/ask$/.test(u.pathname)) return json(200, { answer: 'GE1/0/33 has a loop: ' + XSS });
       if (/\/execute$/.test(u.pathname)) return json(200, { id: 'NCHG-000039', status: 'validated', validation: { summary: 'port enabled' } });
       return json(200, { ok: true }); }); return; }
+    // browsing per FortiGate through the real browsing model (counts, no names) over synthetic web-filter rows
+    if (u.pathname === '/api/soc/web/browsing' && !EMPTY) { const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1500, blk: 75, users: 40, devices: 44, sites: 300, last5: 9 }],
+      bw_risky: [{ cat: 'Proxy Avoidance', site: 'free-proxy.example', blk: 10, ok: 30, u: 3 }], bw_apps: [{ app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }, { app: 'BitTorrent ' + XSS, cat: 'P2P', n: 9, blk: 0, bytes: 2e6, u: 1 }],
+      bw_devs: [{ dev: 'FGT-SYN-HQ', n: 1200, blk: 60, gap: 30, u: 40, last: '2026-11-01 09:59:58' }, { dev: 'FGT-SYN-JED', n: 200, blk: 10, gap: 0, u: 4, last: '2026-11-01' }, { dev: 'FGT-SYN-X', n: 100, blk: 5, gap: 0, u: 1, last: '2026-11-01' }], bw_users: [{ who: 'nora.syn', n: 1 }] };
+      const BWM = require(path.resolve(__dirname, '../../backend/siem/engine/soc/browsing')), ch = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]] || []).map((x) => Object.assign({}, x)) };
+      return BWM.model(ch, 'siem', BWM.options({ hours: 24 }, Date.now(), false), false).then((m) => json(200, m)); }
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -72,6 +78,11 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     await p.waitForSelector('#fgts:not([hidden])'); const fg = await p.textContent('#fgts');
     ok(/FGT-SYN-HQ/.test(fg) && /91% \/ 64%/.test(fg) && /1 tunnel\(s\) down/.test(fg) && /HQ-CORE-01 GE1\/0\/48/.test(fg) && /no switch sees it over LLDP/.test(fg) && /refused the API key/.test(fg), 'the FortiGate card');
     ok(/FGT-SYN-HQ on GE1\/0\/48\s*attention/.test(await p.textContent('#cards [data-sw="hq-core-01"]')), 'the switch card names the FortiGate it connects to');
+    // browsing through the FortiGates: per firewall, the gap, the switch port it hangs off (opens the switch), the uplink applications
+    await p.waitForSelector('#bws:not([hidden])'); const bw = await p.textContent('#bws');
+    ok(/1,500 requests · 5% blocked · 40 users · 300 sites/.test(bw) && /30 risky let through/.test(bw) && /FGT-SYN-HQ\s*1,200\s*60\s*30 - a policy gap/.test(bw) && /no switch sees it over LLDP/.test(bw) && /not a polled FortiGate/.test(bw)
+      && /Proxy Avoidance - free-proxy\.example \(30\)/.test(bw) && /YouTube 5\.0 GB/.test(bw) && /risky/.test(bw) && !/nora\.syn/.test(bw) && !(await p.evaluate(() => window.__xss)), 'the browsing card: per FortiGate, the gap, the switch port, applications; no name, no markup');
+    ok(!!(await p.$('#bws button[data-sw="hq-core-01"]')), 'the FortiGate\'s switch port is a button to the switch');
     await p.click('#ins li[data-f="fortigate"]'); ok((await p.$$('#cards .swc')).length === 1, 'the FortiGate insight filters to the switch it hangs off'); await p.click('#clr');
     // detections from switch logs: the H3C-reading use cases, none with data yet, how to send the logs
     await p.waitForSelector('#ucs:not([hidden])'); const uct = await p.textContent('#ucs');
