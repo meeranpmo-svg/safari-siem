@@ -47,6 +47,8 @@
     { id: 'ditam', name: 'AI engineers (IT)', page: 'ai-team.html', get: function () { return itam('/duty/items?status=open&limit=500'); } },
     // servers sending logs to the SIEM: the SIEM state of every monitored server (Server Availability - what the SIEM received, by name or IP)
     { id: 'siem', name: 'Servers in the SIEM', page: 'server-availability.html', get: function () { return S.req('GET', '/netops/avail'); } },
+    // CrowdStrike Falcon: the platform's last Falcon reading (sensors, coverage of the asset inventory, open alerts)
+    { id: 'edr', name: 'Endpoint protection (Falcon)', page: 'crowdstrike.html', get: function () { return itam('/falcon'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   function on(s) { return OFF.indexOf(s.page.replace(/\.html$/, '')) < 0; }
@@ -84,7 +86,7 @@
   document.addEventListener('click', goFrom);
   document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-go]')) goFrom(e); });
   function draw(R) {
-    var g = [], att = [], k = { fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '' }, later = [];
+    var g = [], att = [], k = { fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '' }, later = [];
     var r = R.fw, src = SRC[0], src8 = SRC[8], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
     if (!on(src)) { /* not used by this organisation: no panel */ } else if (!r.ok) g.push(note('fw', src.name, why(r.e), src.page));
     else if (!r.v.kpis || !r.v.kpis.devices) g.push(note('fw', src.name, 'No FortiGate polled yet - connect FortiManager or a standalone FortiGate in the Integration Hub.', src.page));
@@ -142,6 +144,24 @@
       // a server that stopped sending matters most (it did before); then critical servers that never did
       SI.filter(function (h) { return h.siem && h.siem.state === 'silent'; }).slice(0, 10).forEach(function (h) { att.push({ sev: h.critical ? 'high' : 'medium', src: 'SIEM', t: h.name + ' stopped sending logs', fix: h.siem.why, page: src.page }); });
       SI.filter(function (h) { return h.siem && (h.siem.state === 'none' || h.siem.state === 'registered') && h.critical; }).slice(0, 10).forEach(function (h) { att.push({ sev: 'medium', src: 'SIEM', t: h.name + ' (critical) sends no logs to the SIEM', fix: h.siem.why, page: src.page }); }); }
+    // CrowdStrike Falcon: the sensors by state, the EDR coverage of the computers in IT Asset Management, what needs a person
+    r = R.edr; src = SRC[9];
+    if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('edr', src.name, why(r.e), src.page));
+    else if (!r.v.connection) g.push(note('edr', src.name, 'CrowdStrike Falcon is not connected - an administrator adds a read-only Falcon API client on the CrowdStrike Falcon EDR page.', src.page));
+    else if (!r.v.at) g.push(note('edr', src.name, r.v.connection.error ? 'Falcon could not be read: ' + r.v.connection.error : 'Falcon is connected but has not been read yet.', src.page));
+    else { var FK = r.v.kpis || {}, FC = r.v.coverage || {}, fh = r.v.hosts || [];
+      var fst = { ok: 0, stale: FK.stale || 0, rfm: FK.rfm || 0, cont: FK.contained || 0, outd: FK.outdated || 0 }; fst.ok = Math.max(0, (FK.hosts || 0) - fst.stale - fst.rfm - fst.cont - fst.outd);
+      k.edr = FC.pct == null ? (FK.hosts || 0) + '' : FC.pct + '%'; k.ec = FC.pct == null ? '' : FK.critical_open || fst.cont ? 'bad' : FC.pct >= 98 ? 'ok' : FC.pct >= 90 ? 'warn' : 'bad';
+      g.push(panel('edr', src.name, k.ec, (FK.hosts || 0) + ' sensors' + (FC.pct != null ? ' · ' + FC.pct + '% of ' + FC.computers + ' computers covered' : '') + (FK.open_alerts ? ' · ' + FK.open_alerts + ' open alert(s)' : ''), src.page));
+      later.push(function () { C.ring($('c-edr'), ['Protected', 'Stale', 'Outdated', 'Reduced functionality', 'Contained'], [fst.ok, fst.stale, fst.outd, fst.rfm, fst.cont], ['ok', 'warn', 'acc', 'warn', 'crit'], { v: k.edr, l: FC.pct != null ? 'covered' : 'sensors' }); });
+      if (FK.critical_open) att.push({ sev: 'critical', src: 'Falcon', t: FK.critical_open + ' critical endpoint alert(s) open', fix: 'Triage them in CrowdStrike Falcon EDR', page: 'crowdstrike.html#alerts:open' });
+      if (FC.users_without_count) att.push({ sev: 'high', src: 'Falcon', t: FC.users_without_count + ' person(s) whose computer has no Falcon sensor', fix: 'Install the sensor on their computers', page: 'crowdstrike.html#cov' });
+      if (FK.coverage_gap) att.push({ sev: FK.coverage_gap > 10 ? 'high' : 'medium', src: 'Falcon', t: FK.coverage_gap + ' computer(s) in the inventory without a sensor', fix: 'Coverage & licences', page: 'crowdstrike.html#gaps' });
+      if (fst.rfm) att.push({ sev: 'high', src: 'Falcon', t: fst.rfm + ' sensor(s) in reduced functionality mode', fix: 'The sensor is not fully protecting - update the OS / sensor', page: 'crowdstrike.html#hosts:rfm' });
+      if (FC.licences && FC.licences.over) att.push({ sev: 'high', src: 'Falcon', t: FC.licences.over + ' sensors over the Falcon licence', fix: 'Reclaim stale / duplicate sensors or buy licences', page: 'crowdstrike.html#cov' });
+      fh.filter(function (h) { return h.contained; }).slice(0, 5).forEach(function (h) { att.push({ sev: 'high', src: 'Falcon', t: h.hostname + ' is network-contained', fix: 'Lift containment once cleaned (four-eyes)', page: 'crowdstrike.html#hosts:contained' }); });
+    }
+
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -151,8 +171,8 @@
       later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
-      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc);
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page];
+      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec);
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page];
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });
