@@ -25,6 +25,9 @@
  *   POST /falcon/actions/:id/decide                admin     {decision: approved|rejected, comment}                         audited
  *   POST /falcon/actions/:id/done                  operator  {note} - an approved action done in the Falcon console          audited
  *   POST /falcon/ask                               operator  {question}                                                      audited
+ *   POST /falcon/presence                          viewer    {machines[{name, ip?}] (≤1000)} → per machine its sensor in the last
+ *                                                            Falcon reading, by short host name else IP: protected | contained | rfm |
+ *                                                            stale | outdated | none | not-connected (other pages: Hyper-V, Servers…)
  */
 const { body, param } = require('./check');
 const { guardOf } = require('./errors');
@@ -356,14 +359,40 @@ function createFalconManager(app, opts = {}) {
     audit(who, 'falcon.ask', 'falcon', { chars: b.question.length, proposed, injection_signals: [...new Set(flags)].length });
     return { answer: final || 'Stopped after 8 steps; ask a narrower question.', proposed, injection_signals: [...new Set(flags)] };
   }
+  // the sensor of each machine another page lists (Hyper-V, Server Availability, end-user devices): read from the last Falcon reading
+  // only - nothing is fetched from Falcon here. Matched by the short host name (HQPSUPERM01 = hqpsuperm01.safari.com.sa), else the IP.
+  function presence(b0) {
+    const b = body(b0).list('machines', { required: true, max: 1000, item: 'object' }).done();
+    const short = (v) => low(v).trim().split('.')[0];
+    const c = conn(), snap = snapCol.get('falcon'), good = snap && snap.at ? snap : null;
+    if (!c) return { connected: false, at: null, machines: b.machines.map(() => ({ state: 'not-connected', why: 'CrowdStrike Falcon is not connected - CrowdStrike Falcon EDR page' })) };
+    if (!good) return { connected: true, at: null, machines: b.machines.map(() => ({ state: 'unknown', why: snap && snap.error ? 'Falcon could not be read: ' + s(snap.error, 160) : 'Falcon has not been read yet' })) };
+    const v = analyse({ snap: good, now: now() }), byName = new Map(), byIp = new Map();
+    for (const h of v.hosts) { const k = short(h.hostname); if (k && (!byName.has(k) || (byName.get(k).last_seen || '') < (h.last_seen || ''))) byName.set(k, h); if (h.ip && !byIp.has(h.ip)) byIp.set(h.ip, h); }
+    const out = b.machines.map((m, i) => {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) throw httpErr(400, `machines[${i}] must be an object {name, ip}`);
+      for (const k of Object.keys(m)) if (k !== 'name' && k !== 'ip') throw httpErr(400, `machines[${i}].${s(k, 20)} is not a field (name, ip)`);
+      if ((m.name != null && (typeof m.name !== 'string' || m.name.length > 255)) || (m.ip != null && (typeof m.ip !== 'string' || m.ip.length > 45))) throw httpErr(400, `machines[${i}]: name and ip are text (name up to 255, ip up to 45 characters)`);
+      const nm = short(m.name), ip = s(m.ip, 45);
+      if (!nm && !ip) throw httpErr(400, `machines[${i}]: name or ip is required`);
+      const h = (nm && byName.get(nm)) || (ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? byIp.get(ip) : null);
+      if (!h) return { state: 'none', why: 'no Falcon sensor with this name' + (ip ? ' or IP' : '') + ' in the last reading' };
+      const st = h.contained ? 'contained' : h.rfm ? 'rfm' : !h.online ? 'stale' : h.behind != null && h.behind >= 2 ? 'outdated' : 'protected';
+      const why = { contained: 'network-contained in Falcon', rfm: 'reduced functionality mode - the sensor is not fully protecting', stale: 'not seen for ' + (h.stale_days == null ? '?' : h.stale_days) + ' day(s)',
+        outdated: 'sensor ' + h.agent_version + ' is ' + h.behind + ' releases behind', protected: 'online, sensor ' + h.agent_version }[st];
+      return { state: st, why, hostname: h.hostname, id: h.id, agent_version: h.agent_version, last_seen: h.last_seen, prevention: h.prevention.name || null };
+    });
+    return { connected: true, at: good.at, machines: out };
+  }
   const tick = guardOf(app, 'falcon.sync', () => (conn() ? sync(null) : undefined));
-  return { view, sync, setConnection, setActionLogin, propose, decide, done, ask, tick, aiStatus, TOOLS, actions: () => actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))) };
+  return { view, presence, sync, setConnection, setActionLogin, propose, decide, done, ask, tick, aiStatus, TOOLS, actions: () => actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))) };
 }
 
 function registerFalcon(srv, app, X, o = {}) {
   srv.route('GET', '/falcon', (ctx) => { ctx.need('viewer'); return X.view(ctx.who && ctx.who.role); });
   srv.route('PUT', '/falcon/connection', (ctx) => { ctx.need('admin'); return X.setConnection(ctx.body, ctx.who); }, { maxBody: 2048 });
   srv.route('PUT', '/falcon/action-login', (ctx) => { ctx.need('admin'); return X.setActionLogin(ctx.body, ctx.who); }, { maxBody: 2048 });
+  srv.route('POST', '/falcon/presence', (ctx) => { ctx.need('viewer'); return X.presence(ctx.body); }, { maxBody: 131072 });
   srv.route('POST', '/falcon/sync', async (ctx) => { ctx.need('operator'); body(ctx.body || {}).done(); return X.sync(ctx.who); });
   srv.route('POST', '/falcon/actions', (ctx) => { ctx.need('operator'); return X.propose(ctx.body, ctx.who); }, { maxBody: 4096 });
   srv.route('POST', '/falcon/actions/:id/decide', async (ctx) => { ctx.need('admin'); return X.decide(ctx.params.id, ctx.body, ctx.who); }, { maxBody: 2048 });

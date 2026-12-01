@@ -38,6 +38,7 @@ const posts = [];
       const st = { 'HV-SYN-01': { state: 'receiving', last_log: Date.now() - 120000, events_24h: 4200, source: { id: 'win-hv-syn-01' } }, 'DB-SYN-01': { state: 'none', why: 'no log from this server in 30 days <b>x</b>' }, 'APP-SYN-01': { state: 'silent', last_log: Date.now() - 2 * 86400000, why: 'no log for 48 h' } };
       json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, st[x.name] || { state: 'none' })) }); }); return; }
     // Connect to SIEM (vendor/zyb-siem-connect.js): IT Asset Management finds / adds the VM, then registers the SIEM log source
+    if (u === '/api/itam/falcon/presence') return body((b) => json(200, { connected: true, at: new Date().toISOString(), machines: b.machines.map((m) => ({ 'hv-syn-01': { state: 'protected', why: 'online, sensor 7.18' }, 'db-syn-01': { state: 'none', why: 'no Falcon sensor <b>x</b>' }, 'app-syn-01': { state: 'rfm', why: 'reduced functionality mode' } })[String(m.name).toLowerCase()] || { state: 'none', why: 'none' }) }));
     if (u === '/api/itam/assets' && req.method === 'GET') return json(200, { assets: [] });
     if (u === '/api/itam/discovery/connect' && req.method === 'GET') return ROLE === 'admin' ? json(200, { connections: [], candidates: [], kinds: [] }) : json(403, { error: 'admin only' });
     if (u === '/api/soc/onboard/catalog') return json(200, { siem: { host: 'siem.synthetic.test', ip: '10.0.0.50' } });
@@ -65,6 +66,11 @@ const posts = [];
   ok(siemAsked.length === 1 && siemAsked[0].servers.length === 3 && siemAsked[0].servers[0].name === 'HV-SYN-01', 'one question for the host and its VMs');
   ok(!(await p.$('[data-siem] b')) && /why|30 days/.test(await p.$eval('[data-siem="vm|db-syn-01"] .pill', (e) => e.title)), 'why on hover, escaped');
   ok(!(await p.$('[data-siem="host|hv-syn-01"] [data-siemc]')), 'a connected host: no Connect button');
+  // the CrowdStrike Falcon sensor of the host and each VM, from the platform's last Falcon reading, asked once
+  await p.waitForFunction(() => !!document.querySelector('#hvhost-hv-syn-01 [data-edr-n="DB-SYN-01"] .zedr'), null, { timeout: 8000 });
+  ok(/● Falcon/.test(await p.textContent('#hvhost-hv-syn-01 h3 [data-edr-n]')) && /No Falcon sensor/.test(await p.textContent('[data-edr-n="DB-SYN-01"]')) && /Reduced functionality/.test(await p.textContent('[data-edr-n="APP-SYN-01"]')), 'Falcon: the host protected, a VM without a sensor, one in reduced functionality');
+  const fp = posts.filter((x) => x[1] === '/api/itam/falcon/presence'); ok(fp.length === 1 && fp[0][2].machines.length === 3, 'one question for the host and its VMs');
+  ok(await p.$eval('[data-edr-n="DB-SYN-01"] .zedr', (a) => a.getAttribute('href') === 'crowdstrike.html' && /<b>x<\/b>/.test(a.title)) && !(await p.$('[data-edr-n] b')), 'opens Falcon EDR; why on hover, escaped');
   // Connect a VM that is not in the SIEM: the shared flow - the VM added to IT Asset Management as a VM, connected as the Windows agent, the install command once
   ROLE = 'admin';
   await p.click('[data-siem="vm|db-syn-01"] [data-siemc]'); await p.waitForSelector('[data-zsc="go"]', { timeout: 10000 });

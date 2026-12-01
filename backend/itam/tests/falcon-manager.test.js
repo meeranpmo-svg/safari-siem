@@ -164,3 +164,22 @@ test('AI Endpoint Security Administrator: read-only tools, a proposal on the ask
   assert.equal((await w.call('POST', '/falcon/ask', VW, { question: 'What is critical?' })).status, 403, 'a viewer does not ask');
   assert.equal((await w.call('POST', '/falcon/ask', OP, { question: 'x' })).status, 400, 'question validated');
 });
+
+test('presence: the sensor of the machines another page lists (Hyper-V, Servers…), from the last reading only; by short name else IP; validated', async (t) => {
+  const w = await world(t), P = (b, who = VW) => w.call('POST', '/falcon/presence', who, b);
+  let r = await P({ machines: [{ name: 'HOST-SYN-1' }] }); assert.equal(r.status, 200); assert.equal(r.json.connected, false); assert.equal(r.json.machines[0].state, 'not-connected');
+  await w.call('PUT', '/falcon/connection', ADM, RO);
+  r = await P({ machines: [{ name: 'HOST-SYN-1' }] }); assert.equal(r.json.machines[0].state, 'unknown', 'connected, not read yet: unknown, never "no sensor"');
+  await w.call('POST', '/falcon/sync', OP); const before = w.calls.length;
+  r = await P({ machines: [{ name: 'host-syn-1.corp.syn' }, { name: 'HOST-SYN-2' }, { name: 'HOST-SYN-3' }, { name: 'HOST-SYN-4' }, { name: 'whatever', ip: '10.9.0.7' }, { name: 'NOSENSOR-SYN', ip: '10.99.9.9' }, { name: 'HOST-SYN-5' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.machines.map((m) => m.state), ['protected', 'contained', 'stale', 'rfm', 'protected', 'none', 'protected'], 'FQDN to short name; contained; 12 days unseen; reduced functionality; by IP; none');
+  assert.match(r.json.machines[2].why, /not seen for 12 day/); assert.equal(r.json.machines[4].hostname, 'LNX-SYN-07.corp.syn');
+  assert.equal(w.calls.length, before, 'nothing fetched from Falcon: the last reading only');
+  assert.equal((await P({})).status, 400, 'machines required');
+  r = await P({ machines: ['HOST-SYN-1'] }); assert.equal(r.status, 400); assert.match(r.json.error, /machines\[0\] must be an object/);
+  r = await P({ machines: [{ name: 'A', os: 'x' }] }); assert.equal(r.status, 400); assert.match(r.json.error, /machines\[0\]\.os is not a field/);
+  r = await P({ machines: [{}] }); assert.equal(r.status, 400); assert.match(r.json.error, /name or ip is required/);
+  r = await P({ machines: Array.from({ length: 1001 }, (_, i) => ({ name: 'H' + i })) }); assert.equal(r.status, 400);
+  assert.equal((await w.e.req('POST', '/falcon/presence', { body: { machines: [{ name: 'A' }] }, user: '', role: '' })).status === 200, false, 'signed-in users only');
+});
