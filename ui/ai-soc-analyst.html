@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI SOC Analyst</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI SOC Analyst</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-dyn-status.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <style>
 :root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-acc:#5b8def}
 [hidden]{display:none!important}*{box-sizing:border-box}
@@ -30,6 +30,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
  <span id="st"></span><a class="btn" href="soc-alerts.html"><i class="ti ti-bell"></i>Alert queue</a></div>
 <div id="err" class="card" hidden style="margin-bottom:14px"></div>
 <section class="card" id="auto" style="margin-bottom:14px"><h2><i class="ti ti-robot"></i>Works on its own <span class="c">automatic triage of new alerts - drafts a person accepts or rejects in the alert queue; it never closes, assigns or contains</span></h2><div id="autob"><div class="sm mute">Loading…</div></div></section>
+<section class="card" id="dync" hidden style="margin-bottom:14px"><h2><i class="ti ti-building-store"></i>Microsoft Dynamics 365 <span class="c">the path from here to Dynamics and the Microsoft sign-in - read only (Synthetic Monitoring)</span></h2><div id="dynb"></div></section>
 <div class="cols" id="main" hidden>
  <section class="card"><h2><i class="ti ti-messages"></i>Conversations</h2><button class="btn sm" type="button" id="new" style="margin-bottom:8px"><i class="ti ti-plus"></i>New conversation</button><div id="convs"></div><div class="sm mute" style="margin-top:8px">Your conversations are private to you.</div></section>
  <section class="card">
@@ -109,7 +110,17 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
     req('PUT','/soc/analyst/settings',b).then(function(r){AUTO={settings:r.settings,status:(AUTO&&AUTO.status)||{}};drawAuto();toast(r.settings.auto?'Automatic triage is on':'Automatic triage is off');})
       .catch(function(e){toast(e.status===403?'Only an administrator can change this':'Not saved: '+e.message);$('a-save').disabled=false;});}
   document.addEventListener('click',function(ev){if(ev.target&&ev.target.id==='a-save')saveAuto();});
-  function start(){loadAuto();req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
+  // Microsoft Dynamics 365: up / slow / down from its synthetic checks (vendor/zyb-dyn-status.js, shared with Operations Command and
+  // Network Estate) and a question for the analyst to send - the answer comes from the dynamics_status tool (read only)
+  var DYNQ='Is Microsoft Dynamics 365 slow or down right now - is it our network or Microsoft? Use the Dynamics checks.';
+  function loadDyn(){if(!window.zybDyn)return;window.zybDyn.load().then(function(v){var u=window.zybDyn.summary(v);if(!u){$('dync').hidden=true;return;}$('dync').hidden=false;
+    var w=u.where||{},T={up:'ok',slow:'warn',down:'bad',starting:''};
+    $('dynb').innerHTML='<div class="row" style="align-items:center;flex-wrap:wrap;gap:10px"><span class="pill '+(T[u.state]||'')+'">'+esc(u.state)+'</span><span>'+esc(u.foot)+'</span>'
+      +(w.rtt_now!=null?'<span class="sm mute">round trip '+esc(w.rtt_now)+' ms'+(w.rtt_base!=null?' (normally '+esc(w.rtt_base)+')':'')+' · service wait '+esc(w.wait_now)+' ms'+(w.wait_base!=null?' (normally '+esc(w.wait_base)+')':'')+'</span>':'')
+      +'<span style="flex:1"></span>'+(ROLE!=='viewer'?'<button type="button" class="btn ai sm" id="dynask"><i class="ti ti-sparkles"></i>Ask the AI about it</button>':'')+'<a class="sm" href="synthetic.html">Synthetic Monitoring →</a></div>'
+      +(u.findings.length?'<ul class="sm" style="margin:8px 0 0">'+u.findings.map(function(f){return '<li><b>'+esc(f.t)+'</b> - '+esc(f.fix)+'</li>';}).join('')+'</ul>':'');});}
+  document.addEventListener('click',function(e){if(e.target&&e.target.closest&&e.target.closest('#dynask')){$('q').value=DYNQ;ask(DYNQ);}});
+  function start(){loadAuto();loadDyn();req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
       $('main').hidden=false;drawChat();
       if(ROLE==='viewer'){$('err').hidden=false;$('err').innerHTML=note('The AI analyst reads alerts and events, which hold personal data (PDPL), so it is for analysts and above. Ask an administrator for the analyst role.');$('main').hidden=true;return;}
       if(!on){$('err').hidden=false;$('err').innerHTML=note('The AI analyst is off: '+((s&&s.reason)||'not configured')+'. The alert queue, cases and hunting work without it.');}

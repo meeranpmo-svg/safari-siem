@@ -18,14 +18,14 @@ const use = (id, name, input) => ({ type: 'tool_use', id, name, input });
 const turn = (content, stop = 'tool_use') => ({ content, stop_reason: stop, usage: { input_tokens: 70, output_tokens: 14 } });
 const say = (text) => turn([{ type: 'text', text }], 'end_turn');
 
-function world() {
+function world(extra) {
   const dir = tmpDir(), state = createState({ dir, log: quietLog });
   const alerts = createAlerts({ state, log: quietLog }), cases = createCases({ state, alerts, log: quietLog });
   const script = [], calls = [];
   class FakeAnthropic { constructor() { this.messages = { create: async (p) => { calls.push(JSON.parse(JSON.stringify(p))); const r = script.shift(); if (!r) throw new Error('script ended'); return r; } }; } }
   const search = { parse, search: async () => ({ rows: [] }), histogram: async () => ({ buckets: [{ t: NOW, n: 9 }] }), top: async () => ({ values: [] }) };
   const config = { soc_analyst: {}, secrets: { netops: { anthropic_api_key: 'sk-ant-synthetic-for-tests' } }, ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 } };
-  const deps = { state, alerts, cases, search, config, log: quietLog, sdk: FakeAnthropic, noTimers: true };
+  const deps = Object.assign({ state, alerts, cases, search, config, log: quietLog, sdk: FakeAnthropic, noTimers: true }, extra || {});
   const api = fakeApi({ realRanks: true });
   for (const m of ['analyst-routes', 'investigate-routes', 'copilot-routes']) require('../engine/soc/' + m).register(api, deps);
   const raise = (o) => alerts.raise(Object.assign({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: {}, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 1 }, o)).alert;
@@ -118,4 +118,30 @@ test('ITSM drafts: fixed template per kind, the guarded ask (context reaches the
     r = await w.api.call('POST', '/api/soc/soc/copilot/draft', { role: 'analyst', body: { kind: 'manager_brief' } }); assert.equal(r.status, 200);
     assert.match(w.calls[w.calls.length - 1].messages[0].content, /current state of the SOC/);
   } finally { w.cleanup(); }
+});
+
+test('Dynamics 365 status: the copilot reads the Dynamics checks (network round trip vs service wait against their normal), only those; says what to add when there is none', async () => {
+  const syn = { view: () => ({ checks: [
+    { id: 'dyn365-syn', name: 'Dynamics 365 - syn-live.operations.dynamics.com', app: 'Microsoft Dynamics 365', url: 'https://syn-live.operations.dynamics.com/', status: 'degraded', d1: { uptime_pct: 99.9 }, d7: { uptime_pct: 99.8 }, last: { at: NOW, ok: true, status: 302, error: '' },
+      where: { verdict: 'service', text: 'The service is slower: wait 2400 ms (normally 300 ms)', rtt_now: 92, rtt_base: 90, wait_now: 2400, wait_base: 300 } },
+    { id: 'portal', name: 'Portal', app: 'Portal', url: 'https://portal.syn.test/', status: 'up', d1: {}, d7: {}, last: null }] }) };
+  const w = world({ syntheticInstance: syn }); try {
+    w.set([turn([use('d1', 'dynamics_status', {})]), say('Dynamics 365 is slower on Microsoft\'s side: wait 2400 ms against 300 ms normally; the network is normal (92 ms).')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Why are payroll reports in Dynamics slow?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.match(r.body.answer, /Microsoft's side/);
+    assert.ok(w.calls[0].tools.some((t) => t.name === 'dynamics_status'), 'offered to an analyst');
+    const out = w.calls[1].messages.at(-1).content[0].content;
+    assert.match(out, /"where":"service"/); assert.match(out, /"wait_now_ms":2400/); assert.match(out, /"rtt_normal_ms":90/); assert.ok(!/portal\.syn\.test/.test(out), 'only the Dynamics checks');
+    assert.equal((await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'viewer', user: 'vera.syn', body: { question: 'Is Dynamics slow?' } })).status, 403, 'a viewer is refused before the model');
+  } finally { w.cleanup(); }
+  const w2 = world({ syntheticInstance: { view: () => ({ checks: [] }) } }); try {
+    w2.set([turn([use('d2', 'dynamics_status', {})]), say('No Dynamics check yet.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Is Dynamics slow?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /No Dynamics 365 check yet - an administrator adds it in Synthetic Monitoring/);
+  } finally { w2.cleanup(); }
+  const w3 = world(); try {
+    w3.set([turn([use('d3', 'dynamics_status', {})]), say('Not running.')]);
+    await w3.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Is Dynamics slow?' } });
+    assert.match(w3.calls[1].messages.at(-1).content[0].content, /Synthetic Monitoring is not running/);
+  } finally { w3.cleanup(); }
 });
