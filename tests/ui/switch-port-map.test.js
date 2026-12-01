@@ -37,6 +37,7 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-page-')), secrets = path.join(dir, 'secrets.json'); fs.writeFileSync(secrets, '{}', { mode: 0o600 });
   const ouiFile = path.join(dir, 'oui.csv'); fs.writeFileSync(ouiFile, 'MA-L,3C5282,"Synthetic HP Inc.",x\nMA-L,002673,RICOH COMPANY (synthetic),y\n');
   const state = await createState({ dir: path.join(dir, 'state') });
+  const falconAsked = [];
   const config = { netops: { enabled: false, portmap: { oui_file: ouiFile } } };
   Object.defineProperty(config, 'secrets', { value: {}, enumerable: false, writable: true }); Object.defineProperty(config, '_paths', { value: { secrets }, enumerable: false });
   const snaps = { nac: { at: Date.now(), ok: true, nac: { items: [{ mac: '3c52.82aa.0003', ip: '10.10.0.33', host: 'LT-' + XSS, status: 'unauthorized' }] } } };
@@ -67,6 +68,7 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
     if (u.pathname === '/api/soc/duty/items') { aiDuty.push({ engineer: u.searchParams.get('engineer'), role: WHO.role }); return json(200, { total: 1, items: [{ id: 'DI-5', engineer: 'nac', severity: 'medium', title: 'hub behind ACC-SYN Gi1/0/4 (3c52.82aa.0004) <img src=x onerror=window.__xss=1>', target: '3c52.82aa.0004', status: 'open' }] }); }
     if (u.pathname === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { aiAsked.push(JSON.parse(b)); json(200, { answer: 'Gi1/0/4 has 3 devices behind it <img src=x onerror=window.__xss=1>', proposed: ['NAC-00003'] }); }); return; }
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await dispatch(req.method, u.pathname, Object.fromEntries(u.searchParams), b ? JSON.parse(b) : {}, WHO.role, WHO.user); json(r.c, r.b); }); return; }
+    if (u.pathname === '/api/itam/falcon/presence') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); falconAsked.push(q.machines); json(200, { connected: true, machines: q.machines.map(() => ({ state: 'none', why: 'no Falcon sensor <b>x</b>' })) }); }); return; }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not found' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -113,6 +115,12 @@ const runner = async (q) => (q.op === 'version' ? { ok: true, netmiko: '4.8.0' }
     ok(!!plan && (plan.task.params.description === 'SW-HIDDEN' && plan.status === 'proposed'), 'the plan waits for approval with the description typed');
     // confirm a type
     await p.click('.face .port[data-port="Gi1/0/3"]'); await wait(p, () => document.querySelector('[data-label]'));
+    // the Falcon column: a computer on the port gets its sensor state, anything else (phone, printer, camera) a dash - never "no sensor"
+    ok((await p.$$eval('th', (L) => L.map((x) => x.textContent))).join(',').includes('Host,Falcon,NAC'), 'a Falcon column after Host');
+    await wait(p, () => !document.querySelector('[data-edr-n]') || !!document.querySelector('[data-edr-n] .zedr'));
+    const rowsF = await p.$$eval('tr', (L) => L.filter((r) => r.querySelector('[data-label]')).map((r) => ({ type: r.cells[1].textContent, falcon: r.cells[5].textContent.trim(), asked: !!r.cells[5].getAttribute('data-edr-n') })));
+    ok(rowsF.length > 0 && rowsF.every((r) => (/PC \/ laptop|Server/.test(r.type) ? r.asked && /No Falcon sensor/.test(r.falcon) : !r.asked && r.falcon === '—')), 'computers asked, other devices a dash: ' + JSON.stringify(rowsF));
+    ok(!(await p.$('[data-edr-n] b')), 'why escaped');
     await p.selectOption('[data-label="3c52.82aa.0003"]', 'camera');
     ok(await wait(p, () => /Recorded: 3c52\.82aa\.0003 is a Camera/.test(document.body.textContent)), 'a person confirms a device type');
     // where is it plugged in
