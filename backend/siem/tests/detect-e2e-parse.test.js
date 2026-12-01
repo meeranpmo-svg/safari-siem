@@ -47,6 +47,15 @@ test('FortiGate key=value lines', { skip: !haveParser && 'core parser not presen
   for (const id of ['SENTRA-FGT-005', 'SENTRA-FGT-001', 'SENTRA-EXFIL-001', 'SENTRA-AUTH-002']) assert.ok(fired.has(id), `${id} not fired (fired: ${[...fired].join(', ')})`);
 });
 
+test('FortiGate web filter lines: risky categories let through, a host retrying blocked malicious sites', { skip: !haveParser && 'core parser not present' }, () => {
+  const wf = (t, ip, cat, act, host) => `<189>date=2026-09-29 time=${t} devname="fw-hq-01" devid="FG100F" logid="0316013057" type="utm" subtype="webfilter" eventtype="ftgd_allow" level="notice" vd="root" srcip=${ip} dstip=203.0.113.50 srcport=50000 dstport=443 proto=6 action="${act}" hostname="${host}" url="/" catdesc="${cat}" method="domain"`;
+  const lines = [wf('13:00:00', '10.1.2.10', 'Phishing', 'passthrough', 'login-syn.example'), wf('13:00:01', '10.1.2.11', 'Proxy Avoidance', 'passthrough', 'proxy-syn.example'),
+    wf('13:00:02', '10.1.2.12', 'Newly Registered Domain', 'passthrough', 'new-syn.example'), wf('13:00:03', '10.1.2.13', 'Phishing', 'blocked', 'login-syn.example')];
+  for (let i = 0; i < 20; i++) lines.push(wf('13:01:' + String(i).padStart(2, '0'), '10.1.2.20', 'Malicious Websites', 'blocked', 'c2-syn.example'));
+  const fired = run(lines, { src_type: 'fortigate' });
+  for (const id of ['SENTRA-WFL-001', 'SENTRA-WFL-002', 'SENTRA-WFL-003', 'SENTRA-WFL-004']) assert.ok(fired.has(id), `${id} not fired (fired: ${[...fired].join(', ')})`);
+});
+
 test('Windows agent JSON events', { skip: !haveParser && 'core parser not present' }, () => {
   const w = (id, ed, extra) => JSON.stringify(Object.assign({ Channel: 'Security', ProviderName: 'Microsoft-Windows-Security-Auditing', EventID: id, Computer: 'DC01.corp.local', TimeCreated: '2026-09-29T10:00:00Z', EventData: ed }, extra || {}));
   const lines = [

@@ -22,6 +22,7 @@
   <section class="card"><h2>What to do next <span class="c">the log source that unlocks most, and noisy rules to tune</span></h2><div id="next"></div></section>
  </div>
  <section class="card"><h2>Log sources the use cases need <span class="c">active = configured and receiving now</span></h2><div class="tw" id="src"></div></section>
+ <section class="card" id="bwc" hidden><h2>Browsing traffic &amp; web filtering <span class="c">the last 24 hours from the web-filter logs, and the use cases that read them - counts only (names are on Browsing Traffic for operators, PDPL)</span></h2><div id="bw"></div></section>
  <section class="card"><h2>Machine learning &amp; AI beside the rules</h2><div class="an" id="an"></div></section>
  <section class="card"><h2>Use cases <span class="c" id="cnt"></span></h2>
   <div class="chips" id="chips"></div>
@@ -42,9 +43,27 @@
   function load() {
     var x = new XMLHttpRequest(); x.open('GET', '/api/soc/soc/usecases'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
-      if (x.status === 200 && j) { V = j; $('err').innerHTML = ''; $('main').hidden = false; draw(); }
+      if (x.status === 200 && j) { V = j; $('err').innerHTML = ''; $('main').hidden = false; draw(); drawBw(); }
       else $('err').innerHTML = '<div class="card"><div class="err">' + esc(x.status === 404 ? 'The Use Case Library is not on this SIEM yet - run the platform update.' : (j && j.error) || ('HTTP ' + x.status)) + '</div></div>'; };
     x.onerror = x.ontimeout = function () { $('err').innerHTML = '<div class="card"><div class="err">The SIEM is not reachable.</div></div>'; }; x.send();
+  }
+  // browsing (GET /web/browsing?hours=24, counts) beside the web filtering use cases (SENTRA-WFL-*): what reached the Internet,
+  // what the filter let through, and whether each detection has its data and fired
+  var BW = null;
+  function loadBw() { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/web/browsing?hours=24'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not readable: the card shows the use cases only */ } BW = x.status === 200 && j ? j : null; if (V) drawBw(); };
+    x.onerror = x.ontimeout = function () { BW = null; if (V) drawBw(); /* the engine did not answer: the use cases still show */ }; x.send(); }
+  function drawBw() {
+    var U = (V.usecases || []).filter(function (u) { return u.source === 'webfilter'; }); if (!U.length && !BW) { $('bwc').hidden = true; return; } $('bwc').hidden = false;
+    var n = function (x) { return Number(x || 0).toLocaleString('en-US'); }, h = '';
+    if (BW && BW.configured) { var T = BW.totals || {}, rk = BW.risky || {};
+      h += '<div class="k">' + tile('Requests', n(T.requests), (T.blocked_pct != null ? T.blocked_pct + '% blocked' : '') , '', null) + tile('Risky let through', n(rk.allowed), 'a web-filter policy gap', rk.allowed ? 'bad' : 'ok', null) + tile('Risky blocked', n(rk.blocked), 'the filter working', 'ok', null) + tile('First-seen sites', n((BW.first_seen || []).length), 'not reached in the 7 days before', '', null) + '</div>'
+        + ((rk.gaps || []).length ? '<p class="sm"><b>Let through:</b> ' + rk.gaps.slice(0, 5).map(function (g) { return esc((g.category || '') + ' - ' + (g.site || '') + ' (' + n(g.allowed) + ')'); }).join(' · ') + '</p>' : ''); }
+    else if (BW) h += '<p class="sm mut">' + esc(BW.note || 'No web-filter log yet.') + '</p>';
+    if (U.length) h += '<table><thead><tr><th>Use case</th><th>Data</th><th>Fired in 30 days</th></tr></thead><tbody>' + U.map(function (u) { var st = STL[u.status] || [u.status, '']; return '<tr><td><b>' + esc(u.name) + '</b><div class="sm mut">' + esc(u.id) + '</div></td><td>' + pill(st[0], st[1]) + '</td><td>' + esc(u.stats.fired_30d) + '</td></tr>'; }).join('') + '</tbody></table>'
+      + (U.some(function (u) { return !/^active/.test(u.status); }) ? '<p class="sm">To give them their data: ' + esc((V.coverage.by_source.filter(function (s) { return s.id === 'webfilter'; })[0] || {}).connect || '') + '</p>' : '');
+    h += '<div class="row" style="gap:10px;margin-top:6px">' + (U.length ? '<button type="button" data-src="webfilter">Show the web filtering use cases</button>' : '') + '<a class="sm" href="browsing-monitor.html">Browsing Traffic →</a></div>';
+    $('bw').innerHTML = h;
   }
   function draw() {
     var K = V.kpis, C = window.zybCharts; $('up').textContent = 'built ' + String(V.at).slice(11, 16) + ' UTC';
@@ -88,6 +107,6 @@
     if (t.hasAttribute('data-chip')) F.st = t.getAttribute('data-chip'); else if (t.hasAttribute('data-st')) { F.st = t.getAttribute('data-st'); $('list').scrollIntoView({ behavior: 'smooth' }); } else { F.src = t.getAttribute('data-src'); $('fs').value = F.src; $('list').scrollIntoView({ behavior: 'smooth' }); }
     drawList(); });
   $('q').addEventListener('input', function () { if (V) drawList(); }); $('ft').addEventListener('change', function () { F.tac = $('ft').value; drawList(); }); $('fs').addEventListener('change', function () { F.src = $('fs').value; drawList(); });
-  $('rf').addEventListener('click', load); load();
+  $('rf').addEventListener('click', function () { load(); loadBw(); }); load(); loadBw();
 })();
 </script></body></html>

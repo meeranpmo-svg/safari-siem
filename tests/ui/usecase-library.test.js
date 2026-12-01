@@ -17,11 +17,18 @@ const rules = [R('SENTRA-AUTH-001', { name: 'Brute force against one account ' +
 const alerts = []; for (let i = 0; i < 6; i++) alerts.push({ rule_id: 'SENTRA-AUTH-001', created: NOW - i * H, closed_at: NOW - i * H + 20 * 60000, status: i < 4 ? 'closed-false-positive' : 'closed-true-positive' });
 const sources = [{ kind: 'dc', type: 'windows', state: 'receiving' }, { kind: 'fortigate', type: 'fortigate', state: 'silent' }];
 const analytics = [{ id: 'ueba', name: 'User & entity behaviour (UEBA)', how: 'baseline', on: true, page: 'soc-ueba.html' }, { id: 'ndr', name: 'Network detection (NDR)', how: 'traffic', on: false, page: 'ndr.html' }];
-let MISSING = false;
+let MISSING = false, WF = false;
+// the web filtering use cases (real rule ids) and browsing through the real browsing model over synthetic web-filter rows
+const WFR = [R('SENTRA-WFL-001', { name: 'Web filter let a malicious or phishing site through', tactic: 'initial-access', type: 'single', mitre: ['T1566.002'] }), R('SENTRA-WFL-004', { name: 'A host keeps calling blocked malicious sites', tactic: 'command-and-control', mitre: ['T1071.001'] })];
+const BWM = require(path.join(SIEM, 'engine/soc/browsing'));
+const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1500, blk: 75, users: 40, devices: 44, sites: 300, last5: 9 }],
+  bw_risky: [{ cat: 'Phishing ' + XSS, site: 'login-syn.example', blk: 12, ok: 3, u: 2 }], bw_new: [{ site: 'new-saas.example', first: '2026-10-31 14:00:00', n: 60, u: 9, cat: 'Business' }], bw_users: [{ who: 'nora.syn', n: 1 }] };
+const bwCh = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]] || []).map((x) => Object.assign({}, x)) };
 (async () => {
   const srv = http.createServer((q, r) => { const u = q.url.split('?')[0], j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
     if (u === '/dashboards/whoami.json') return j(200, { user: 'vera.syn', role: 'viewer' });
-    if (u === '/api/soc/soc/usecases') return MISSING ? j(404, { error: 'not found' }) : j(200, U.buildUseCases({ rules, alerts, sources, playbooks: PB, analytics, now: NOW }));
+    if (u === '/api/soc/web/browsing') return MISSING ? j(404, { error: 'not found' }) : BWM.model(bwCh, 'siem', BWM.options({ hours: 24 }, NOW, false), false).then((m) => j(200, m));
+    if (u === '/api/soc/soc/usecases') return MISSING ? j(404, { error: 'not found' }) : j(200, U.buildUseCases({ rules: WF ? rules.concat(WFR) : rules, alerts, sources, playbooks: PB, analytics, now: NOW }));
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (e, d) => { if (e) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); r.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -45,6 +52,13 @@ let MISSING = false;
     ok(/What it detects/.test(uc) && /Credential access - Stealing or guessing passwords/.test(uc) && /Rate threshold - Too many/.test(uc) && /Windows & Active Directory/.test(uc)
       && /6 alert\(s\) · 2 true · 4 false positive/.test(uc) && /closed in 20 min on average/.test(uc) && /Brute force \/ password spraying/.test(uc) && /an approval request a named person decides/.test(uc), 'a use case opened: ' + uc.slice(0, 200));
     await p.click('#kp [data-st="noisy"]'); ok(/1 of 6/.test(await p.textContent('#cnt')), 'a tile filters');
+    // browsing & web filtering: the counts (24 h, the gap) beside the web filtering use cases, their data state, a filter to them
+    WF = true; await p.goto(url); ok(await wait(p, () => !document.getElementById('bwc').hidden && /Risky let through/.test(document.getElementById('bw').textContent)), 'the browsing card');
+    const bw = (await p.$eval('#bw', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/Requests 1,500 5% blocked/.test(bw) && /Risky let through 3/.test(bw) && /Risky blocked 12/.test(bw) && /First-seen sites 1/.test(bw) && /login-syn\.example \(3\)/.test(bw), 'counts and the gap: ' + bw.slice(0, 200));
+    ok(/Web filter let a malicious or phishing site through/.test(bw) && /no data \(source silent\)/.test(bw) && /log webfilter/.test(bw) && !/nora\.syn/.test(bw) && !(await p.evaluate(() => window.__xss)), 'the web filtering use cases, their data state and how to connect; no name, no markup');
+    await p.click('#bw [data-src="webfilter"]'); ok(/2 of 8/.test(await p.textContent('#cnt')) && /SENTRA-WFL-004/.test(await p.textContent('#list')), 'Show the web filtering use cases filters the list');
+    ok(/Web filtering \(browsing\)/.test(await p.textContent('#src')), 'Web filtering is a log source of its own'); WF = false;
     MISSING = true; await p.goto(url); ok(await wait(p, () => /run the platform update/.test(document.getElementById('err').textContent)), 'an engine without the module says to update'); MISSING = false;
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "usecase-library.html"') && / usecase-library\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));

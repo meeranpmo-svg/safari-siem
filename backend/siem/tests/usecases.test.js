@@ -68,3 +68,17 @@ test('H3C switch rules from real Comware lines: the parser gives the fields the 
   assert.equal(fired('SENTRA-SW-004', ['<188>Dec  1 09:00:00 2026 ACC-SW-SYN %%10ARP/4/ARP_DUPLICATE_IPADDR_DETECT: Detected an IP address conflict.']), 1, 'duplicate IP from an ARP line');
   assert.equal(fired('SENTRA-SW-002', ['<188>Dec  1 09:00:00 2026 ACC-SW-SYN %%10MAC/4/MAC_FLAPPING: MAC address 0a01-0010-0001 in VLAN 10 has flapped from port GE1/0/3 to port GE1/0/9.']), 1, 'a loop from a MAC flapping line');
 });
+
+test('web filtering: the SENTRA-WFL rules are their own source family (FortiGate web-filter logs); browsing analytics runs with the event store', async () => {
+  const f = U.familyOf('SENTRA-WFL-001'); assert.equal(f && f.id, 'webfilter'); assert.match(f.connect, /log webfilter/);
+  assert.equal(U.familyState(f, [{ kind: 'fortigate', type: 'fortigate', state: 'receiving' }]).state, 'active');
+  assert.equal(U.familyState(f, [{ kind: 'dc', type: 'windows', state: 'receiving' }]).state, 'not-connected');
+  const dir = tmpDir(), state = createState({ dir, log: quietLog });
+  const api = fakeApi({ realRanks: true }); U.register(api, { state, log: quietLog, config: {}, ch: { query: async () => [] }, onboard: { liveRows: async () => ({ rows: [{ kind: 'fortigate', type: 'fortigate', state: 'silent' }] }) } });
+  const r = await api.call('GET', '/api/soc/soc/usecases', { role: 'viewer', user: 'vera.syn' });
+  const W = r.body.usecases.filter((u) => u.source === 'webfilter');
+  assert.deepEqual(W.map((u) => u.id).sort(), ['SENTRA-WFL-001', 'SENTRA-WFL-002', 'SENTRA-WFL-003', 'SENTRA-WFL-004']);
+  assert.ok(W.every((u) => u.status === 'silent'), 'a FortiGate configured but silent: no data yet');
+  assert.ok(r.body.analytics.find((a) => a.id === 'browsing' && a.on && a.page === 'browsing-monitor.html'));
+  require('node:fs').rmSync(dir, { recursive: true, force: true });
+});

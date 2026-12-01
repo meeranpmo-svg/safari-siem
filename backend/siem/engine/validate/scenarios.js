@@ -262,6 +262,39 @@ function buildScenarios({ now = Date.now(), tag, rnd = Math.random } = {}) {
 
   // ================= Threat intel (needs the run's test IOC list: written by the live runner, built in offline)
   const intel = { domain: `${P}.invalid`, ip: `192.0.2.${pick(1, 254)}`, hash: crypto.createHash('sha256').update(`sentra-validation-${tag}`).digest('hex') };
+  // ================= Web filtering (FortiGate utm/webfilter)
+  {
+    const wf = (ip, cat, act, h) => fgt(`logid="0316013057" type="utm" subtype="webfilter" eventtype="ftgd_allow" level="notice" srcip=${ip} dstip=${ext()} srcport=54000 dstport=443 proto=6 action="${act}" hostname="${h}.validation.example" url="/${P}" catdesc="${cat}" method="domain"`);
+    add('wfl-gaps', 'Web filter let a phishing site, a proxy and a newly registered domain through', 'FortiGate', ['SENTRA-WFL-001', 'SENTRA-WFL-002', 'SENTRA-WFL-003'], [wf(intIp(), 'Phishing', 'passthrough', 'login'), wf(intIp(), 'Proxy Avoidance', 'passthrough', 'proxy'), wf(intIp(), 'Newly Registered Domain', 'passthrough', 'new')]);
+    const bot = intIp();
+    add('wfl-retry', 'A host retrying blocked malicious sites (likely infected)', 'FortiGate', ['SENTRA-WFL-004'], times(22, () => wf(bot, 'Malicious Websites', 'blocked', 'c2')));
+  }
+  // ================= Ransomware early warning (Windows) and DNS tunnelling
+  add('ran-shadow', 'Shadow copies deleted, backup services stopped', 'Windows', ['SENTRA-RAN-001', 'SENTRA-RAN-004'], [proc('vssadmin.exe delete shadows /all /quiet', 'C:\\Windows\\System32\\vssadmin.exe', 'pc20'), proc('net stop vss', 'C:\\Windows\\System32\\net.exe', 'pc20')]);
+  {
+    const img = `C:\\Users\\Public\\${P}-crypt.exe`;
+    add('ran-files', 'Ransom note written and many files created by one process', 'Windows', ['SENTRA-RAN-002', 'SENTRA-RAN-003'], [
+      sysmon(11, { Image: img, TargetFilename: `C:\\Users\\${user('bob')}\\Desktop\\HOW_TO_DECRYPT.txt`, ProcessId: '4242' }, { host: host('pc21') }),
+      ...times(310, (i) => sysmon(11, { Image: img, TargetFilename: `C:\\Share\\${P}-doc${i}.docx.locked`, ProcessId: '4242' }, { host: host('pc21'), ts: at(100) }))]);
+  }
+  {
+    const h = host('pc22'), z = `tun-${tag}.validation.example`;
+    add('dns-tunnel', 'DNS tunnelling: long encoded labels, many unique names under one domain', 'Windows', ['SENTRA-DNS-001', 'SENTRA-DNS-002'], [
+      sysmon(22, { QueryName: `${'a'.repeat(30)}${tag}${'b'.repeat(30)}.${z}`, Image: 'C:\\Windows\\System32\\svchost.exe' }, { host: h }),
+      ...times(210, (i) => sysmon(22, { QueryName: `c${i.toString(36)}x${(i * 7919).toString(36)}.${z}`, Image: 'C:\\Windows\\System32\\svchost.exe' }, { host: h }))]);
+  }
+  // ================= H3C switches (Comware 7 syslog)
+  {
+    const sw = host('sw01'), cw = (mod, lvl, mn, msg) => syslog(187, sw, '', `%%10${mod}/${lvl}/${mn}: ${msg} ${P}`);
+    add('sw-l2', 'MAC flapping, an IP conflict and port-security intrusion on an H3C switch', 'H3C', ['SENTRA-SW-002', 'SENTRA-SW-004', 'SENTRA-SW-005'], [
+      cw('MAC', 4, 'MAC_FLAPPING', 'MAC address 0a01-0010-0001 in VLAN 10 has flapped from port GE1/0/3 to port GE1/0/9.'),
+      cw('ARP', 4, 'ARP_DUPLICATE_IPADDR_DETECT', 'Detected an IP address conflict: 10.250.10.20 used by 0a01-0010-0003 and 0a01-0010-0004 on VLAN 10.'),
+      cw('PORTSEC', 4, 'PORTSEC_INTRUSION', 'Intrusion protection triggered on GigabitEthernet1/0/12 by 0a01-0010-0005.')]);
+    add('sw-flap', 'An interface flapping and STP topology changes on an H3C switch', 'H3C', ['SENTRA-SW-001', 'SENTRA-SW-003'], [
+      ...times(12, (i) => cw('IFNET', 3, 'LINK_UPDOWN', `Line protocol state on the interface GigabitEthernet1/0/7 changed to ${i % 2 ? 'up' : 'down'}.`)),
+      ...times(22, () => cw('STP', 6, 'STP_NOTIFIED_TC', 'Instance 0\'s port GigabitEthernet1/0/24 was notified a topology change.'))]);
+  }
+  add('edr-ransom', 'EDR reports ransomware behaviour', 'EDR', ['SENTRA-EDR-010'], [`<132>CEF:0|CrowdStrike|FalconHost|1.0|Detection|Ransomware behaviour blocked ${P}|9|dhost=${host('pc23')} suser=${user('bob')} cat=malware msg=Ransomware encryption behaviour on ${host('pc23')}`]);
   add('intel-dns', 'DNS query for a known-bad domain', 'Threat intel', ['SENTRA-INTEL-001'], [sysmon(22, { QueryName: `c2.${intel.domain}`, Image: 'C:\\Windows\\System32\\svchost.exe', QueryStatus: '0' }, { host: host('pc08') })], { intel: true });
   add('intel-ip', 'Traffic to an IOC IP address', 'Threat intel', ['SENTRA-INTEL-002'], [fgt(`logid="0000000013" type="traffic" subtype="forward" level="notice" srcip=${intIp()} dstip=${intel.ip} srcport=53000 dstport=443 proto=6 action="accept" policyid=12 sentbyte=1200 rcvdbyte=800`)], { intel: true });
   add('intel-hash', 'Known-bad file hash observed (Sysmon 1)', 'Threat intel', ['SENTRA-INTEL-003'], [sysmon(1, { Image: `C:\\Users\\Public\\${P}-payload.exe`, ParentImage: 'C:\\Windows\\explorer.exe', CommandLine: `${P}-payload.exe`, Hashes: `SHA256=${intel.hash.toUpperCase()}`, User: `VALIDATION\\${user('bob')}` }, { host: host('pc09') })], { intel: true });

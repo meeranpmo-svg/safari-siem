@@ -394,6 +394,25 @@ F['SENTRA-SW-005'] = {
   neg: [cw('DOT1X', 'DOT1X_LOGIN_SUCC', '802.1X user logged in.'), cw('PORTSEC', 'PORTSEC_LEARNED', 'learned')],
 };
 
+// web filter rules (detect/rules/webfilter.json): FortiGate utm/webfilter as the parser files it (category web, catdesc in fields)
+const wf = (cat, action, o) => { const x = Object.assign({ src_type: 'fortigate', category: 'web', action, host: 'fgt-syn-hq', src_ip: '10.1.20.7', url: 'site-syn.example/x' }, o || {}); x.fields = Object.assign({ catdesc: cat }, (o && o.fields) || {}); return ev(x); };
+F['SENTRA-WFL-001'] = {
+  pos: [wf('Malicious Websites', 'allowed'), wf('Phishing', 'allowed', { src_ip: '10.1.20.8' })],
+  neg: [wf('Malicious Websites', 'blocked'), wf('Information Technology', 'allowed'), ev({ src_type: 'fortigate', category: 'network', action: 'allowed', fields: { catdesc: 'Phishing' } })],
+};
+F['SENTRA-WFL-002'] = {
+  pos: [wf('Proxy Avoidance', 'allowed')],
+  neg: [wf('Proxy Avoidance', 'blocked'), wf('Business', 'allowed')],
+};
+F['SENTRA-WFL-003'] = {
+  pos: [wf('Newly Registered Domain', 'allowed'), wf('Newly Observed Domain', 'allowed', { src_ip: '10.1.20.9' })],
+  neg: [wf('Newly Registered Domain', 'blocked'), wf('News and Media', 'allowed')],
+};
+F['SENTRA-WFL-004'] = {
+  pos: times(20, (i) => wf('Malicious Websites', 'blocked', { ts: T0 + i * 20000 })),
+  neg: [...times(19, (i) => wf('Malicious Websites', 'blocked', { ts: T0 + i * 20000 })), ...times(25, (i) => wf('Games', 'blocked', { ts: T0 + i * 1000 })), ...times(20, (i) => wf('Phishing', 'blocked', { ts: T0 + i * 1000, src_ip: '10.1.30.' + i }))],
+};
+
 // the SIEM pipeline canary (engine/ops/canary.js): its own labelled test line - never a look-alike from a real device
 F['SENTRA-OPS-900'] = {
   pos: [ev({ host: 'siem-canary', event_code: 'ZYB-CANARY', src_type: 'json', message: (ZYB_ORG.short + ' SIEM pipeline canary CNY-SYN1'), fields: { canary_run: 'CNY-SYN1' } })],
