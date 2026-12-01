@@ -332,6 +332,44 @@ const F = {
   },
 };
 
+// ransomware early warning and DNS tunnelling (detect/rules/ransomware-dns.json); the fields an event has after the pipeline
+// (fields.dns_parent is set by enrich.js - written here explicitly, the fixtures do not run the enricher)
+const fcreate = (file, o) => win(Object.assign({ event_code: '11', action: 'file-created', category: 'file', process: 'C:\\Users\\bob\\AppData\\Local\\Temp\\upd.exe', user: 'bob', host: 'pc-syn-7', fields: { target_file: file } }, o));
+const dns = (q, o) => win(Object.assign({ event_code: '22', action: 'dns-query', category: 'dns', dns_query: q, host: 'pc-syn-7', process: 'C:\\Windows\\System32\\rundll32.exe', fields: { dns_parent: q.split('.').slice(-2).join('.') } }, o));
+F['SENTRA-RAN-001'] = {
+  pos: [proc('vssadmin.exe delete shadows /all /quiet', { process: 'C:\\Windows\\System32\\vssadmin.exe' }), proc('wmic shadowcopy delete'), proc('bcdedit /set {default} recoveryenabled No'), proc('wbadmin delete catalog -quiet'),
+    script('Get-WmiObject Win32_Shadowcopy | ForEach-Object { $_.Delete() }')],
+  neg: [proc('vssadmin list shadows'), proc('wbadmin start backup -backupTarget:E:'), proc('bcdedit /enum')],
+};
+F['SENTRA-RAN-002'] = {
+  pos: [fcreate('C:\\Users\\bob\\Documents\\HOW_TO_DECRYPT.txt'), fcreate('D:\\Share\\Finance\\!!!_READ_ME_!!!.html'), fcreate('C:\\Data\\restore_my_files.hta')],
+  neg: [fcreate('C:\\Users\\bob\\Documents\\readme.txt'), fcreate('C:\\Program Files\\app\\HOW_TO_DECRYPT.dll'), win({ action: 'file-deleted', fields: { target_file: 'C:\\x\\HOW_TO_DECRYPT.txt' } })],
+};
+F['SENTRA-RAN-003'] = {
+  pos: times(300, (i) => fcreate('C:\\Share\\Finance\\file' + i + '.xlsx.locked', { ts: T0 + i * 150 })),
+  neg: [...times(299, (i) => fcreate('C:\\Share\\Finance\\file' + i + '.xlsx.locked', { ts: T0 + i * 150 })),
+    ...times(300, (i) => fcreate('C:\\Backup\\f' + i, { ts: T0 + i * 100, host: 'srv-syn-2', process: 'C:\\Program Files\\Veeam\\Backup\\veeamagent.exe' })),
+    ...times(300, (i) => fcreate('C:\\Data\\g' + i, { ts: T0 + i * 1000, host: 'srv-syn-3' }))],
+};
+F['SENTRA-RAN-004'] = {
+  pos: [proc('net stop vss /y'), proc('sc config wbengine start= disabled'), proc('net1 stop "Veeam Backup Service"'), proc('taskkill /f /im sqlservr.exe'), script('Stop-Service -Name WinDefend -Force')],
+  neg: [proc('net stop spooler'), proc('sc query vss'), proc('net start vss')],
+};
+F['SENTRA-EDR-010'] = {
+  pos: [ev({ src_type: 'cef', category: 'malware', host: 'pc-syn-7', message: 'CrowdStrike Falcon: Ransomware - file encryption behaviour blocked' }), ev({ src_type: 'windows', category: 'other', host: 'pc-syn-8', message: 'Microsoft Defender detected Ransom:Win32/Synthetic.A' })],
+  neg: [ev({ src_type: 'cef', category: 'malware', message: 'CrowdStrike Falcon: credential theft blocked' }), ev({ src_type: 'nginx', category: 'web', message: 'GET /blog/ransomware-awareness' })],
+};
+F['SENTRA-DNS-001'] = {
+  pos: [dns('aGVsbG8gdGhpcyBpcyBhIHN5bnRoZXRpYyBleGZpbHRyYXRpb24gdGVzdA.t1.tunnel-syn.example'), dns('a'.repeat(30) + '.' + 'b'.repeat(30) + '.' + 'c'.repeat(30) + '.' + 'd'.repeat(30) + '.tunnel-syn.example')],
+  neg: [dns('www.safari-syn.example'), dns('x'.repeat(55) + '.windows.net', { fields: { dns_parent: 'windows.net' } }), dns('mail.google.com')],
+};
+F['SENTRA-DNS-002'] = {
+  pos: times(200, (i) => dns('c' + i.toString(36) + 'x' + (i * 7919).toString(36) + '.tunnel-syn.example', { ts: T0 + i * 2000 })),
+  neg: [...times(199, (i) => dns('c' + i + '.tunnel-syn.example', { ts: T0 + i * 2000 })),
+    ...times(250, (i) => dns(i + '.1.168.192.in-addr.arpa', { ts: T0 + i * 1000, fields: { dns_parent: 'in-addr.arpa' } })),
+    ...times(250, (i) => dns('n' + i + '.tunnel-syn.example', { ts: T0 + i * 1000, host: 'pc-syn-' + (i % 5) }))],
+};
+
 // the SIEM pipeline canary (engine/ops/canary.js): its own labelled test line - never a look-alike from a real device
 F['SENTRA-OPS-900'] = {
   pos: [ev({ host: 'siem-canary', event_code: 'ZYB-CANARY', src_type: 'json', message: (ZYB_ORG.short + ' SIEM pipeline canary CNY-SYN1'), fields: { canary_run: 'CNY-SYN1' } })],

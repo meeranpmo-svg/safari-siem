@@ -9,6 +9,8 @@
 //     user_last_logon (target_* for target_user, matched by fields.member_sid first) + tags ad-privileged (+ "admin", so
 //     UEBA's admin sensitivity weights privileged users), ad-disabled, ad-dormant, service-account. Group-membership events
 //     get fields.group_privileged. Flags are "1"/"0" strings (the events `fields` map is String→String).
+//   * DNS: fields.dns_parent = the registrable parent of dns_query (example.com, example.com.sa) - the DNS-tunnelling rule
+//     counts distinct names under one parent per host.
 const net = require('node:net');
 
 const PRIVATE = new net.BlockList();
@@ -22,6 +24,14 @@ function isPublic(ip) {
   return !PRIVATE.check(ip, fam === 4 ? 'ipv4' : 'ipv6');
 }
 
+// the registrable parent of a DNS name: the last two labels, three under a country second level (com.sa, gov.sa, co.uk ...)
+const SLD = new Set(['com', 'net', 'org', 'gov', 'edu', 'co', 'ac', 'sch', 'med', 'mil']);
+function dnsParent(q) {
+  const L = String(q || '').toLowerCase().replace(/\.$/, '').split('.').filter(Boolean);
+  if (L.length < 2) return L.join('.');
+  const n = L.length >= 3 && L[L.length - 1].length === 2 && SLD.has(L[L.length - 2]) ? 3 : 2;
+  return L.slice(-n).join('.');
+}
 const GROUP_ACTIONS = new Set(['group-member-added', 'group-member-removed']);
 function addTag(ev, t) { if (!ev.tags.includes(t)) ev.tags.push(t); }
 
@@ -78,7 +88,8 @@ function createEnricher({ config = {}, identity = null } = {}) {
     }
     if (admins.size && (admins.has(ev.user) || admins.has(ev.target_user)) && !ev.tags.includes('admin')) ev.tags.push('admin');
     if (identity && (ev.user || ev.target_user) && ev.action !== 'agent-heartbeat') enrichIdentity(ev, identity);
+    if (ev.dns_query) { if (!ev.fields || typeof ev.fields !== 'object') ev.fields = {}; if (!ev.fields.dns_parent) ev.fields.dns_parent = dnsParent(ev.dns_query); }
   };
 }
 
-module.exports = { createEnricher, isPublic };
+module.exports = { createEnricher, isPublic, dnsParent };

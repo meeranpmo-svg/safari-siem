@@ -360,6 +360,7 @@ const SYSMON = {
   11(ev, ed) {
     Object.assign(ev, { category: 'file', action: 'file-created', outcome: 'success' });
     sysmonProc(ev, ed);
+    ev.fields.target_file = s(ed.TargetFilename).slice(0, 1000);   // the ransomware rules look at the names written (notes, mass writes)
     const f = s(ed.TargetFilename);
     ev.fields.target_filename = f;
     if (/\\start menu\\programs\\startup\\/i.test(f)) { ev.tags.push('T1547.001'); ev.severity = 2; }

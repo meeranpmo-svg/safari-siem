@@ -51,3 +51,10 @@ test('use cases route: any signed-in user reads it; real rule set, live sources 
   assert.deepEqual(r.body.analytics.filter((a) => a.on).map((a) => a.id), ['ueba', 'triage']);
   require('node:fs').rmSync(dir, { recursive: true, force: true });
 });
+
+test('detection data: the DNS parent domain (enrich.js) and the file a process created (Sysmon 11) for the ransomware / DNS-tunnelling rules', () => {
+  const { dnsParent, createEnricher } = require('../engine/enrich');
+  assert.deepEqual(['a.b.tunnel.example', 'x.y.example.com.sa', 'host.gov.sa', 'z.co.uk', 'com', '1.0.168.192.in-addr.arpa'].map(dnsParent), ['tunnel.example', 'example.com.sa', 'host.gov.sa', 'z.co.uk', 'com', 'in-addr.arpa']);
+  const e = { dns_query: 'abc.def.tunnel-syn.example', fields: {}, tags: [] }; createEnricher({})(e); assert.equal(e.fields.dns_parent, 'tunnel-syn.example');
+  const n = { tags: [], fields: {} }; createEnricher({})(n); assert.equal(n.fields.dns_parent, undefined, 'no DNS query: no field');
+});
