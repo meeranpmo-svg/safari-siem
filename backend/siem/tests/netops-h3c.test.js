@@ -104,7 +104,7 @@ async function setup() {
   N.inventory.put({ id: 'cisco-syn', name: 'CISCO-SYN', vendor: 'cisco-ios', ip: '10.9.0.3' }, 'admin');
   N.inventory.setCredentials('acc-sw-syn', { ssh: { username: 'ro-syn', password: 'Read-only-1' } }, 'admin');
   await N.cli.fetchHostKey('acc-sw-syn'); N.cli.trustHostKey('acc-sw-syn', 'SHA256:h3c', 'admin');
-  return { api, N, sw, state };
+  return { api, N, sw, state, deps };
 }
 const U = '/api/soc/netops/h3c';
 
@@ -449,4 +449,28 @@ test('h3c firmware (plan and verify): Comware releases, target per model, four-e
   assert.ok(['netops.h3c.firmware.approve', 'netops.h3c.firmware.done', 'netops.h3c.firmware.verify'].every((x) => api.audits.some((a) => a.action === x)));
   assert.equal((await api.call('POST', U + '/firmware/plans/' + p.body.id + '/verify', { role: 'viewer', user: 'vera.syn' })).status, 403);
   assert.equal((await api.call('POST', U + '/firmware/plans/nope/verify', { role: 'operator', user: 'nora.syn' })).status, 400);
+});
+
+test('h3c FortiGates: the fleet joined to the switches by LLDP (exact name, domain removed), health on each switch and in the fleet; read only', async () => {
+  // pure
+  const fleet = { status: { last_poll_at: new Date(Date.now() - 50 * 60000).toISOString(), last_error: '' }, devices: [
+    { name: 'FGT-SYN-HQ', hostname: 'fgt-hq.as.local', serial: 'FG200FTK00000001', via: 'direct', health: 'attention', metrics: { cpu: 91, mem: 60 }, tunnels: [{ up: false }], links: [], findings: [{ severity: 'high', title: 'CPU 91 %' }] },
+    { name: 'FGT-SYN-JED', health: 'ok', tunnels: [], links: [], findings: [] }] };
+  const L = H3C.fortigateLinks([{ id: 'a', name: 'ACC-A', lldp: [{ port: 'Ten-GigabitEthernet1/0/49', system: 'FGT-HQ.as.local', chassis: 'x' }, { port: 'GigabitEthernet1/0/2', system: 'FGT-SYN-HQ-OLD', chassis: 'y' }] }, { id: 'b', name: 'ACC-B', lldp: [{ port: 'GigabitEthernet1/0/1', system: 'unknown', chassis: 'FG200FTK00000001' }] }], fleet);
+  const hq = L.items.find((x) => x.name === 'FGT-SYN-HQ');
+  assert.deepEqual(hq.links.map((l) => l.switch_name + ' ' + l.short), ['ACC-A XGE1/0/49', 'ACC-B GE1/0/1'], 'by host name (domain removed) and by serial as chassis; a similar name is not joined');
+  assert.deepEqual([L.by_switch.a[0].health, L.summary.linked, L.poll.stale], ['attention', 1, true]); assert.equal(L.items.find((x) => x.name === 'FGT-SYN-JED').links.length, 0);
+  assert.equal(H3C.fortigateLinks([], null), null, 'no fleet: no overlay');
+  // through the routes: the switch names the HQ FortiGate over LLDP
+  const { api, sw, deps } = await setup();
+  sw.S.override = { 'display lldp neighbor-information list': 'System Name          Local Interface Chassis ID      Port ID\nCORE-SW1-SYN         XGE1/0/49       3c8c-4012-0001  Ten-GigabitEthernet1/0/1\nFGT-SYN-HQ           GE1/0/48        0009-0f09-0001  port1' };
+  await api.call('POST', '/api/soc/netops/h3c/switches/acc-sw-syn/read', { role: 'operator', user: 'nora.syn' });
+  let f = (await api.call('GET', '/api/soc/netops/h3c', { role: 'viewer', user: 'vera.syn' })).body; assert.equal(f.fortigates, null, 'no FortiGate connected: nothing shown');
+  deps.fmgApi = { status: () => ({ configured: true }), fleet: () => fleet };
+  f = (await api.call('GET', '/api/soc/netops/h3c', { role: 'viewer', user: 'vera.syn' })).body;
+  assert.deepEqual(f.switches.find((x) => x.id === 'acc-sw-syn').fortigates.map((x) => x.name + ' ' + x.short + ' ' + x.health), ['FGT-SYN-HQ GE1/0/48 attention']);
+  assert.equal(f.fortigates.summary.linked, 1); assert.ok(f.insights.some((i) => i.filter === 'fortigate' && /FGT-SYN-HQ \(attention - CPU 91 %\)/.test(i.text)));
+  const v = (await api.call('GET', '/api/soc/netops/h3c/switches/acc-sw-syn', { role: 'viewer', user: 'vera.syn' })).body; assert.equal(v.fortigates[0].name, 'FGT-SYN-HQ', 'the switch view carries it too');
+  deps.fmgApi = { status: () => ({ configured: true }), fleet: () => { throw new Error('boom'); } };
+  assert.equal((await api.call('GET', '/api/soc/netops/h3c', { role: 'viewer', user: 'vera.syn' })).status, 200, 'a fleet that cannot be read leaves the switches working');
 });

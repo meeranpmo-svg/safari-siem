@@ -15,7 +15,14 @@ const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/z
 const FLEET = win.ZYB_POC[0].data(), VIEW = (id) => win.ZYB_POC[1].data({ pathname: '/api/soc/netops/h3c/switches/' + id });
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false, SIEMUP = true; const siemQ = [];
 function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], sites: [], insights: [], kpis: Object.assign({}, FLEET.kpis, { switches: 0, score: null }) });
-  const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS; return f; }
+  const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS;
+  // the FortiGate the core connects to (synthetic): attention, CPU high; another not seen by any switch
+  f.switches.find((x) => x.id === 'hq-core-01').fortigates = [{ name: 'FGT-SYN-HQ', health: 'attention', port: 'GigabitEthernet1/0/48', short: 'GE1/0/48' }];
+  f.fortigates = { poll: { at: new Date().toISOString(), error: 'FGT-SYN-JED: refused the API key (HTTP 401) ' + XSS, stale: false }, summary: { devices: 2, ok: 1, attention: 1, down: 0, linked: 1 },
+    items: [{ name: 'FGT-SYN-HQ', site: 'Riyadh HQ', health: 'attention', reached: 'standalone', cpu: 91, mem: 64, tunnels_down: 1, sdwan_down: 0, finding: 'CPU 91 %', links: [{ switch: 'hq-core-01', switch_name: 'HQ-CORE-01', port: 'GigabitEthernet1/0/48', short: 'GE1/0/48' }] },
+      { name: 'FGT-SYN-JED', site: 'Jeddah', health: 'ok', reached: 'FortiManager', cpu: 5, mem: 20, tunnels_down: 0, sdwan_down: 0, finding: null, links: [] }] };
+  f.insights.push({ severity: 'medium', text: '1 FortiGate(s) these switches connect to need attention: FGT-SYN-HQ (attention - CPU 91 %)', filter: 'fortigate' });
+  return f; }
 function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -58,6 +65,11 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     ok(/Switches 6/.test(kp) && /Not reachable 1/.test(kp) && /Ports with errors 1/.test(kp), 'tiles: ' + kp.slice(0, 160));
     ok((await p.$$('#cards .swc')).length === 6 && (await p.$$('canvas')).length === 2, 'six switch cards and two charts');
     ok(!(await p.evaluate(() => window.PWN)) && /<img/.test(await p.textContent('#cards')), 'a hostile switch name stays text');
+    // FortiGates: the card (health, load, the switch port, the poll error as text), the switch card names its firewall, the insight filters
+    await p.waitForSelector('#fgts:not([hidden])'); const fg = await p.textContent('#fgts');
+    ok(/FGT-SYN-HQ/.test(fg) && /91% \/ 64%/.test(fg) && /1 tunnel\(s\) down/.test(fg) && /HQ-CORE-01 GE1\/0\/48/.test(fg) && /no switch sees it over LLDP/.test(fg) && /refused the API key/.test(fg), 'the FortiGate card');
+    ok(/FGT-SYN-HQ on GE1\/0\/48\s*attention/.test(await p.textContent('#cards [data-sw="hq-core-01"]')), 'the switch card names the FortiGate it connects to');
+    await p.click('#ins li[data-f="fortigate"]'); ok((await p.$$('#cards .swc')).length === 1, 'the FortiGate insight filters to the switch it hangs off'); await p.click('#clr');
     await p.click('#ins li[data-f="down"]'); ok((await p.$$('#cards .swc')).length === 1 && /NEOM-SITE-ACC/.test(await p.textContent('#cards')), 'an insight filters the cards');
     await p.click('#clr'); ok((await p.$$('#cards .swc')).length === 6, '✕ show all');
     await p.click('#kp [data-f="errors"]'); ok((await p.$$('#cards .swc')).length === 1, 'a tile filters'); await p.click('#clr');

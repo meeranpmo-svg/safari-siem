@@ -32,6 +32,10 @@
  * model), the target release, the maintenance window and how to go back; a second person approves; the engineer follows the
  * Comware steps in the window; the platform then reads "display version" and closes the plan when every switch runs the
  * target release (or newer), or fails it 48 h after it was marked, naming the switches still behind.
+ * FORTIGATES (fortigateLinks, pure): the FortiGate fleet's last poll (fmg.js) joined to the switches by LLDP - a FortiGate a
+ * switch names as its LLDP neighbour (system name = the FortiGate's name or host name, domain removed; never a similar name)
+ * is that switch's firewall on that port. Each switch row carries the FortiGates it connects to with their health; the fleet
+ * view lists every FortiGate with the switch ports it hangs off (or none seen: LLDP off on the FortiGate or the switch).
  * Background: switches with an SSH login and a trusted host key are read every 30 min (at most 10 per run), guarded; the
  * firmware plans waiting for verification are checked after each run.
  */
@@ -50,6 +54,27 @@ const READ_B = ['display stp tc', 'display power', 'display fan', 'display envir
 const ACTIONS = { enable: 'cw-port-enable', disable: 'cw-port-shutdown', bounce: 'cw-port-bounce', description: 'cw-port-description', vlan: 'cw-port-access-vlan', 'vlan-create': 'cw-vlan-create' };
 const KINDS = ['port-down', 'slow', 'errors', 'loop'];
 const VERIFY_MS = 48 * 3600000;
+const SEVR = { critical: 4, high: 3, medium: 2, low: 1 };
+const hostOf = (n) => String(n == null ? '' : n).toLowerCase().split('.')[0].trim();
+// the FortiGates the switches see over LLDP, with their status; reads = [{ id, name, lldp: [{ port, system, chassis }] }]
+function fortigateLinks(reads, fleet, now = Date.now()) {
+  if (!fleet || !Array.isArray(fleet.devices)) return null;
+  const st = fleet.status || {}, at = st.last_poll_at ? Date.parse(st.last_poll_at) : 0, keys = new Map();
+  const items = fleet.devices.map((d) => { const m = d.metrics || {}, tun = d.tunnels || [], top = (d.findings || []).slice().sort((a, b) => (SEVR[b.severity] || 0) - (SEVR[a.severity] || 0))[0] || null;
+    const o = { name: d.name, site: d.site || '', health: d.health || 'unknown', reached: d.via === 'direct' ? 'standalone' : 'FortiManager', cpu: m.cpu == null ? null : m.cpu, mem: m.mem == null ? null : m.mem,
+      tunnels_down: tun.filter((x) => !x.up).length, sdwan_down: (d.links || []).filter((l) => l.state === 'down').length, finding: top ? top.title : null, links: [] };
+    for (const k of [hostOf(d.name), hostOf(d.hostname), String(d.serial || '').toLowerCase()].filter(Boolean)) if (!keys.has(k)) keys.set(k, o);
+    return o; });
+  const bySwitch = {};
+  for (const r of reads || []) for (const nb of r.lldp || []) {
+    const o = keys.get(hostOf(nb.system)) || keys.get(String(nb.chassis || '').toLowerCase()); if (!o) continue;
+    o.links.push({ switch: r.id, switch_name: r.name, port: nb.port, short: shortName(nb.port), remote_port: nb.remote_port || '' });
+    (bySwitch[r.id] = bySwitch[r.id] || []).push({ name: o.name, health: o.health, port: nb.port, short: shortName(nb.port) });
+  }
+  const by = (h) => items.filter((x) => x.health === h).length;
+  return { poll: { at: st.last_poll_at || null, error: st.last_error || '', stale: !!(at && now - at > 30 * 60000) }, items: items.sort((a, b) => ({ down: 0, attention: 1, watch: 2, ok: 3 }[a.health] ?? 4) - ({ down: 0, attention: 1, watch: 2, ok: 3 }[b.health] ?? 4) || a.name.localeCompare(b.name)),
+    by_switch: bySwitch, summary: { devices: items.length, ok: by('ok'), attention: by('attention'), down: by('down'), linked: items.filter((x) => x.links.length).length } };
+}
 const WINDOW = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,118}\.(ipe|bin)$/i;
 const TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{1,39})=(R?\d{3,5}(?:P\d{1,3})?)$/i;
@@ -409,7 +434,7 @@ function setupCommands({ comware, release, chassis, platformIp, acl = 2090, siem
   return { comware: v, acl: aclLine, platform_ip: ip, siem_ip: siem, syslog_port: sp, sflow_port: fp, uplinks: ups, before, snmp, ssh, syslog, sflow, check, rollback, rollback_syslog, rollback_sflow, notes, syslog_notes, sflow_notes, hub };
 }
 
-function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cfg }) {
+function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cfg, fleet: fgtFleet }) {   // fgtFleet: () => the FortiGate fleet (fmg.js) or null
   const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads'), errs = state.collection('h3c_read_errors');
   const { inventory, poller, cli, tasks, changes } = N;
   const switches = () => inventory.list().filter((d) => d.vendor === VENDOR);
@@ -491,10 +516,13 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
         psu_bad: rd ? (rd.power || []).filter((x) => !x.ok).length : 0, fan_bad: rd ? (rd.fans || []).filter((x) => !x.ok).length : 0,
         findings: F, score: reach === 'down' ? 0 : score(F), ports };
     });
-    return { rows, byModel };
+    // the FortiGates each switch connects to (LLDP), with their health - read from the fleet as it is (nothing polled for it)
+    let FG = null; if (fgtFleet) { try { const fl = fgtFleet(); FG = fl ? fortigateLinks(list.map((d) => ({ id: d.id, name: d.name, lldp: (col.get(d.id) || {}).lldp || [] })), fl, t) : null; } catch (e) { L.warn('h3c: FortiGate status not read', { err: String(e.message).slice(0, 200) }); } }
+    if (FG) for (const r of rows) r.fortigates = FG.by_switch[r.id] || [];
+    return { rows, byModel, FG };
   }
   function fleet() {
-    const { rows, byModel } = fleetRows(), t = clock();
+    const { rows, byModel, FG } = fleetRows(), t = clock();
     const sites = {}; for (const r of rows) { const s = sites[r.site] || (sites[r.site] = { site: r.site, switches: 0, down: 0, issues: 0, score: 0 }); s.switches++; if (r.reach === 'down') s.down++; s.issues += r.findings.filter((f) => f.severity !== 'low').length; s.score += r.score; }
     const siteList = Object.values(sites).map((s) => Object.assign(s, { score: Math.round(s.score / s.switches) })).sort((a, b) => a.score - b.score || a.site.localeCompare(b.site));
     const sum = (k) => rows.reduce((s, r) => s + (r.counts[k] || 0), 0);
@@ -505,11 +533,13 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     const hot = rows.filter((r) => r.uplink_util != null && r.uplink_util >= 80); if (hot.length) insights.push({ severity: 'medium', text: `${hot.length} switch(es) with an uplink above 80%`, filter: 'hot' });
     const bk = rows.filter((r) => r.backup !== 'ok'); if (bk.length) insights.push({ severity: 'medium', text: `${bk.length} switch(es) without a recent configuration backup`, filter: 'backup' });
     const drift = Object.entries(byModel).filter(([, v]) => Object.keys(v).length > 1); for (const [m, v] of drift) insights.push({ severity: 'low', text: `${m}: ${Object.keys(v).length} firmware releases in use (${Object.entries(v).map(([k, n]) => k + ' ×' + n).join(', ')})`, filter: 'firmware' });
+    if (FG) { const bad = FG.items.filter((x) => x.links.length && (x.health === 'down' || x.health === 'attention'));
+      if (bad.length) insights.push({ severity: bad.some((x) => x.health === 'down') ? 'high' : 'medium', text: `${bad.length} FortiGate(s) these switches connect to need attention: ${bad.slice(0, 3).map((x) => x.name + ' (' + x.health + (x.finding ? ' - ' + x.finding : '') + ')').join(', ')}`, filter: 'fortigate' }); }
     const unread = rows.filter((r) => !r.can_read); if (unread.length) insights.push({ severity: 'low', text: `${unread.length} switch(es) without a read-only SSH login or trusted host key: ports and VLANs cannot be read`, filter: 'unread' });
     const free = sum('down'); if (rows.length) insights.push({ severity: 'info', text: `${free} free (down) port(s) across the fleet - spare capacity before buying a switch`, filter: '' });
     return { generated_at: new Date(t).toISOString(), kpis: { switches: rows.length, up: rows.filter((r) => r.reach === 'up').length, down: down.length, ports: sum('ports'), ports_up: sum('up'), ports_down: sum('down'), ports_err: sum('err'),
       findings: rows.reduce((s, r) => s + r.findings.filter((f) => f.severity !== 'low').length, 0), score: rows.length ? Math.round(rows.reduce((s, r) => s + r.score, 0) / rows.length) : null, sites: siteList.length },
-      sites: siteList, switches: rows.map((r) => Object.assign({}, r, { ports: undefined })), insights, firmware: byModel, kinds: KINDS, actions: Object.keys(ACTIONS),
+      sites: siteList, switches: rows.map((r) => Object.assign({}, r, { ports: undefined })), insights, firmware: byModel, fortigates: FG ? { poll: FG.poll, items: FG.items, summary: FG.summary } : null, kinds: KINDS, actions: Object.keys(ACTIONS),
       note: 'Read only: SNMP polls and fixed "display" commands over the read-only SSH login. Port changes are change plans a second person approves; uplinks are refused.' };
   }
   function find(q) {
@@ -650,7 +680,9 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
 function register(api, deps) {
   const P = prefixOf(deps), N = deps.netopsInstance || null;
   if (!N || !deps.state) return;
-  const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now, localIp: deps.h3cLocalIp, platformIp: ((deps.config || {}).netops || {}).platform_ip, siemIp: ((deps.config || {}).onboard || {}).siem_ip, config: deps.config });
+  // the FortiGate fleet (fmg-routes registers later: read at request time)
+  const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now, localIp: deps.h3cLocalIp, platformIp: ((deps.config || {}).netops || {}).platform_ip, siemIp: ((deps.config || {}).onboard || {}).siem_ip, config: deps.config,
+    fleet: () => { const F = deps.fmgApi; return F && F.status && F.status().configured ? F.fleet() : null; } });
   deps.h3cInstance = H;
   if (deps.config && deps.config.netops && deps.config.netops.enabled !== false && !deps.netops && !deps.h3c) {
     const run = guard('netops.h3c.autoRead', () => H.autoRead());
@@ -722,4 +754,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { fortigateLinks, cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
