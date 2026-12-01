@@ -79,6 +79,10 @@ const MON = {
   sdwan: '/api/v2/monitor/virtual-wan/health-check',
   lic: '/api/v2/monitor/license/status',
   dev: '/api/v2/monitor/user/device/query',
+  // SSL VPN and MFA (read only): the tunnels connected now, the FortiTokens, the local users and their second factor
+  ssl: '/api/v2/monitor/vpn/ssl',
+  tok: '/api/v2/cmdb/user/fortitoken',
+  usr: '/api/v2/cmdb/user/local',
 };
 // the configuration the audit reads (GET only), and what is removed from it before it is kept
 const AUDIT_PATHS = {
@@ -177,6 +181,37 @@ function normLic(r) {
   return out;
 }
 
+// SSL VPN sessions (monitor/vpn/ssl): user, source address, since, tunnel address - tolerant of the FortiOS versions' shapes
+const tsOf = (v) => { if (v == null || v === '') return null; const n = Number(v); if (Number.isFinite(n) && n > 1e9) return new Date((n > 1e12 ? n : n * 1000)).toISOString(); const t = Date.parse(v); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+function normSsl(r) {
+  const L = Array.isArray(r && r.results) ? r.results : Array.isArray(r) ? r : [];
+  return L.slice(0, 2000).map((x) => ({ user: String(x.user_name || x.username || x.user || '').slice(0, 120), remote_ip: String(x.remote_host || x.remote_ip || '').slice(0, 45),
+    since: tsOf(x.last_login_time || x.login_time), tunnel_ip: String(((x.subsessions || [])[0] || {}).aip || x.tunnel_ip || '').slice(0, 45), groups: [].concat(x.user_group || x.groups || []).map(String).slice(0, 5) })).filter((x) => x.user);
+}
+// FortiTokens (cmdb/user/fortitoken): serial and state; the users with their second factor (cmdb/user/local)
+function normTokens(r) {
+  const L = Array.isArray(r && r.results) ? r.results : [];
+  return L.slice(0, 5000).map((t) => ({ serial: String(t['serial-number'] || t.serial || '').slice(0, 40), status: String(t.status || '').toLowerCase().slice(0, 20), expires: tsOf(t['activation-expire'] || t.expire) }));
+}
+function normUsers(r) {
+  const L = Array.isArray(r && r.results) ? r.results : [];
+  return L.slice(0, 5000).map((u) => ({ name: String(u.name || '').slice(0, 120), type: String(u.type || '').slice(0, 20), enabled: String(u.status || 'enable') !== 'disable',
+    mfa: String(u['two-factor'] || 'disable').toLowerCase().slice(0, 30), token: String(u.fortitoken || '').slice(0, 40) })).filter((u) => u.name);
+}
+// the SSL VPN / MFA picture of one FortiGate: counts for the device record (everyone), names kept apart (operators, audited)
+function vpnPicture(sessions, tokens, users, now = Date.now()) {
+  const low = (x) => String(x || '').toLowerCase(), byName = new Map(users.map((u) => [low(u.name), u]));
+  const mfaOf = (name) => { const u = byName.get(low(name)); return u && u.mfa !== 'disable' ? u.mfa : null; };
+  const sess = sessions.map((x) => Object.assign({}, x, { mfa: mfaOf(x.user) }));
+  const noMfa = [...new Set(sess.filter((x) => !x.mfa).map((x) => x.user))];
+  const localNo2fa = users.filter((u) => u.enabled && u.mfa === 'disable').map((u) => u.name);
+  const used = new Set(users.filter((u) => u.token).map((u) => u.token));
+  const tk = { total: tokens.length, assigned: tokens.filter((t) => used.has(t.serial) || /active|assigned/.test(t.status)).length, available: tokens.filter((t) => !used.has(t.serial) && /available|^$/.test(t.status)).length,
+    locked: tokens.filter((t) => /lock|error|expired/.test(t.status)).length, expiring: tokens.filter((t) => t.expires && Date.parse(t.expires) - now < 14 * 86400000 && Date.parse(t.expires) > now && !used.has(t.serial)).length };
+  return { counts: { sessions: sess.length, users: new Set(sess.map((x) => low(x.user))).size, without_mfa: noMfa.length, local_users: users.length, local_no_2fa: localNo2fa.length, tokens: tk },
+    detail: { sessions: sess, without_mfa: noMfa, local_no_2fa: localNo2fa, tokens: tokens.map((t) => ({ serial: t.serial, status: t.status, expires: t.expires, user: (users.find((u) => u.token === t.serial) || {}).name || null })) } };
+}
+
 /* ---------- assessment ---------- */
 const SEV = { critical: 4, high: 3, medium: 2, low: 1 };
 function assess(dev, { targets = {}, newest = {}, now = Date.now(), staleMin = 45 } = {}) {
@@ -194,6 +229,11 @@ function assess(dev, { targets = {}, newest = {}, now = Date.now(), staleMin = 4
   const links = dev.links || [], lDown = links.filter((l) => l.state === 'down'), lSla = links.filter((l) => l.state === 'up' && l.sla_ok === false);
   if (lDown.length) add('high', 'link-down', `SD-WAN member down: ${lDown.slice(0, 4).map((l) => l.member).join(', ')}`, 'Call the carrier for that circuit; traffic runs on the other members');
   if (lSla.length) add('medium', 'link-sla', `SD-WAN member out of SLA: ${lSla.slice(0, 4).map((l) => `${l.member} (${l.loss != null ? l.loss + ' % loss, ' : ''}${l.latency != null ? Math.round(l.latency) + ' ms' : ''})`).join(', ')}`, 'Quality is below the health-check SLA - raise it with the carrier');
+  const V = dev.sslvpn;
+  if (V && V.without_mfa) add('high', 'vpn-no-mfa', `${V.without_mfa} SSL VPN user(s) connected without FortiToken`, 'They signed in with a password only: give each a FortiToken (User & Authentication → User definition → Two-factor authentication), or require it on the SSL VPN group');
+  if (V && V.local_no_2fa) add('medium', 'local-no-2fa', `${V.local_no_2fa} local user(s) without a second factor`, 'Assign a FortiToken to each, or disable the accounts that are not used');
+  if (V && V.tokens && V.tokens.locked) add('medium', 'token-locked', `${V.tokens.locked} FortiToken(s) locked or in error`, 'Unlock or re-provision them (User & Authentication → FortiTokens)');
+  if (V && V.tokens && V.tokens.expiring) add('low', 'token-expiring', `${V.tokens.expiring} unassigned FortiToken(s) expire within 14 days`, 'Assign them before the activation window closes, or they are lost');
   for (const l of dev.licences || []) {
     if (!l.expires) continue; const days = Math.floor((Date.parse(l.expires) - now) / 86400000);
     if (days < 0) add('high', 'licence', `${l.name} expired ${-days} day(s) ago`, 'Renew the FortiCare / FortiGuard contract for this serial');
@@ -312,8 +352,9 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       const direct = await directPoll(errors);
       for (const x of direct) list.push(x.dev);
       const up = list.filter((d) => d.conn === 'up' && d.via !== 'direct'), tgt = (d) => (d.via === 'direct' ? 'direct/' + d.name : `adom/${d.adom}/device/${d.name}`);
-      const [res, ips, sdw, lic, edv] = fmgOn ? await Promise.all([proxy(MON.res, up.map(tgt)), proxy(MON.ipsec, up.map(tgt)), proxy(MON.sdwan, up.map(tgt)), proxy(MON.lic, up.map(tgt)), C().endpoints === false ? new Map() : proxy(MON.dev, up.map(tgt))]) : [new Map(), new Map(), new Map(), new Map(), new Map()];
-      for (const x of direct) { const k = 'direct/' + x.dev.name; res.set(k, x.R.res); ips.set(k, x.R.ips); sdw.set(k, x.R.sdwan); lic.set(k, x.R.lic); edv.set(k, x.R.dev); }
+      const [res, ips, sdw, lic, edv, ssl, tok, usr] = fmgOn ? await Promise.all([proxy(MON.res, up.map(tgt)), proxy(MON.ipsec, up.map(tgt)), proxy(MON.sdwan, up.map(tgt)), proxy(MON.lic, up.map(tgt)), C().endpoints === false ? new Map() : proxy(MON.dev, up.map(tgt)),
+        C().sslvpn === false ? new Map() : proxy(MON.ssl, up.map(tgt)), C().sslvpn === false ? new Map() : proxy(MON.tok, up.map(tgt)), C().sslvpn === false ? new Map() : proxy(MON.usr, up.map(tgt))]) : [new Map(), new Map(), new Map(), new Map(), new Map(), new Map(), new Map(), new Map()];
+      for (const x of direct) { const k = 'direct/' + x.dev.name; res.set(k, x.R.res); ips.set(k, x.R.ips); sdw.set(k, x.R.sdwan); lic.set(k, x.R.lic); edv.set(k, x.R.dev); ssl.set(k, x.R.ssl); tok.set(k, x.R.tok); usr.set(k, x.R.usr); }
       for (const d of list) {
         const prev = devs.get(d.id) || {}, t = tgt(d), hist = prev.history || { cpu: [], mem: [], sessions: [] };
         const rr = res.get(t), ir = ips.get(t), sr = sdw.get(t), lr = lic.get(t);
@@ -332,6 +373,13 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
           if (v != null) hist[k] = (hist[k] || []).concat(v).slice(-288);
         }
         next.history = hist; next.z = z; next.baseline = baseline;
+        // SSL VPN and FortiToken: counts on the device, names in their own store (operators read them, audited - PDPL)
+        const sR = ssl.get(t), tR = tok.get(t), uR = usr.get(t);
+        if (sR && sR.response) {
+          const pic = vpnPicture(normSsl(sR.response), tR && tR.response ? normTokens(tR.response) : [], uR && uR.response ? normUsers(uR.response) : [], NOW());
+          next.sslvpn = Object.assign({ at, tokens_read: !!(tR && tR.response), users_read: !!(uR && uR.response) }, pic.counts);
+          vpn.put(Object.assign({ id: d.id, device: d.name, site: d.site || d.adom || '', at }, pic.detail));
+        } else if (prev.sslvpn) next.sslvpn = Object.assign({}, prev.sslvpn, { stale: true });
         devs.put(next);
         const er = edv.get(t); if (er && er.response) endpointsSeen(d, normEndpoints(er.response), at);
       }
@@ -345,6 +393,9 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   }
   // endpoints: one record per MAC across the fleet, with where and as what it was seen (the NAC view reads these)
   const eps = state.collection('fmg_endpoints');
+  const vpn = state.collection('fmg_sslvpn');   // SSL VPN sessions, users without MFA, token holders per FortiGate (personal data: operators)
+  // the SSL VPN / FortiToken detail of every FortiGate - names and addresses, for operators (the route audits each read)
+  function sslvpn() { const known = new Map(devs.all((d) => !d.removed_at).map((d) => [d.id, d])); return vpn.all((x) => known.has(x.id)).map((x) => Object.assign({}, x, { counts: (known.get(x.id) || {}).sslvpn || null })); }
   function endpointsSeen(d, list, at) {
     for (const e of list.slice(0, 5000)) {
       const cur = eps.get(e.mac) || { id: e.mac, mac: e.mac, first_seen: at, sightings: [], idents: [] };
@@ -379,8 +430,8 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
         Object.assign(dev, { serial: String(st.serial || ''), hostname: String(r.hostname || ''), model: String(r.model_name ? 'FortiGate-' + String(r.model_number || '').replace(/^FGT|^FG/, '') : r.model || '').replace(/-$/, ''), firmware: (String(st.version || '').match(/\d+\.\d+\.\d+/) || [''])[0], build: num(st.build), conn: 'up' });
         if (r.model_name && r.model_number) dev.model = r.model_name + '-' + r.model_number;
         try { const g = await dget(d, '/api/v2/cmdb/system/global'), gr = (g && g.results) || {}; dev.geo = gps(gr['gui-device-latitude'], gr['gui-device-longitude']); } catch (e) { dev.geo = null; /* the position is optional: the map places this FortiGate by its names instead */ }
-        const [a, b, c, e, f] = await Promise.all([MON.res, MON.ipsec, MON.sdwan, MON.lic, MON.dev].map((pp) => dget(d, pp).then((x) => ({ response: x }), (er) => ({ error: er.message }))));
-        Object.assign(R, { res: a, ips: b, sdwan: c, lic: e, dev: C().endpoints === false ? undefined : f });
+        const [a, b, c, e, f, g1, g2, g3] = await Promise.all([MON.res, MON.ipsec, MON.sdwan, MON.lic, MON.dev].concat(C().sslvpn === false ? [] : [MON.ssl, MON.tok, MON.usr]).map((pp) => dget(d, pp).then((x) => ({ response: x }), (er) => ({ error: er.message }))));
+        Object.assign(R, { res: a, ips: b, sdwan: c, lic: e, dev: C().endpoints === false ? undefined : f, ssl: g1, tok: g2, usr: g3 });
       } catch (e) { errors.push(d.name + ': ' + e.message); L.warn('fortigate (direct): poll failed', { device: d.name, err: e.message }); }
       out.push({ dev, R });
     }
@@ -708,7 +759,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     return chg.patch(id, (x) => { x.status = 'done'; x.done_by = by; x.done_at = new Date(NOW()).toISOString(); x.note = String(note || '').slice(0, 400); x.history.push({ at: x.done_at, by, what: 'done in FortiManager' }); return x; });
   }
   const changes = () => chg.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
-  return { poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
+  return { sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
 }
 
-module.exports = { listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
+module.exports = { normSsl, normTokens, normUsers, vpnPicture, listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };

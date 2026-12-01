@@ -74,7 +74,7 @@ test('poll: ADOMs (system ones skipped), devices, batched proxy reads, assessmen
   assert.equal(s.devices, 4); assert.equal(s.last_error, '');
   assert.ok(!fk.calls.some((c) => c.url === '/dvmdb/adom/FortiAnalyzer/device'), 'system ADOMs are skipped');
   const prox = fk.calls.filter((c) => c.url === '/sys/proxy/json');
-  assert.equal(prox.length, 5, 'one batched proxy call per reading, not one per device'); assert.ok(prox.every((c) => c.data.target.length === 3 && !c.write), 'the offline device is not queried');
+  assert.equal(prox.length, 8, 'one batched proxy call per reading (resources, IPsec, SD-WAN, licences, devices, SSL VPN, FortiTokens, users), not one per device'); assert.ok(prox.every((c) => c.data.target.length === 3 && !c.write), 'the offline device is not queried');
   const fl = F.fleet();
   assert.equal(fl.kpis.devices, 4); assert.equal(fl.kpis.down, 1); assert.equal(fl.kpis.out_of_sync, 1); assert.equal(fl.kpis.links_down, 1); assert.equal(fl.kpis.links_out_of_sla, 1); assert.deepEqual(fl.kpis.tunnels, { up: 3, down: 1 });
   const by = Object.fromEntries(fl.devices.map((d) => [d.name, d]));
@@ -445,4 +445,46 @@ test('allow / block on STANDALONE FortiGates (no FortiManager, by address or DDN
   assert.equal(r.status, 'failed'); assert.deepEqual(r.devices_result.map((x) => [x.device, x.ok]), [['FGT-HQ', true], ['FGT-BR', false]]); assert.match(r.error, /1 of 2 FortiGate\(s\) failed/);
   // standalone and FortiManager devices are never mixed; a FortiManager change type stays refused on a standalone device
   assert.throws(() => F.propose({ type: 'install-package', devices: ['FGT-HQ'], package: 'x', reason: 'synthetic reason here' }, 'op.syn'), /standalone FortiGates/);
+});
+
+
+test('SSL VPN and FortiToken: who is connected, without a second factor, the tokens - counts on the device for everyone, names for operators (audited); read only', async () => {
+  const now = Date.parse('2026-12-01T09:00:00Z');
+  const sessions = M.normSsl({ results: [{ user_name: 'sara.syn', remote_host: '198.51.100.7', last_login_time: Math.floor((now - 3600e3) / 1000), subsessions: [{ aip: '10.212.134.10' }] },
+    { user_name: 'omar.syn', remote_host: '203.0.113.9', last_login_time: '2026-12-01 08:30:00', subsessions: [{ aip: '10.212.134.11' }] }, { user_name: 'omar.syn', remote_host: '203.0.113.10' }, { remote_host: 'no user' }] });
+  assert.equal(sessions.length, 3, 'a row without a user name is dropped'); assert.equal(sessions[0].tunnel_ip, '10.212.134.10'); assert.ok(sessions[0].since && sessions[1].since);
+  const tokens = M.normTokens({ results: [{ 'serial-number': 'FTKMOB0000000001', status: 'active' }, { 'serial-number': 'FTKMOB0000000002', status: 'available', 'activation-expire': Math.floor((now + 5 * 864e5) / 1000) }, { 'serial-number': 'FTKMOB0000000003', status: 'locked' }] });
+  const users = M.normUsers({ results: [{ name: 'sara.syn', type: 'ldap', 'two-factor': 'fortitoken', fortitoken: 'FTKMOB0000000001' }, { name: 'omar.syn', type: 'ldap', 'two-factor': 'disable' }, { name: 'old.local', type: 'password', status: 'disable', 'two-factor': 'disable' }] });
+  const pic = M.vpnPicture(sessions, tokens, users, now);
+  assert.deepEqual(pic.counts.tokens, { total: 3, assigned: 1, available: 1, locked: 1, expiring: 1 });
+  assert.equal(pic.counts.sessions, 3); assert.equal(pic.counts.users, 2); assert.equal(pic.counts.without_mfa, 1); assert.equal(pic.counts.local_no_2fa, 1, 'a disabled account does not count');
+  assert.deepEqual(pic.detail.without_mfa, ['omar.syn']); assert.equal(pic.detail.sessions[0].mfa, 'fortitoken'); assert.equal(pic.detail.tokens.find((t) => t.serial === 'FTKMOB0000000001').user, 'sara.syn');
+  assert.ok(!JSON.stringify(pic.counts).includes('syn'), 'no name in the counts');
+  const f = M.assess({ conn: 'up', sslvpn: pic.counts, tunnels: [], links: [], licences: [] }, { now }).findings.map((x) => x.code);
+  for (const c of ['vpn-no-mfa', 'local-no-2fa', 'token-locked', 'token-expiring']) assert.ok(f.includes(c), c + ' in ' + f.join(','));
+  // through a standalone FortiGate poll and the route: the device record holds counts only; the names need an operator, each read audited
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgvpn-')), cfgFile = path.join(dir, 'config.json'), secFile = path.join(dir, 'secrets.json'); fs.writeFileSync(cfgFile, '{}'); fs.writeFileSync(secFile, '{}');
+  const state = createState({ dir: path.join(dir, 'st') }), FPX = Array.from({ length: 32 }, () => 'AB').join(':');
+  const config = { fortimanager: { direct: [{ name: 'FGT-HQ', host: '10.0.100.2', port: 4443, tls_fingerprint: FPX, enabled: true }] } }; Object.defineProperty(config, '_paths', { value: { config: cfgFile, secrets: secFile } });
+  Object.defineProperty(config, 'secrets', { value: { fortimanager: { direct: { 'FGT-HQ': 'read-hq' } } }, writable: true });
+  const calls = [];
+  const fortigateTransport = async (d, p, key, o = {}) => { calls.push([o.method || 'GET', p]);
+    if (p.startsWith('/api/v2/monitor/system/status')) return { serial: 'FGT100FTK0000001', version: 'v7.2.8', build: 1639, results: { hostname: 'FGT-HQ', model_name: 'FortiGate', model_number: '100F' } };
+    if (p === '/api/v2/monitor/vpn/ssl') return { results: [{ user_name: 'omar.syn', remote_host: '203.0.113.9' }, { user_name: 'sara.syn', remote_host: '198.51.100.7' }] };
+    if (p === '/api/v2/cmdb/user/fortitoken') return { results: [{ 'serial-number': 'FTKMOB0000000001', status: 'active' }] };
+    if (p === '/api/v2/cmdb/user/local') return { results: [{ name: 'sara.syn', 'two-factor': 'fortitoken', fortitoken: 'FTKMOB0000000001' }] };
+    return { results: [] }; };
+  const R = {}, audits = [], RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
+  require('../engine/netops/fmg-routes').register({ route: (m, p2, h) => { R[m + ' ' + p2] = h; } }, { config, state, log: { error() {}, info() {}, warn() {} }, fortigateTransport, noTimer: true, now: () => now });
+  const call = async (m, p2, role) => { const o = {}; const ctx = { role, user: role + '.syn', body: {}, params: {}, audit: (a, t, d) => audits.push([a, t, d]), ok(x) { o.s = 200; o.b = x; }, fail(c, msg) { o.s = c; o.e = msg; }, need(r) { if ((RANK[role] || 0) >= (RANK[r] || 0)) return true; this.fail(403, 'forbidden'); return false; } };
+    const rv = await R[m + ' /api/soc' + p2](ctx); if (o.s === undefined) { o.s = 200; o.b = rv; } return o; };
+  await call('POST', '/fortimanager/poll', 'operator');
+  const fleet = (await call('GET', '/fortimanager/fleet', 'viewer')).b, d = fleet.devices.find((x) => x.name === 'FGT-HQ');
+  assert.deepEqual([d.sslvpn.sessions, d.sslvpn.without_mfa, d.sslvpn.tokens.total], [2, 1, 1]); assert.ok(!JSON.stringify(fleet).includes('omar.syn'), 'the fleet (everyone) carries no user name');
+  assert.ok(d.findings.some((x) => x.code === 'vpn-no-mfa'));
+  assert.equal((await call('GET', '/fortimanager/sslvpn', 'analyst')).s, 403, 'names: operators only');
+  const v = await call('GET', '/fortimanager/sslvpn', 'operator'); assert.equal(v.s, 200);
+  assert.deepEqual(v.b.devices[0].without_mfa, ['omar.syn']); assert.equal(v.b.devices[0].sessions.length, 2);
+  assert.ok(audits.some((a) => a[0] === 'netops.sslvpn.read' && a[2].sessions === 2), 'the read is audited');
+  assert.ok(calls.every((c) => c[0] === 'GET'), 'read only');
 });

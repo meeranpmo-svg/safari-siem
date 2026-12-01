@@ -146,6 +146,8 @@ function register(api, deps) {
     const s = await F.poll(); audit(ctx, 'netops.fortimanager.poll', '', { devices: s.devices, error: s.last_error ? 'yes' : 'no' }); return s;
   }));
   api.route('GET', `${P}/fortimanager/fleet`, wrap(deps, null, () => F.fleet()));
+  // SSL VPN users connected now, users without a second factor, FortiToken holders: personal data - operators, each read audited
+  api.route('GET', `${P}/fortimanager/sslvpn`, wrap(deps, 'operator', (ctx) => { const L = F.sslvpn(); audit(ctx, 'netops.sslvpn.read', '', { devices: L.length, sessions: L.reduce((n, x) => n + (x.sessions || []).length, 0) }); return { devices: L }; }));
   // the SIEM's address as the FortiGate sees it: configured (onboard.siem_ip), else the route's source address (a UDP "connect" sends nothing)
   const srcIp = deps.fgtLocalIp || ((ip) => new Promise((ok) => { let s; const done = (v) => { try { s.close(); } catch (e) { /* never opened: nothing to free */ } ok(v); };
     try { s = require('node:dgram').createSocket('udp4'); s.on('error', () => done(null)); s.connect(9, ip, () => { let a = null; try { a = s.address().address; } catch (e) { a = null; /* no route */ } done(a); }); } catch (e) { ok(null); /* no route from here */ } }));

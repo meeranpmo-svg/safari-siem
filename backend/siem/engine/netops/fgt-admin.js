@@ -46,7 +46,7 @@ function merge(fleet, audit, changes) {
     for (const f of (d.findings || []).filter((x) => x.code !== 'firmware' && !(x.code === 'drift' && d.conf === 'modified') && SEV[x.severity] >= 3).slice(0, 3)) next.push({ sev: f.severity, text: f.title || f.code, kind: 'check' });
     next.sort((x, y) => SEV[y.sev] - SEV[x.sev]);
     return { id: d.id, name: d.name, serial: d.serial, adom: d.adom, model: d.model, firmware: d.firmware, site: d.site, ip: d.ip, health: d.health, conn: d.conn, conf: d.conf, ha_mode: d.ha_mode, ha_members: d.ha_members || [],
-      package: d.package || null, metrics: d.metrics || null, tunnels: { up: (d.tunnels || []).filter((t) => t.up).length, down: (d.tunnels || []).filter((t) => !t.up).length }, links_down: (d.links || []).filter((l) => l.state === 'down').length,
+      package: d.package || null, sslvpn: d.sslvpn || null, via: d.via || null, metrics: d.metrics || null, tunnels: { up: (d.tunnels || []).filter((t) => t.up).length, down: (d.tunnels || []).filter((t) => !t.up).length }, links_down: (d.links || []).filter((l) => l.state === 'down').length,
       licences_due: (d.findings || []).some((f) => f.code === 'licence'), audit: a ? { score: a.score, coverage: a.coverage, critical: fails.filter((t) => t.severity === 'critical').length, high: fails.filter((t) => t.severity === 'high').length, rulebase: a.rulebase } : null,
       changes_open: open.filter((c) => (c.devices || []).includes(d.name)).length, next: next.slice(0, 8) };
   });
