@@ -18,6 +18,11 @@ const alerts = []; for (let i = 0; i < 6; i++) alerts.push({ rule_id: 'SENTRA-AU
 const sources = [{ kind: 'dc', type: 'windows', state: 'receiving' }, { kind: 'fortigate', type: 'fortigate', state: 'silent' }];
 const analytics = [{ id: 'ueba', name: 'User & entity behaviour (UEBA)', how: 'baseline', on: true, page: 'soc-ueba.html' }, { id: 'ndr', name: 'Network detection (NDR)', how: 'traffic', on: false, page: 'ndr.html' }];
 let MISSING = false, WF = false;
+// Dynamics 365 performance through the real engine over SYNTHETIC telemetry (an XSS form name, a person slower than colleagues)
+const DPF = require(path.join(SIEM, 'tests/dynamics-perf-fixtures')), { fakeApi, tmpDir, quietLog } = require(path.join(SIEM, 'tests/soc-fakes')), { createState } = require(path.join(SIEM, 'engine/soc/state'));
+const dpDir = tmpDir(), dpW = DPF.world(); dpW['users = dcount(u) by f'][0].f = 'PayrollReport ' + XSS;
+const dpApi = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/netops/dynamics-perf')).register(dpApi, { state: createState({ dir: dpDir, log: quietLog }), log: quietLog, config: { _paths: { secrets: path.join(dpDir, 'secrets.json') }, secrets: {} }, now: () => DPF.NOW, dynPerfFetch: DPF.fakeFetch(dpW, []) });
+let DPON = false;
 // the web filtering use cases (real rule ids) and browsing through the real browsing model over synthetic web-filter rows
 const WFR = [R('SENTRA-WFL-001', { name: 'Web filter let a malicious or phishing site through', tactic: 'initial-access', type: 'single', mitre: ['T1566.002'] }), R('SENTRA-WFL-004', { name: 'A host keeps calling blocked malicious sites', tactic: 'command-and-control', mitre: ['T1071.001'] })];
 const BWM = require(path.join(SIEM, 'engine/soc/browsing'));
@@ -27,6 +32,7 @@ const bwCh = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]
 (async () => {
   const srv = http.createServer((q, r) => { const u = q.url.split('?')[0], j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
     if (u === '/dashboards/whoami.json') return j(200, { user: 'vera.syn', role: 'viewer' });
+    if (u === '/api/soc/netops/dynamics/perf') return MISSING ? j(404, { error: 'not found' }) : dpApi.call('GET', '/api/soc/netops/dynamics/perf', { role: 'viewer', user: 'vera.syn' }).then((x) => j(x.status, x.body));
     if (u === '/api/soc/web/browsing') return MISSING ? j(404, { error: 'not found' }) : BWM.model(bwCh, 'siem', BWM.options({ hours: 24 }, NOW, false), false).then((m) => j(200, m));
     if (u === '/api/soc/soc/usecases') return MISSING ? j(404, { error: 'not found' }) : j(200, U.buildUseCases({ rules: WF ? rules.concat(WFR) : rules, alerts, sources, playbooks: PB, analytics, now: NOW }));
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
@@ -59,9 +65,16 @@ const bwCh = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]
     ok(/Web filter let a malicious or phishing site through/.test(bw) && /no data \(source silent\)/.test(bw) && /log webfilter/.test(bw) && !/nora\.syn/.test(bw) && !(await p.evaluate(() => window.__xss)), 'the web filtering use cases, their data state and how to connect; no name, no markup');
     await p.click('#bw [data-src="webfilter"]'); ok(/2 of 8/.test(await p.textContent('#cnt')) && /SENTRA-WFL-004/.test(await p.textContent('#list')), 'Show the web filtering use cases filters the list');
     ok(/Web filtering \(browsing\)/.test(await p.textContent('#src')), 'Web filtering is a log source of its own'); WF = false;
+    // Dynamics 365 performance: not connected says what to connect; connected - where it sits, the findings, counts, no person
+    ok(await wait(p, () => !document.getElementById('dpc').hidden && /Monitoring and telemetry parameters/.test(document.getElementById('dp').textContent)), 'Dynamics not connected: what to connect');
+    const st = await dpApi.call('PUT', '/api/soc/netops/dynamics/perf/settings', { role: 'admin', user: 'ada.syn', body: DPF.SET }); ok(st.status === 200, 'synthetic connection saved');
+    await p.goto(url); ok(await wait(p, () => /Slowest loads \(p95\)/.test(document.getElementById('dp').textContent)), 'the Dynamics 365 performance card');
+    const dp = (await p.$eval('#dp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/People slower than usual 1/.test(dp) && /Slow queries 2/.test(dp) && /Particular forms are slow for everyone|Everything is slower/.test(dp) && /A form is slower than its own normal[^:]*: PayrollReport/.test(dp) && /A heavy batch job runs during business hours: Payroll calculation/.test(dp) && !/nora\.syn|omar\.syn|sara\.syn/.test(dp) && !(await p.evaluate(() => window.__xss)), 'where it sits, the findings, counts; no person, no markup: ' + dp.slice(0, 300));
+    ok(!!(await p.$('#dp a[href="dynamics-performance.html"]')) && !!(await p.$('#dp a[href="dynamics-diagnosis.html"]')), 'links to both Dynamics pages');
     MISSING = true; await p.goto(url); ok(await wait(p, () => /run the platform update/.test(document.getElementById('err').textContent)), 'an engine without the module says to update'); MISSING = false;
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "usecase-library.html"') && / usecase-library\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); }
+  } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' use case library checks'); process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });

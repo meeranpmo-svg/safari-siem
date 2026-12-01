@@ -82,3 +82,13 @@ test('web filtering: the SENTRA-WFL rules are their own source family (FortiGate
   assert.ok(r.body.analytics.find((a) => a.id === 'browsing' && a.on && a.page === 'browsing-monitor.html'));
   require('node:fs').rmSync(dir, { recursive: true, force: true });
 });
+
+test('Dynamics 365 performance is listed beside the rules: running only when its telemetry is connected', async () => {
+  const dir = tmpDir(), state = createState({ dir, log: quietLog });
+  for (const [dynPerf, on] of [[undefined, false], [{ configured: () => false }, false], [{ configured: () => true }, true]]) {
+    const api = fakeApi({ realRanks: true }); U.register(api, { state, log: quietLog, config: {}, dynPerf });
+    const a = (await api.call('GET', '/api/soc/soc/usecases', { role: 'viewer', user: 'vera.syn' })).body.analytics.find((x) => x.id === 'dynperf');
+    assert.ok(a && a.page === 'dynamics-performance.html' && a.on === on, JSON.stringify(a));
+  }
+  require('node:fs').rmSync(dir, { recursive: true, force: true });
+});

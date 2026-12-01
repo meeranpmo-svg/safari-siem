@@ -49,12 +49,15 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     const out = {}, ctx = { role, user, body, params, query, path: pathname, need(x) { if (RANK[role] < RANK[x]) { out.c = 403; out.e = 'requires ' + x; return false; } return true; }, audit() {}, fail(c, e) { out.c = c; out.e = e; } };
     const rv = await r.h(ctx); return out.c ? { c: out.c, b: { error: out.e } } : { c: 200, b: rv };
   }
+  // Dynamics 365 performance through the real engine (synthetic telemetry)
+  const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
   let WHO = { user: 'nora.syn', role: 'operator' };
   const UCM = require(path.join(SIEM, 'engine/soc/usecases'));
   const SOURCES = [{ id: 'fw-syn-src', label: 'FW-SYN syslog', kind: 'palo-alto', type: 'syslog', match_ip: '10.0.0.1', state: 'receiving' }, { id: 'core-src', label: 'Core switches', kind: 'cisco', type: 'cisco', match_ip: '10.0.0.0/30', state: 'silent' }];
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await dispatch(req.method, u.pathname, Object.fromEntries(u.searchParams), b ? JSON.parse(b) : {}, WHO.role, WHO.user); json(r.c, r.b); }); return; }
     // the log sources (FW-SYN sends its logs; CORE-SYN's source is silent) and the Use Case Library through the real engine
     if (u.pathname === '/api/soc/onboard/sources') return json(200, { sources: SOURCES });
@@ -117,6 +120,22 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     await p.click('#view [data-fgtnode="fw-syn"]'); ok(await wait(p, () => !!document.querySelector('#map .node.sel[data-node="fw-syn"]')), 'Show on the map selects the FortiGate');
     await p.click('#map .node[data-node="fw-syn"]');
     ok(await wait(p, () => /Browsing through it/.test(document.getElementById('side').textContent) && /30 - a web-filter policy gap/.test(document.getElementById('side').textContent)), 'the node detail: browsing through that FortiGate');
+    // Dynamics 365 performance: the KPI, the Dynamics tab (one form slow for everyone - not the network; counts, findings, no
+    // person, the hostile form name nowhere as markup); the FortiGate's detail says nothing about Dynamics while it is one form
+    ok(/1,600 ms\s*Dynamics 365 p95/.test(await p.textContent('#kpis')), 'KPI: Dynamics 365 p95');
+    await p.click('[data-tab="dyn"]'); const dv = await p.textContent('#view');
+    ok(/One form is slow for everyone who opens it/.test(dv) && /1 slow form\(s\) · 2 slow quer\(ies\) · 1 person\(s\) slower than usual/.test(dv) && /Ask the Dynamics partner to trace this form/.test(dv) && !/nora\.syn|omar\.syn|sara\.syn/.test(dv) && !(await p.evaluate(() => window.__xss)), 'the Dynamics tab: where, counts, findings; no person, no markup');
+    await p.click('[data-tab="map"]'); await p.click('#map .node[data-node="fw-syn"]'); await wait(p, () => /FortiGate/.test(document.getElementById('side').textContent));
+    ok(!/Dynamics 365 through here/.test(await p.textContent('#side')), 'one form slow: nothing on the FortiGate');
+    // everything slower at once: the internet path - the FortiGate's detail says so and links to the path check
+    DPX.cleanup(); DPX = dynPerf({ everything: true }); await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
+    await p.click('#map .node[data-node="fw-syn"]');
+    ok(await wait(p, () => /Dynamics 365 through here/.test(document.getElementById('side').textContent) && /Everything is slower than its own normal at once/.test(document.getElementById('side').textContent)) && !!(await p.$('#side a[href="dynamics-diagnosis.html"]')), 'everything slow: the FortiGate detail points at the path');
+    // not connected: the tab says what to connect, no KPI
+    DPX.cleanup(); DPX = dynPerf({ configured: false }); await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
+    ok(!/Dynamics 365 p95/.test(await p.textContent('#kpis')), 'not connected: no KPI'); await p.click('[data-tab="dyn"]');
+    ok(/Not connected yet/.test(await p.textContent('#view')), 'not connected: what to connect'); await p.click('[data-tab="map"]');
+    DPX.cleanup(); DPX = dynPerf();
     // a device
     await p.click('#map .node[data-node="core-syn"]');
     ok(await wait(p, () => /CORE-SYN/.test(document.getElementById('side').textContent) && /10\.0\.0\.2/.test(document.getElementById('side').textContent)), 'device detail with IP for an operator');

@@ -23,6 +23,8 @@ let DYNV = { checks: [
   { id: 'ms-signin', name: 'Microsoft sign-in <img src=x onerror=window.PWN=1>', app: 'Microsoft Dynamics 365', url: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration', status: 'up', d1: { uptime_pct: 100 }, last: { ok: true }, where: { verdict: 'normal', text: 'As usual' }, recent: [] },
   { id: 'syn-other', name: 'Other app', app: 'Other', url: 'https://other.syn.test/', status: 'down', d1: {}, last: { ok: false }, recent: [] }] };
 let SSOCFG = { enabled: true, provider: 'ADFS', issuer: 'https://sts.synthetic.test/adfs', clientId: 'syn', hasSecret: true, requireMfa: true, defaultRole: 'viewer', roleMap: { 'SENTRA-Net': 'operator', 'SENTRA-NetAdm': 'admin', 'SENTRA-View': 'viewer' } };
+// Dynamics 365 performance through the real engine (synthetic telemetry): a form slow for everyone, one person slower
+const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf(), DPOFF = false;
 let CONNECTED = true, WHO = { user: 'op.syn', role: 'operator' }; const POSTS = []; let FCH = [];
 const H3CFW = { kpis: { switches: 4, behind: 1, no_target: 1, open_plans: 1 }, models: [{ model: 'S5130S-28S-EI', switches: 3, releases: { R6616P01: 1, R6728: 2 }, target: 'R6728', behind: 1 }, { model: 'S6520X-30QC-EI', switches: 1, releases: { R6635: 1 }, target: null, behind: 0 }],
   plans: [{ id: 'H3FW-000001', status: 'failed', target: 'R6728', model: 'S5130S-28S-EI', names: ['SYN-ACC-A'], window: '2026-11-20T01:00', error: 'not on R6728 48 h after the upgrade: SYN-ACC-A ' + XSS }] };
@@ -44,6 +46,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/soc/usecases') return j(200, UCV());
     // browsing per firewall (synthetic): the Riyadh FortiGate lets a risky category through; Jeddah sends no web-filter log
     if (u === '/api/soc/web/browsing') return j(200, { configured: true, totals: { requests: 12000, blocked_pct: 5 }, devices: [{ device: 'fw-syn-ruh', requests: 9000, blocked: 450, risky_allowed: 30, users: 120 }, { device: 'FGT-OTHER-SYN ' + XSS, requests: 10, blocked: 0, risky_allowed: 0, users: 1 }], apps: [{ app: 'YouTube' }, { app: 'Teams' }] });
+    if (u === '/api/soc/netops/dynamics/perf') return DPOFF ? j(404, { error: 'not here' }) : DPX.get(WHO.role).then((r) => j(r.status, r.body));
     if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
     if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
     if (u === '/api/itam/sso-groups') return WHO.role === 'viewer' ? j(403, { error: 'requires operator' }) : j(200, { open: { id: 'SSG-000003', status: 'proposed', by: 'omar.syn' }, applied: { mappings: [{ group: 'SENTRA-Net', role: 'operator' }, { group: 'SENTRA-NetAdm', role: 'admin' }] } });
@@ -88,6 +91,12 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     await p.waitForSelector('#dync:not([hidden])'); const dy = await p.textContent('#dync');
     ok(/Dynamics 365\s*slow\s*round trip 240 ms · wait 310 ms/.test(await p.$eval('#kp', (e) => e.innerText)), 'the Dynamics tile');
     ok(/Network round trip 240 ms \(normally 90 ms\) · service wait 310 ms \(normally 300 ms\)/.test(dy) && /The network path to Dynamics 365 is slower than usual/.test(dy) && !/Other app/.test(dy) && /<img src=x/.test(dy) && !(await p.evaluate(() => window.PWN)), 'the Dynamics card: figures, the finding, only its checks, names as text');
+    // Dynamics 365 performance: where the slowdown sits (one form for everyone), the counts, the slow form (its hostile name as
+    // text), findings with what to do; the tile; no person named
+    await p.waitForSelector('#dpc:not([hidden])'); const dp = await p.textContent('#dpc');
+    ok(/One form is slow for everyone who opens it/.test(dp) && /p95 form load 1,600 ms \(normally 1,500 ms\) · 90 form loads in 24 h · 1 slow form\(s\) · 2 slow quer\(ies\) · 1 person\(s\) slower than their usual · 1 heavy batch job\(s\) in business hours/.test(dp), 'the Dynamics performance card: where and the counts');
+    ok(/Ask the Dynamics partner to trace this form/.test(dp) && /PayrollReport <img src=x onerror="window.__xss=1"> 9,000 ms \(normally 2,000 ms\)/.test(dp) && !(await p.evaluate(() => window.__xss)) && !/nora\.syn|omar\.syn|sara\.syn/.test(dp), 'findings with what to do, the slow form as text, no person named');
+    ok(/Dynamics 365 p95\s*1,600 ms/.test(await p.$eval('#kp', (e) => e.innerText)), 'the Dynamics performance tile');
     // web filtering per FortiGate: the estate's FortiGates joined to their browsing counts (any case); one sends no web-filter log
     await p.waitForSelector('#webc:not([hidden])'); const wt = await p.textContent('#webc');
     ok(/FW-SYN-RUH/.test(wt) && /9,000/.test(wt) && /30 - a policy gap/.test(wt) && /FW-SYN-JED/.test(wt) && /no web-filter log from it in 24 h/.test(wt) && /not in the estate/.test(wt) && /Top applications: YouTube, Teams/.test(wt), 'web filtering per FortiGate');
@@ -119,6 +128,10 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     await p.close(); SSOCFG = {}; p = await open(); await p.waitForSelector('#ssoc:not([hidden])');
     ok(/Not set up: people sign in with platform accounts and 2FA/.test(await p.textContent('#ssoc')), 'SSO not set up: how, and accounts with 2FA stay'); await p.close();
     // no Dynamics check (or the synthetic engine not reachable): no card
+    // Dynamics 365 performance not connected: what to connect, no tile
+    DPX.cleanup(); DPX = dynPerf({ configured: false }); p = await open(); await p.waitForSelector('#dpc:not([hidden])');
+    ok(/Not connected yet/.test(await p.textContent('#dpc')) && /Monitoring and telemetry parameters/.test(await p.textContent('#dpc')) && !/Dynamics 365 p95/.test(await p.$eval('#kp', (e) => e.innerText)), 'Dynamics performance not connected: what to connect'); await p.close();
+    DPOFF = true; DPX.cleanup();
     const keepDyn = DYNV; DYNV = null; p = await open(); await p.waitForTimeout(800); ok(await p.$eval('#dync', (x) => x.hidden) && !/Dynamics 365/.test(await p.$eval('#kp', (e) => e.innerText)), 'no Dynamics check: no card, no tile'); await p.close(); DYNV = keepDyn;
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.waitForTimeout(600); ok(await p.$eval('#ssoc', (x) => x.hidden), 'a viewer: no sign-in card (neither is readable)'); await p.close();
     CONNECTED = false; p = await open(); ok(/Nothing connected yet/.test(await p.textContent('#none')) && /connect FortiManager/.test(await p.textContent('#none')), 'nothing connected: where to connect'); await p.close();

@@ -13,6 +13,8 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-h3c.js'), 'utf8'))(win);
 const FLEET = win.ZYB_POC[0].data(), VIEW = (id) => win.ZYB_POC[1].data({ pathname: '/api/soc/netops/h3c/switches/' + id });
+// Dynamics 365 performance through the real engine (synthetic telemetry)
+const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false, SIEMUP = true; const siemQ = [];
 function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], sites: [], insights: [], kpis: Object.assign({}, FLEET.kpis, { switches: 0, score: null }) });
   const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS;
@@ -47,6 +49,7 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
       if (/\/execute$/.test(u.pathname)) return json(200, { id: 'NCHG-000039', status: 'validated', validation: { summary: 'port enabled' } });
       return json(200, { ok: true }); }); return; }
     // browsing per FortiGate through the real browsing model (counts, no names) over synthetic web-filter rows
+    if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/web/browsing' && !EMPTY) { const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1500, blk: 75, users: 40, devices: 44, sites: 300, last5: 9 }],
       bw_risky: [{ cat: 'Proxy Avoidance', site: 'free-proxy.example', blk: 10, ok: 30, u: 3 }], bw_apps: [{ app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }, { app: 'BitTorrent ' + XSS, cat: 'P2P', n: 9, blk: 0, bytes: 2e6, u: 1 }],
       bw_devs: [{ dev: 'FGT-SYN-HQ', n: 1200, blk: 60, gap: 30, u: 40, last: '2026-11-01 09:59:58' }, { dev: 'FGT-SYN-JED', n: 200, blk: 10, gap: 0, u: 4, last: '2026-11-01' }, { dev: 'FGT-SYN-X', n: 100, blk: 5, gap: 0, u: 1, last: '2026-11-01' }], bw_users: [{ who: 'nora.syn', n: 1 }] };
@@ -83,6 +86,9 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     ok(/1,500 requests · 5% blocked · 40 users · 300 sites/.test(bw) && /30 risky let through/.test(bw) && /FGT-SYN-HQ\s*1,200\s*60\s*30 - a policy gap/.test(bw) && /no switch sees it over LLDP/.test(bw) && /not a polled FortiGate/.test(bw)
       && /Proxy Avoidance - free-proxy\.example \(30\)/.test(bw) && /YouTube 5\.0 GB/.test(bw) && /risky/.test(bw) && !/nora\.syn/.test(bw) && !(await p.evaluate(() => window.__xss)), 'the browsing card: per FortiGate, the gap, the switch port, applications; no name, no markup');
     ok(!!(await p.$('#bws button[data-sw="hq-core-01"]')), 'the FortiGate\'s switch port is a button to the switch');
+    // Dynamics 365 speed: one form slow for everyone - the switches are not implicated; counts only, no person, no markup
+    await p.waitForSelector('#dps:not([hidden])'); let dp = await p.textContent('#dps');
+    ok(/One form is slow for everyone/.test(dp) && /A Dynamics form is slow for everyone - the switches are not implicated/.test(dp) && /p95 form load 1,600 ms \(normally 1,500 ms\) · 1 slow form\(s\) · 1 person\(s\) slower than usual/.test(dp) && !/nora\.syn|omar\.syn|sara\.syn/.test(dp) && !(await p.evaluate(() => window.__xss)), 'Dynamics: one form - not the switches');
     await p.click('#ins li[data-f="fortigate"]'); ok((await p.$$('#cards .swc')).length === 1, 'the FortiGate insight filters to the switch it hangs off'); await p.click('#clr');
     // detections from switch logs: the H3C-reading use cases, none with data yet, how to send the logs
     await p.waitForSelector('#ucs:not([hidden])'); const uct = await p.textContent('#ucs');
@@ -137,6 +143,14 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     await p.click('#panel .pt'); ok(!(await p.$('#drawer [data-act]')) && !(await p.$('#pdb')), 'a viewer has no change or read buttons'); await p.close();
     NOPORTS = true; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])'); await p.waitForSelector('#noports');
     ok(/No ports: the last read failed: Authentication failed/.test(await p.textContent('#noports')) && /local-user/.test(await p.textContent('#noports')) && !(await p.evaluate(() => window.PWN)), 'no ports: why, and what to check (as text)'); await p.close(); NOPORTS = false;
+    // Dynamics 365: everything slower at once - the switch findings that can slow every path, to rule in or out (a button opens
+    // the switch); one person slower - their PC and access port, a count, no name; not connected - what to connect
+    DPX.cleanup(); DPX = dynPerf({ everything: true }); p = await open(); await p.waitForSelector('#dps:not([hidden])'); let dq = await p.textContent('#dps');
+    ok(/Everything is slower than its own normal at once/.test(dq) && /Rule these in or out first/.test(dq) && /GE1\/0\/7: 18 errors \/ min/.test(dq) && /Uplink XGE1\/0\/25 at 88%/.test(dq) && !/Configuration backup stale/.test(dq) && !!(await p.$('#dps button[data-sw="jed-br-acc"]')), 'Dynamics: everything slow - the switch suspects'); await p.close();
+    DPX.cleanup(); DPX = dynPerf({ userOnly: true }); p = await open(); await p.waitForSelector('#dps:not([hidden])'); dq = await p.textContent('#dps');
+    ok(/One person is slow on forms their colleagues open at usual speed/.test(dq) && /1 person\(s\) slower than their own normal while colleagues are not: check that person's PC and the access port/.test(dq) && /GE1\/0\/7: 18 errors/.test(dq) && !/Uplink XGE1/.test(dq) && !/nora\.syn/.test(dq), 'Dynamics: one person - PC and access port, ports with errors, no name'); await p.close();
+    DPX.cleanup(); DPX = dynPerf({ configured: false }); p = await open(); await p.waitForSelector('#dps:not([hidden])');
+    ok(/Not connected yet/.test(await p.textContent('#dps')), 'Dynamics not connected: what to connect'); await p.close(); DPX.cleanup(); DPX = dynPerf();
     EMPTY = true; p = await open(); ok(/Integration Hub → H3C switches/.test(await p.textContent('#cards')) && /SNMPv3 is optional/.test(await p.textContent('#cards')), 'no switch yet: how to add one (in the Integration Hub)'); await p.close(); EMPTY = false;
     p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .swc')).length === 6, 'POC: illustrative switches, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "h3c-switches.html"') && / h3c-switches\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');

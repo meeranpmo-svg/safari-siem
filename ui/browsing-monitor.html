@@ -37,6 +37,7 @@ tr.ck{cursor:pointer}tr.ck:hover td{background:rgba(255,255,255,.03)}
 <div class="card" style="margin-top:12px" id="usercard"><h2>Top users <span class="c">operators and administrators - browsing is personal data (PDPL); every view is audited</span></h2><div class="tw" id="users"></div></div>
 <div class="card" style="margin-top:12px"><h2>Live feed <span class="c">latest requests</span></h2><div class="tw" id="tail"></div></div>
 <div class="card" style="margin-top:12px" id="aicard"><h2>AI web-security analyst <span class="c">reads the traffic; changes no policy</span></h2><div id="ai"></div></div>
+<div class="card" id="dpcard" hidden style="margin-top:12px"><h2>Dynamics 365 and the internet line <span class="c">Dynamics 365 form-load speed against its own 7-day normal, beside what uses the line in the same period - counts only</span></h2><div id="dp"></div></div>
 <p class="note" id="note"></p>
 </div>
 </main>
@@ -78,7 +79,22 @@ tr.ck{cursor:pointer}tr.ck:hover td{background:rgba(255,255,255,.03)}
     var a=v.ai||{};$('ai').innerHTML=!a.enabled?'<div class="empty">The AI analyst is off: '+esc(a.reason||'not configured')+'.</div>':!Z.can('operator')?'<div class="empty">The AI analyst is for operators and administrators.</div>'
       :'<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="aq" style="flex:1;min-width:320px" placeholder="e.g. Which allowed categories should we block, and what changed this week?"><button type="button" id="ask">Ask</button></div>'+(ANS?'<div class="ans">'+esc(ANS.answer)+'</div>':'');
     $('note').textContent=(v.sources||[]).length?'Sources: '+v.sources.map(function(s){return s.source+' ('+Z.n(s.events_7d)+' in 7 days)';}).join(', ')+'. '+v.note:v.note;}
-  function load(){clearTimeout(TIMER);return Z.req('GET',q()).then(draw,function(e){$('nc').hidden=false;$('nc').textContent=why(e);$('up').textContent='not reachable';}).then(function(){if(!PAUSED)TIMER=setTimeout(function(){if(!document.hidden)load();else TIMER=setTimeout(load,15000);},15000);});}
+  // Dynamics 365 performance (GET /netops/dynamics/perf, read every 5 minutes): where a slowdown sits; when everything is slow
+  // (the service or the network path), the applications that moved the most data are the local suspects on the internet line
+  var DP=null,DPAT=0,sz=function(b){b=Number(b||0);return b>=1e9?(b/1e9).toFixed(1)+' GB':b>=1e6?Math.round(b/1e6)+' MB':Math.round(b/1e3)+' KB';};
+  function loadDp(){if(Date.now()-DPAT<300000)return drawDp();DPAT=Date.now();var x=new XMLHttpRequest();x.open('GET','/api/soc/netops/dynamics/perf');x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not readable: no card */}DP=x.status===200&&j?j:null;drawDp();};
+    x.onerror=x.ontimeout=function(){DP=null;drawDp();/* the engine did not answer: the browsing view still works */};x.send();}
+  function drawDp(){if(!DP){$('dpcard').hidden=true;return;}$('dpcard').hidden=false;
+    if(!DP.configured){$('dp').innerHTML='<div class="small muted">'+esc(DP.note||'Dynamics 365 telemetry is not connected yet.')+'</div><a class="small" href="dynamics-performance.html">Dynamics 365 Performance →</a>';return;}
+    var K=DP.kpis||{},Fd=DP.findings||[],all=Fd.some(function(f){return f.id==='everything';}),form=Fd.some(function(f){return /^form:/.test(f.id);}),usr=Fd.some(function(f){return f.id==='user'||/^user:/.test(f.id);});
+    var apps=((V&&V.configured&&V.apps)||[]).slice().sort(function(a,b){return b.bytes-a.bytes;}).slice(0,5);
+    var h='<div class="small"><b>Slowest loads (p95): '+esc(K.p95_ms==null?'–':K.p95_ms+' ms')+'</b>'+(K.p95_normal!=null?' · normally '+esc(K.p95_normal)+' ms':' · learning its normal')+' · '+esc(Z.n(K.form_loads||0))+' form loads in 24 h</div>';
+    if(all){h+='<p class="small">'+Z.pill('everything slower','bad')+' Every form is slower at once - the Microsoft service or the network path. '+(apps.length?'On the line in this period, the applications that moved the most data:':'No application-control log to compare with.')+'</p>'
+      +(apps.length?tbl(['Application','Data','Sessions','Users'],apps.map(function(a){return '<tr class="ck" data-app="'+esc(a.app)+'"><td><b>'+esc(a.app)+'</b>'+(a.risky?' '+Z.pill('risky','bad'):'')+'</td><td>'+esc(sz(a.bytes))+'</td><td>'+Z.n(a.sessions)+'</td><td>'+Z.n(a.users)+'</td></tr>';}),'')+'<p class="small muted">If streaming or downloads fill the line, give Dynamics 365 priority (an SD-WAN rule or traffic shaping on the FortiGate) - a FortiGate Administration plan a second person approves. Dynamics 365 Slowness - Fix measures the path.</p>':'');}
+    else h+='<p class="small">'+(form?Z.pill('forms','warn')+' Particular forms are slow for everyone - their queries, for the Dynamics partner; the internet line is not the cause.':usr?Z.pill('people','warn')+' Some people are slower than colleagues on the same forms - their PC or connection, not the line.':Z.pill('normal','ok')+' Dynamics 365 is at its normal speed - browsing is not slowing it down.')+'</p>';
+    $('dp').innerHTML=h+'<div class="small"><a href="dynamics-performance.html">Dynamics 365 Performance →</a> · <a href="dynamics-diagnosis.html">Dynamics 365 Slowness - Fix →</a></div>';}
+  function load(){clearTimeout(TIMER);return Z.req('GET',q()).then(draw,function(e){$('nc').hidden=false;$('nc').textContent=why(e);$('up').textContent='not reachable';}).then(function(){loadDp();if(!PAUSED)TIMER=setTimeout(function(){if(!document.hidden)load();else TIMER=setTimeout(load,15000);},15000);});}
   document.addEventListener('click',function(ev){var t=ev.target.closest('[data-site],[data-cat],[data-user],[data-app],[data-clear],button[id]');if(!t)return;
     if(t.dataset.clear){F[t.dataset.clear]='';return load();}
     if(t.dataset.site!=null){F.site=t.dataset.site;return load();}if(t.dataset.cat!=null){F.cat=t.dataset.cat;return load();}if(t.dataset.user!=null){F.user=t.dataset.user;return load();}if(t.dataset.app!=null){F.app=t.dataset.app;return load();}

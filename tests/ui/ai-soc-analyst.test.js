@@ -40,8 +40,10 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     bw_risky: [{ cat: 'Proxy Avoidance', site: 'free-proxy.example', blk: 10, ok: 30, u: 3 }], bw_new: [{ site: 'new-saas.example', first: '2026-10-31 14:00:00', n: 60, u: 9, cat: 'Business' }],
     bw_apps: [{ app: 'Tor ' + XSS, cat: 'Proxy', n: 12, blk: 12, bytes: 1000, u: 1 }, { app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }], bw_users: [{ who: 'nora.syn', n: 1200 }] };
   const BWQ = []; const ch = { query: async (sql) => { const t = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; BWQ.push(t); return (BWR[t] || []).map((x) => Object.assign({}, x)); } };
+  // Dynamics 365 performance through the real engine (synthetic telemetry), for the card and the copilot's dynamics_performance tool
+  const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -50,6 +52,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
+    if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/soc/usecases') return json(200, UCV());
     if (u.pathname === '/api/soc/fortimanager/fleet') return json(200, FLEET);
     if (u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await api.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
@@ -108,6 +111,14 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('bw1', 'browsing_traffic', {})]), say('Yes: 30 proxy-avoidance requests to free-proxy.example were let through - block the Proxy Avoidance category in the web filter profile.')];
     await p.click('[data-bwq="gap"]');
     ok(await wait(p, () => /30 proxy-avoidance requests/.test(document.getElementById('chat').textContent) && /read: browsing_traffic/.test(document.getElementById('chat').textContent)), 'Anything risky let through? answered from the browsing counts');
+    // Dynamics 365 performance: the card (where, counts, findings with what to do - no person, the hostile form name nowhere as
+    // markup) and a one-click question answered from dynamics_performance (the model gets no person's name)
+    ok(await wait(p, () => !document.getElementById('dpc').hidden && /One form is slow for everyone/.test(document.getElementById('dpb').textContent)), 'the Dynamics performance card');
+    const dpb = await p.textContent('#dpb');
+    ok(/p95 form load 1,600 ms \(normally 1,500 ms\) · 1 slow form\(s\) · 2 slow quer\(ies\) · 1 person\(s\) slower than usual · 1 heavy batch job\(s\) in business hours/.test(dpb) && /Ask the Dynamics partner to trace this form/.test(dpb) && !/nora\.syn|sara\.syn/.test(dpb) && !(await p.evaluate(() => window.__xss)), 'counts and findings; no person; no markup');
+    script = [turn([use('dp1', 'dynamics_performance', {})]), say('PayrollReport is slow for everyone (p95 9,000 ms against 2,000 ms) - its query costs most; ask the partner to trace it.')];
+    await p.click('[data-dpq="why"]');
+    ok(await wait(p, () => /PayrollReport is slow for everyone/.test(document.getElementById('chat').textContent) && /read: dynamics_performance/.test(document.getElementById('chat').textContent)), 'Why is Dynamics slow? answered from dynamics_performance');
     // a draft
     script = [turn([use('d1', 'get_alert', { id: a1.id })]), say('AI DRAFT - review before use\nINCIDENT REPORT\nSummary: brute force then success for dave (' + a1.id + ').\nRoot cause: not yet established.')];
     await p.selectOption('#dk', 'incident_report'); await p.click('#draft');
@@ -129,6 +140,10 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     WHO = { user: 'omar.syn', role: 'operator' };
     const r403 = await p.evaluate(() => fetch('/api/soc/soc/analyst/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto: false }) }).then((r) => r.status));
     ok(r403 === 403 && state.collection('soc_ai_settings').get('settings').auto === true, 'the engine refuses an operator (403), the setting unchanged');
+    // Dynamics 365 performance not connected: what to connect, no questions
+    DPX.cleanup(); DPX = dynPerf({ configured: false }); await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('dpc').hidden && /Not connected yet/.test(document.getElementById('dpb').textContent)) && !(await p.$('[data-dpq]')), 'Dynamics performance not connected: what to connect');
+    DPX.cleanup();
     // viewer
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url);
     ok(await wait(p, () => /for analysts and above/.test(document.getElementById('err').textContent)), 'a viewer is refused with the reason (PDPL)');

@@ -31,6 +31,14 @@ const CALLS = [];
 const ch = { query: async (sql, p) => { const tag = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; CALLS.push({ tag, p }); return (A[tag] || []).map((r) => Object.assign({}, r)); } };
 const routes = {}; bw.register({ route: (m, pth, fn) => { routes[m + ' ' + pth] = fn; } }, { ch, now: () => Date.now(), config: {} });
 let ROLE = 'operator';
+// Dynamics 365 performance through the real engine over SYNTHETIC telemetry; DPALL makes every form slower at once
+const DPF = require(path.join(SIEM, 'tests/dynamics-perf-fixtures')), { fakeApi, tmpDir, quietLog } = require(path.join(SIEM, 'tests/soc-fakes')), { createState } = require(path.join(SIEM, 'engine/soc/state'));
+const dpDir = tmpDir(), dpW = DPF.world(), dpAll = DPF.world();
+dpAll["by key = 'all', day"] = DPF.days('all', [1500, 1520, 1480, 1510, 1500, 1495, 1505], 6000, 300);
+dpAll['by key = f, day'] = [...DPF.days('CustTable', [800, 820, 790, 810, 805, 800, 815], 4000), ...DPF.days('PayrollReport', [2000, 2100, 1900, 2050, 2000, 1950, 2100], 9000), ...DPF.days('LedgerJournal', [1000, 1020, 990, 1010, 1000, 1005, 995], 5000)];
+let DPALL = false, DPCONF = true;
+const mkDp = (W) => { const a = fakeApi({ realRanks: true }), d = path.join(dpDir, String(Math.random()).slice(2)); fs.mkdirSync(d); require(path.join(SIEM, 'engine/netops/dynamics-perf')).register(a, { state: createState({ dir: d, log: quietLog }), log: quietLog, config: { _paths: { secrets: path.join(d, 'secrets.json') }, secrets: {} }, now: () => DPF.NOW, dynPerfFetch: DPF.fakeFetch(W, []) }); return a; };
+const dpApi = mkDp(dpW), dpApiAll = mkDp(dpAll), dpNone = mkDp(dpW);
 const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
 
 (async () => {
@@ -42,6 +50,7 @@ const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
       const ctx = { query: Object.fromEntries(url.searchParams), body: b ? JSON.parse(b) : {}, role: ROLE, user: ROLE + '.syn', path: u, ok: (x) => { out = [200, x]; return out; }, fail: (s, m) => { out = [s, { error: m }]; return out; },
         need: (r) => { if ((RANK[ROLE] || 0) < RANK[r]) { out = [403, { error: 'requires role ' + r }]; return false; } return true; }, audit() {} };
       await routes[key](ctx); json(out[0], out[1]); }); return; }
+    if (u === '/api/soc/netops/dynamics/perf') return (DPCONF ? (DPALL ? dpApiAll : dpApi) : dpNone).call('GET', u, { role: ROLE, user: ROLE + '.syn' }).then((x) => json(x.status, x.body));
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     const f = path.join(DASH, u.replace(/^\/dashboards\//, '')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'application/javascript' : f.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -75,6 +84,15 @@ const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
     await p.click('#users tr[data-user="nora.syn"]'); ok(await wait(p, () => /user: nora\.syn/.test(document.getElementById('flt').textContent)), 'a user chip');
     ok(CALLS.some((c) => c.tag === 'bw_apps' && c.p.user.value === 'nora.syn') && CALLS.some((c) => c.tag === 'bw_sites' && c.p.user.value === 'nora.syn'), 'one person: their sites and applications');
     await p.click('[data-clear="user"]'); await wait(p, () => !/user:/.test(document.getElementById('flt').textContent));
+    // Dynamics 365 and the internet line: normal (forms / people, not the line); everything slower → the applications that used the line
+    await Promise.all([dpApi, dpApiAll].map((a) => a.call('PUT', '/api/soc/netops/dynamics/perf/settings', { role: 'admin', user: 'ada.syn', body: DPF.SET })));
+    await p.reload(); ok(await wait(p, () => !document.getElementById('dpcard').hidden && /Slowest loads \(p95\)/.test(document.getElementById('dp').textContent)), 'the Dynamics card');
+    ok(/Particular forms are slow for everyone[^]*the internet line is not the cause/.test(await p.textContent('#dp')) && !/nora\.syn/.test(await p.textContent('#dp')), 'forms slow: not the line; no person');
+    DPALL = true; const p2 = await p.context().newPage(); p2.on('pageerror', (x) => errs.push(x.message)); await p2.goto(p.url());
+    ok(await wait(p2, () => /Every form is slower at once/.test(document.getElementById('dp').textContent) && /YouTube/.test(document.getElementById('dp').textContent)), 'everything slower: the applications on the line');
+    const d2 = await p2.textContent('#dp'); ok(/YouTube\s*5\.0 GB/.test(d2) && /SD-WAN rule or traffic shaping/.test(d2) && /a second person approves/.test(d2) && !(await p2.evaluate(() => window.__xss)), 'data moved, the fix as a plan; no markup');
+    await p2.click('#dp tr[data-app="YouTube"]'); ok(await wait(p2, () => /app: YouTube/.test(document.getElementById('flt').textContent)), 'an application row filters the page'); await p2.close(); DPALL = false;
+    DPCONF = false; const p3 = await p.context().newPage(); await p3.goto(p.url()); ok(await wait(p3, () => /Monitoring and telemetry parameters/.test(document.getElementById('dp').textContent)), 'not connected: what to connect'); await p3.close(); DPCONF = true;
     // live refresh and pause
     const before = CALLS.filter((c) => c.tag === 'bw_tot').length;
     ok(await wait(p, (b) => true, before, 100), 'tick');
@@ -96,7 +114,7 @@ const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
     ok(/"h": "browsing-monitor.html"/.test(nav) && /browsing-monitor\.html/.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(/browsing: 'browsing-monitor\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-menu.js'), 'utf8')) && /browsing: 'browsing-monitor\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-early.js'), 'utf8')), 'the portal\'s Browsing Traffic opens this page');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); }
+  } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n);
   process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });

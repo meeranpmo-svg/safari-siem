@@ -23,6 +23,7 @@
  </div>
  <section class="card"><h2>Log sources the use cases need <span class="c">active = configured and receiving now</span></h2><div class="tw" id="src"></div></section>
  <section class="card" id="bwc" hidden><h2>Browsing traffic &amp; web filtering <span class="c">the last 24 hours from the web-filter logs, and the use cases that read them - counts only (names are on Browsing Traffic for operators, PDPL)</span></h2><div id="bw"></div></section>
+ <section class="card" id="dpc" hidden><h2>Dynamics 365 performance <span class="c">application performance beside the security use cases - each form and user against its own 7-day normal, from the Dynamics telemetry; counts only</span></h2><div id="dp"></div></section>
  <section class="card"><h2>Machine learning &amp; AI beside the rules</h2><div class="an" id="an"></div></section>
  <section class="card"><h2>Use cases <span class="c" id="cnt"></span></h2>
   <div class="chips" id="chips"></div>
@@ -64,6 +65,24 @@
       + (U.some(function (u) { return !/^active/.test(u.status); }) ? '<p class="sm">To give them their data: ' + esc((V.coverage.by_source.filter(function (s) { return s.id === 'webfilter'; })[0] || {}).connect || '') + '</p>' : '');
     h += '<div class="row" style="gap:10px;margin-top:6px">' + (U.length ? '<button type="button" data-src="webfilter">Show the web filtering use cases</button>' : '') + '<a class="sm" href="browsing-monitor.html">Browsing Traffic →</a></div>';
     $('bw').innerHTML = h;
+  }
+  // Dynamics 365 performance (GET /netops/dynamics/perf): where a slowdown sits and the findings - counts only, no person
+  var DP = null;
+  function loadDp() { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/dynamics/perf'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not readable: no card */ } DP = x.status === 200 && j ? j : null; drawDp(); };
+    x.onerror = x.ontimeout = function () { DP = null; drawDp(); /* the engine did not answer: no card */ }; x.send(); }
+  function drawDp() {
+    if (!DP) { $('dpc').hidden = true; return; } $('dpc').hidden = false;
+    if (!DP.configured) { $('dp').innerHTML = '<p class="sm mut">' + esc(DP.note || 'Dynamics 365 telemetry is not connected yet.') + '</p><a class="sm" href="dynamics-performance.html">Dynamics 365 Performance →</a>'; return; }
+    var K = DP.kpis || {}, F = DP.findings || [], top = F.filter(function (f) { return f.id === 'everything'; })[0], where = top ? 'Everything is slower at once - the Microsoft service or the network path (Dynamics 365 Slowness - Fix).'
+      : F.some(function (f) { return /^form:/.test(f.id); }) ? 'Particular forms are slow for everyone - their queries, for the Dynamics partner.' : F.some(function (f) { return f.id === 'user' || /^user:/.test(f.id); }) ? 'Some people are slower than their colleagues on the same forms - their PC or connection.' : 'No slowdown against the normal.';
+    var SV = { high: 'bad', medium: 'warn', low: 'info' };
+    $('dp').innerHTML = '<div class="k">' + tile('Slowest loads (p95)', K.p95_ms == null ? '–' : K.p95_ms + ' ms', K.p95_normal != null ? 'normally ' + K.p95_normal + ' ms' : 'learning its normal', K.p95_ms != null && K.p95_normal != null && K.p95_ms > K.p95_normal * 1.5 ? 'warn' : 'ok', null)
+      + tile('Slow forms', K.slow_forms || 0, 'slower than their own normal', K.slow_forms ? 'warn' : 'ok', null) + tile('Slow queries', K.slow_queries || 0, 'over the threshold in 24 h', K.slow_queries ? 'warn' : 'ok', null)
+      + tile('People slower than usual', K.users_slower || 0, 'a count - who is on Dynamics 365 Performance', K.users_slower ? 'warn' : 'ok', null) + tile('Heavy batch in business hours', K.batch_in_business_hours || 0, 'to reschedule', K.batch_in_business_hours ? 'warn' : 'ok', null) + '</div>'
+      + '<p class="sm"><b>' + esc(where) + '</b></p>'
+      + (F.length ? '<ul class="sm">' + F.slice(0, 5).map(function (f) { return '<li>' + pill(f.severity, SV[f.severity] || '') + ' ' + esc(f.title) + (f.form || f.batch ? ': <b>' + esc(f.form || f.batch) + '</b>' : '') + ((f.todo || [])[0] ? ' <span class="mut">- ' + esc(f.todo[0]) + '</span>' : '') + '</li>'; }).join('') + '</ul>' : '')
+      + '<div class="row" style="gap:10px"><a class="sm" href="dynamics-performance.html">Dynamics 365 Performance →</a><a class="sm" href="dynamics-diagnosis.html">Dynamics 365 Slowness - Fix →</a></div>';
   }
   function draw() {
     var K = V.kpis, C = window.zybCharts; $('up').textContent = 'built ' + String(V.at).slice(11, 16) + ' UTC';
@@ -107,6 +126,6 @@
     if (t.hasAttribute('data-chip')) F.st = t.getAttribute('data-chip'); else if (t.hasAttribute('data-st')) { F.st = t.getAttribute('data-st'); $('list').scrollIntoView({ behavior: 'smooth' }); } else { F.src = t.getAttribute('data-src'); $('fs').value = F.src; $('list').scrollIntoView({ behavior: 'smooth' }); }
     drawList(); });
   $('q').addEventListener('input', function () { if (V) drawList(); }); $('ft').addEventListener('change', function () { F.tac = $('ft').value; drawList(); }); $('fs').addEventListener('change', function () { F.src = $('fs').value; drawList(); });
-  $('rf').addEventListener('click', function () { load(); loadBw(); }); load(); loadBw();
+  $('rf').addEventListener('click', function () { load(); loadBw(); loadDp(); }); load(); loadBw(); loadDp();
 })();
 </script></body></html>

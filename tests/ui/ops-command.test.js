@@ -50,6 +50,8 @@ const API = {
     risky: { allowed: 30, blocked: 22, gaps: [{ category: 'Proxy Avoidance', site: 'free-proxy.example <img src=x onerror=alert(14)>', allowed: 30, blocked: 10 }] }, unusual: [{ who: 'nora.syn' }] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
+// Dynamics 365 performance through the real engine (synthetic telemetry): a form slow for everyone, one person slower
+const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -60,6 +62,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
       json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'FGT-SYN-01' ? { state: 'receiving', last_log: Date.now(), events_24h: 9 } : { state: 'silent', why: 'no log for 12 h <b>x</b>' })) }); }); return; }
     if (u === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'Start with FGT-SYN-01 <img src=x onerror=alert(5)>', proposed: ['FGCH-000005', 'NAC-00002', 'SUP-00003'] }); }); return; }
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
+    if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
     if (API[u]) return json(200, API[u]);
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -98,7 +101,15 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html,usecase-library.html,browsing-monitor.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html,usecase-library.html,browsing-monitor.html,dynamics-performance.html', 'every tile names its module');
+  // Dynamics 365 performance: the p95 tile, the panel says where the slowdown sits with counts, the findings on the attention list
+  // with what to do - and no person's name (an operator's view carries them; the summary never shows them)
+  ok(/Dynamics 365 p95 1,600 ms p95 form load · normally 1,500 ms/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the Dynamics performance tile');
+  const dpp = await p.textContent('#p-dperf');
+  ok(/One form is slow for everyone who opens it/.test(dpp) && /1 slow form\(s\) · 2 slow quer\(ies\) · 1 person\(s\) slower than usual · 1 heavy batch job\(s\) in business hours/.test(dpp) && await p.$eval('#p-dperf', (e) => e.getAttribute('data-go')) === 'dynamics-performance.html', 'the Dynamics performance panel: where, counts');
+  const dpa = await p.$$eval('#att .act', (L) => L.filter((a) => /Dynamics 365 · /.test(a.textContent)).map((a) => a.textContent).join('\n'));
+  ok(/A form is slower than its own normal/.test(dpa) && /Ask the Dynamics partner to trace this form/.test(dpa) , 'Dynamics findings with what to do on the attention list');
+  ok(!/nora\.syn|omar\.syn|sara\.syn/.test(dpp + dpa), 'no person named in the Dynamics panel or findings');
   // browsing traffic: the tile, the top sites allowed / blocked, the policy gaps and risky applications on the attention list
   ok(/Web requests 24 h 12,000 5% blocked · 140 users · 30 risky allowed/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the browsing tile');
   ok(await p.$eval('#p-web', (e) => /900 sites · 140 users · top apps: YouTube, Tor · 30 risky allowed/.test(e.textContent)) && JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-web')).data.datasets.map((d) => d.data))) === '[[3000,30],[0,10]]', 'the browsing panel: top sites allowed / blocked');
@@ -179,6 +190,10 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   // Dynamics 365 up again but the service slower than its own normal: amber "slow", the finding names the provider's side
   const dynS = API['/api/soc/netops/synthetic'].checks[1]; Object.assign(dynS, { status: 'up', where: { verdict: 'normal' }, last: { ok: true } }); await back();
   ok(/Dynamics 365 slow/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && /Dynamics 365 is answering slower than usual/.test(await p.$eval('#att', (e) => e.innerText)) && /provider's side/.test(await p.$eval('#att', (e) => e.innerText)), 'Dynamics slower on the service side: amber, said with the figures');
+  // Dynamics 365 performance not connected: a quiet note with what to connect, no tile, no alarm
+  DPX.cleanup(); DPX = dynPerf({ configured: false }); await back();
+  ok(/Not connected yet/.test(await p.textContent('#p-dperf')) && /Monitoring and telemetry parameters/.test(await p.textContent('#p-dperf')) && !/Dynamics 365 p95/.test(await p.$eval('#kp', (e) => e.innerText)), 'Dynamics performance not connected: what to connect');
+  DPX.cleanup();
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

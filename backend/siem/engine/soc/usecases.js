@@ -129,6 +129,7 @@ function register(api, deps) {
       { id: 'xdr', name: 'XDR incident correlation', how: 'Joins alerts from every source into one incident per attack, with the ATT&CK chain and a score', on: !!deps.xdr, page: 'soc-xdr.html' },
       { id: 'ndr', name: 'Network detection (NDR)', how: 'Machine learning on traffic: beaconing, unusual outbound volume, lateral movement, new countries', on: !!(deps.ndrApi || deps.ndr), page: 'ndr.html' },
       { id: 'browsing', name: 'Browsing analytics', how: 'From the web-filter logs: risky categories let through (policy gaps), first-seen sites against 7 days, and each user\'s hourly volume against their own 7-day average - indicators, not proof', on: !!deps.ch, page: 'browsing-monitor.html' },
+      { id: 'dynperf', name: 'Dynamics 365 performance', how: 'Machine learning on the Dynamics 365 telemetry: each form and each user against its own 7-day normal (a robust z-score), then where a slowdown sits - one user, one form, or the service / network path - with slow queries ranked by total time', on: !!(deps.dynPerf && typeof deps.dynPerf.configured === 'function' && deps.dynPerf.configured()), page: 'dynamics-performance.html' },
       { id: 'triage', name: 'AI alert triage', how: 'The AI SOC Analyst reads each new alert, its history and context, and drafts a verdict a person accepts', on: !!deps.copilot, page: 'ai-soc-analyst.html' },
     ];
     return buildUseCases({ rules: rules(), alerts, sources, playbooks: pbs, analytics, now: (deps.now || Date.now)() });
