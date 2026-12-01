@@ -11,6 +11,11 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>', T0 = Date.now(), day = (d) => new Date(T0 + d * 86400000).toISOString().slice(0, 10);
 const FW = (name, o) => Object.assign({ name, serial: 'FG' + name.length, site: 'Riyadh', model: 'FortiGate-60F', firmware: '7.2.8', health: 'ok', conn: 'up', conf: 'in-sync', ha_mode: 'standalone', ha_members: [], links: [], findings: [], z: {}, res: { cpu: 20, mem: 40 },
   licences: [{ name: 'forticare', expires: day(200) }, { name: 'antivirus', expires: day(45) }] }, o || {});
+let DYNV = { checks: [
+  { id: 'dyn365-syn', name: 'Dynamics 365 - syn-live.operations.dynamics.com', app: 'Microsoft Dynamics 365', url: 'https://syn-live.operations.dynamics.com/', status: 'up', d1: { uptime_pct: 99.9 }, last: { ok: true },
+    where: { verdict: 'network', text: 'The network is slower: round trip 240 ms (normally 90 ms) - check the internet link', rtt_now: 240, rtt_base: 90, wait_now: 310, wait_base: 300 }, recent: [] },
+  { id: 'ms-signin', name: 'Microsoft sign-in <img src=x onerror=window.PWN=1>', app: 'Microsoft Dynamics 365', url: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration', status: 'up', d1: { uptime_pct: 100 }, last: { ok: true }, where: { verdict: 'normal', text: 'As usual' }, recent: [] },
+  { id: 'syn-other', name: 'Other app', app: 'Other', url: 'https://other.syn.test/', status: 'down', d1: {}, last: { ok: false }, recent: [] }] };
 let SSOCFG = { enabled: true, provider: 'ADFS', issuer: 'https://sts.synthetic.test/adfs', clientId: 'syn', hasSecret: true, requireMfa: true, defaultRole: 'viewer', roleMap: { 'SENTRA-Net': 'operator', 'SENTRA-NetAdm': 'admin', 'SENTRA-View': 'viewer' } };
 let CONNECTED = true, WHO = { user: 'op.syn', role: 'operator' }; const POSTS = []; let FCH = [];
 const H3CFW = { kpis: { switches: 4, behind: 1, no_target: 1, open_plans: 1 }, models: [{ model: 'S5130S-28S-EI', switches: 3, releases: { R6616P01: 1, R6728: 2 }, target: 'R6728', behind: 1 }, { model: 'S6520X-30QC-EI', switches: 1, releases: { R6635: 1 }, target: null, behind: 0 }],
@@ -30,6 +35,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/netops/tasks') return body((x) => j(200, { id: 'NCH-1', status: 'proposed', device: x.device }));
     if (u === '/api/soc/netops/ncm/backup') return body(() => j(200, { started: true }));
     // single sign-on (synthetic): administrators read the sign-in configuration, operators the AD group mapping
+    if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
     if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
     if (u === '/api/itam/sso-groups') return WHO.role === 'viewer' ? j(403, { error: 'requires operator' }) : j(200, { open: { id: 'SSG-000003', status: 'proposed', by: 'omar.syn' }, applied: { mappings: [{ group: 'SENTRA-Net', role: 'operator' }, { group: 'SENTRA-NetAdm', role: 'admin' }] } });
     if (u === '/api/soc/netops/estate') return j(200, E.createEstate(deps()).build());
@@ -60,6 +66,10 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     await p.waitForFunction(() => /FGCH-000001/.test(document.getElementById('chg').textContent), null, { timeout: 8000 });
     const pr = POSTS.find((x) => x[1] === '/api/soc/fortimanager/changes'); ok(pr && pr[2].type === 'firmware-upgrade' && pr[2].devices.join() === 'FW-SYN-JED' && pr[2].version === '7.2.8' && pr[2].window === '2026-12-05T02:00' && pr[2].rollback === 'previous image (synthetic)' && /approved FortiOS/.test(pr[2].reason), 'propose from a FortiGate row: ' + JSON.stringify(pr && pr[2]));
     ok(!(await p.$('[data-dec]')), 'an operator sees no Approve');
+    // Microsoft Dynamics 365: slow on the network side - the tile, the figures against its normal, its two checks only, the name as text
+    await p.waitForSelector('#dync:not([hidden])'); const dy = await p.textContent('#dync');
+    ok(/Dynamics 365\s*slow\s*round trip 240 ms · wait 310 ms/.test(await p.$eval('#kp', (e) => e.innerText)), 'the Dynamics tile');
+    ok(/Network round trip 240 ms \(normally 90 ms\) · service wait 310 ms \(normally 300 ms\)/.test(dy) && /The network path to Dynamics 365 is slower than usual/.test(dy) && !/Other app/.test(dy) && /<img src=x/.test(dy) && !(await p.evaluate(() => window.PWN)), 'the Dynamics card: figures, the finding, only its checks, names as text');
     // single sign-on, operator: the AD group mapping (2 groups) and the proposal waiting; the on / off switch is for administrators
     await p.waitForSelector('#ssoc:not([hidden])'); let so = await p.textContent('#ssoc');
     ok(/2 AD group\(s\) mapped · SSG-000003 proposed/.test(so) && /1 admin/.test(so) && /1 operator/.test(so) && /AD group mapping SSG-000003 waiting for a second administrator/.test(so), 'SSO for an operator: ' + so.replace(/\s+/g, ' ').slice(0, 160));
@@ -86,6 +96,8 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     ok(/On · ADFS · 3 AD group\(s\) mapped/.test(sa) && /MFA required/.test(sa) && /in no mapped group gets the viewer role/.test(sa) && /Single sign-on\s*on\s*ADFS · MFA required/.test(await p.$eval('#kp', (e) => e.innerText)), 'SSO for an administrator: on, provider, MFA, the default-role risk');
     await p.close(); SSOCFG = {}; p = await open(); await p.waitForSelector('#ssoc:not([hidden])');
     ok(/Not set up: people sign in with platform accounts and 2FA/.test(await p.textContent('#ssoc')), 'SSO not set up: how, and accounts with 2FA stay'); await p.close();
+    // no Dynamics check (or the synthetic engine not reachable): no card
+    const keepDyn = DYNV; DYNV = null; p = await open(); await p.waitForTimeout(800); ok(await p.$eval('#dync', (x) => x.hidden) && !/Dynamics 365/.test(await p.$eval('#kp', (e) => e.innerText)), 'no Dynamics check: no card, no tile'); await p.close(); DYNV = keepDyn;
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.waitForTimeout(600); ok(await p.$eval('#ssoc', (x) => x.hidden), 'a viewer: no sign-in card (neither is readable)'); await p.close();
     CONNECTED = false; p = await open(); ok(/Nothing connected yet/.test(await p.textContent('#none')) && /connect FortiManager/.test(await p.textContent('#none')), 'nothing connected: where to connect'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "network-estate.html"') && / network-estate\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');

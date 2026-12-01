@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -213,24 +213,14 @@
 
     // MICROSOFT DYNAMICS 365: up / down, the last runs split into network round trip and service wait, and where the time goes
     // (the last 2 hours against each check's own 7 days). Read only: GET-only checks of the front door and the sign-in, no Dynamics data
-    var sy = R.syn;
-    if (on(SRC[14]) && sy && sy.ok && sy.v) {
-      var DC = (sy.v.checks || []).filter(function (c) { return /dynamics 365/i.test(c.app || '') || /\.dynamics\.com/i.test(c.url || ''); });
-      if (DC.length) {
-        var front = DC.filter(function (c) { return /\.dynamics\.com/i.test(c.url || ''); })[0] || DC[0], down = DC.filter(function (c) { return c.status === 'down'; }), w = front.where || {};
-        k.dyn = down.length ? 'down' : front.status === 'pending' ? 'starting' : (w.verdict === 'service' || w.verdict === 'network' || w.verdict === 'both') ? 'slow' : 'up';
-        k.dync = down.length ? 'bad' : k.dyn === 'slow' ? 'warn' : k.dyn === 'up' ? 'ok' : '';
-        k.dyns = w.rtt_now != null ? 'round trip ' + w.rtt_now + ' ms · wait ' + w.wait_now + ' ms' : (front.d1 && front.d1.uptime_pct != null ? front.d1.uptime_pct + '% up 24 h' : 'measuring');
-        var WL = { normal: 'as usual', network: 'network slower', service: 'service slower', both: 'network and service slower', down: 'failing', learning: 'learning its normal' };
-        g.push(panel('dyn', 'Microsoft Dynamics 365', k.dync, (down.length ? down.map(function (c) { return c.name; }).join(', ') + ' failing' : WL[w.verdict] || 'measuring') + (front.d1 && front.d1.uptime_pct != null ? ' · ' + front.d1.uptime_pct + '% available 24 h' : ''), 'synthetic.html'));
-        var RR = (front.recent || []).filter(function (x) { return x.ok && x.rtt != null && x.wait != null; }).slice(-20);
-        later.push(function () { if (!RR.length) return C.empty($('c-dyn'), 'No timed run yet - the first ones are within 2 minutes');
-          C.bars($('c-dyn'), RR.map(function (x) { return new Date(x.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }), [{ label: 'Network round trip (ms)', data: RR.map(function (x) { return x.rtt; }), color: C.color('acc') }, { label: 'Service wait (ms)', data: RR.map(function (x) { return x.wait; }), color: C.color('purple') }],
-            { stacked: true, onClick: function () { go('synthetic.html'); } }); });
-        down.forEach(function (c) { att.push({ sev: 'high', src: 'Dynamics 365', t: c.name + ' is failing' + (c.last && c.last.error ? ': ' + c.last.error : ''), fix: /login\.microsoftonline/i.test(c.url || '') ? 'Microsoft sign-in is not answering from here - people cannot sign in to Dynamics either; check the internet link, then Microsoft 365 service health' : 'Check the internet link and the FortiGate path to *.dynamics.com, then the Dynamics service health in the Power Platform / Lifecycle Services admin centre', page: 'synthetic.html' }); });
-        if (!down.length && (w.verdict === 'service' || w.verdict === 'both')) att.push({ sev: 'medium', src: 'Dynamics 365', t: 'Dynamics 365 is answering slower than usual', fix: w.text + ' - raise it with Microsoft / the Dynamics partner with these figures', page: 'synthetic.html' });
-        if (!down.length && (w.verdict === 'network' || w.verdict === 'both')) att.push({ sev: 'medium', src: 'Dynamics 365', t: 'The network path to Dynamics 365 is slower than usual', fix: w.text, page: 'synthetic.html' });
-      }
+    var sy = R.syn, DY = on(SRC[14]) && sy && sy.ok && window.zybDyn ? window.zybDyn.summary(sy.v) : null;
+    if (DY) {
+      k.dyn = DY.tile.v; k.dync = DY.tile.tone; k.dyns = DY.tile.sub;
+      g.push(panel('dyn', 'Microsoft Dynamics 365', k.dync, DY.foot, 'synthetic.html'));
+      later.push(function () { var RR = DY.runs; if (!RR.length) return C.empty($('c-dyn'), 'No timed run yet - the first ones are within 2 minutes');
+        C.bars($('c-dyn'), RR.map(function (x) { return new Date(x.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }), [{ label: 'Network round trip (ms)', data: RR.map(function (x) { return x.rtt; }), color: C.color('acc') }, { label: 'Service wait (ms)', data: RR.map(function (x) { return x.wait; }), color: C.color('purple') }],
+          { stacked: true, onClick: function () { go('synthetic.html'); } }); });
+      DY.findings.forEach(function (f) { att.push({ sev: f.sev, src: 'Dynamics 365', t: f.t, fix: f.fix, page: f.page }); });
     }
 
     // the AI engineers' open work, both engines
