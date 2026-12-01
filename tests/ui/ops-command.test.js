@@ -29,6 +29,9 @@ const API = {
   // firmware: H3C against the target per model, the upgrade plans of both (one failed, one waiting for approval)
   '/api/soc/netops/h3c/firmware': { kpis: { switches: 6, behind: 2, no_target: 1, open_plans: 1 }, plans: [{ id: 'H3FW-000001', status: 'proposed', target: 'R6728', names: ['SYN-ACC-A'] }, { id: 'H3FW-000002', status: 'failed', target: 'R6728', names: ['SYN-ACC-B'], error: 'not on R6728 48 h after the upgrade: SYN-ACC-B <img src=x onerror=alert(7)>' }] },
   '/api/soc/fortimanager/changes': { changes: [{ id: 'FGCH-000009', type: 'firmware-upgrade', status: 'verifying', version: '7.2.10', devices: ['FGT-SYN-02'] }, { id: 'FGCH-000008', type: 'install-package', status: 'failed', devices: ['FGT-SYN-01'] }] },
+  // single sign-on (synthetic): on, AD FS, MFA not required, four groups mapped, a mapping waiting for a second administrator
+  '/auth/admin/config': { sso: { enabled: true, provider: 'ADFS <img src=x onerror=alert(8)>', issuer: 'https://sts.synthetic.test/adfs', clientId: 'syn', hasSecret: true, requireMfa: false, defaultRole: 'none', roleMap: { 'SENTRA-Admins': 'admin', 'SENTRA-Ops': 'operator', 'SENTRA-View': 'viewer', 'SENTRA-View2': 'viewer' } } },
+  '/api/itam/sso-groups': { open: { id: 'SSG-000002', status: 'proposed', by: 'omar.syn', mappings: [{ group: 'SENTRA-Audit', role: 'viewer' }] }, applied: null },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
@@ -79,7 +82,13 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html', 'every tile names its module');
+  // single sign-on: on / off with the provider and MFA, the AD groups per role, what needs attention - read only, the provider name stays text
+  const kss = await p.$eval('#kp', (e) => e.innerText.replace(/\s+/g, ' '));
+  ok(/Single sign-on on ADFS <img src=x onerror=alert\(8\)> · MFA not required/.test(kss) && await p.$eval('#kp .t[data-go="sso-access.html"]', (t) => /\bbad\b/.test(t.className)), 'the SSO tile: on, provider, MFA not required - red');
+  ok(await p.$eval('#p-sso', (e) => /On · ADFS .* · 4 AD group\(s\) mapped · SSG-000002 proposed/.test(e.textContent)) && JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-sso')).data.datasets[0].data)) === '[1,1,2]', 'the SSO panel: groups per role (admin, operator, viewer)');
+  const ats = await p.$eval('#att', (e) => e.innerText);
+  ok(/Sign-in · Single sign-on does not require MFA/.test(ats) && /AD group mapping SSG-000002 waiting for a second administrator/.test(ats) && !/no AD group is mapped/.test(ats), 'SSO on the attention list');
   // firmware: on target across FortiGates and H3C, the panel by vendor, what needs attention (behind, no target, waiting, a failed plan)
   const kpt = await p.$eval('#kp', (e) => e.innerText.replace(/\s+/g, ' '));
   ok(/Firmware on target 3\/8 3 behind the target · 2 plan\(s\) open/.test(kpt), 'the firmware tile: ' + kpt.slice(-120));
@@ -123,6 +132,12 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   WHOROLE = 'viewer'; const nq = dutyQ.length; await p.goto('http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1'); await p.waitForFunction(() => /analysts and above/.test(document.getElementById('aiw').innerText));
   ok(await p.$eval('#aiask', (e) => e.hidden) && !dutyQ.slice(nq).some((e) => ['fortigate', 'nac', 'ndr'].includes(e)), 'viewer: no AI questions, the engineers\' work not even read');
   ok(!(await p.evaluate(() => /FGT-SYN-01 offline|Firewall<\/b>/.test(document.getElementById('aiw').innerHTML))), 'viewer: the security engineers\' work is not shown');
+  // not set up: says how, the local accounts with 2FA stay the way in; then a viewer (neither readable): no panel
+  const keepCfg = API['/auth/admin/config']; API['/auth/admin/config'] = { sso: {} }; await back();
+  ok(/Not set up: people sign in with platform accounts and 2FA/.test(await p.textContent('#p-sso')) && /Single sign-on not set up/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'SSO not set up: what to do');
+  const keepG = API['/api/itam/sso-groups']; delete API['/auth/admin/config']; delete API['/api/itam/sso-groups']; await back();
+  ok(!(await p.$('#p-sso')) || /not installed|404/.test(await p.textContent('#p-sso')), 'SSO not readable: no misleading panel');
+  API['/auth/admin/config'] = keepCfg; API['/api/itam/sso-groups'] = keepG; await back();
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
