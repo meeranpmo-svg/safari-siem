@@ -492,7 +492,7 @@ test('SSL VPN and FortiToken: who is connected, without a second factor, the tok
 test('remove the FortiManager connection: address, ADOMs, pin, write switch and both keys gone; standalone FortiGates and allow / block lists kept; admin only, audited', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmgrm-')), cfgFile = path.join(dir, 'config.json'), secFile = path.join(dir, 'secrets.json');
   const FPX = Array.from({ length: 32 }, () => 'AB').join(':');
-  const fm = { enabled: true, base_url: 'https://10.0.100.2', adoms: ['root'], tls_fingerprint: FPX, write_enabled: true, direct: [{ name: 'FGT-HQ', host: '10.0.100.2', port: 4443, tls_fingerprint: FPX }], access_lists: [{ id: 'web', kind: 'url', adom: 'standalone', target: '3' }] };
+  const fm = { enabled: true, base_url: 'https://10.0.100.2', adoms: ['root'], tls_fingerprint: FPX, write_enabled: true, firmware_targets: ['FortiGate-100F=7.2.10'], direct: [{ name: 'FGT-HQ', host: '10.0.100.2', port: 4443, tls_fingerprint: FPX }], access_lists: [{ id: 'web', kind: 'url', adom: 'standalone', target: '3' }] };
   fs.writeFileSync(cfgFile, JSON.stringify({ fortimanager: fm })); fs.writeFileSync(secFile, JSON.stringify({ fortimanager: { api_key: 'fmg-read-syn', write_key: 'fmg-write-syn', direct: { 'FGT-HQ': 'read-hq' } } }));
   const config = { fortimanager: JSON.parse(JSON.stringify(fm)) }; Object.defineProperty(config, '_paths', { value: { config: cfgFile, secrets: secFile } });
   Object.defineProperty(config, 'secrets', { value: { fortimanager: { api_key: 'fmg-read-syn', write_key: 'fmg-write-syn', direct: { 'FGT-HQ': 'read-hq' } } }, writable: true });
@@ -505,7 +505,7 @@ test('remove the FortiManager connection: address, ADOMs, pin, write switch and 
   const cf = JSON.parse(fs.readFileSync(cfgFile, 'utf8')).fortimanager, sf = JSON.parse(fs.readFileSync(secFile, 'utf8')).fortimanager;
   assert.equal(cf.base_url, undefined); assert.equal(cf.enabled, false); assert.equal(cf.write_enabled, false); assert.equal(cf.tls_fingerprint, undefined);
   assert.equal(sf.api_key, undefined); assert.equal(sf.write_key, undefined); assert.deepEqual(sf.direct, { 'FGT-HQ': 'read-hq' }, 'the standalone FortiGate key stays');
-  assert.equal(cf.direct.length, 1); assert.equal(cf.access_lists.length, 1, 'allow / block lists kept');
+  assert.equal(cf.direct.length, 1); assert.equal(cf.access_lists.length, 1, 'allow / block lists kept'); assert.deepEqual(cf.firmware_targets, ['FortiGate-100F=7.2.10'], 'firmware targets kept (standalone FortiGates use them)');
   assert.equal(config.fortimanager.base_url, undefined, 'the running engine forgets it too'); assert.equal(config.secrets.fortimanager.api_key, undefined);
   assert.deepEqual(audits.at(-1).slice(0, 2), ['netops.fortimanager.remove', '10.0.100.2']);
 });
