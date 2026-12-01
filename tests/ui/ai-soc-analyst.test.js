@@ -31,7 +31,11 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   const FLEET = { status: { last_poll_at: new Date(NOW - 5 * 60000).toISOString(), last_error: 'FGT-SYN-JED: refused the API key (HTTP 401) <img src=x onerror="window.__xss=1">', standalone: 1 }, kpis: { devices: 2, ok: 1, attention: 1, down: 0, tunnels: { up: 3, down: 1 } },
     devices: [{ name: 'FGT-SYN-HQ', via: 'direct', health: 'attention', conn: 'up', metrics: { cpu: 91, mem: 64 }, tunnels: [{ name: 'to-jed', up: false }], links: [], findings: [{ severity: 'high', code: 'cpu', title: 'CPU 91 %', fix: 'Check top sessions' }] },
       { name: 'FGT-SYN-BR', health: 'ok', conn: 'up', metrics: { cpu: 5, mem: 20 }, tunnels: [], links: [], findings: [] }] };
-  const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  // the Use Case Library (real engine, synthetic rules): the ransomware rule has no data (no Windows source), the firewall rule does
+  const UCM = require(path.join(SIEM, 'engine/soc/usecases'));
+  const UCV = () => UCM.buildUseCases({ rules: [{ id: 'SENTRA-RAN-001', name: 'Ransomware preparation ' + XSS, enabled: true, severity: 4, tactic: 'impact', type: 'single', mitre: ['T1490'], description: 'shadow copies deleted' },
+    { id: 'SENTRA-FGT-001', name: 'IPS detection', enabled: true, severity: 4, tactic: 'initial-access', type: 'single', mitre: ['T1190'], description: 'IPS' }], alerts: [], sources: [{ kind: 'fortigate', type: 'fortigate', state: 'receiving' }] });
+  const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -40,6 +44,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
+    if (u.pathname === '/api/soc/soc/usecases') return json(200, UCV());
     if (u.pathname === '/api/soc/fortimanager/fleet') return json(200, FLEET);
     if (u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await api.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
@@ -83,6 +88,13 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('z1', 'fortigate_status', {})]), say('FGT-SYN-HQ needs attention: CPU 91 % and the tunnel to-jed is down; the last poll could not read FGT-SYN-JED (API key refused).')];
     await p.click('#fgask');
     ok(await wait(p, () => /FGT-SYN-HQ needs attention/.test(document.getElementById('chat').textContent) && /read: fortigate_status/.test(document.getElementById('chat').textContent)), 'asked: answered from the FortiGate status');
+    // detection coverage: the card (50 %, the weakest stage, the source to connect) and a one-click question answered from use_cases
+    ok(await wait(p, () => !document.getElementById('ucc').hidden && /50% coverage/.test(document.getElementById('ucb').textContent)), 'the detection coverage card');
+    const ucb = await p.textContent('#ucb');
+    ok(/1 of 2 use cases have their data · 1 blind spot/.test(ucb) && /Weakest stages: Impact \(1 without data\)/.test(ucb) && /Connect Windows & Active Directory - unlocks 1 use case/.test(ucb) && !(await p.evaluate(() => window.__xss)), 'coverage, the weakest stage, what to connect');
+    script = [turn([use('uq1', 'use_cases', { q: 'ransomware' })]), say('Not yet: the ransomware use case has no data - connect the Windows agent on the servers.')];
+    await p.click('[data-ucq="ransom"]');
+    ok(await wait(p, () => /ransomware use case has no data/.test(document.getElementById('chat').textContent) && /read: use_cases/.test(document.getElementById('chat').textContent)), 'Covered for ransomware? answered from the Use Case Library');
     // a draft
     script = [turn([use('d1', 'get_alert', { id: a1.id })]), say('AI DRAFT - review before use\nINCIDENT REPORT\nSummary: brute force then success for dave (' + a1.id + ').\nRoot cause: not yet established.')];
     await p.selectOption('#dk', 'incident_report'); await p.click('#draft');
