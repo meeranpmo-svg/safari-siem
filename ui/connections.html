@@ -824,7 +824,7 @@
        {k:'write_enabled',label:'Approved changes',type:'select',value:cur&&cur.write_enabled?'true':'false',options:[{v:'false',l:'Plans only - people carry them out in FortiManager'},{v:'true',l:'Approved package installs run from the platform'}]},
        {k:'enabled',label:'Collect',type:'select',value:!isNew&&cur&&cur.enabled===false?'false':'true',options:[{v:'true',l:'Enabled - poll now and every interval'},{v:'false',l:'Saved, not polling'}]}];},
      save:function(v,isNew){var self=this,L=function(x){return String(x||'').split(',').map(function(y){return y.trim();}).filter(Boolean);},b={enabled:v.enabled!=='false',write_enabled:v.write_enabled==='true'};
-       if(v.base_url)b.base_url=v.base_url.trim();if(v.api_key)b.api_key=v.api_key.trim();if(v.write_key)b.write_key=v.write_key.trim();if(v.tls_fingerprint||!isNew)b.tls_fingerprint=String(v.tls_fingerprint||'').trim();
+       if(v.base_url)b.base_url=v.base_url.trim();if(v.api_key)b.api_key=v.api_key.trim();if(v.write_key)b.write_key=v.write_key.trim();if(v.write_key)b.write_key=v.write_key.trim();if(v.tls_fingerprint||!isNew)b.tls_fingerprint=String(v.tls_fingerprint||'').trim();
        if(v.adoms||!isNew)b.adoms=L(v.adoms);if(v.firmware_targets||!isNew)b.firmware_targets=L(v.firmware_targets);if(v.poll_min)b.poll_min=Number(v.poll_min);
        return req(self.api,'PUT','/fortimanager/settings',b).then(function(){return self.test();});},
      add:function(){var self=this;return req(self.api,'GET','/fortimanager/settings').then(function(d){if(d.api_key_set||d.enabled)return self.edit('fmg');
@@ -857,8 +857,9 @@
        {k:'port',label:'HTTPS admin port',value:cur?String(cur.port||443):'443'},
        {k:'site',label:'Site',value:cur?cur.site||'':''},
        {k:'tls_fingerprint',label:'Certificate fingerprint (SHA-256)',value:cur?cur.tls_fingerprint:'',placeholder:'leave empty to read it from the FortiGate and confirm it',hint:'pinned: the SIEM reads the FortiGate only while it presents this certificate (a DDNS name can be re-pointed)'},
-       {k:'api_key',label:'REST API key',type:'password',required:!cur,placeholder:cur?'leave empty to keep the stored one':'',hint:'System → Administrators → Create New → REST API Admin, a read-only profile, trusted host = this SIEM\'s public address'}];},
-     save:function(v){var self=this,b={host:v.host.trim(),port:Number(v.port||443),site:v.site||undefined,tls_fingerprint:v.tls_fingerprint.trim()};if(v.api_key)b.api_key=v.api_key.trim();
+       {k:'api_key',label:'REST API key',type:'password',required:!cur,placeholder:cur?'leave empty to keep the stored one':'',hint:'System → Administrators → Create New → REST API Admin, a read-only profile, trusted host = this SIEM\'s public address'},
+       {k:'write_key',label:'Write API key (optional - allow / block)',type:'password',placeholder:cur&&cur.write_key_set?'set - leave empty to keep it':'only to run approved allow / block changes',hint:'a SECOND REST API Admin with read-write Firewall, Security Profile (web filter) and User & Authentication, trusted host = this SIEM; never the read key'}];},
+     save:function(v){var self=this,b={host:v.host.trim(),port:Number(v.port||443),site:v.site||undefined,tls_fingerprint:v.tls_fingerprint.trim()};if(v.api_key)b.api_key=v.api_key.trim();if(v.write_key)b.write_key=v.write_key.trim();
        if(!b.tls_fingerprint){if(!/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$/.test(v.name||''))throw new Error('FortiGate name: letters, digits, - . _');
          return req(self.api,'POST','/fortimanager/direct/peek',{host:b.host,port:b.port}).then(function(c){return self.pinSave(c,Object.assign({name:v.name.trim()},b),'Saved, certificate pinned');});}
        return req(self.api,'PUT','/fortimanager/direct/'+encodeURIComponent(v.name.trim()),b).then(function(){return req(self.api,'POST','/fortimanager/poll',{});}).then(function(s){return 'Saved - polled '+(s.devices||0)+' FortiGate(s)'+(s.last_error?' · '+s.last_error:'');});},

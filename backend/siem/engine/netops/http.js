@@ -19,7 +19,7 @@ function getRaw(url, opts = {}) {
     if (u.protocol !== 'https:' && !(u.protocol === 'http:' && opts.allow_http)) return reject(new Error('device APIs must use https'));
     const t = opts.tls || {}, pin = normFp(t.fingerprint256);
     const lib = u.protocol === 'https:' ? https : http;
-    const o = { method: opts.method === 'POST' ? 'POST' : 'GET', headers: Object.assign({ Accept: 'application/json, text/xml;q=0.9, */*;q=0.5', 'User-Agent': 'sentra-siem-netops/1' }, opts.headers || {}), timeout: opts.timeoutMs || 10000 };
+    const o = { method: ['POST', 'PUT', 'DELETE'].includes(opts.method) ? opts.method : 'GET', headers: Object.assign({ Accept: 'application/json, text/xml;q=0.9, */*;q=0.5', 'User-Agent': 'sentra-siem-netops/1' }, opts.headers || {}), timeout: opts.timeoutMs || 10000 };
     if (lib === https) {
       o.ca = t.ca || undefined;
       o.rejectUnauthorized = !(t.insecure || pin); // a pinned certificate is checked below instead of the CA chain

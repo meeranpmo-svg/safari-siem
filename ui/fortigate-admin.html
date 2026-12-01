@@ -155,9 +155,9 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
             + '<label>Do<select id="aop"><option value="add">Add</option><option value="remove">Remove</option></select></label>'
             + '<label>Website / IP / LDAP group<input id="av" maxlength="260" placeholder="' + esc(PH[AL[0].kind] || '') + '"></label>'
             + '<label id="aal">Action (websites)<select id="aact">' + ((ACL.url_actions || ['block', 'allow', 'exempt', 'monitor'])).map(function (a) { return '<option' + (a === (AL[0].default_action || 'block') ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') + '</select></label>'
-            + '<label>Then install package<input id="apk" value="' + esc(d.package || '') + '" placeholder="policy package"></label>'
+            + (d.adom === 'standalone' || d.via === 'direct' ? '' : '<label>Then install package<input id="apk" value="' + esc(d.package || '') + '" placeholder="policy package"></label>')
             + '<label style="grid-column:1/-1">Why (the approver reads this; who asked)<input id="ar" minlength="10" maxlength="600"></label><button type="button" class="pri" id="ago">Propose</button></div>'
-            + '<p class="sm mut">A second person with the firewall approval scope approves; on Run the entry is written in FortiManager, read back (put back as it was if it does not show), then the package is installed on ' + esc(d.name) + '. A subnet wider than /16 and "*" are refused.</p>'
+            + '<p class="sm mut">A second person with the firewall approval scope approves; on Run the entry is written in FortiManager, read back (put back as it was if it does not show), ' + (d.adom === 'standalone' || d.via === 'direct' ? 'it is live on ' + esc(d.name) + ' at once (no FortiManager: written with this FortiGate\'s own write key).' : 'then the package is installed on ' + esc(d.name) + '.') + ' A subnet wider than /16 and "*" are refused.</p>'
           : '<div class="empty">Operators propose allow / block changes.</div>')
         + (can('admin') ? aclAdmin(d) : '');
       if ($('al')) { var setK = function () { var k = $('al').selectedOptions[0].getAttribute('data-kind'); $('aal').hidden = k !== 'url'; $('av').placeholder = PH[k] || ''; }; $('al').addEventListener('change', setK); setK(); }
@@ -217,7 +217,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
     else if (t.hasAttribute('data-pt')) { TAB = 'propose'; tab(); $('pt').value = t.getAttribute('data-pt'); $('pr').focus(); }
     else if (t.hasAttribute('data-fx')) { var n = D.next[+t.getAttribute('data-fx')]; $('fx' + t.getAttribute('data-fx')).innerHTML = n && n.fix ? '<pre class="fix">' + esc(n.fix) + '</pre>' : ''; }
     else if (t.hasAttribute('data-pe')) proposeRule(t.getAttribute('data-pe'), t.getAttribute('data-pid'));
-    else if (t.id === 'ago') { var ab = { type: 'access-list', devices: [D.name], list: $('al').value, op: $('aop').value, value: $('av').value.trim(), package: $('apk').value.trim(), reason: $('ar').value.trim() };
+    else if (t.id === 'ago') { var ab = { type: 'access-list', devices: [D.name], list: $('al').value, op: $('aop').value, value: $('av').value.trim(), reason: $('ar').value.trim() }; if ($('apk') && $('apk').value.trim()) ab.package = $('apk').value.trim();
       if ($('al').selectedOptions[0].getAttribute('data-kind') === 'url') ab.action = $('aact').value; if (!ab.value) { say(new Error('Website / IP / LDAP group: what to add or remove')); return; } propose(ab); }
     else if (t.id === 'nadd') { var nl = { id: $('nid').value.trim().toLowerCase(), label: $('nlb').value.trim(), kind: $('nk').value, adom: $('nad').value.trim(), target: $('ntg').value.trim() }; if (nl.kind === 'usergroup') nl.ldap_server = $('nld').value.trim(); saveAcl(((ACL && ACL.lists) || []).concat([nl])); }
     else if (t.hasAttribute('data-aldel')) { var ix = +t.getAttribute('data-aldel'); if (window.confirm('Stop changing this list from the platform? (the FortiManager object is not touched)')) saveAcl(((ACL && ACL.lists) || []).filter(function (x, i) { return i !== ix; })); }

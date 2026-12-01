@@ -394,3 +394,55 @@ test('access lists route: admin only, validated, audited; the change carries lis
   assert.equal(audits.at(-1)[0], 'netops.fortimanager.access_lists');
   assert.equal((await call('GET', '/fortimanager/access-lists', undefined, 'viewer')).b.lists.length, 2, 'everyone signed in sees the lists');
 });
+
+test('allow / block on STANDALONE FortiGates (no FortiManager, by address or DDNS): each device\'s own write key, FortiOS REST, read back, live at once; refused without a write key; per-device result', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fgacl-')), state = createState({ dir: path.join(dir, 'st') });
+  const FPX = Array.from({ length: 32 }, () => 'AB').join(':');
+  const config = { fortimanager: { direct: [{ name: 'FGT-HQ', host: '10.0.100.2', port: 4443, tls_fingerprint: FPX, enabled: true }, { name: 'FGT-BR', host: 'br.ddns.example', port: 443, tls_fingerprint: FPX, enabled: true }],
+    access_lists: [{ id: 'web', kind: 'url', adom: 'standalone', target: '3', label: 'Web exceptions' }, { id: 'ipblock', kind: 'address', adom: 'standalone', target: 'ZYB-BLOCKED', label: 'Blocked IPs' },
+      { id: 'vpnusers', kind: 'usergroup', adom: 'standalone', target: 'SSLVPN-USERS', ldap_server: 'AD-SYN', label: 'SSL VPN users' }] } };
+  const secrets = { fortimanager: { direct: { 'FGT-HQ': 'read-hq', 'FGT-BR': 'read-br' }, direct_write: { 'FGT-HQ': 'write-hq' } } };
+  // a FortiGate per host: system status for the poll, and the three objects for the writes
+  const DB = {}; const box = (h) => DB[h] || (DB[h] = { urls: [{ id: 1, url: 'old.example.com', action: 'block' }], grp: ['zyb-198.51.100.1'], addr: {}, ug: [{ id: 1, 'server-name': 'AD-SYN', 'group-name': 'CN=Staff,DC=syn' }] });
+  const calls = [];
+  const directTransport = async (d, p, key, o = {}) => { const m = o.method || 'GET', X = box(d.host); calls.push([d.host, m, p, key, !!o.write]);
+    if (o.write && !/^write-/.test(key)) throw new Error('a write with the read key');
+    if (!o.write && p.startsWith('/api/v2/monitor/system/status')) return { serial: d.name === 'FGT-HQ' ? 'FGT100FTK0000001' : 'FGT40FTK00000002', version: 'v7.2.8', build: 1639, results: { hostname: d.name, model_name: 'FortiGate', model_number: '100F' } };
+    if (!o.write) return { results: [] };
+    if (p === '/api/v2/cmdb/webfilter/urlfilter/3') return { results: [{ id: 3, entries: X.urls }] };
+    if (p === '/api/v2/cmdb/webfilter/urlfilter/3/entries' && m === 'POST') { X.urls.push(Object.assign({ id: X.urls.length + 10 }, o.body)); return { status: 'success' }; }
+    const de = /\/urlfilter\/3\/entries\/(\d+)$/.exec(p); if (de && m === 'DELETE') { X.urls = X.urls.filter((e) => e.id !== Number(de[1])); return { status: 'success' }; }
+    if (p === '/api/v2/cmdb/firewall/addrgrp/ZYB-BLOCKED' && m === 'GET') return { results: [{ name: 'ZYB-BLOCKED', member: X.grp.map((n) => ({ name: n })) }] };
+    if (p === '/api/v2/cmdb/firewall/addrgrp/ZYB-BLOCKED/member' && m === 'POST') { X.grp.push(o.body.name); return { status: 'success' }; }
+    const dm = /\/addrgrp\/ZYB-BLOCKED\/member\/(.+)$/.exec(p); if (dm && m === 'DELETE') { X.grp = X.grp.filter((n) => n !== decodeURIComponent(dm[1])); return { status: 'success' }; }
+    const ga = /\/firewall\/address\/(.+)$/.exec(p); if (ga && m === 'GET') { const n = decodeURIComponent(ga[1]); return X.addr[n] ? { results: [X.addr[n]] } : null; }
+    if (p === '/api/v2/cmdb/firewall/address' && m === 'POST') { X.addr[o.body.name] = o.body; return { status: 'success' }; }
+    if (p === '/api/v2/cmdb/user/group/SSLVPN-USERS' && m === 'GET') return { results: [{ name: 'SSLVPN-USERS', match: X.ug }] };
+    if (p === '/api/v2/cmdb/user/group/SSLVPN-USERS/match' && m === 'POST') { X.ug.push(o.body); return { status: 'success' }; }
+    const mm = /\/user\/group\/SSLVPN-USERS\/match\/(\d+)$/.exec(p); if (mm && m === 'DELETE') { X.ug = X.ug.filter((x) => Number(x.id) !== Number(mm[1])); return { status: 'success' }; }
+    throw new Error('unexpected ' + m + ' ' + p); };
+  const F = M.createFmg({ config, secrets, state, directTransport, now: () => NOW });
+  await F.poll();
+  const P = (o) => F.propose(Object.assign({ type: 'access-list', devices: ['FGT-HQ'], reason: 'request from IT security (synthetic)' }, o), 'op.syn');
+  assert.throws(() => P({ list: 'web', op: 'add', value: 'x.example.com', devices: ['FGT-HQ', 'FGT-BR'] }), /FGT-BR has no write key/);
+  // a website blocked on FGT-HQ: written with its write key on its own port, read back, done at once (no package)
+  const w = P({ list: 'web', op: 'add', value: 'files.example.com', action: 'block' }); assert.equal(w.direct, true); assert.equal(w.package, null);
+  F.decide(w.id, 'approved', 'sec.syn'); let r = await F.run(w.id, 'op.syn');
+  assert.equal(r.status, 'done', JSON.stringify(r.history)); assert.ok(box('10.0.100.2').urls.some((e) => e.url === 'files.example.com' && e.action === 'block'));
+  assert.ok(calls.filter((c) => c[4]).length > 0 && calls.filter((c) => c[4]).every((c) => c[3] === 'write-hq' && c[0] === '10.0.100.2') && calls.filter((c) => !c[4]).every((c) => /^read-/.test(c[3])), 'the writes: FGT-HQ\'s write key, nothing to the other FortiGate; the poll with the read keys');
+  // an IP blocked and an LDAP group added to the SSL VPN user group
+  const ip = P({ list: 'ipblock', op: 'add', value: '203.0.113.0/24' }); F.decide(ip.id, 'approved', 'sec.syn'); r = await F.run(ip.id, 'op.syn');
+  assert.equal(r.status, 'done'); assert.deepEqual(box('10.0.100.2').grp, ['zyb-198.51.100.1', 'zyb-203.0.113.0_24']); assert.equal(box('10.0.100.2').addr['zyb-203.0.113.0_24'].subnet, '203.0.113.0 255.255.255.0');
+  const g = P({ list: 'vpnusers', op: 'add', value: 'CN=Contractors,OU=Groups,DC=syn,DC=local' }); F.decide(g.id, 'approved', 'sec.syn'); r = await F.run(g.id, 'op.syn');
+  assert.equal(r.status, 'done'); assert.ok(box('10.0.100.2').ug.some((m) => m['group-name'] === 'CN=Contractors,OU=Groups,DC=syn,DC=local' && m['server-name'] === 'AD-SYN'));
+  const g2 = P({ list: 'vpnusers', op: 'remove', value: 'CN=Contractors,OU=Groups,DC=syn,DC=local' }); F.decide(g2.id, 'approved', 'sec.syn'); r = await F.run(g2.id, 'op.syn');
+  assert.equal(r.status, 'done'); assert.ok(!box('10.0.100.2').ug.some((m) => /Contractors/.test(m['group-name'])), 'removed: no more SSL VPN for that group');
+  // two FortiGates in one change: the second fails (its group is missing), the first keeps the change - both reported
+  secrets.fortimanager.direct_write['FGT-BR'] = 'write-br'; box('br.ddns.example');
+  const both = P({ list: 'web', op: 'add', value: 'bad.example.com', action: 'block', devices: ['FGT-HQ', 'FGT-BR'] }); F.decide(both.id, 'approved', 'sec.syn');
+  const before = DB['br.ddns.example'].urls; DB['br.ddns.example'].urls = null; // the URL list is not readable there
+  r = await F.run(both.id, 'op.syn'); DB['br.ddns.example'].urls = before;
+  assert.equal(r.status, 'failed'); assert.deepEqual(r.devices_result.map((x) => [x.device, x.ok]), [['FGT-HQ', true], ['FGT-BR', false]]); assert.match(r.error, /1 of 2 FortiGate\(s\) failed/);
+  // standalone and FortiManager devices are never mixed; a FortiManager change type stays refused on a standalone device
+  assert.throws(() => F.propose({ type: 'install-package', devices: ['FGT-HQ'], package: 'x', reason: 'synthetic reason here' }, 'op.syn'), /standalone FortiGates/);
+});

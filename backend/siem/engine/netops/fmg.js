@@ -26,6 +26,10 @@
  *                     the WRITE key, read back and put back as it was when the read-back does not show it; then the policy
  *                     package is installed on the named FortiGates (a FortiManager task followed to the end). Never a new rule,
  *                     never another object; a subnet wider than /16 and "*" are refused; an address group is never emptied.
+ *                     On STANDALONE FortiGates (no FortiManager; reached by address or DDNS, list ADOM "standalone") the same
+ *                     entry is written on each named FortiGate through its own FortiOS REST API with that device's separate
+ *                     WRITE key (fortimanager.secrets direct_write[name]), read back, put back when not shown - live at once,
+ *                     no package; a FortiGate that fails is reported, the others keep their change (each is listed).
  * A change the AI proposed on a person's behalf records that person (requested_by): they do not approve it either.
  * Nothing the model or a page sends becomes an API call: the call is built here from validated names that exist in the poll.
  *   createFmg({ config, secrets, state, log, transport?, now? })
@@ -354,10 +358,12 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   // ---- standalone FortiGates: FortiOS REST API, https://<host>[:port]/api/v2/monitor/..., an API key per device (Bearer), the
   // device's own certificate pinned (SHA-256) - required, because a DDNS name can be re-pointed: without the pin nothing is sent
   const DHOST = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
-  async function dget(d, p) {
+  async function dget(d, p, first) {
     const key = ((S().direct || {})[d.name]) || '';
     if (opts.directTransport) return opts.directTransport(d, p, key);
-    const r = await H.getRaw(`https://${d.host}:${d.port || 443}${p}`, { timeoutMs: 20000, headers: { Authorization: 'Bearer ' + key }, tls: { fingerprint256: d.tls_fingerprint } });
+    // the first call of a poll answers quickly or the FortiGate is not reachable: 8 s, then the poll moves on (a save that polls at once
+    // stays inside the portal's 30 s instead of ending in "HTTP 504")
+    const r = await H.getRaw(`https://${d.host}:${d.port || 443}${p}`, { timeoutMs: first ? 8000 : 20000, headers: { Authorization: 'Bearer ' + key }, tls: { fingerprint256: d.tls_fingerprint } });
     if (r.status === 401 || r.status === 403) throw new Error('the FortiGate refused the API key (HTTP ' + r.status + ')');
     if (r.status !== 200 || !r.json) throw new Error('HTTP ' + r.status);
     return r.json;
@@ -369,7 +375,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       const dev = { id: 'direct:' + d.name, serial: '', name: d.name, adom: 'standalone', via: 'direct', host: d.host, hostname: '', model: '', ip: d.host, firmware: '', build: null, conn: 'down', conf: 'not managed', ha_mode: 'standalone', ha_members: [], site: d.site || '' };
       const R = {};
       try {
-        const st = await dget(d, '/api/v2/monitor/system/status'), r = st.results || {};
+        const st = await dget(d, '/api/v2/monitor/system/status', true).catch((e) => { throw e && e.code === 'ETIMEDOUT' ? new Error('no answer from ' + d.host + ':' + (d.port || 443) + ' within 8 s - check the FortiGate\'s HTTPS admin port (with SSL VPN on 443 it is often 4443 / 8443 / 10443), admin access HTTPS on the interface the SIEM reaches, and the trusted hosts of the API admin') : e; }), r = st.results || {};
         Object.assign(dev, { serial: String(st.serial || ''), hostname: String(r.hostname || ''), model: String(r.model_name ? 'FortiGate-' + String(r.model_number || '').replace(/^FGT|^FG/, '') : r.model || '').replace(/-$/, ''), firmware: (String(st.version || '').match(/\d+\.\d+\.\d+/) || [''])[0], build: num(st.build), conn: 'up' });
         if (r.model_name && r.model_number) dev.model = r.model_name + '-' + r.model_number;
         try { const g = await dget(d, '/api/v2/cmdb/system/global'), gr = (g && g.results) || {}; dev.geo = gps(gr['gui-device-latitude'], gr['gui-device-longitude']); } catch (e) { dev.geo = null; /* the position is optional: the map places this FortiGate by its names instead */ }
@@ -474,7 +480,8 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       status: 'proposed', proposed_by: by, requested_by: p.requested_by ? String(p.requested_by).slice(0, 120) : null, proposed_at: new Date(NOW()).toISOString(), history: [{ at: new Date(NOW()).toISOString(), by, what: 'proposed' }], executed_here: EXECUTED.has(p.type) };
     if (!plan.reason || plan.reason.length < 10) throw bad('reason: say why, in at least 10 characters');
     const stand = names.filter((n) => known.get(n).via === 'direct');
-    if (stand.length && p.type !== 'firmware-upgrade') throw bad('devices: ' + stand.slice(0, 5).join(', ') + ' are standalone FortiGates (not in FortiManager) - plan that change on the device itself');
+    if (stand.length && p.type === 'access-list' && stand.length !== names.length) throw bad('devices: standalone FortiGates and FortiManager devices are changed separately - one change for each');
+    if (stand.length && p.type !== 'firmware-upgrade' && p.type !== 'access-list') throw bad('devices: ' + stand.slice(0, 5).join(', ') + ' are standalone FortiGates (not in FortiManager) - plan that change on the device itself');
     if (p.type === 'install-package') {
       if (!p.package || !NAME.test(p.package)) throw bad('package: the policy package name as FortiManager shows it');
       if (!plan.adom) throw bad('devices: an install covers devices of one ADOM');
@@ -495,9 +502,11 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       if (!plan.adom || plan.adom !== L.adom) throw bad('devices: FortiGates of ADOM ' + L.adom + ' (the list is in that ADOM), to install the change on');
       const v = listValue(L.kind, p.value); if (v.error) throw bad(v.error);
       let action = null; if (L.kind === 'url') { action = p.action || L.default_action || 'block'; if (!URL_ACTIONS.includes(action)) throw bad('action: ' + URL_ACTIONS.join(', ')); }
-      const pkgs = [...new Set(names.map((n) => known.get(n).package).filter(Boolean))], pkg = p.package || (pkgs.length === 1 ? pkgs[0] : null);
-      if (!pkg || pkg.split('/').some((x) => !NAME.test(x))) throw bad('package: the policy package to install after the change (the devices use ' + (pkgs.join(', ') || 'unknown packages') + ')');
-      Object.assign(plan, { list: L.id, list_kind: L.kind, list_label: L.label || L.target, op: p.op, value: v.value, action, package: pkg,
+      const direct = names.every((n) => known.get(n).via === 'direct');
+      const pkgs = [...new Set(names.map((n) => known.get(n).package).filter(Boolean))], pkg = direct ? null : p.package || (pkgs.length === 1 ? pkgs[0] : null);
+      if (direct && !names.every((n) => (S().direct_write || {})[n])) throw bad('devices: ' + names.filter((n) => !(S().direct_write || {})[n]).join(', ') + ' has no write key - an administrator adds one on the FortiGate (Integration Hub → FortiGate → Edit)');
+      if (!direct && (!pkg || pkg.split('/').some((x) => !NAME.test(x)))) throw bad('package: the policy package to install after the change (the devices use ' + (pkgs.join(', ') || 'unknown packages') + ')');
+      Object.assign(plan, { list: L.id, list_kind: L.kind, list_label: L.label || L.target, op: p.op, value: v.value, action, package: pkg, direct,
         title: (p.op === 'add' ? 'Add ' : 'Remove ') + v.value + (action ? ' (' + action + ')' : '') + (p.op === 'add' ? ' to ' : ' from ') + (L.label || L.target) });
     }
     if (p.type === 'firmware-upgrade') {
@@ -524,6 +533,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     const c = must(id);
     if (c.status !== 'approved') throw new FmgError(409, 'a change runs only once approved (this one is ' + c.status + ')');
     if (!c.executed_here) throw new FmgError(409, c.title + ' is carried out in FortiManager by a person - mark it done when it is');
+    if (c.type === 'access-list' && c.direct) { chg.patch(id, (x) => { x.status = 'running'; x.run_by = by; x.run_at = new Date(NOW()).toISOString(); x.history.push({ at: x.run_at, by, what: 'run' }); return x; }); return runAccessDirect(c, by); }
     if (!(C().write_enabled && S().write_key)) throw new FmgError(409, 'running changes is switched off - an administrator stores a FortiManager write key and switches it on');
     const known = new Map(devs.all((d) => !d.removed_at).map((d) => [d.name, d]));
     const miss = c.devices.filter((n) => !known.has(n) || known.get(n).adom !== c.adom); if (miss.length) throw new FmgError(409, 'no longer managed in ADOM ' + c.adom + ': ' + miss.join(', '));
@@ -614,6 +624,76 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       }
     } catch (e) { return end('failed', 'FortiManager refused: ' + e.message, { error: e.message }); }
     return note('written and read back in FortiManager - installing package ' + c.package + ' on ' + c.devices.join(', '), { written: true });
+  }
+  // ---- standalone FortiGates: the entry written on each through FortiOS REST (cmdb), that device's WRITE key, its pinned certificate
+  async function dreq(d, method, p, b) {
+    const key = ((S().direct_write || {})[d.name]) || '';
+    if (!key) throw new FmgError(409, 'no write key for ' + d.name);
+    if (opts.directTransport) return opts.directTransport(d, p, key, { method, body: b, write: true });
+    const r = await H.getRaw(`https://${d.host}:${d.port || 443}${p}`, { method, timeoutMs: 20000, body: b == null ? undefined : JSON.stringify(b), headers: Object.assign({ Authorization: 'Bearer ' + key }, b == null ? {} : { 'Content-Type': 'application/json' }), tls: { fingerprint256: d.tls_fingerprint } });
+    if (r.status === 401 || r.status === 403) throw new FmgError(502, d.name + ' refused the write key (HTTP ' + r.status + ') - a REST API admin with read-write Firewall / Security Profiles / User access, trusted host the SIEM');
+    if (r.status === 404 && method === 'GET') return null;
+    if (r.status >= 300) throw new FmgError(502, d.name + ' answered HTTP ' + r.status + ' for ' + method + ' ' + p.split('?')[0] + ((r.json && r.json.cli_error) ? ': ' + String(r.json.cli_error).slice(0, 160) : ''));
+    return r.json || {};
+  }
+  const res0 = (j) => (j && Array.isArray(j.results) ? j.results[0] : j && j.results) || null;
+  async function directOne(c, LS, v, d) {
+    const E = encodeURIComponent, low = (x) => String(x || '').toLowerCase();
+    if (LS.kind === 'url') {
+      const base = '/api/v2/cmdb/webfilter/urlfilter/' + Number(LS.target);
+      const has = async () => ((res0(await dreq(d, 'GET', base)) || {}).entries || []).filter((e) => low(e.url) === low(v.value));
+      const before = await has();
+      if (c.op === 'add') {
+        if (before.some((e) => e.action === c.action)) return 'already there';
+        if (before.length) throw new FmgError(409, 'listed as ' + before.map((e) => e.action).join('/') + ' - remove that entry first');
+        await dreq(d, 'POST', base + '/entries', { url: v.value, type: v.type, action: c.action, status: 'enable' });
+        const after = await has(); if (!after.some((e) => e.action === c.action)) { for (const e of after) await dreq(d, 'DELETE', base + '/entries/' + Number(e.id)).catch((x) => L.error('fortigate (direct): url entry not put back', { id: c.id, device: d.name, err: x.message })); throw new FmgError(502, 'the read-back did not show it - removed again'); }
+      } else {
+        if (!before.length) return 'not there';
+        for (const e of before) await dreq(d, 'DELETE', base + '/entries/' + Number(e.id));
+        if ((await has()).length) throw new FmgError(502, 'the read-back still shows it');
+      }
+    } else if (LS.kind === 'address') {
+      const gp = '/api/v2/cmdb/firewall/addrgrp/' + E(LS.target), nm = addrName(v.value);
+      const members = async () => { const g = res0(await dreq(d, 'GET', gp)); if (!g) throw new FmgError(409, 'address group ' + LS.target + ' is not on ' + d.name); return (g.member || []).map((m) => String(m.name)); };
+      const prev = await members();
+      if (c.op === 'add') {
+        if (prev.includes(nm)) return 'already there';
+        if (!res0(await dreq(d, 'GET', '/api/v2/cmdb/firewall/address/' + E(nm)))) await dreq(d, 'POST', '/api/v2/cmdb/firewall/address', v.fqdn ? { name: nm, type: 'fqdn', fqdn: v.fqdn, comment: 'added by ' + c.id } : { name: nm, type: 'ipmask', subnet: v.ip + ' ' + v.mask, comment: 'added by ' + c.id });
+        await dreq(d, 'POST', gp + '/member', { name: nm });
+      } else {
+        if (!prev.includes(nm)) return 'not there';
+        if (prev.length === 1) throw new FmgError(409, LS.target + ' would be empty - FortiOS does not allow an empty group');
+        await dreq(d, 'DELETE', gp + '/member/' + E(nm));
+      }
+      const now = await members();
+      if (now.includes(nm) !== (c.op === 'add')) { if (c.op === 'add') await dreq(d, 'DELETE', gp + '/member/' + E(nm)).catch((x) => L.error('fortigate (direct): member not put back', { id: c.id, device: d.name, err: x.message })); else await dreq(d, 'POST', gp + '/member', { name: nm }).catch((x) => L.error('fortigate (direct): member not put back', { id: c.id, device: d.name, err: x.message })); throw new FmgError(502, 'the read-back did not show the change - put back as it was'); }
+    } else {
+      const gp = '/api/v2/cmdb/user/group/' + E(LS.target);
+      const matches = async () => { const g = res0(await dreq(d, 'GET', gp)); if (!g) throw new FmgError(409, 'user group ' + LS.target + ' is not on ' + d.name); return g.match || []; };
+      const mine = (m) => low(m['group-name']) === low(v.value) && (!LS.ldap_server || low(m['server-name']) === low(LS.ldap_server));
+      const prev = await matches();
+      if (c.op === 'add') { if (prev.some(mine)) return 'already there'; await dreq(d, 'POST', gp + '/match', { id: prev.reduce((n, m) => Math.max(n, Number(m.id) || 0), 0) + 1, 'server-name': LS.ldap_server, 'group-name': v.value }); }
+      else { if (!prev.some(mine)) return 'not there'; for (const m of prev.filter(mine)) await dreq(d, 'DELETE', gp + '/match/' + Number(m.id)); }
+      const now = await matches();
+      if (now.some(mine) !== (c.op === 'add')) throw new FmgError(502, 'the read-back of ' + LS.target + ' did not show the change');
+    }
+    return 'done';
+  }
+  async function runAccessDirect(c, by) {
+    const LS = (C().access_lists || []).find((x) => x.id === c.list), at = () => new Date(NOW()).toISOString();
+    const end = (status, what, extra) => chg.patch(c.id, (x) => Object.assign(x, extra || {}, { status, done_at: at(), history: x.history.concat([{ at: at(), by, what }]) }));
+    if (!LS || LS.adom !== 'standalone' || LS.kind !== c.list_kind) return end('failed', 'the list ' + c.list + ' is no longer configured as it was approved', { error: 'list changed' });
+    const v = listValue(LS.kind, c.value); if (v.error) return end('failed', v.error, { error: v.error });
+    const per = [];
+    for (const n of c.devices) {
+      const d = (C().direct || []).find((x) => x && x.name === n && x.enabled !== false);
+      if (!d) { per.push({ device: n, ok: false, what: 'no longer a standalone FortiGate here' }); continue; }
+      try { const w = await directOne(c, LS, v, d); per.push({ device: n, ok: true, what: w }); }
+      catch (e) { per.push({ device: n, ok: false, what: e.message }); L.warn('fortigate (direct): access change failed', { id: c.id, device: n, err: e.message }); }
+    }
+    const bad = per.filter((x) => !x.ok);
+    return end(bad.length ? 'failed' : 'done', per.map((x) => x.device + ': ' + x.what).join(' · '), { devices_result: per, error: bad.length ? bad.length + ' of ' + per.length + ' FortiGate(s) failed' : undefined });
   }
   async function refreshTask(id) {
     const c = must(id); if (c.status !== 'running' || c.task == null) return c;

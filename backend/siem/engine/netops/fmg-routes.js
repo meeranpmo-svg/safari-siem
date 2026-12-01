@@ -73,7 +73,7 @@ function register(api, deps) {
   }));
   // standalone FortiGates (not in FortiManager), reached by a DDNS name or address: admin only; the API key is write-only
   const DHOST = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
-  const dview = () => ((cfg.fortimanager || {}).direct || []).map((d) => Object.assign({}, d, { api_key_set: !!((sec().direct || {})[d.name]) }));
+  const dview = () => ((cfg.fortimanager || {}).direct || []).map((d) => Object.assign({}, d, { api_key_set: !!((sec().direct || {})[d.name]), write_key_set: !!((sec().direct_write || {})[d.name]) }));
   // the lists the platform may change (allow / block a website, an IP or an LDAP group): named by an administrator, one per object
   api.route('GET', `${P}/fortimanager/access-lists`, wrap(deps, null, () => ({ lists: (cfg.fortimanager || {}).access_lists || [], kinds: LIST_KINDS, url_actions: URL_ACTIONS })));
   api.route('PUT', `${P}/fortimanager/access-lists`, wrap(deps, 'admin', async (ctx) => {
@@ -84,7 +84,7 @@ function register(api, deps) {
       const id = String(x.id || '').trim().toLowerCase(), kind = String(x.kind || ''), adom = String(x.adom || ''), target = String(x.target == null ? '' : x.target).trim();
       if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(id) || ids.has(id)) throw new HttpError(400, `lists[${i}].id: 2-40 lower-case letters, digits or -, each once`);
       if (!LIST_KINDS[kind]) throw new HttpError(400, `lists[${i}].kind: one of ${Object.keys(LIST_KINDS).join(', ')}`);
-      if (!NAME.test(adom)) throw new HttpError(400, `lists[${i}].adom: the ADOM name`);
+      if (!NAME.test(adom)) throw new HttpError(400, `lists[${i}].adom: the ADOM name, or "standalone" for FortiGates without FortiManager`);
       if (kind === 'url' ? !/^\d{1,6}$/.test(target) : !NAME.test(target)) throw new HttpError(400, `lists[${i}].target: ` + (kind === 'url' ? 'the number (ID) of the web filter URL list in FortiManager' : 'the object name as FortiManager shows it'));
       if (kind === 'usergroup' && !NAME.test(String(x.ldap_server || ''))) throw new HttpError(400, `lists[${i}].ldap_server: the LDAP server name in FortiManager (User & Authentication → LDAP servers)`);
       if (x.default_action != null && !URL_ACTIONS.includes(x.default_action)) throw new HttpError(400, `lists[${i}].default_action: ${URL_ACTIONS.join(', ')}`);
@@ -100,17 +100,19 @@ function register(api, deps) {
   api.route('GET', `${P}/fortimanager/direct`, wrap(deps, 'admin', () => ({ devices: dview() })));
   api.route('PUT', `${P}/fortimanager/direct/:name`, wrap(deps, 'admin', async (ctx) => {
     const name = String(ctx.params.name || ''); if (!NAME.test(name)) throw new HttpError(400, 'name: the FortiGate name (letters, digits, - . _)');
-    const b = body(ctx.body).str('host', { required: true, max: 253 }).int('port', { min: 1, max: 65535, def: 443 }).str('site', { max: 80 }).str('tls_fingerprint', { required: true, max: 100 }).str('api_key', { max: 300 }).bool('enabled', { def: true }).done();
+    const b = body(ctx.body).str('host', { required: true, max: 253 }).int('port', { min: 1, max: 65535, def: 443 }).str('site', { max: 80 }).str('tls_fingerprint', { required: true, max: 100 }).str('api_key', { max: 300 }).str('write_key', { max: 300 }).bool('enabled', { def: true }).done();
     if (!DHOST.test(b.host) && !/^\d{1,3}(\.\d{1,3}){3}$/.test(b.host)) throw new HttpError(400, 'host: the FortiGate\'s DDNS name or address (no https://, no path)');
     if (!FP.test(b.tls_fingerprint)) throw new HttpError(400, 'tls_fingerprint: the SHA-256 fingerprint of the FortiGate certificate, AA:BB:… (32 pairs) - required: a DDNS name can be re-pointed');
     if (b.api_key !== undefined && /\s/.test(b.api_key)) throw new HttpError(400, 'api_key: no spaces');
+    if (b.write_key !== undefined && /\s/.test(b.write_key)) throw new HttpError(400, 'write_key: no spaces');
+    if (b.write_key && (b.write_key === b.api_key || b.write_key === (sec().direct || {})[name])) throw new HttpError(400, 'write_key: use a separate REST API admin for changes, not the read key');
     const paths = cfg._paths || {}; if (!paths.config || !paths.secrets) throw new HttpError(409, 'config / secrets files not available');
     const had = !!((sec().direct || {})[name]); if (!had && !b.api_key) throw new HttpError(400, 'api_key: the FortiGate REST API key (a read-only API administrator)');
     const entry = { name, host: b.host.toLowerCase(), port: b.port, site: b.site || '', tls_fingerprint: b.tls_fingerprint.toUpperCase(), enabled: b.enabled };
     const file = read(paths.config), fm = Object.assign({}, file.fortimanager || {}); fm.direct = (fm.direct || []).filter((x) => x.name !== name).concat(entry); file.fortimanager = fm; writeJson(paths.config, file);
     cfg.fortimanager = Object.assign(cfg.fortimanager || {}, { direct: fm.direct });
-    if (b.api_key) { const s2 = read(paths.secrets), m = Object.assign({}, s2.fortimanager || {}); m.direct = Object.assign({}, m.direct || {}, { [name]: b.api_key }); s2.fortimanager = m; writeJson(paths.secrets, s2); secretsObj().fortimanager = Object.assign(secretsObj().fortimanager || {}, { direct: m.direct }); }
-    audit(ctx, 'netops.fortigate.direct.save', name, { host: entry.host, port: entry.port, enabled: entry.enabled, api_key_changed: !!b.api_key });
+    if (b.api_key || b.write_key) { const s2 = read(paths.secrets), m = Object.assign({}, s2.fortimanager || {}); if (b.api_key) m.direct = Object.assign({}, m.direct || {}, { [name]: b.api_key }); if (b.write_key) m.direct_write = Object.assign({}, m.direct_write || {}, { [name]: b.write_key }); s2.fortimanager = m; writeJson(paths.secrets, s2); secretsObj().fortimanager = Object.assign(secretsObj().fortimanager || {}, { direct: m.direct, direct_write: m.direct_write }); }
+    audit(ctx, 'netops.fortigate.direct.save', name, { host: entry.host, port: entry.port, enabled: entry.enabled, api_key_changed: !!b.api_key, write_key_changed: !!b.write_key });
     return { devices: dview() };
   }));
   // the certificate a standalone FortiGate presents (a TLS handshake only, nothing sent), to confirm before it is pinned with its API key:
