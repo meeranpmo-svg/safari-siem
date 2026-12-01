@@ -32,6 +32,13 @@ const API = {
   // single sign-on (synthetic): on, AD FS, MFA not required, four groups mapped, a mapping waiting for a second administrator
   '/auth/admin/config': { sso: { enabled: true, provider: 'ADFS <img src=x onerror=alert(8)>', issuer: 'https://sts.synthetic.test/adfs', clientId: 'syn', hasSecret: true, requireMfa: false, defaultRole: 'none', roleMap: { 'SENTRA-Admins': 'admin', 'SENTRA-Ops': 'operator', 'SENTRA-View': 'viewer', 'SENTRA-View2': 'viewer' } } },
   '/api/itam/sso-groups': { open: { id: 'SSG-000002', status: 'proposed', by: 'omar.syn', mappings: [{ group: 'SENTRA-Audit', role: 'viewer' }] }, applied: null },
+  // Microsoft Dynamics 365 (synthetic checks, synthetic data): the front door slower on the service side, the Microsoft sign-in failing
+  '/api/soc/netops/synthetic': { checks: [
+    { id: 'dyn365-syn', name: 'Dynamics 365 - syn.operations.dynamics.com', app: 'Microsoft Dynamics 365', url: 'https://syn.operations.dynamics.com/', status: 'up', d1: { uptime_pct: 99.3 }, last: { ok: true },
+      where: { verdict: 'service', text: 'The service is slower: wait 2400 ms (normally 300 ms) - the provider\'s side', rtt_now: 92, rtt_base: 90, wait_now: 2400, wait_base: 300 },
+      recent: [{ at: Date.now() - 240000, ok: true, rtt: 90, wait: 310 }, { at: Date.now() - 120000, ok: true, rtt: 91, wait: 2300 }, { at: Date.now(), ok: true, rtt: 92, wait: 2400 }] },
+    { id: 'ms-signin', name: 'Microsoft sign-in <img src=x onerror=alert(11)>', app: 'Microsoft Dynamics 365', url: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration', status: 'down', d1: { uptime_pct: 40 }, last: { ok: false, error: 'timed out after 15000 ms' }, where: { verdict: 'down' }, recent: [] },
+    { id: 'syn-portal', name: 'Portal', app: 'Portal', url: 'https://portal.syn.test/', status: 'down', d1: {}, last: { ok: false }, recent: [] }] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
@@ -82,7 +89,13 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html', 'every tile names its module');
+  // Dynamics 365: down (the sign-in fails), the front door's runs split into round trip and wait, what needs attention
+  const kd = await p.$eval('#kp', (e) => e.innerText.replace(/\s+/g, ' '));
+  ok(/Dynamics 365 down round trip 92 ms · wait 2400 ms/.test(kd) && await p.$eval('#kp .t[data-go="synthetic.html"]', (t) => /\bbad\b/.test(t.className)), 'the Dynamics tile: down, red, round trip and wait');
+  ok(await p.$eval('#p-dyn', (e) => /Microsoft sign-in .* failing · 99\.3% available 24 h/.test(e.textContent)) && JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-dyn')).data.datasets.map((d) => d.data))) === '[[90,91,92],[310,2300,2400]]', 'the Dynamics panel: runs split into round trip and wait');
+  const ad = await p.$eval('#att', (e) => e.innerText);
+  ok(/Dynamics 365 · Microsoft sign-in <img src=x onerror=alert\(11\)> is failing: timed out/.test(ad) && /people cannot sign in to Dynamics/.test(ad) && !/Portal is failing/.test(ad), 'Dynamics on the attention list: only its own checks, the name as text');
   // single sign-on: on / off with the provider and MFA, the AD groups per role, what needs attention - read only, the provider name stays text
   const kss = await p.$eval('#kp', (e) => e.innerText.replace(/\s+/g, ' '));
   ok(/Single sign-on on ADFS <img src=x onerror=alert\(8\)> · MFA not required/.test(kss) && await p.$eval('#kp .t[data-go="sso-access.html"]', (t) => /\bbad\b/.test(t.className)), 'the SSO tile: on, provider, MFA not required - red');
@@ -138,6 +151,9 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const keepG = API['/api/itam/sso-groups']; delete API['/auth/admin/config']; delete API['/api/itam/sso-groups']; await back();
   ok(!(await p.$('#p-sso')) || /not installed|404/.test(await p.textContent('#p-sso')), 'SSO not readable: no misleading panel');
   API['/auth/admin/config'] = keepCfg; API['/api/itam/sso-groups'] = keepG; await back();
+  // Dynamics 365 up again but the service slower than its own normal: amber "slow", the finding names the provider's side
+  const dynS = API['/api/soc/netops/synthetic'].checks[1]; Object.assign(dynS, { status: 'up', where: { verdict: 'normal' }, last: { ok: true } }); await back();
+  ok(/Dynamics 365 slow/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && /Dynamics 365 is answering slower than usual/.test(await p.$eval('#att', (e) => e.innerText)) && /provider's side/.test(await p.$eval('#att', (e) => e.innerText)), 'Dynamics slower on the service side: amber, said with the figures');
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

@@ -56,6 +56,8 @@
     // single sign-on: the identity provider and its switch (sign-in service, administrators), the AD group → role mapping and its approval (operators)
     { id: 'sso', name: 'Single sign-on', page: 'sso-access.html', get: function () { return getJ('/auth/admin/config'); } },
     { id: 'ssog', name: 'SSO access from AD', page: 'sso-access.html', get: function () { return itam('/sso-groups'); } },
+    // Microsoft Dynamics 365: its synthetic checks (Synthetic Monitoring - the front door and the Microsoft sign-in, where the time goes)
+    { id: 'syn', name: 'Microsoft Dynamics 365', page: 'synthetic.html', get: function () { return S.req('GET', '/netops/synthetic'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   function on(s) { return OFF.indexOf(s.page.replace(/\.html$/, '')) < 0; }
@@ -93,7 +95,7 @@
   document.addEventListener('click', goFrom);
   document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-go]')) goFrom(e); });
   function draw(R) {
-    var g = [], att = [], k = { sso: '', ssoc: '', ssos: '', fwu: '', fwuc: '', fwus: '', fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '', vpn: '', vpnc: '', vpns: '' }, later = [];
+    var g = [], att = [], k = { dyn: '', dync: '', dyns: '', sso: '', ssoc: '', ssos: '', fwu: '', fwuc: '', fwus: '', fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '', vpn: '', vpnc: '', vpns: '' }, later = [];
     var r = R.fw, src = SRC[0], src8 = SRC[8], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
     if (!on(src)) { /* not used by this organisation: no panel */ } else if (!r.ok) g.push(note('fw', src.name, why(r.e), src.page));
     else if (!r.v.kpis || !r.v.kpis.devices) g.push(note('fw', src.name, 'No FortiGate polled yet - connect FortiManager or a standalone FortiGate in the Integration Hub.', src.page));
@@ -209,6 +211,28 @@
         SU.findings.forEach(function (f) { att.push({ sev: f.sev, src: 'Sign-in', t: f.t, fix: f.fix, page: f.page }); }); }
     }
 
+    // MICROSOFT DYNAMICS 365: up / down, the last runs split into network round trip and service wait, and where the time goes
+    // (the last 2 hours against each check's own 7 days). Read only: GET-only checks of the front door and the sign-in, no Dynamics data
+    var sy = R.syn;
+    if (on(SRC[14]) && sy && sy.ok && sy.v) {
+      var DC = (sy.v.checks || []).filter(function (c) { return /dynamics 365/i.test(c.app || '') || /\.dynamics\.com/i.test(c.url || ''); });
+      if (DC.length) {
+        var front = DC.filter(function (c) { return /\.dynamics\.com/i.test(c.url || ''); })[0] || DC[0], down = DC.filter(function (c) { return c.status === 'down'; }), w = front.where || {};
+        k.dyn = down.length ? 'down' : front.status === 'pending' ? 'starting' : (w.verdict === 'service' || w.verdict === 'network' || w.verdict === 'both') ? 'slow' : 'up';
+        k.dync = down.length ? 'bad' : k.dyn === 'slow' ? 'warn' : k.dyn === 'up' ? 'ok' : '';
+        k.dyns = w.rtt_now != null ? 'round trip ' + w.rtt_now + ' ms · wait ' + w.wait_now + ' ms' : (front.d1 && front.d1.uptime_pct != null ? front.d1.uptime_pct + '% up 24 h' : 'measuring');
+        var WL = { normal: 'as usual', network: 'network slower', service: 'service slower', both: 'network and service slower', down: 'failing', learning: 'learning its normal' };
+        g.push(panel('dyn', 'Microsoft Dynamics 365', k.dync, (down.length ? down.map(function (c) { return c.name; }).join(', ') + ' failing' : WL[w.verdict] || 'measuring') + (front.d1 && front.d1.uptime_pct != null ? ' · ' + front.d1.uptime_pct + '% available 24 h' : ''), 'synthetic.html'));
+        var RR = (front.recent || []).filter(function (x) { return x.ok && x.rtt != null && x.wait != null; }).slice(-20);
+        later.push(function () { if (!RR.length) return C.empty($('c-dyn'), 'No timed run yet - the first ones are within 2 minutes');
+          C.bars($('c-dyn'), RR.map(function (x) { return new Date(x.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }), [{ label: 'Network round trip (ms)', data: RR.map(function (x) { return x.rtt; }), color: C.color('acc') }, { label: 'Service wait (ms)', data: RR.map(function (x) { return x.wait; }), color: C.color('purple') }],
+            { stacked: true, onClick: function () { go('synthetic.html'); } }); });
+        down.forEach(function (c) { att.push({ sev: 'high', src: 'Dynamics 365', t: c.name + ' is failing' + (c.last && c.last.error ? ': ' + c.last.error : ''), fix: /login\.microsoftonline/i.test(c.url || '') ? 'Microsoft sign-in is not answering from here - people cannot sign in to Dynamics either; check the internet link, then Microsoft 365 service health' : 'Check the internet link and the FortiGate path to *.dynamics.com, then the Dynamics service health in the Power Platform / Lifecycle Services admin centre', page: 'synthetic.html' }); });
+        if (!down.length && (w.verdict === 'service' || w.verdict === 'both')) att.push({ sev: 'medium', src: 'Dynamics 365', t: 'Dynamics 365 is answering slower than usual', fix: w.text + ' - raise it with Microsoft / the Dynamics partner with these figures', page: 'synthetic.html' });
+        if (!down.length && (w.verdict === 'network' || w.verdict === 'both')) att.push({ sev: 'medium', src: 'Dynamics 365', t: 'The network path to Dynamics 365 is slower than usual', fix: w.text, page: 'synthetic.html' });
+      }
+    }
+
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -218,8 +242,8 @@
       later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
-      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '');
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []);
+      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '');
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });
