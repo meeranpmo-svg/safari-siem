@@ -172,3 +172,18 @@ test('FortiGate status: the copilot reads the fleet (poll, health, CPU / memory,
     assert.match(w2.calls[1].messages.at(-1).content[0].content, /No FortiGate is connected to this SIEM/);
   } finally { w2.cleanup(); }
 });
+
+test('use cases: the copilot answers coverage questions from the Use Case Library (filtered, what to connect next); read only', async () => {
+  const view = async () => ({ kpis: { total: 3, active: 1, coverage_pct: 33 }, usecases: [
+    { id: 'SENTRA-RAN-001', name: 'Ransomware: mass file renames', what: 'many renames to an unknown extension', tactic: 'impact', tactic_label: 'Impact', mitre: ['T1486'], method: 'Rate threshold', status: 'not-connected', source_label: 'Endpoint protection (EDR)', connect: 'Integration Hub → CrowdStrike Falcon SIEM Connector', stats: { fired_30d: 0, false_positive_pct: null }, tuning: null, response: { name: 'Ransomware containment' } },
+    { id: 'SENTRA-AUTH-001', name: 'Brute force', what: 'failures', tactic: 'credential-access', tactic_label: 'Credential access', mitre: ['T1110.001'], method: 'Rate threshold', status: 'active', source_label: 'Windows', connect: 'x', stats: { fired_30d: 8, false_positive_pct: 75 }, tuning: 'noisy', response: null }],
+    coverage: { by_tactic: [{ tactic: 'impact', total: 1, active: 0 }], by_source: [{ label: 'Endpoint protection (EDR)', state: 'not-connected', unlocks: 1, connect: 'Integration Hub → CrowdStrike' }] }, next_steps: [{ kind: 'connect', text: 'Connect EDR' }], analytics: [{ name: 'UEBA', on: true }] });
+  const w = world({ useCases: { view } }); try {
+    w.set([turn([use('u1', 'use_cases', { q: 'ransomware' }), use('u2', 'use_cases', { status: 'noisy' }), use('u3', 'use_cases', { tactic: 'Impact; DROP' })]), say('Ransomware: one use case, no data - connect the CrowdStrike SIEM Connector.')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Are we covered for ransomware?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const res = w.calls[1].messages.at(-1).content;
+    assert.match(res[0].content, /"matched":1/); assert.match(res[0].content, /SENTRA-RAN-001/); assert.match(res[0].content, /CrowdStrike/); assert.ok(!/SENTRA-AUTH-001","name/.test(res[0].content.split('sources_to_connect')[0]), 'only the matching use case');
+    assert.match(res[1].content, /SENTRA-AUTH-001/); assert.match(res[2].content, /invalid input: input\.tactic has an invalid format/);
+  } finally { w.cleanup(); }
+});

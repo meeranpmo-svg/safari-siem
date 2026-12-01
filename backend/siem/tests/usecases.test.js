@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE.
+'use strict';
+// Use Case Library (engine/soc/usecases.js): each rule in plain language, its source family and whether that source is
+// receiving (active / silent / not connected), its 30-day outcome from the alerts (fired, true / false positive, time to
+// close, noisy flagged), its suggested playbook with automatable actions, coverage by tactic and by source, next steps;
+// the route is a read for any signed-in user and carries no event or personal data. SYNTHETIC data only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const U = require('../engine/soc/usecases');
+const pbs = require('../engine/soc/playbooks');
+const { fakeApi, tmpDir, quietLog } = require('./soc-fakes');
+const { createState } = require('../engine/soc/state');
+
+const NOW = Date.parse('2026-12-01T09:00:00Z'), H = 3600e3;
+const R = (id, o) => Object.assign({ id, name: id + ' name', enabled: true, severity: 3, mitre: ['T1110.001'], tactic: 'credential-access', type: 'threshold', description: 'desc ' + id }, o || {});
+
+test('use cases: source state, 30-day outcome, noisy flag, playbook, coverage and next steps', () => {
+  const rules = [R('SENTRA-AUTH-001'), R('SENTRA-FGT-001', { tactic: 'initial-access', type: 'single', mitre: ['T1190'] }), R('SENTRA-EXO-001', { tactic: 'collection', mitre: ['T1114.003'] }),
+    R('SENTRA-ORA-001', { enabled: false }), R('SENTRA-SCH-002', { tactic: 'defense-impairment', type: 'scheduled' }), R('CUSTOM-1', { tactic: 'impact' })];
+  const alerts = [];
+  for (let i = 0; i < 8; i++) alerts.push({ rule_id: 'SENTRA-AUTH-001', created: NOW - i * H, closed_at: NOW - i * H + 30 * 60000, status: i < 6 ? 'closed-false-positive' : 'closed-true-positive', user: 'secret.user' });
+  alerts.push({ rule_id: 'SENTRA-AUTH-001', created: NOW - 40 * 24 * H, status: 'closed-true-positive' });   // older than 30 days: not counted
+  alerts.push({ rule_id: 'SENTRA-FGT-001', created: NOW - H, status: 'new' });
+  const sources = [{ id: 'dc1', kind: 'dc', type: 'windows', state: 'receiving' }, { id: 'fgt', kind: 'fortigate', type: 'fortigate', state: 'silent' }];
+  const v = U.buildUseCases({ rules, alerts, sources, playbooks: pbs, now: NOW });
+  const by = Object.fromEntries(v.usecases.map((u) => [u.id, u]));
+  assert.deepEqual([by['SENTRA-AUTH-001'].status, by['SENTRA-FGT-001'].status, by['SENTRA-EXO-001'].status, by['SENTRA-ORA-001'].status, by['SENTRA-SCH-002'].status, by['CUSTOM-1'].status],
+    ['active', 'silent', 'not-connected', 'disabled', 'active-quiet', 'unknown-source']);
+  const a = by['SENTRA-AUTH-001'];
+  assert.deepEqual([a.stats.fired_30d, a.stats.false_positive, a.stats.true_positive, a.stats.false_positive_pct, a.stats.mean_close_min], [8, 6, 2, 75, 30]);
+  assert.match(a.tuning, /noisy: 75 %/); assert.equal(a.method, 'Rate threshold'); assert.equal(a.tactic_label, 'Credential access'); assert.match(a.why, /passwords/);
+  assert.equal(a.response.id, 'PB-BRUTE-FORCE'); assert.ok(a.response.automatable.some((x) => x.action === 'ad.disable_user' || x.action === 'fw.block_ip'));
+  assert.equal(by['SENTRA-FGT-001'].stats.open, 1); assert.match(by['SENTRA-FGT-001'].connect, /FortiGate/);
+  assert.deepEqual([v.kpis.total, v.kpis.enabled, v.kpis.active, v.kpis.coverage_pct, v.kpis.noisy], [6, 5, 2, 40, 1]);
+  const ca = v.coverage.by_tactic.find((t) => t.tactic === 'credential-access'); assert.deepEqual([ca.total, ca.active], [1, 1]);
+  const fw = v.coverage.by_source.find((s) => s.id === 'firewall'); assert.deepEqual([fw.state, fw.unlocks], ['silent', 1]);
+  assert.ok(v.next_steps.some((n) => n.kind === 'connect' && /Firewalls/.test(n.text) && /nothing is being received/.test(n.text)) && v.next_steps.some((n) => n.kind === 'tune'));
+  assert.ok(!JSON.stringify(v).includes('secret.user'), 'no personal data from the alerts');
+  assert.equal(U.familyState(U.FAMILIES[0], [{ kind: 'dc', state: 'receiving', receive_off: { at: 1 } }]).state, 'silent', 'a source switched off does not count as receiving');
+});
+
+test('use cases route: any signed-in user reads it; real rule set, live sources and alerts', async () => {
+  const dir = tmpDir(), state = createState({ dir, log: quietLog });
+  const deps = { state, log: quietLog, config: {}, alerts: { all: () => [{ rule_id: 'SENTRA-AUTH-001', created: Date.now() - H, status: 'new' }] }, onboard: { liveRows: async () => ({ rows: [{ kind: 'dc', type: 'windows', state: 'receiving' }] }) }, ueba: {}, copilot: {} };
+  const api = fakeApi({ realRanks: true }); U.register(api, deps);
+  const r = await api.call('GET', '/api/soc/soc/usecases', { role: 'viewer', user: 'vera.syn' });
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+  assert.ok(r.body.usecases.length >= 100, 'the real rule set: ' + r.body.usecases.length);
+  assert.equal(r.body.usecases.find((u) => u.id === 'SENTRA-AUTH-001').stats.fired_30d, 1);
+  assert.ok(r.body.coverage.by_source.find((s) => s.id === 'windows').state === 'active');
+  assert.deepEqual(r.body.analytics.filter((a) => a.on).map((a) => a.id), ['ueba', 'triage']);
+  require('node:fs').rmSync(dir, { recursive: true, force: true });
+});

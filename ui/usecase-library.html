@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Use Case Library</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Use Case Library over /api/soc/soc/usecases (engine/soc/usecases.js), read-only: every detection use case in plain language - what
+     it detects, why it matters, how it detects, whether its log source is connected and receiving, how it performed in 30 days
+     (fired, true / false positives, time to close), and the response a person approves. Coverage by ATT&CK tactic and by log
+     source, with what to connect next. The machine-learning and AI analytics beside the rules. Nothing is changed from here. -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.cv{position:relative;height:300px}.mut{color:#8b93a4}.sm{font-size:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}.chips button{border-radius:999px;padding:4px 11px;font-size:12px}.chips button[aria-pressed="true"]{background:var(--v-acc,#1f6feb);border-color:var(--v-acc,#1f6feb);color:#fff}
+.uc{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:10px 12px;margin:0 0 8px}.uc summary{cursor:pointer;display:flex;gap:8px;align-items:center;flex-wrap:wrap;list-style:none}.uc summary::-webkit-details-marker{display:none}
+.uc summary b{flex:1;min-width:220px}.uc .kv{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;margin-top:8px;font-size:13px}.uc .kv>div:nth-child(odd){color:#8b93a4}@media(max-width:600px){.uc .kv{grid-template-columns:1fr}}
+.ns{border-left:3px solid #e3b341;padding:6px 10px;margin:0 0 6px}.ns.connect{border-color:#58a6ff}.an{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}.an div{border:1px solid rgba(127,140,160,.25);border-radius:10px;padding:8px 10px}
+.flt{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}.flt input,.flt select{min-width:180px}
+</style></head><body><main>
+<div class="top"><div><div class="eb">SOC · detection engineering</div><h1>Use Case Library</h1><div class="mut sm">Every detection in plain language: what it catches, why it matters, whether it has the data it needs, how it performed, and how it is fixed - from the rules, the log sources and the alerts on this SIEM, nothing estimated</div></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="rf">⟳ Refresh</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <div class="k" id="kp"></div>
+ <div class="g2">
+  <section class="card"><h2>Coverage by ATT&amp;CK tactic <span class="c">use cases with data vs without - click a bar</span></h2><div class="cv"><canvas id="cv-tac"></canvas></div></section>
+  <section class="card"><h2>What to do next <span class="c">the log source that unlocks most, and noisy rules to tune</span></h2><div id="next"></div></section>
+ </div>
+ <section class="card"><h2>Log sources the use cases need <span class="c">active = configured and receiving now</span></h2><div class="tw" id="src"></div></section>
+ <section class="card"><h2>Machine learning &amp; AI beside the rules</h2><div class="an" id="an"></div></section>
+ <section class="card"><h2>Use cases <span class="c" id="cnt"></span></h2>
+  <div class="chips" id="chips"></div>
+  <div class="flt"><input id="q" type="search" placeholder="Search: ransomware, brute force, T1110, mailbox…" aria-label="Search use cases"><select id="ft" aria-label="Tactic"><option value="">Every tactic</option></select><select id="fs" aria-label="Log source"><option value="">Every log source</option></select></div>
+  <div id="list"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, F = { st: '', tac: '', src: '' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function pill(t, c) { return '<span class="pill ' + (c || '') + '">' + esc(t) + '</span>'; }
+  function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + '"' + (f != null ? ' data-st="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  var STL = { active: ['active', 'ok'], 'active-quiet': ['active · quiet', 'ok'], silent: ['no data (source silent)', 'warn'], 'not-connected': ['no data (not connected)', 'bad'], disabled: ['switched off', ''], 'unknown-source': ['source not mapped', ''] };
+  var SEV = ['', 'low', 'medium', 'high', 'critical'], SEVC = ['', 'info', 'warn', 'bad', 'bad'];
+  function load() {
+    var x = new XMLHttpRequest(); x.open('GET', '/api/soc/soc/usecases'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ }
+      if (x.status === 200 && j) { V = j; $('err').innerHTML = ''; $('main').hidden = false; draw(); }
+      else $('err').innerHTML = '<div class="card"><div class="err">' + esc(x.status === 404 ? 'The Use Case Library is not on this SIEM yet - run the platform update.' : (j && j.error) || ('HTTP ' + x.status)) + '</div></div>'; };
+    x.onerror = x.ontimeout = function () { $('err').innerHTML = '<div class="card"><div class="err">The SIEM is not reachable.</div></div>'; }; x.send();
+  }
+  function draw() {
+    var K = V.kpis, C = window.zybCharts; $('up').textContent = 'built ' + String(V.at).slice(11, 16) + ' UTC';
+    $('kp').innerHTML = tile('Use cases', K.total, K.enabled + ' switched on', '', '') + tile('Working now', K.active, 'their log source is receiving', 'ok', 'working')
+      + tile('Coverage', K.coverage_pct == null ? '–' : K.coverage_pct + '%', 'of the switched-on use cases have data', K.coverage_pct >= 80 ? 'ok' : K.coverage_pct >= 50 ? 'warn' : 'bad', '')
+      + tile('Blind spots', K.no_data, 'no data - connect the source', K.no_data ? 'warn' : 'ok', 'nodata') + tile('Fired in 30 days', K.fired_30d, 'alerts', '', 'fired')
+      + tile('False positives', K.false_positive_pct == null ? '–' : K.false_positive_pct + '%', 'of the closed alerts', K.false_positive_pct >= 40 ? 'warn' : 'ok', '') + tile('Noisy rules', K.noisy, 'to tune', K.noisy ? 'warn' : 'ok', 'noisy')
+      + tile('With a fix', K.with_response, 'automatable response, approved by a person', '', 'fix');
+    var T = V.coverage.by_tactic;
+    if (C && window.Chart && T.length) C.bars($('cv-tac'), T.map(function (t) { return t.label; }), [{ label: 'With data', data: T.map(function (t) { return t.active; }), color: 'ok' }, { label: 'No data', data: T.map(function (t) { return t.no_data; }), color: 'crit' }],
+      { stacked: true, horizontal: true, title: 'Coverage by tactic', onClick: function (i) { F.tac = T[i].tactic; $('ft').value = F.tac; drawList(); $('list').scrollIntoView({ behavior: 'smooth' }); } });
+    $('next').innerHTML = V.next_steps.length ? V.next_steps.map(function (n) { return '<div class="ns ' + esc(n.kind) + '"><b>' + esc(n.text) + '</b>' + (n.how ? '<div class="sm mut">' + esc(n.how) + '</div>' : '') + '</div>'; }).join('') : '<p class="mut">Every use case has its data and none is noisy.</p>';
+    var SS = { active: 'ok', silent: 'warn', 'not-connected': 'bad' };
+    $('src').innerHTML = '<table><thead><tr><th>Log source</th><th>State</th><th>Use cases</th><th>Unlocks</th><th>How to connect</th></tr></thead><tbody>' + V.coverage.by_source.map(function (s) {
+      return '<tr data-src="' + esc(s.id) + '" style="cursor:pointer"><td><b>' + esc(s.label) + '</b></td><td>' + pill(s.state === 'not-connected' ? 'not connected' : s.state + (s.receiving ? ' · ' + s.receiving + ' receiving' : ''), SS[s.state] || '') + '</td><td>' + esc(s.rules) + '</td><td>' + (s.unlocks ? '<b>' + esc(s.unlocks) + '</b>' : '–') + '</td><td class="sm">' + esc(s.connect || '–') + '</td></tr>'; }).join('') + '</tbody></table>';
+    $('an').innerHTML = (V.analytics || []).map(function (a) { return '<div><b>' + esc(a.name) + '</b> ' + pill(a.on ? 'running' : 'not running', a.on ? 'ok' : '') + '<div class="sm mut">' + esc(a.how) + '</div>' + (a.page ? '<a class="sm" href="' + esc(a.page) + '">Open →</a>' : '') + '</div>'; }).join('') || '<p class="mut">None.</p>';
+    var tacs = {}, srcs = {}; V.usecases.forEach(function (u) { if (u.tactic) tacs[u.tactic] = u.tactic_label; if (u.source) srcs[u.source] = u.source_label; });
+    $('ft').innerHTML = '<option value="">Every tactic</option>' + Object.keys(tacs).sort().map(function (k) { return '<option value="' + esc(k) + '"' + (F.tac === k ? ' selected' : '') + '>' + esc(tacs[k]) + '</option>'; }).join('');
+    $('fs').innerHTML = '<option value="">Every log source</option>' + Object.keys(srcs).sort().map(function (k) { return '<option value="' + esc(k) + '"' + (F.src === k ? ' selected' : '') + '>' + esc(srcs[k]) + '</option>'; }).join('');
+    $('note').textContent = V.note; drawList();
+  }
+  var CH = { '': 'All', working: 'Working now', nodata: 'No data', fired: 'Fired in 30 days', noisy: 'Noisy', fix: 'With a fix', disabled: 'Switched off' };
+  function keep(u) {
+    var q = ($('q').value || '').toLowerCase(), s = F.st;
+    if (q && (u.id + ' ' + u.name + ' ' + u.what + ' ' + u.tactic_label + ' ' + u.mitre.join(' ') + ' ' + u.source_label).toLowerCase().indexOf(q) < 0) return false;
+    if (F.tac && u.tactic !== F.tac) return false; if (F.src && u.source !== F.src) return false;
+    return !s || (s === 'working' ? (u.status === 'active' || u.status === 'active-quiet') : s === 'nodata' ? (u.status === 'silent' || u.status === 'not-connected') : s === 'fired' ? u.stats.fired_30d > 0 : s === 'noisy' ? !!u.tuning : s === 'fix' ? !!(u.response && u.response.automatable.length) : s === 'disabled' ? u.status === 'disabled' : true);
+  }
+  function drawList() {
+    $('chips').innerHTML = Object.keys(CH).map(function (k) { return '<button type="button" data-chip="' + k + '" aria-pressed="' + (F.st === k) + '">' + esc(CH[k]) + '</button>'; }).join('');
+    var L = V.usecases.filter(keep); $('cnt').textContent = L.length + ' of ' + V.usecases.length;
+    $('list').innerHTML = L.length ? L.slice(0, 300).map(function (u) { var st = STL[u.status] || [u.status, ''], s = u.stats, r = u.response;
+      return '<details class="uc" data-uc="' + esc(u.id) + '"><summary>' + pill(SEV[u.severity] || 'info', SEVC[u.severity] || '') + '<b>' + esc(u.name) + '</b>' + pill(st[0], st[1]) + '<span class="sm mut">' + esc(u.tactic_label) + ' · ' + esc(u.method) + (s.fired_30d ? ' · fired ' + s.fired_30d + '× in 30 d' : '') + '</span></summary>'
+        + '<div class="kv"><div>What it detects</div><div>' + esc(u.what) + '</div><div>Why it matters</div><div>' + esc(u.tactic_label + (u.why ? ' - ' + u.why : '')) + (u.mitre.length ? ' · ATT&amp;CK ' + u.mitre.map(esc).join(', ') : '') + (u.nca.length ? ' · NCA ' + u.nca.map(esc).join(', ') : '') + '</div>'
+        + '<div>How it detects</div><div>' + esc(u.method + (u.method_how ? ' - ' + u.method_how : '')) + '</div><div>Data it needs</div><div>' + esc(u.source_label) + ' ' + pill(st[0], st[1]) + (u.status === 'silent' || u.status === 'not-connected' ? '<div class="sm mut">' + esc(u.connect) + '</div>' : '') + '</div>'
+        + '<div>Last 30 days</div><div>' + (s.fired_30d ? esc(s.fired_30d + ' alert(s) · ' + s.true_positive + ' true · ' + s.false_positive + ' false positive · ' + s.benign + ' benign · ' + s.open + ' open' + (s.mean_close_min != null ? ' · closed in ' + s.mean_close_min + ' min on average' : '')) : 'did not fire') + (u.tuning ? '<div style="color:#e3b341">' + esc(u.tuning) + '</div>' : '') + '</div>'
+        + '<div>The fix</div><div>' + (r ? esc(r.name) + (r.automatable.length ? '<ul class="sm" style="margin:4px 0">' + r.automatable.map(function (a) { return '<li>' + esc(a.title) + ' - <span class="mut">an approval request a named person decides</span></li>'; }).join('') + '</ul>' : '') + (r.manual ? '<div class="sm mut">' + esc(r.manual) + ' manual step(s) in the playbook</div>' : '') : '<span class="mut">no playbook - the analyst investigates</span>') + '</div>'
+        + '<div>Rule</div><div class="sm"><a href="alarm-rules.html">' + esc(u.id) + '</a>' + (s.fired_30d ? ' · <a href="soc-alerts.html?q=' + encodeURIComponent(u.id) + '">its alerts</a>' : '') + '</div></div></details>'; }).join('') : '<p class="mut">No use case matches.</p>';
+  }
+  document.addEventListener('click', function (e) { var t = e.target.closest('[data-chip],[data-st],[data-src]'); if (!t || !V) return;
+    if (t.hasAttribute('data-chip')) F.st = t.getAttribute('data-chip'); else if (t.hasAttribute('data-st')) { F.st = t.getAttribute('data-st'); $('list').scrollIntoView({ behavior: 'smooth' }); } else { F.src = t.getAttribute('data-src'); $('fs').value = F.src; $('list').scrollIntoView({ behavior: 'smooth' }); }
+    drawList(); });
+  $('q').addEventListener('input', function () { if (V) drawList(); }); $('ft').addEventListener('change', function () { F.tac = $('ft').value; drawList(); }); $('fs').addEventListener('change', function () { F.src = $('fs').value; drawList(); });
+  $('rf').addEventListener('click', load); load();
+})();
+</script></body></html>

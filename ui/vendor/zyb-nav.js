@@ -697,6 +697,19 @@ window.ZYB_NAV = [
     "g": "Monitor"
    },
    {
+    "h": "usecase-library.html",
+    "s": "Use Case Library",
+    "t": "Use Case Library & detection coverage",
+    "d": "Every detection use case in plain language - what it catches, why it matters, how it detects, whether its log source is connected and receiving, how it performed in 30 days (true / false positives, time to close) and the response a person approves; coverage by ATT&CK tactic and log source, what to connect next, noisy rules to tune, and the machine-learning and AI analytics beside the rules",
+    "fw": {
+     "nca": [
+      "2-12",
+      "2-13"
+     ]
+    },
+    "g": "Monitor"
+   },
+   {
     "h": "soc-alerts.html",
     "s": "Alert Queue",
     "t": "Alert Queue with the AI SOC analyst",

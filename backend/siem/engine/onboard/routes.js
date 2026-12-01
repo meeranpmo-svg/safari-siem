@@ -287,7 +287,7 @@ function register(api, deps) {
     return ctx.ok(m365View());
   }));
 
-  deps.onboard = { store };
+  deps.onboard = { store, liveRows: () => liveRows() };   // the Use Case Library reads which sources are receiving (soc/usecases.js)
 
   // Add-Devices BULK hub (CSV / templates / range-discovery → the SAME source-creation path). Wire a default HTTP
   // discovery client (method B) only when configured; tests inject deps.discoveryClient directly.
