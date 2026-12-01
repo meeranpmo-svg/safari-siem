@@ -24,8 +24,33 @@ const { shortIf, longIf } = require('./portmap');
  *   path      the shortest path between two devices, hop by hop with the ports, and whether every hop is up.
  *   layout    an operator may pin node positions; the positions are only presentation and are audited.
  * Viewers see the map without IP addresses; analysts and above see addresses, paths and impact.
+ * FortiGate overlay (fortigateOverlay, pure): the FortiGate fleet's last poll (fmg.js) laid on the map - each FortiGate is matched
+ * to a node by its address or exact host name (domain removed, never a similar name) and the node carries its firewall status
+ * (health, how it is reached, CPU / memory / sessions, tunnels, SD-WAN members down, its most serious finding); the FortiGates
+ * that match no node are listed as not on the map. Nothing is polled for it: the fleet is read as it is.
  */
 const DAY = 86400000;
+const SEVR = { critical: 4, high: 3, medium: 2, low: 1 };
+function fortigateOverlay(view, fleet, now = Date.now()) {
+  if (!fleet || !Array.isArray(fleet.devices)) return view;
+  const byIp = new Map(), byHost = new Map();
+  for (const n of view.nodes) { if (n.ip) byIp.set(String(n.ip), n); const h = hostOf(n.name); if (h && !byHost.has(h)) byHost.set(h, n); }
+  const st = fleet.status || {}, at = st.last_poll_at ? Date.parse(st.last_poll_at) : 0, items = [];
+  for (const d of fleet.devices) {
+    // the node's own address (hidden from viewers) is not needed here: the match uses the inventory's address before it is hidden
+    const n = (d.ip && byIp.get(String(d.ip))) || (d.host && byIp.get(String(d.host))) || byHost.get(hostOf(d.name)) || (d.hostname && byHost.get(hostOf(d.hostname))) || null;
+    const m = d.metrics || {}, tun = d.tunnels || [], lk = d.links || [], top = (d.findings || []).slice().sort((a, b) => (SEVR[b.severity] || 0) - (SEVR[a.severity] || 0))[0] || null;
+    const o = { name: d.name, site: d.site || '', model: d.model || '', health: d.health || 'unknown', reached: d.via === 'direct' ? 'standalone' : 'FortiManager', connected: d.conn === 'up',
+      cpu: m.cpu == null ? null : m.cpu, mem: m.mem == null ? null : m.mem, sessions: m.sessions == null ? null : m.sessions, tunnels_up: tun.filter((x) => x.up).length, tunnels_down: tun.filter((x) => !x.up).length,
+      sdwan_down: lk.filter((l) => l.state === 'down').length, finding: top ? { severity: top.severity, title: top.title } : null, last_seen: d.last_seen || null, on_map: n ? n.id : null };
+    if (n) n.fgt = o;
+    items.push(o);
+  }
+  const by = (h) => items.filter((x) => x.health === h).length;
+  view.fortigates = { poll: { at: st.last_poll_at || null, error: st.last_error || '', stale: !!(at && now - at > 30 * 60000) }, items: items.sort((a, b) => ({ down: 0, attention: 1, watch: 2, ok: 3 }[a.health] ?? 4) - ({ down: 0, attention: 1, watch: 2, ok: 3 }[b.health] ?? 4) || a.name.localeCompare(b.name)),
+    summary: { devices: items.length, ok: by('ok'), watch: by('watch'), attention: by('attention'), down: by('down'), on_map: items.filter((x) => x.on_map).length } };
+  return view;
+}
 const low = (s) => String(s == null ? '' : s).toLowerCase();
 const hostOf = (n) => low(n).split('.')[0].trim();
 const LAYER_OF_ROLE = { firewall: 0, 'wan-edge': 0, router: 0, 'branch-router': 0, 'sdwan-appliance': 0, 'sdwan-orchestrator': 0, core: 1, distribution: 2, access: 3, nac: 3, wlc: 3, fc_switch: 3, compute: 4, ups: 4 };
@@ -54,7 +79,7 @@ function reachable(adj, roots, deadN, deadL) {
   return seen;
 }
 
-function createNetMap({ inventory, poller, state, log, now }) {
+function createNetMap({ inventory, poller, state, log, now, fleet }) {   // fleet: () => the FortiGate fleet (fmg.js) or null
   const L = log || { info() {}, warn() {} }, clock = now || Date.now;
   const C = { reads: state.collection('portmap_reads'), snaps: state.collection('netmap_snaps'), layout: state.collection('netmap_layout') };
   let timer = null;
@@ -214,7 +239,8 @@ function createNetMap({ inventory, poller, state, log, now }) {
 
   function view(role) {
     const M = build(), A = analyse(M), lay = (C.layout.get('positions') || {}).value || {}, priv = role === 'viewer';
-    const nodes = M.nodes.map((n) => Object.assign({}, n, priv ? { ip: '' } : {}, { pos: lay[n.id] || null, spof: A.spof.some((s) => s.id === n.id) }));
+    const full = { nodes: M.nodes.map((n) => Object.assign({}, n)) }; if (fleet) { try { const fl = fleet(); if (fl) fortigateOverlay(full, fl, clock()); } catch (e) { L.warn('netmap: FortiGate overlay failed', { err: String(e.message).slice(0, 200) }); } }
+    const nodes = full.nodes.map((n) => Object.assign({}, n, priv ? { ip: '' } : {}, { pos: lay[n.id] || null, spof: A.spof.some((s) => s.id === n.id) }));
     const managed = M.nodes.filter((n) => n.managed), switches = managed.filter((n) => n.read);
     const sev = (s) => A.findings.filter((f) => f.severity === s).length;
     return {
@@ -223,6 +249,7 @@ function createNetMap({ inventory, poller, state, log, now }) {
         links_confirmed: M.links.filter((l) => l.confirmed).length, down: managed.filter((n) => n.state === 'down').length, spof: A.spof.length, critical: sev('critical'), high: sev('high'), medium: sev('medium'), low: sev('low'),
         phones: M.nodes.reduce((s, n) => s + n.endpoints.phones, 0), endpoints: M.nodes.reduce((s, n) => s + ((n.read && n.read.macs) || 0), 0) },
       not_placed: managed.filter((n) => n.links === 0).map((n) => ({ id: n.id, name: n.name, role: n.role, why: n.read ? 'its neighbour table names no device on the map' : n.vendor === 'cisco-ios' ? 'not read yet on the Switch Port Map' : 'the map reads Cisco IOS switches; this ' + (n.vendor || 'device') + ' is placed when a switch names it as a neighbour' })),
+      fortigates: full.fortigates || null,
       layout_saved: Object.keys(lay).length > 0, private: priv, role: role || 'viewer',
       can: { analyse: role === 'analyst' || role === 'operator' || role === 'admin', edit: role === 'operator' || role === 'admin' },
     };
@@ -257,4 +284,4 @@ function createNetMap({ inventory, poller, state, log, now }) {
   return { build, analyse, view, impact, path, snapshot, saveLayout, resetLayout, start, stop };
 }
 
-module.exports = { createNetMap, kindOf, LAYERS, ID_RE };
+module.exports = { fortigateOverlay, createNetMap, kindOf, LAYERS, ID_RE };

@@ -28,7 +28,11 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     'acc-b': { at: now, ok: false, sources: ['ping'], reach: { sent: 3, received: 0 } },
   };
   const poller = { snapshot: (id) => snaps[id] || null, snapshots: () => snaps, stats: () => ({}), forget() {}, start() {} };
-  const N = routes.createNetops({ state, config, log: { info() {}, warn() {}, error() {} }, poller });
+  // the FortiGate fleet (synthetic): FW-SYN's address is the HQ FortiGate (standalone, CPU high, a tunnel down); JED is not on the map
+  const FLEET = { status: { last_poll_at: new Date(now - 5 * 60000).toISOString(), last_error: '' }, devices: [
+    { name: 'FGT-SYN-HQ ' + XSS, ip: '10.0.0.1', via: 'direct', health: 'attention', conn: 'up', metrics: { cpu: 91, mem: 64, sessions: 42000 }, tunnels: [{ up: true }, { up: false }], links: [], findings: [{ severity: 'high', title: 'CPU 91 %' }] },
+    { name: 'FGT-SYN-JED', ip: '10.8.0.1', health: 'down', conn: 'down', tunnels: [], links: [], findings: [] }] };
+  const N = routes.createNetops({ state, config, log: { info() {}, warn() {}, error() {} }, poller, fmgApi: { status: () => ({ configured: true }), fleet: () => FLEET } });
   const put = (d) => N.inventory.put(d, 'test');
   put({ id: 'fw-syn', name: 'FW-SYN', vendor: 'paloalto', ip: '10.0.0.1', site: 'Riyadh HQ', role: 'firewall' });
   put({ id: 'core-syn', name: 'CORE-SYN', vendor: 'cisco-ios', ip: '10.0.0.2', site: 'Riyadh HQ', role: 'core' });
@@ -37,7 +41,7 @@ const XSS = '<img src=x onerror="window.__xss=1">';
   put({ id: 'lonely', name: 'LONELY-SYN', vendor: 'fortigate', ip: '10.9.9.9', site: 'Jeddah', role: 'branch-router' });
   const nb = (local, name, ip, caps, remote_port) => ({ local, name, ip, caps, remote_port, platform: '', via: 'cdp' });
   const reads = state.collection('portmap_reads');
-  const R = []; routes.register({ route: (m, p, h) => { R.push({ m, re: new RegExp('^' + p.replace(/:[a-z]+/g, '([^/]+)') + '$'), keys: (p.match(/:[a-z]+/g) || []).map((k) => k.slice(1)), h }); } }, { state, config, log: { error() {}, info() {} }, netops: N, noTimers: true });
+  const R = []; routes.register({ route: (m, p, h) => { R.push({ m, re: new RegExp('^' + p.replace(/:[a-z]+/g, '([^/]+)') + '$'), keys: (p.match(/:[a-z]+/g) || []).map((k) => k.slice(1)), h }); } }, { fmgApi: { status: () => ({ configured: true }), fleet: () => FLEET }, state, config, log: { error() {}, info() {} }, netops: N, noTimers: true });
   const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
   async function dispatch(method, pathname, query, body, role, user) {
     const r = R.find((x) => x.m === method && x.re.test(pathname)); if (!r) return { c: 404, b: { error: 'not found' } };
@@ -77,6 +81,15 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     const stroke = (id) => p.$eval('#map .node[data-node="' + id + '"] rect.b', (r) => r.getAttribute('stroke'));
     ok((await stroke('acc-b')) === '#e5484d' && (await stroke('core-syn')) === '#2fb344', 'state colours');
     ok(await p.$('#map .node[data-node="core-syn"] rect[stroke="#f59f00"]'), 'the core is ringed as a single point of failure');
+    // FortiGate status on the map: the firewall node has its health dot; its detail; the FortiGates tab with the one not on the map
+    ok(/0 \/ 2\s*FortiGates healthy/i.test(await p.textContent('#kpis')), 'KPI: FortiGates healthy (attention and down are not healthy)');
+    ok(await p.$eval('#map .node[data-node="fw-syn"] circle', (c) => c.getAttribute('fill')) === '#f59f00', 'the firewall node carries its FortiGate health (attention = amber)');
+    await p.click('#map .node[data-node="fw-syn"]');
+    ok(await wait(p, () => /CPU \/ memory91% \/ 64% · 42000 sessions/.test(document.getElementById('side').textContent.replace(/\s+/g, ' ').replace(/memory /, 'memory'))) && /1 up, 1 down/.test(await p.textContent('#side')) && /CPU 91 %/.test(await p.textContent('#side')), 'the node detail: the FortiGate status');
+    ok(!(await p.evaluate(() => window.__xss)), 'a hostile FortiGate name stays text');
+    await p.click('[data-tab="fgt"]'); const ft = await p.textContent('#view');
+    ok(/FGT-SYN-JED/.test(ft) && /not on the map - add it to the network inventory/.test(ft) && !!(await p.$('[data-fgtnode="fw-syn"]')), 'the FortiGates tab: on the map or not');
+    await p.click('[data-fgtnode="fw-syn"]'); ok(await wait(p, () => !!document.querySelector('#map .node.sel[data-node="fw-syn"]')), 'Show on the map selects it');
     // a device
     await p.click('#map .node[data-node="core-syn"]');
     ok(await wait(p, () => /CORE-SYN/.test(document.getElementById('side').textContent) && /10\.0\.0\.2/.test(document.getElementById('side').textContent)), 'device detail with IP for an operator');

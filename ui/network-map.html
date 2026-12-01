@@ -59,14 +59,14 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;co
   function node(id){return V.nodes.find(function(n){return n.id===id;});}
   function load(){$('err').hidden=true;return req('GET','/netmap').then(function(v){V=v;MOVED={};$('main').hidden=false;$('snap').hidden=!v.can.edit;draw();}).catch(function(e){$('main').hidden=true;$('err').hidden=false;$('err').innerHTML='<h2><i class="ti ti-alert-triangle"></i>The Intelligent Network Map is not available</h2>'+note(e.status===404?'It is not installed on the SIEM yet - run the update (update-platform.ps1).':e.message);});}
   function draw(){var s=V.summary;function k(n,l,c){return '<div class="kpi"><div class="n" style="color:'+(c||'inherit')+'">'+esc(n)+'</div><div class="l">'+esc(l)+'</div></div>';}
-    $('kpis').innerHTML=k(s.placed+' / '+s.devices,'devices on the map')+k(s.switches_read,'switches read')+k(s.links_confirmed+' / '+s.links,'links confirmed')+k(s.down,'devices down',s.down?'#ff7b80':'')+k(s.spof,'single points of failure',s.spof?'#ff9b5c':'')+k(s.unmanaged,'not in inventory',s.unmanaged?'#b39bff':'')+k(s.critical+s.high,'critical / high',(s.critical+s.high)?'#ff7b80':'')+k(s.endpoints,'endpoints seen');
+    $('kpis').innerHTML=k(s.placed+' / '+s.devices,'devices on the map')+k(s.switches_read,'switches read')+k(s.links_confirmed+' / '+s.links,'links confirmed')+k(s.down,'devices down',s.down?'#ff7b80':'')+k(s.spof,'single points of failure',s.spof?'#ff9b5c':'')+k(s.unmanaged,'not in inventory',s.unmanaged?'#b39bff':'')+k(s.critical+s.high,'critical / high',(s.critical+s.high)?'#ff7b80':'')+k(s.endpoints,'endpoints seen')+(V.fortigates?k(V.fortigates.summary.ok+' / '+V.fortigates.summary.devices,'FortiGates healthy',V.fortigates.summary.down?'#ff7b80':V.fortigates.summary.attention?'#ff9b5c':''):'');
     $('up').textContent='Built '+when(V.at);
     var nf=V.findings.length, nc=V.changes.items.length;
-    var T=[['map','topology-star-3','Map'],['findings','alert-triangle','Findings ('+nf+')'],['spof','target-arrow','Single points of failure ('+s.spof+')'],['changes','history','Changes ('+nc+')'],['placed','map-pin-off','Not on the map ('+V.not_placed.length+')']];
+    var T=[['map','topology-star-3','Map'],['findings','alert-triangle','Findings ('+nf+')'],['spof','target-arrow','Single points of failure ('+s.spof+')'],['changes','history','Changes ('+nc+')'],['placed','map-pin-off','Not on the map ('+V.not_placed.length+')']].concat(V.fortigates?[['fgt','wall','FortiGates ('+V.fortigates.summary.devices+')']]:[]);
     $('tabs').innerHTML=T.map(function(t){return '<button type="button" role="tab" data-tab="'+t[0]+'" aria-selected="'+(TAB===t[0])+'"><i class="ti ti-'+t[1]+'"></i>'+esc(t[2])+'</button>';}).join('');
     var v=$('view');
     if(!V.links.length&&TAB==='map'){v.innerHTML='<section class="card">'+note('No link discovered yet. The map is built from the CDP / LLDP neighbour tables the Switch Port Map reads from the Cisco switches (read-only SSH). Read the switches there, or wait for the scheduled read; devices in the network inventory are listed under "Not on the map" until a switch names them.')+'<div class="row" style="margin-top:10px"><a class="btn" href="switch-port-map.html"><i class="ti ti-plug-connected"></i>Switch Port Map</a></div></section>';return;}
-    v.innerHTML=TAB==='map'?mapView():TAB==='findings'?findingsView():TAB==='spof'?spofView():TAB==='changes'?changesView():placedView();
+    v.innerHTML=TAB==='map'?mapView():TAB==='findings'?findingsView():TAB==='spof'?spofView():TAB==='changes'?changesView():TAB==='fgt'&&V.fortigates?fgtView():placedView();
     if(TAB==='map'){paint();side();}
   }
   // ---------- layout: layers top to bottom, nodes spread inside a layer; a saved or dragged position wins
@@ -98,8 +98,17 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;co
         +(n.spof?'<rect x="-4" y="-4" width="'+(w+8)+'" height="'+(ht+8)+'" rx="13" fill="none" stroke="#f59f00" stroke-width="2"/>':'')
         +'<rect class="b" width="'+w+'" height="'+ht+'" rx="10" fill="#151a24" stroke="'+c+'" stroke-width="2"'+(n.managed?'':' stroke-dasharray="5 4"')+'/>'
         +'<rect width="6" height="'+ht+'" rx="3" fill="'+c+'"/>'
+        +(n.fgt?'<circle cx="'+(w-10)+'" cy="10" r="6" fill="'+(FGC[n.fgt.health]||'#5c6476')+'"><title>'+esc('FortiGate '+n.fgt.name+' · '+n.fgt.health+(n.fgt.cpu!=null?' · CPU '+n.fgt.cpu+'%':''))+'</title></circle>':'')
         +'<text x="14" y="19">'+esc(n.name.length>19?n.name.slice(0,18)+'…':n.name)+'</text><text class="sub" x="14" y="35">'+esc((n.managed?n.role:'not in inventory · '+n.role)+(n.endpoints.phones?' · '+n.endpoints.phones+' phones':''))+'</text><title>'+esc(n.name+' · '+n.state+' · '+n.why)+'</title></g>';});
     svg.innerHTML=h;}
+  var FGC={ok:'#2fb344',watch:'#5b8def',attention:'#f59f00',down:'#e5484d'};
+  // the FortiGate fleet laid on the map (engine netmap.js fortigateOverlay): every FortiGate, its health and load, on the map or not
+  function fgtBox(f){return '<h2 style="margin-top:12px"><i class="ti ti-wall"></i>FortiGate '+esc(f.name)+' '+pill(f.health,f.health==='ok'?'v-ok':f.health==='down'?'v-critical':f.health==='attention'?'v-medium':'v-low')+'</h2><div class="kv"><div>Reached</div><div>'+esc(f.reached)+'</div>'
+    +'<div>CPU / memory</div><div>'+(f.cpu!=null?esc(f.cpu)+'% / '+esc(f.mem)+'%':'—')+(f.sessions!=null?' · '+esc(f.sessions)+' sessions':'')+'</div><div>Tunnels</div><div>'+esc(f.tunnels_up)+' up'+(f.tunnels_down?', <b style="color:#ff7b80">'+esc(f.tunnels_down)+' down</b>':'')+'</div>'
+    +(f.sdwan_down?'<div>SD-WAN</div><div style="color:#ff7b80">'+esc(f.sdwan_down)+' member(s) down</div>':'')+(f.finding?'<div>Top finding</div><div>'+esc(f.finding.title)+'</div>':'')+'</div><a class="sm" href="fortigate-admin.html#'+encodeURIComponent(f.name)+'">FortiGate Administration →</a>';}
+  function fgtView(){var F=V.fortigates,p=F.poll;return '<section class="card"><h2><i class="ti ti-wall"></i>FortiGate firewalls <span class="c">from the platform\'s last FortiGate poll'+(p.at?' · '+esc(when(Date.parse(p.at))):'')+' - matched to the map by address or exact name</span></h2>'
+    +(p.error?'<p class="sm" style="color:#ff7b80">Last poll had errors: '+esc(p.error)+' <a href="connections.html">Integration Hub →</a></p>':'')+(p.stale?'<p class="sm">'+pill('poll is old','v-medium')+'</p>':'')
+    +'<table><thead><tr><th>FortiGate</th><th>Health</th><th>Reached</th><th>CPU / memory</th><th>Tunnels</th><th>Top finding</th><th>On the map</th></tr></thead><tbody>'+F.items.map(function(f){return '<tr><td><b>'+esc(f.name)+'</b><div class="mute sm">'+esc(f.site||'')+'</div></td><td>'+pill(f.health,f.health==='ok'?'v-ok':f.health==='down'?'v-critical':f.health==='attention'?'v-medium':'v-low')+'</td><td>'+esc(f.reached)+'</td><td>'+(f.cpu!=null?esc(f.cpu)+'% / '+esc(f.mem)+'%':'—')+'</td><td>'+esc(f.tunnels_up)+' up'+(f.tunnels_down?', '+esc(f.tunnels_down)+' down':'')+'</td><td class="sm">'+esc(f.finding?f.finding.title:'—')+'</td><td>'+(f.on_map?'<button type="button" class="btn sm" data-fgtnode="'+esc(f.on_map)+'">Show on the map</button>':'<span class="sm mute">not on the map - add it to the network inventory with its address</span>')+'</td></tr>';}).join('')+'</tbody></table></section>';}
   function nm(id){var n=node(id);return n?n.name:id;}
   function side(){var el=$('side');if(!el)return;var n=node(SEL);
     if(!n){el.innerHTML='<h2><i class="ti ti-info-circle"></i>Device</h2>'+note('Click a device on the map.')+pathBox();return;}
@@ -107,6 +116,7 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;co
     el.innerHTML='<h2>'+esc(n.name)+' '+pill(n.state,n.state==='up'?'v-ok':n.state==='down'?'v-critical':n.state==='degraded'?'v-medium':'v-low')+(n.spof?' '+pill('single point of failure','v-high'):'')+'</h2>'
       +'<div class="kv"><div>Role</div><div>'+esc(n.role)+(n.layer_from?' <span class="mute">(from its neighbours)</span>':'')+'</div><div>Site</div><div>'+esc(n.site||'—')+'</div>'+(V.private?'':'<div>IP</div><div>'+esc(n.ip||'—')+'</div>')+'<div>Vendor</div><div>'+esc(n.vendor||n.platform||'—')+'</div><div>State</div><div>'+esc(n.why)+'</div>'
       +(n.read?'<div>Neighbours read</div><div>'+esc(when(n.read.at))+' · '+esc(n.read.neighbours)+' neighbours · '+esc(n.read.macs)+' endpoints</div>':'')+'</div>'
+      +(n.fgt?fgtBox(n.fgt):'')
       +(F.length?'<h2 style="margin-top:12px">Findings</h2>'+F.map(fRow).join(''):'')
       +'<h2 style="margin-top:12px">Links ('+L.length+')</h2><table><tbody>'+L.map(function(l){var me=l.a===n.id;return '<tr><td>'+esc(me?l.a_port:l.b_port)+'</td><td>'+esc(nm(me?l.b:l.a))+' '+esc(me?l.b_port:l.a_port)+'</td><td>'+pill(l.state,l.state==='up'?'v-ok':l.state==='down'?'v-critical':'v-low')+(l.one_sided?' '+pill('one side','v-medium'):'')+'</td></tr>';}).join('')+'</tbody></table>'
       +(V.can.analyse?'<div class="row" style="margin-top:10px"><button class="btn pri sm" type="button" id="impact"><i class="ti ti-bolt"></i>What fails with it?</button><button class="btn sm" type="button" id="pfrom">Path from here</button></div><div id="impout"></div>':'')+pathBox();}
@@ -136,6 +146,7 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;co
   function zoom(f){var cx=VB[0]+VB[2]/2,cy=VB[1]+VB[3]/2;VB[2]*=f;VB[3]*=f;VB[0]=cx-VB[2]/2;VB[1]=cy-VB[3]/2;$('map').setAttribute('viewBox',VB.join(' '));}
   document.addEventListener('input',function(ev){if(ev.target.id==='q')paint();});
   document.addEventListener('change',function(ev){if(ev.target.id==='lay'){LAYER=ev.target.value;VB=null;paint();}});
+  document.addEventListener('click',function(ev){var fb=ev.target.closest('[data-fgtnode]');if(fb){TAB='map';SEL=fb.getAttribute('data-fgtnode');HIT=null;draw();return;}});
   document.addEventListener('click',function(ev){var el=ev.target.closest('[data-tab],[data-fnode],button[id]');if(!el)return;
     if(el.dataset.tab){TAB=el.dataset.tab;draw();return;}
     if(el.dataset.fnode!==undefined){ev.preventDefault();var nid=el.dataset.fnode,lid=el.dataset.flink;if(!nid&&lid){var l=V.links.find(function(x){return x.id===lid;});nid=l?l.a:'';}

@@ -141,3 +141,32 @@ test('an empty network: no reads, no links - honest, nothing invented', async ()
   assert.ok(!V.findings.some((f) => f.kind === 'single-point'));
   const r = await call('GET', '/netmap/impact/:id', { role: 'analyst', params: { id: 'core-syn' } }); assert.match(r.body.note, /no link on the map yet/);
 });
+
+test('FortiGate overlay: the fleet laid on the map - matched by address or exact host name, status on the node, the rest listed as not on the map; viewers get no addresses', async () => {
+  // pure: match by IP, by exact host name (domain removed), never by a similar name
+  const view = { nodes: [{ id: 'fw-syn', name: 'FW-SYN', ip: '10.0.0.1' }, { id: 'edge-b', name: 'fgt-br.as.local', ip: '' }, { id: 'x', name: 'FGT-BR-OLD', ip: '' }] };
+  const fleet = { status: { last_poll_at: '2026-11-14T06:00:00Z', last_error: 'FGT-JED: refused the API key (HTTP 401)' }, devices: [
+    { name: 'FGT-HQ', ip: '10.0.0.1', via: 'direct', health: 'attention', conn: 'up', metrics: { cpu: 91, mem: 60, sessions: 5000 }, tunnels: [{ up: true }, { up: false }], links: [{ state: 'down' }], findings: [{ severity: 'low', title: 'patch' }, { severity: 'high', title: 'CPU 91 %' }] },
+    { name: 'FGT-BR', ip: '10.7.0.1', health: 'ok', conn: 'up', metrics: { cpu: 5, mem: 20 }, tunnels: [], links: [], findings: [] },
+    { name: 'FGT-JED', ip: '10.8.0.1', health: 'down', conn: 'down', tunnels: [], links: [], findings: [] }] };
+  NMOD.fortigateOverlay(view, fleet, Date.parse('2026-11-14T07:00:00Z'));
+  assert.deepEqual([view.nodes[0].fgt.name, view.nodes[0].fgt.reached, view.nodes[0].fgt.cpu, view.nodes[0].fgt.tunnels_down, view.nodes[0].fgt.sdwan_down, view.nodes[0].fgt.finding.title], ['FGT-HQ', 'standalone', 91, 1, 1, 'CPU 91 %']);
+  assert.equal(view.nodes[1].fgt.name, 'FGT-BR', 'exact host name, domain removed'); assert.equal(view.nodes[2].fgt, undefined, 'a similar name is not matched');
+  assert.deepEqual(view.fortigates.items.map((x) => x.name), ['FGT-JED', 'FGT-HQ', 'FGT-BR'], 'worst first'); assert.equal(view.fortigates.items[0].on_map, null);
+  assert.deepEqual([view.fortigates.summary.on_map, view.fortigates.summary.down, view.fortigates.poll.stale, /refused/.test(view.fortigates.poll.error)], [2, 1, true, true]);
+  assert.ok(!JSON.stringify(view.fortigates).includes('10.7.0.1'), 'the overlay carries no addresses');
+  // through the route: the map's firewall node gets its FortiGate status, for a viewer too (without addresses)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-nmf-')), state = await createState({ dir });
+  const config = { netops: { enabled: false } }; Object.defineProperty(config, 'secrets', { value: {}, enumerable: false, writable: true });
+  const deps = { state, config, log: { info() {}, warn() {}, error() {} }, poller: { snapshot: () => null, snapshots: () => ({}), stats: () => ({}), forget() {}, start() {} }, noTimers: true };
+  const N = routes.createNetops(deps); deps.netops = N;
+  const R = {}; routes.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, deps);
+  N.inventory.put({ id: 'fw-syn', name: 'FW-SYN', vendor: 'fortigate', ip: '10.0.0.1', site: 'Riyadh HQ', role: 'firewall' }, 'test');
+  const get = async (role) => { const o = {}; const ctx = { role, user: 'x.syn', params: {}, query: {}, need: () => true, audit() {}, fail(c, m) { o.status = c; o.error = m; } }; const rv = await R['GET /api/soc/netops/netmap'](ctx); return rv; };
+  assert.equal((await get('viewer')).fortigates, null, 'no FortiGate connected: no overlay');
+  deps.fmgApi = { status: () => ({ configured: true }), fleet: () => fleet };   // connected later, read at request time
+  const v = await get('viewer'), n = v.nodes.find((x) => x.id === 'fw-syn');
+  assert.equal(n.fgt.name, 'FGT-HQ'); assert.equal(n.ip, '', 'a viewer gets no address'); assert.equal(v.fortigates.summary.devices, 3);
+  deps.fmgApi = { status: () => ({ configured: true }), fleet: () => { throw new Error('boom'); } };
+  assert.ok((await get('analyst')).nodes.length, 'a fleet that cannot be read leaves the map working');
+});

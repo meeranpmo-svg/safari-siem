@@ -117,7 +117,8 @@ function createNetops(deps) {
   const portmap = createPortMap({ inventory, poller, cli, tasks, state, config, log, now: deps.now, sdk: deps.anthropicSdk });
   // Intelligent Network Map (netmap.js): the physical topology the switches' CDP / LLDP tables report, with live state, single
   // points of failure, blast radius, unmanaged devices and changes - built from the port map's reads and the polls, read only
-  const netmap = createNetMap({ inventory, poller, state, log, now: deps.now });
+  // the FortiGate fleet (fmg-routes.js, registered later: read at request time) laid on the map
+  const netmap = createNetMap({ inventory, poller, state, log, now: deps.now, fleet: () => { const F = deps.fmgApi; return F && F.status && F.status().configured ? F.fleet() : null; } });
   // Advanced Rogue Detection (rogue.js): every LAN device by MAC from the port map, FortiGate DHCP / ARP and NAC, itemised risk,
   // Trusted / Guest / Suspect labels, blocking only as a port shut-down change plan a second person approves
   const rogue = require('./rogue').createRogue({ inventory, poller, state, portmap, now: deps.now });
