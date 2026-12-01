@@ -29,7 +29,7 @@
   function can(r){return RANK[ROLE]>=RANK[r];}
   function toast(t){var d=document.createElement('div');d.className='toast-zyb';d.setAttribute('role','status');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},4600);}
   function req(api,m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,api+p);x.withCredentials=true;x.timeout=120000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');   /* every write is JSON, also one without a body ({}): the SIEM refuses anything else */
-    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)return ok(j||{});bad(Object.assign(new Error((j&&((j.errors&&j.errors.join('; '))||j.error))||('HTTP '+x.status)),{status:x.status}));};
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)return ok(j||{});bad(Object.assign(new Error((j&&((j.errors&&j.errors.join('; '))||j.error))||(x.status>=502&&x.status<=504?'The SIEM engine did not answer (HTTP '+x.status+')'+(x.status===504?' in time':'')+': it may be restarting after an update - wait a minute and try again. If it repeats, on the server: sudo journalctl -u sentra-siem -n 50':'HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(new Error('not reachable'));};x.send(b?JSON.stringify(b):(m!=='GET'?'{}':null));});}
   var TONE={ok:'green',warn:'yellow',bad:'red',info:'azure',mut:'secondary'};
   function pill(t,k){return '<span class="badge bg-'+(TONE[k]||'secondary')+'-lt">'+esc(t)+'</span>';}
@@ -57,7 +57,9 @@
     var first=$('modal').querySelector('input,select');if(first)first.focus();
     $('mf').addEventListener('submit',function(e){e.preventDefault();var f=e.target,v={};fields.forEach(function(fd){v[fd.k]=(f.elements[fd.k].value||'').trim();});
       var sv=$('msave');sv.disabled=true;sv.innerHTML='<span class="spinner-border spinner-border-sm me-2"></span>Working…';
-      Promise.resolve().then(function(){return onSubmit(v);}).then(function(msg){ /* a check that throws before the request is caught too */closeModal();toast(msg||'Done');load();}).catch(function(er){sv.disabled=false;sv.innerHTML='<i class="ti ti-plug-connected me-1"></i>'+BTN;toast(er.message);});});
+      Promise.resolve().then(function(){return onSubmit(v);}).then(function(msg){ /* a check that throws before the request is caught too */closeModal();toast(msg||'Done');load();}).catch(function(er){sv.disabled=false;sv.innerHTML='<i class="ti ti-plug-connected me-1"></i>'+BTN;toast(er.message);
+        /* the reason also stays in the form (a toast is gone in seconds): what failed and what to check */
+        var me=document.getElementById('merr');if(!me){me=document.createElement('div');me.id='merr';me.className='alert alert-danger mt-2 mb-0';me.setAttribute('role','alert');f.appendChild(me);}me.textContent=er.message;});});
   }
   // a yes / no question in the hub's own modal, opened after the current form has closed (the hub never uses browser pop-ups)
   function askAfter(title,sub,yesLabel,onYes){var t0=Date.now();(function w(){if($('ov').style.display==='block'&&Date.now()-t0<120000){setTimeout(w,200);return;}openForm(title,sub,[{k:'ok',label:'Your answer',type:'select',value:'no',options:[{v:'no',l:'No - leave it untrusted'},{v:'yes',l:yesLabel}]}],function(v){if(v.ok!=='yes')return 'Left untrusted: nothing is read until it is trusted';return onYes();},'','Confirm');})();}

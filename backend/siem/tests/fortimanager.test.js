@@ -548,3 +548,16 @@ test('firmware (plan and verify): versions FortiGuard offers, a patch on the bra
   t += 49 * 3600e3; await F.poll();
   assert.equal(F.get(q.id).status, 'failed'); assert.match(F.get(q.id).error, /FGT-HQ/); assert.ok(logs.some((l) => /firmware plan failed/.test(l[0])));
 });
+
+test('adding a standalone FortiGate: a failed certificate read says what to check (refused, reset, no route, DNS, not TLS) - not a bare code', async () => {
+  const TP = require('../engine/netops/tls-peek'), net = require('node:net');
+  assert.match(TP.why('10.0.100.2', 443, { code: 'ECONNREFUSED' }), /refused.*SSL VPN on 443.*4443/);
+  assert.match(TP.why('10.0.100.2', 443, { code: 'ECONNRESET' }), /closed the connection.*Administrative access/);
+  assert.match(TP.why('10.0.100.2', 443, { code: 'EHOSTUNREACH' }), /no route/); assert.match(TP.why('x.fortiddns.com', 443, { code: 'ENOTFOUND' }), /does not resolve/);
+  assert.match(TP.why('10.0.100.2', 80, { code: 'EPROTO', message: 'wrong version number' }), /not with HTTPS/);
+  // a real refused port and a real reset, from this machine
+  const free = await new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
+  await assert.rejects(TP.peek('127.0.0.1', free), (e) => e.status === 502 && /refused the connection/.test(e.message));
+  const rst = net.createServer((c) => c.resetAndDestroy ? c.resetAndDestroy() : c.destroy()); await new Promise((ok) => rst.listen(0, '127.0.0.1', ok));
+  await assert.rejects(TP.peek('127.0.0.1', rst.address().port), (e) => e.status === 502 && /closed the connection|127\.0\.0\.1/.test(e.message)); rst.close();
+});

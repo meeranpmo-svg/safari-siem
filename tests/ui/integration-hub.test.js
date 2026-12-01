@@ -87,7 +87,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
       FMGCHK = { ok: chkN > 1, at, failed: chkN > 1 ? null : 'tcp', steps }; json(200, { ok: chkN > 1, at, steps }); });
     if (u === '/api/soc/fortimanager/fleet') return json(200, { devices: [{ name: 'FGT-HQ-SYN', ip: '10.20.0.1', site: 'HQ', via: 'fmg' }, { name: 'FGT-JED-SYN', ip: '10.30.0.1', site: 'JED', via: 'fmg' }, { name: 'FGT-BR-SYN', ip: 'br.fortiddns.example', via: 'direct' }] });
     if (u === '/api/soc/fortimanager/direct') return json(200, { devices: FGD });
-    if (u === '/api/soc/fortimanager/direct/peek') return body((b) => { const d = b.name ? FGD.find((x) => x.name === b.name) : null, fp = b.name === 'FGT-BR-SYN' ? 'CD:'.repeat(31) + 'CD' : 'AB:'.repeat(31) + 'AB';
+    if (u === '/api/soc/fortimanager/direct/peek') return body((b) => { if (b.host === 'down.fortiddns.example') { res.writeHead(502, { 'Content-Type': 'text/html' }); return res.end('<html><body>502 Bad Gateway</body></html>'); } const d = b.name ? FGD.find((x) => x.name === b.name) : null, fp = b.name === 'FGT-BR-SYN' ? 'CD:'.repeat(31) + 'CD' : 'AB:'.repeat(31) + 'AB';
       json(200, { fingerprint256: fp, subject: 'FGT', issuer: 'FGT', self_signed: true, host: d ? d.host : b.host, port: d ? d.port : b.port, pinned: d ? d.tls_fingerprint : null, matches_pinned: d ? d.tls_fingerprint === fp : null }); });
     if (/^\/api\/soc\/fortimanager\/direct\/[^/]+$/.test(u) && req.method === 'PUT') return body((b) => { const nm = decodeURIComponent(u.split('/').pop()), o = FGD.find((x) => x.name === nm); const n = Object.assign(o || { name: nm }, { host: b.host, port: b.port, tls_fingerprint: b.tls_fingerprint }, b.api_key ? { api_key_set: true } : {}); if (!o) FGD.push(n); json(200, { devices: FGD }); });
     if (u === '/api/soc/fortimanager/poll') return body(() => json(200, { devices: FGD.length }));
@@ -462,6 +462,11 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
     for (let i = 0; i < 50 && !calls.some((c) => c[0] === 'PUT' && /direct\/FGT-NEW-SYN$/.test(c[1])); i++) await page.waitForTimeout(100);
     const np = calls.find((c) => c[0] === 'PUT' && /direct\/FGT-NEW-SYN$/.test(c[1])); ok(np && np[2].tls_fingerprint === 'AB:'.repeat(31) + 'AB' && np[2].api_key === 'SyntheticFortiKey0123456789gh', 'saved with the confirmed certificate');
+    // the web server answers 502 itself (the SIEM engine restarting or down): said in words, with what to run - not "HTTP 502"
+    await page.waitForTimeout(300); await page.click('#cn-fgdirect [data-act=add]'); await page.waitForSelector('#mf [name=host]');
+    await page.fill('#mf [name=name]', 'FGT-DOWN-SYN'); await page.fill('#mf [name=host]', 'down.fortiddns.example'); await page.fill('#mf [name=api_key]', 'SyntheticFortiKey0123456789ij'); await page.click('#msave');
+    ok(await wait(() => /The SIEM engine did not answer \(HTTP 502\)/.test((document.getElementById('modal') || {}).innerText || '') && /journalctl -u sentra-siem/.test(document.getElementById('modal').innerText)), 'a 502 from the web server: what it means and what to run');
+    await page.keyboard.press('Escape');
     NET.push({ id: 'fw-syn', name: 'FW-SYN', vendor: 'fortigate', ip: '10.50.0.1', credentials: {} }, { id: 'pa-syn', name: 'PA-SYN', vendor: 'paloalto', ip: '10.50.0.2', credentials: {} });
     await page.reload(); await page.waitForSelector('#cn-net');
     ok(await wait(() => !!document.querySelector('#cn-net [data-act="x-flows"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-flows"][data-id="pa-syn"]')), 'network devices: Syslog / Flows on FortiGate rows only');

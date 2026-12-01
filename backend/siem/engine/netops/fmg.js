@@ -459,9 +459,11 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
         Object.assign(dev, { serial: String(st.serial || ''), hostname: String(r.hostname || ''), model: String(r.model_name ? 'FortiGate-' + String(r.model_number || '').replace(/^FGT|^FG/, '') : r.model || '').replace(/-$/, ''), firmware: (String(st.version || '').match(/\d+\.\d+\.\d+/) || [''])[0], build: num(st.build), conn: 'up' });
         if (r.model_name && r.model_number) dev.model = r.model_name + '-' + r.model_number;
         try { const g = await dget(d, '/api/v2/cmdb/system/global'), gr = (g && g.results) || {}; dev.geo = gps(gr['gui-device-latitude'], gr['gui-device-longitude']); } catch (e) { dev.geo = null; /* the position is optional: the map places this FortiGate by its names instead */ }
-        const [a, b, c, e, f, g1, g2, g3] = await Promise.all([MON.res, MON.ipsec, MON.sdwan, MON.lic, MON.dev].concat(C().sslvpn === false ? [] : [MON.ssl, MON.tok, MON.usr]).map((pp) => dget(d, pp).then((x) => ({ response: x }), (er) => ({ error: er.message }))));
-        Object.assign(R, { res: a, ips: b, sdwan: c, lic: e, dev: C().endpoints === false ? undefined : f, ssl: g1, tok: g2, usr: g3 });
-        const o = devs.get(dev.id); if (!(o && o.fw && NOW() - Date.parse(o.fw.at) < FW_EVERY)) R.fw = await dget(d, MON.fw).then((x) => ({ response: x }), (er) => ({ error: er.message }));
+        // every reading at once (the firmware offer only when due): a save that polls at once stays inside the portal's time limit
+        const o = devs.get(dev.id), fwDue = !(o && o.fw && NOW() - Date.parse(o.fw.at) < FW_EVERY);
+        const paths = [MON.res, MON.ipsec, MON.sdwan, MON.lic, MON.dev, C().sslvpn === false ? null : MON.ssl, C().sslvpn === false ? null : MON.tok, C().sslvpn === false ? null : MON.usr, fwDue ? MON.fw : null];
+        const [a, b, c, e, f, g1, g2, g3, g4] = await Promise.all(paths.map((pp) => (pp ? dget(d, pp).then((x) => ({ response: x }), (er) => ({ error: er.message })) : Promise.resolve(undefined))));
+        Object.assign(R, { res: a, ips: b, sdwan: c, lic: e, dev: C().endpoints === false ? undefined : f, ssl: g1, tok: g2, usr: g3, fw: g4 });
       } catch (e) { errors.push(d.name + ': ' + e.message); L.warn('fortigate (direct): poll failed', { device: d.name, err: e.message }); }
       out.push({ dev, R });
     }
