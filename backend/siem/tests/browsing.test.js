@@ -102,3 +102,10 @@ test('applications (FortiGate application control): sessions, data, users, block
   await h.call('GET', { hours: '24', user: 'nora.syn' }, 'operator'); const u = h.calls.filter((x) => x.tag === 'bw_apps').pop(); assert.equal(u.p.user.value, 'nora.syn'); assert.match(u.sql, /\{user:String\}/, 'one person: their applications');
   const r = await h.call('GET', { app: "x'; DROP" }, 'operator'); assert.equal(r.status, 400); assert.match(r.error, /app/);
 });
+
+test('per firewall: requests, blocked, risky requests allowed (a policy gap on that firewall), users - counts for everyone', async () => {
+  const h = harness(Object.assign({}, A, { bw_devs: [{ dev: 'FGT-SYN-HQ', n: 9000, blk: 500, gap: 30, u: 120, last: '2026-11-01 09:59:00' }, { dev: 'FGT-SYN-JED', n: 3000, blk: 100, gap: 0, u: 20, last: '2026-11-01 09:58:00' }] }));
+  const v = (await h.call('GET', { hours: '24' }, 'viewer')).body;
+  assert.deepEqual(v.devices.map((d) => [d.device, d.requests, d.blocked, d.risky_allowed, d.users]), [['FGT-SYN-HQ', 9000, 500, 30, 120], ['FGT-SYN-JED', 3000, 100, 0, 20]]);
+  assert.match(h.calls.find((c) => c.tag === 'bw_devs').sql, /GROUP BY dev/);
+});

@@ -42,6 +42,8 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/netops/ncm/backup') return body(() => j(200, { started: true }));
     // single sign-on (synthetic): administrators read the sign-in configuration, operators the AD group mapping
     if (u === '/api/soc/soc/usecases') return j(200, UCV());
+    // browsing per firewall (synthetic): the Riyadh FortiGate lets a risky category through; Jeddah sends no web-filter log
+    if (u === '/api/soc/web/browsing') return j(200, { configured: true, totals: { requests: 12000, blocked_pct: 5 }, devices: [{ device: 'fw-syn-ruh', requests: 9000, blocked: 450, risky_allowed: 30, users: 120 }, { device: 'FGT-OTHER-SYN ' + XSS, requests: 10, blocked: 0, risky_allowed: 0, users: 1 }], apps: [{ app: 'YouTube' }, { app: 'Teams' }] });
     if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
     if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
     if (u === '/api/itam/sso-groups') return WHO.role === 'viewer' ? j(403, { error: 'requires operator' }) : j(200, { open: { id: 'SSG-000003', status: 'proposed', by: 'omar.syn' }, applied: { mappings: [{ group: 'SENTRA-Net', role: 'operator' }, { group: 'SENTRA-NetAdm', role: 'admin' }] } });
@@ -86,6 +88,10 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     await p.waitForSelector('#dync:not([hidden])'); const dy = await p.textContent('#dync');
     ok(/Dynamics 365\s*slow\s*round trip 240 ms · wait 310 ms/.test(await p.$eval('#kp', (e) => e.innerText)), 'the Dynamics tile');
     ok(/Network round trip 240 ms \(normally 90 ms\) · service wait 310 ms \(normally 300 ms\)/.test(dy) && /The network path to Dynamics 365 is slower than usual/.test(dy) && !/Other app/.test(dy) && /<img src=x/.test(dy) && !(await p.evaluate(() => window.PWN)), 'the Dynamics card: figures, the finding, only its checks, names as text');
+    // web filtering per FortiGate: the estate's FortiGates joined to their browsing counts (any case); one sends no web-filter log
+    await p.waitForSelector('#webc:not([hidden])'); const wt = await p.textContent('#webc');
+    ok(/FW-SYN-RUH/.test(wt) && /9,000/.test(wt) && /30 - a policy gap/.test(wt) && /FW-SYN-JED/.test(wt) && /no web-filter log from it in 24 h/.test(wt) && /not in the estate/.test(wt) && /Top applications: YouTube, Teams/.test(wt), 'web filtering per FortiGate');
+    ok(/Web filtering\s*5% blocked\s*30 risky let through/.test(await p.$eval('#kp', (e) => e.innerText)) && !(await p.evaluate(() => window.PWN)), 'the tile; a hostile device name stays text');
     // single sign-on, operator: the AD group mapping (2 groups) and the proposal waiting; the on / off switch is for administrators
     await p.waitForSelector('#ssoc:not([hidden])'); let so = await p.textContent('#ssoc');
     ok(/2 AD group\(s\) mapped · SSG-000003 proposed/.test(so) && /1 admin/.test(so) && /1 operator/.test(so) && /AD group mapping SSG-000003 waiting for a second administrator/.test(so), 'SSO for an operator: ' + so.replace(/\s+/g, ' ').slice(0, 160));

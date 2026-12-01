@@ -14,6 +14,8 @@ const ZYB_ORG = require('../util/brand');
  *              unusual users: a user's requests in the last hour against their own hourly average over 7 days (z >= 3 and at
  *              least 200 requests) - an indicator to look at, not proof of wrongdoing
  *   tail       the latest requests (the live feed)
+ *   devices    per firewall that logged the browsing (the event's host): requests, blocked, risky requests ALLOWED (a policy
+ *              gap on that firewall), users - counts, for everyone (Network Estate lists them per FortiGate)
  *   apps       applications as the firewall's application control identified them (FortiGate app / appcat, from the traffic
  *              and app-ctrl logs): sessions, data moved, users, blocked; ?app= narrows to one application and lists who used it
  *              (operators). Filtered by ?user= too, so one person's sites AND applications show together.
@@ -63,7 +65,7 @@ async function model(ch, db, o, canName) {
   const q = (tag, sql) => ch.query(`/*q:${tag}*/ ` + sql, p, { readonly: true, timeout_ms: 30000 });
   const src = await q('bw_src', `SELECT src_type AS s, count() AS n, max(ts) AS last FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({s7:Int64}) AND category = 'web' GROUP BY s ORDER BY n DESC LIMIT 10`);
   if (!src.length) return { configured: false, sources: [], note: 'No web-filter log has reached the SIEM in 7 days. Send the firewall\'s web-filter / URL logs to the SIEM (FortiGate: log webfilter events to the syslog server; Palo Alto: forward URL filtering logs) - the monitor fills by itself once they arrive.' };
-  const [tot, series, sites, cats, risky, newSites, tail, users, spikes, apps, appUsers] = await Promise.all([
+  const [tot, series, sites, cats, risky, newSites, tail, users, spikes, apps, appUsers, devs] = await Promise.all([
     q('bw_tot', `SELECT count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(user) AS users, uniqExact(src_ip) AS devices, uniqExact(${HOST}) AS sites, countIf(ts >= fromUnixTimestamp64Milli({r5:Int64})) AS last5 FROM ${T} WHERE ${W}`),
     q('bw_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {f:Int64}, {b:Int64}) AS k, countIf(NOT ${BLOCKED}) AS ok, countIf(${BLOCKED}) AS blk FROM ${T} WHERE ${W} GROUP BY k ORDER BY k`),
     q('bw_sites', `SELECT ${HOST} AS site, count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(${WHO}) AS u, any(${CAT}) AS cat FROM ${T} WHERE ${W} GROUP BY site ORDER BY n DESC LIMIT 25`),
@@ -75,6 +77,7 @@ async function model(ch, db, o, canName) {
     canName ? q('bw_spike', `SELECT ${WHO} AS who, toUnixTimestamp(toStartOfHour(ts)) AS h, count() AS n FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({s7:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND ${F} GROUP BY who, h LIMIT 200000`) : Promise.resolve([]),
     q('bw_apps', `SELECT fields['app'] AS app, any(fields['appcat']) AS cat, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes, uniqExact(${WHO}) AS u FROM ${T} WHERE ${AW} GROUP BY app ORDER BY n DESC LIMIT 25`),
     canName && o.app ? q('bw_appusers', `SELECT ${WHO} AS who, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes FROM ${T} WHERE ${AW} GROUP BY who ORDER BY n DESC LIMIT 25`) : Promise.resolve([]),
+    q('bw_devs', `SELECT host AS dev, count() AS n, countIf(${BLOCKED}) AS blk, countIf(match(lower(${CAT}), {rx:String}) AND NOT ${BLOCKED}) AS gap, uniqExact(${WHO}) AS u, max(ts) AS last FROM ${T} WHERE ${W} GROUP BY dev ORDER BY n DESC LIMIT 50`),
   ]);
   const t = tot[0] || {}, n = num(t.n), byK = new Map(series.map((x) => [num(x.k), x])), buckets = Math.ceil((o.to - o.from) / o.bucket), S = [];
   for (let i = 0; i < buckets; i++) { const x = byK.get(i) || {}; S.push({ t: o.from + i * o.bucket, allowed: num(x.ok), blocked: num(x.blk) }); }
@@ -103,6 +106,7 @@ async function model(ch, db, o, canName) {
     first_seen: newSites.map((x) => ({ site: x.site, first: x.first, requests: num(x.n), users: num(x.u), category: x.cat || null, risky: RISKY_JS.test(x.cat || '') })),
     unusual: canName ? unusual.slice(0, 20) : { hidden: true },
     users: canName ? users.map((x) => ({ who: x.who, requests: num(x.n), blocked: num(x.blk), risky: num(x.risky), sites: num(x.sites) })) : { hidden: true },
+    devices: devs.map((x) => ({ device: x.dev || '(no host)', requests: num(x.n), blocked: num(x.blk), risky_allowed: num(x.gap), users: num(x.u), last: x.last || null })),
     apps: apps.map((x) => ({ app: x.app, category: x.cat || null, sessions: num(x.n), blocked: num(x.blk), bytes: num(x.bytes), users: num(x.u), risky: RISKY_JS.test(x.cat || '') || APP_RISKY.test(x.cat || '') || APP_RISKY.test(x.app || '') })),
     app_users: canName ? appUsers.map((x) => ({ who: x.who, sessions: num(x.n), blocked: num(x.blk), bytes: num(x.bytes) })) : { hidden: true },
     tail: tail.map((x) => ({ ts: x.ts, who: canName ? x.who : null, site: x.site, category: x.cat || null, blocked: !!num(x.blocked), source: x.s })),
