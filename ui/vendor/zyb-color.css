@@ -80,7 +80,7 @@ html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-logo b { color
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-logo small { color: color-mix(in srgb, var(--org-accent) 45%, #fff) !important; opacity: 1 !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-mark { background: rgba(255, 255, 255, .08) !important; border: 1px solid rgba(255, 255, 255, .14) !important; border-radius: 10px !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-find input { background: rgba(255, 255, 255, .06) !important; border: 1px solid rgba(255, 255, 255, .12) !important; color: #fff !important; }
-html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-find input:focus { border-color: color-mix(in srgb, var(--org-primary) 60%, #7cc4ff) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--org-primary) 40%, transparent) !important; }
+html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-find input:focus { border-color: color-mix(in srgb, var(--org-primary) 60%, var(--org-light, #7cc4ff)) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--org-primary) 40%, transparent) !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-lbl { color: color-mix(in srgb, var(--org-accent) 55%, #fff) !important; display: flex; align-items: center; gap: 8px; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-lbl::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--org-accent) 55%, transparent), transparent); }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-home, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-ah, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-it { color: #d7e4f0 !important; border-radius: 9px !important; transition: background .15s, color .15s; }
@@ -88,11 +88,11 @@ html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-home:hover, ht
   background: color-mix(in srgb, var(--org-primary) 28%, transparent) !important; color: #fff !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-home.on, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-it.on {
   background: linear-gradient(90deg, var(--org-primary) 0%, color-mix(in srgb, var(--org-primary) 55%, var(--org-accent)) 100%) !important; color: #fff !important; font-weight: 600 !important;
-  box-shadow: inset 3px 0 0 #8fd0ff, 0 6px 16px -8px var(--org-primary) !important; }
+  box-shadow: inset 3px 0 0 var(--org-light, #8fd0ff), 0 6px 16px -8px var(--org-primary) !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-it.on::before { background: #fff !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-area:not(.open):has(.zs-it.on) > .zs-ah { background: color-mix(in srgb, var(--org-primary) 30%, transparent) !important; }
-html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-ic, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-area, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side [style*="--c"] { --c: #8fc3ee !important; }
-html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-home .zi { color: #8fc3ee !important; }
+html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-ic, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-area, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side [style*="--c"] { --c: var(--org-light, #8fc3ee) !important; }
+html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-home .zi { color: var(--org-light, #8fc3ee) !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-items { border-left-color: color-mix(in srgb, var(--org-primary) 55%, transparent) !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-n, html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-ch { color: #8fa9c0 !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) #zyb-side .zs-foot { background: rgba(0, 0, 0, .18) !important; border-top: 1px solid color-mix(in srgb, var(--org-primary) 40%, transparent) !important; }
@@ -117,8 +117,8 @@ html.zyb-modern.zyb-color.org-brand #zyb-bar, html.zyb-modern.zyb-color.org-bran
 html.zyb-modern.zyb-color.org-brand:not(.org-light) aside.side { background: linear-gradient(180deg, color-mix(in srgb, var(--org-primary) 32%, #061019) 0%, #07131f 45%, #06101a 100%) !important; background-color: #06101a !important; border-right: 1px solid color-mix(in srgb, var(--org-primary) 45%, transparent) !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) ul.nav li.nav-group, html.zyb-modern.zyb-color.org-brand:not(.org-light) ul.nav li.zyb-lbl { color: color-mix(in srgb, var(--org-accent) 55%, #fff) !important; }
 html.zyb-modern.zyb-color.org-brand:not(.org-light) ul.nav li:not(.nav-group):not(.zyb-lbl):hover { background: color-mix(in srgb, var(--org-primary) 28%, transparent) !important; }
-html.zyb-modern.zyb-color.org-brand ul.nav li.active { background: linear-gradient(90deg, var(--org-primary), color-mix(in srgb, var(--org-primary) 55%, var(--org-accent))) !important; color: #fff !important; box-shadow: inset 3px 0 0 #8fd0ff !important; }
-html.zyb-modern.zyb-color.org-brand:not(.org-light) ul.nav li .zyb-aic { --c: #8fc3ee !important; color: #8fc3ee !important; }
+html.zyb-modern.zyb-color.org-brand ul.nav li.active { background: linear-gradient(90deg, var(--org-primary), color-mix(in srgb, var(--org-primary) 55%, var(--org-accent))) !important; color: #fff !important; box-shadow: inset 3px 0 0 var(--org-light, #8fd0ff) !important; }
+html.zyb-modern.zyb-color.org-brand:not(.org-light) ul.nav li .zyb-aic { --c: var(--org-light, #8fc3ee) !important; color: var(--org-light, #8fc3ee) !important; }
 
 @media (prefers-reduced-motion: reduce) { html.zyb-color #zyb-side .zs-orgcard { transition: none; } }
 

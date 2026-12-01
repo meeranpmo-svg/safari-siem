@@ -102,6 +102,12 @@ const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
     tags: [...new Set([...document.querySelectorAll('main .fw *')].map((x) => (x.textContent || '').trim().split(' ')[0]).filter(Boolean))] }));
   let look = await lookOf();
   const lum = (c) => { const m = /(\d+), (\d+), (\d+)/.exec(c); return m ? (+m[1] + +m[2] + +m[3]) / 3 : 255; };
+  if (ZYB_ORG.company_look !== false && ZYB_ORG.company_look_default === 'light') {
+    // the brand setting opens the light face first (company_look_default: light, like the company website) until the person chooses
+    ok(look.light === 'all' && look.dark === 'not all' && /org-light/.test(look.cls) && lum(look.bg) > 235 && look.btn === rgb(ZYB_ORG.colors.primary) && look.pref === '' && look.sw.join() === 'true,true', 'the default company look is the light one (brand setting company_look_default): ' + JSON.stringify(look));
+    await p.click('#zyb-side [data-zyb-looksw]'); await p.waitForTimeout(400); look = await lookOf();
+    ok(look.dark === 'all' && look.pref === 'dark', 'the dark face chosen, and saved: ' + JSON.stringify(look));
+  }
   if (ZYB_ORG.company_look !== false) {
     ok(look.dark === 'all' && look.light === 'not all' && !/org-light/.test(look.cls) && lum(look.bg) < 60 && lum(look.side) < 60 && look.btn === rgb(ZYB_ORG.colors.primary) && look.sw.join() === 'false,false', 'the default company look is the dark one in the brand colour: ' + JSON.stringify(look));
     await p.click('#looksw'); await p.waitForTimeout(400); look = await lookOf();

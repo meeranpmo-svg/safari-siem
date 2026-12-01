@@ -13,9 +13,11 @@
     "primary": "#01579B",
     "accent": "#36678F",
     "ink": "#333333",
-    "muted": "#888A93"
+    "muted": "#888A93",
+    "light": "#BED0DF"
   },
   "company_look": true,
+  "company_look_default": "light",
   "sector": "group",
   "frameworks": [
     "nca",

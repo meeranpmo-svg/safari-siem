@@ -18,9 +18,13 @@ function derive(raw, dir) {
   b.upper = b.short.toUpperCase();
   b.li_ar = 'ل' + b.short_ar; b.bi_ar = 'ب' + b.short_ar;
   b.company_look = b.company_look !== false;   // the company colours are the default look of the home page, menu and sign-in page
+  // which face of the company look a person sees until they choose: "dark" (the default) or "light" (like the company website)
+  b.company_look_default = b.company_look_default === 'light' ? 'light' : 'dark';
   b.frameworks = Array.isArray(b.frameworks) ? b.frameworks.map(String) : [];
   for (const k of ['modules_off', 'pages_off', 'connections_off']) { b[k] = Array.isArray(b[k]) ? b[k].map(String) : []; if (b[k].some((x) => !/^[a-z0-9-]+$/.test(x))) throw new Error('brand.json: "' + k + '" holds module / page ids (lowercase letters, digits, hyphens)'); }
   b.colors = Object.assign({ primary: '#1f4e9c', accent: '#2f7fd0', ink: '#16233b', muted: '#6f7378' }, b.colors || {});
+  // the light brand colour (highlights, the light look's tint): given, else the primary mixed 75 % with white
+  if (!b.colors.light && /^#[0-9a-fA-F]{6}$/.test(b.colors.primary)) { const p = b.colors.primary.slice(1).match(/../g).map((h) => parseInt(h, 16)); b.colors.light = '#' + p.map((c) => Math.round(c + (255 - c) * 0.75).toString(16).padStart(2, '0')).join(''); }
   for (const [k, v] of Object.entries(b.colors)) if (!/^#[0-9a-fA-F]{6}$/.test(v)) throw new Error('brand.json: colors.' + k + ' must be #rrggbb');
   if (dir && b.logo && !/^data:/.test(b.logo)) {
     const f = path.join(dir, b.logo), ext = path.extname(f).slice(1).toLowerCase();

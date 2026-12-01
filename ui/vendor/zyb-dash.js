@@ -15,7 +15,7 @@
       var p = bp(); p.brand = on ? 'org' : 'off';
       try { localStorage.setItem('zyb-dash-prefs', JSON.stringify(p)); } catch (e) { /* no storage: this visit only */ }
       document.documentElement.classList.toggle('org-brand', !!on); document.documentElement.classList.toggle('org-light', !!on && window.zybBrandLookIs() === 'light');
-      if (on) lookTheme(bp().brandLook === 'light' ? 'light' : 'dark');
+      if (on) lookTheme(lookPref());
       [].forEach.call(document.querySelectorAll('[data-zyb-brandsw]'), function (b) { b.setAttribute('aria-checked', String(!!on)); });
       [].forEach.call(document.querySelectorAll('[data-zyb-looksw]'), function (b) { b.hidden = !on; });   // dark / light is a choice within the company look
       try { window.dispatchEvent(new CustomEvent('zyb-brand', { detail: { on: !!on, look: window.zybBrandLookIs() } })); } catch (e) { /* very old browser: the page repaints on the next load */ }
@@ -32,7 +32,9 @@
     // the platform's Light theme (localStorage noc_theme, vendor/zyb-look.js) always shows the light face: a dark company look on a
     // light page mixed a navy wash into a light background (the home page in the Light theme)
     var platLight = function () { try { return localStorage.getItem('noc_theme') === 'light' || document.documentElement.getAttribute('data-zyb-theme') === 'light'; } catch (e) { return false; /* no storage: the saved choice decides */ } };
-    window.zybBrandLookIs = function () { return bp().brandLook === 'light' || platLight() ? 'light' : 'dark'; };
+    // the person's choice, else the brand setting's default face (company_look_default, e.g. light like the company website)
+    var lookPref = function () { var x = bp().brandLook; return x === 'light' || x === 'dark' ? x : (window.ZYB_ORG && window.ZYB_ORG.company_look_default === 'light' ? 'light' : 'dark'); };
+    window.zybBrandLookIs = function () { return lookPref() === 'light' || platLight() ? 'light' : 'dark'; };
     window.zybBrandLook = function (look) {
       var p = bp(); p.brandLook = look === 'light' ? 'light' : 'dark';
       try { localStorage.setItem('zyb-dash-prefs', JSON.stringify(p)); } catch (e) { /* no storage: this visit only */ }
@@ -42,7 +44,7 @@
       try { window.dispatchEvent(new CustomEvent('zyb-brand', { detail: { on: on, look: lk } })); } catch (e) { /* very old browser: the page repaints on the next load */ }
     };
     if (window.zybBrandOn()) { document.documentElement.classList.add('org-brand'); if (window.zybBrandLookIs() === 'light') document.documentElement.classList.add('org-light');
-      if (bp().brandLook === 'light') lookTheme('light'); }
+      if (lookPref() === 'light') lookTheme('light'); }
     // the theme switched while the page is open: the company look follows (and the page's own handler, e.g. the home page, repaints)
     try { new MutationObserver(function () { var on = window.zybBrandOn(), lk = window.zybBrandLookIs(); if (document.documentElement.classList.contains('org-light') === (on && lk === 'light')) return;
       document.documentElement.classList.toggle('org-light', on && lk === 'light');

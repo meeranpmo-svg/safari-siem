@@ -91,6 +91,9 @@
     for (var i = 0; i < document.styleSheets.length; i++) {
       var s = document.styleSheets[i], href = s.href || '', own = s.ownerNode;
       if (own && own.id === STYLE_ID) continue;
+      // a page's own company-look sheets (dark #orgBrand, light #orgLight) and any sheet marked data-zyb-theme="skip" are written per
+      // face already: lightening the dark one in Light turned the brand-blue primary action pale (the light face has its own colours)
+      if (own && (own.id === 'orgBrand' || own.id === 'orgLight' || (own.getAttribute && own.getAttribute('data-zyb-theme') === 'skip'))) continue;
       // zyb-color.css (the company colour layer) carries its own light-look rules: darkening its white banner text would undo them
       if (/tabler\.min\.css|zyb-theme\.css|zyb-color\.css|fonts\.googleapis/.test(href)) continue;
       rulesOf(s, out);

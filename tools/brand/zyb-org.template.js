@@ -106,5 +106,5 @@
     window.zybTitle = function (t) { return String(t).replace(re, function (m) { return T[m] || m; }); };
   })();
   // brand colours for pages that follow the company look (home page, report headers)
-  try { var r = document.documentElement.style; r.setProperty('--org-primary', ORG.colors.primary); r.setProperty('--org-accent', ORG.colors.accent); r.setProperty('--org-ink', ORG.colors.ink); r.setProperty('--org-muted', ORG.colors.muted); } catch (e) { /* colours are decoration: a page without them still works */ }
+  try { var r = document.documentElement.style; r.setProperty('--org-primary', ORG.colors.primary); r.setProperty('--org-accent', ORG.colors.accent); r.setProperty('--org-ink', ORG.colors.ink); r.setProperty('--org-muted', ORG.colors.muted); if (ORG.colors.light) r.setProperty('--org-light', ORG.colors.light); } catch (e) { /* colours are decoration: a page without them still works */ }
 })();
