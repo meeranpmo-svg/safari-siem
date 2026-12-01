@@ -127,3 +127,30 @@ test('auto_add is on by default: a device the network team registered goes strai
   N.putSettings({ auto_add: false }, ADM);
   assert.equal(N.view().settings.auto_add, false); assert.equal(N.view().settings.auto_add_by, 'syed');
 });
+
+test('FortiManager → IT Asset Management: each managed FortiGate becomes an asset (serial, model, FortiOS), linked by IP, never twice; FortiManager not connected is said', async (t) => {
+  const { startApp } = require('./helpers');
+  const e = await startApp({ noAi: true }); t.after(() => e.close());
+  const ADM = { user: 'siva', role: 'admin', ip: '' }, A = e.app.assets;
+  const known = A.create({ name: 'FGT-HQ-OLD-NAME', type: 'network', mgmt_ip: '10.20.0.1', status: 'in_use' }, ADM).asset.id;
+  let FLEET = { status: 200, json: { devices: [
+    { id: 'FG100FTK00000001', serial: 'FG100FTK00000001', name: 'FGT-HQ-SYN', hostname: 'fgt-hq-syn', model: 'FortiGate-100F', ip: '10.20.0.1', firmware: '7.2.10', site: 'HQ' },
+    { id: 'FG60FTK00000002', serial: 'FG60FTK00000002', name: 'FGT-BR-SYN', hostname: 'fgt-br-syn', model: 'FortiGate-60F', ip: '10.30.0.1', firmware: '7.2.8', adom: 'Branches' },
+    { id: 'direct:x', serial: '', name: 'NO-SERIAL', ip: '10.40.0.1' }, { id: 'FG40', serial: 'FG40FTK00000003', name: 'NO-IP', ip: '' }] } };
+  const calls = [];
+  const request = async (url, o) => { const p = url.replace(/^.*\/api\/soc/, ''); calls.push([o.method, p]);
+    if (p === '/fortimanager/fleet') return FLEET;
+    if (o.method === 'GET') return { status: 200, json: { items: [] } };
+    return { status: 200, json: JSON.parse(o.body) }; };
+  e.app.config.discovery.siem = { secret_file: '/x' };
+  const N = require('../engine/netops-sync').createNetopsSync(e.app, { request, readFile: () => SECRET });
+  let r = await N.run(ADM); assert.equal(r.ok, true, r.error);
+  assert.deepEqual([r.fortimanager.seen, r.fortimanager.linked, r.fortimanager.added], [2, 1, 1], 'two with a serial and an IP: one linked by IP, one added; none without a serial or IP: ' + JSON.stringify(r.fortimanager));
+  const hq = A.get(known); assert.equal(hq.serial, 'FG100FTK00000001'); assert.equal(hq.model, 'FortiGate-100F'); assert.equal(hq.os, 'FortiOS 7.2.10');
+  const br = e.app.store.collection('assets').all((x) => x.mgmt_ip === '10.30.0.1'); assert.equal(br.length, 1, 'the branch FortiGate added'); assert.equal(br[0].serial, 'FG60FTK00000002');
+  assert.ok(!calls.some((c) => c[0] !== 'GET' && /fortimanager/.test(c[1])), 'nothing written to FortiManager');
+  r = await N.run(ADM); assert.equal(e.app.store.collection('assets').all((x) => x.mgmt_ip === '10.30.0.1').length, 1, 'never twice');
+  FLEET.json.devices[1].firmware = '7.2.10'; r = await N.run(ADM); assert.equal(e.app.store.collection('assets').all((x) => x.mgmt_ip === '10.30.0.1')[0].os, 'FortiOS 7.2.10', 'an upgrade follows');
+  FLEET = { status: 503, json: { error: 'not configured' } }; r = await N.run(ADM);
+  assert.equal(r.ok, true, 'the rest of the sync stands'); assert.match(r.fortimanager.error, /FortiManager is not connected/);
+});

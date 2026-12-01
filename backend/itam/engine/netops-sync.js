@@ -147,13 +147,29 @@ function createNetopsSync(app, opts = {}) {
           col.put({ id: a.id, device_id: id, ip: a.mgmt_ip, vendor, state: 'sent', at });
           out.added.push({ asset_id: a.id, device_id: id, name: body.name, ip: a.mgmt_ip, vendor, role: body.role });
         }
-        if (settings().pull) out.pulled = pull(list, at);
+        if (settings().pull) {
+          out.pulled = pull(list, at);
+          // the FortiGates FortiManager manages (SIEM GET /fortimanager/fleet): the same sightings, so each firewall is in IT Asset
+          // Management with its serial, model and FortiOS build - linked to the asset with its IP, else added (auto_add). Read only:
+          // nothing is written to FortiManager. Not connected / not answering: said in the run, the rest of the sync stands.
+          try {
+            const f = await call('GET', '/fortimanager/fleet', who);
+            if (f.status === 200 && f.json && Array.isArray(f.json.devices)) out.fortimanager = pull(fortiDevices(f.json.devices), at);
+            else out.fortimanager = { error: f.status === 404 || f.status === 503 ? 'FortiManager is not connected' : `HTTP ${f.status}` };
+          } catch (e) { out.fortimanager = { error: String(e.message || e).slice(0, 200) }; }
+        }
       } catch (e) { out.ok = false; out.error = e.message; }
       if (out.added.length || out.updated.length || out.failed.length || who !== SYS) audit({ by: who.user, role: who.role, ip: who.ip, action: 'netops_sync.run', target: 'netops', detail: { added: out.added.length, updated: out.updated.length, failed: out.failed.length, error: out.error || null } });
       last = out; running = null;
       return out;
     })();
     return running;
+  }
+  // a FortiManager device as the netops shape pull() reads: its id is the serial (one sighting per firewall, never twice)
+  function fortiDevices(L) {
+    return L.filter((d) => d && /^\d{1,3}(\.\d{1,3}){3}$/.test(String(d.ip || '')) && d.serial).slice(0, 2000).map((d) => ({
+      id: 'fmg-' + String(d.serial).slice(0, 40), ip: String(d.ip), name: String(d.name || d.hostname || d.serial).slice(0, 80), vendor: 'fortigate', role: 'firewall',
+      site: String(d.site || d.adom || '').slice(0, 60), last: { system: { serial: String(d.serial), model: String(d.model || ''), version: String(d.firmware || '') } }, cli_facts: { hostname: String(d.hostname || d.name || '') } }));
   }
   /* AI Network Engineer → Asset Discovery → assets (facts the devices reported) */
   function pull(list, at) {
