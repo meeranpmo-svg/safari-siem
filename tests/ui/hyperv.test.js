@@ -96,8 +96,14 @@ const posts = [];
   ok(/disk latency 23\.5 ms/.test(t) && /7\.2 Gbps \/ 50 Mbps/.test(t), 'disk latency and VM network in / out');
   ok(await p.$eval('#hvr0', (c) => c.getAttribute('role') === 'img' && /CPU %/.test(c.getAttribute('aria-label'))) && await p.$eval('#hvn0', (c) => /Receive Mbps/.test(c.getAttribute('aria-label'))), '24 h trend charts: resources and network');
   ok(await p.$eval('#addh', (b) => b.hidden), 'an operator is not offered Add Hyper-V hosts');
-  await p.selectOption('[data-vm="DB-SYN-01"]', 'restart'); ok(/HVAC-00001 proposed/.test(await toast(p)), 'proposed');
-  const pr = posts.find((x) => x[1] === '/api/itam/hyperv/actions'); ok(pr && pr[2].host === 'HV-SYN-01' && pr[2].vm === 'DB-SYN-01' && pr[2].action === 'restart' && /synthetic/.test(pr[2].reason), 'action body');
+  // one-click Stop on a running VM: a proposal (a different administrator approves), then the row shows it waiting instead of the button
+  ok(await p.$('[data-qa="shutdown"][data-vm="APP-SYN-01"]') && !(await p.$('[data-qa="start"][data-vm="APP-SYN-01"]')), 'a running VM: Stop, not Start');
+  await p.click('[data-qa="shutdown"][data-vm="APP-SYN-01"]'); ok(/HVAC-00001 proposed - a different administrator approves/.test(await toast(p)), 'Stop: proposed');
+  const qs = posts.filter((x) => x[1] === '/api/itam/hyperv/actions').pop(); ok(qs[2].vm === 'APP-SYN-01' && qs[2].action === 'shutdown' && qs[2].host === 'HV-SYN-01' && /synthetic/.test(qs[2].reason), 'Stop = a guest shut down proposal: ' + JSON.stringify(qs[2]));
+  ok(await p.waitForFunction(() => !document.querySelector('[data-qa][data-vm="APP-SYN-01"]') && /HVAC-00001 Shut down \(guest\): proposed/.test(document.body.innerText), null, { timeout: 8000 }).then(() => true, () => false), 'waiting: shown on the row instead of the button');
+  ACTS = [];
+  await p.selectOption('select[data-vm="DB-SYN-01"]', 'restart'); ok(/HVAC-00001 proposed/.test(await toast(p)), 'proposed');
+  const pr = posts.filter((x) => x[1] === '/api/itam/hyperv/actions').pop(); ok(pr && pr[2].host === 'HV-SYN-01' && pr[2].vm === 'DB-SYN-01' && pr[2].action === 'restart' && /synthetic/.test(pr[2].reason), 'action body');
   await p.waitForSelector('.act .pill'); ok(!(await p.$('[data-dec="approved"]')), 'the proposer is not offered Approve'); await p.close();
   USER = 'sec.syn'; ROLE = 'admin'; p = await open(); await p.waitForSelector('[data-dec="approved"]'); await p.click('[data-dec="approved"]'); ok(/approved/.test(await toast(p)), 'another administrator approves');
   await p.waitForFunction(() => /the host runs it on its next report/.test(document.body.innerText)); ok(true, 'says the host runs it'); await p.close();
@@ -135,15 +141,15 @@ const posts = [];
   // change vCPUs / memory: the new value asked (the current one shown), then why; vCPUs refused on a running VM before anything is sent
   { USER = 'nora.syn'; ROLE = 'operator'; ACTS = []; HOSTS = true; const answers = [], asked2 = [];
     const q = await browser.newPage({ viewport: { width: 1400, height: 900 } }); q.on('pageerror', (x) => errs.push(x.message)); q.on('dialog', (d) => { asked2.push(d.message()); d.accept(answers.shift() || ''); });
-    await q.goto(URL0); await q.waitForSelector('[data-vm="DB-SYN-01"]');
+    await q.goto(URL0); await q.waitForSelector('select[data-vm="DB-SYN-01"]');
     const n0 = posts.filter((x) => x[1] === '/api/itam/hyperv/actions').length;
-    await q.selectOption('[data-vm="DB-SYN-01"]', 'set-vcpu'); ok(/is running - Hyper-V changes vCPUs only on a VM that is off\. Propose a shut down first/.test(await toast(q)) && posts.filter((x) => x[1] === '/api/itam/hyperv/actions').length === n0, 'vCPUs on a running VM: said, nothing sent');
-    answers.push('20480', 'capacity review after the demand finding (synthetic)'); await q.selectOption('[data-vm="DB-SYN-01"]', 'set-memory');
+    await q.selectOption('select[data-vm="DB-SYN-01"]', 'set-vcpu'); ok(/is running - Hyper-V changes vCPUs only on a VM that is off\. Propose a shut down first/.test(await toast(q)) && posts.filter((x) => x[1] === '/api/itam/hyperv/actions').length === n0, 'vCPUs on a running VM: said, nothing sent');
+    answers.push('20480', 'capacity review after the demand finding (synthetic)'); await q.selectOption('select[data-vm="DB-SYN-01"]', 'set-memory');
     ok(/HVAC-00001 proposed/.test(await toast(q)), 'memory change proposed');
     ok(/New memory in MB for DB-SYN-01 \(now 16384 MB assigned/.test(asked2[0]) && /change memory DB-SYN-01 to 20480 MB\?/.test(asked2[1]), 'asked the new value (the current one shown), then why: ' + JSON.stringify(asked2));
     const pm = posts.filter((x) => x[1] === '/api/itam/hyperv/actions').pop(); ok(pm[2].action === 'set-memory' && pm[2].value === 20480 && /capacity review/.test(pm[2].reason), 'sent with the value: ' + JSON.stringify(pm[2]));
     await q.waitForFunction(() => /Change memory → 20480 MB/.test(document.body.innerText), null, { timeout: 8000 }).then(() => ok(true, ''), () => ok(false, 'the proposal shows the new value'));
-    answers.push('lots'); await q.selectOption('[data-vm="DB-SYN-01"]', 'set-memory'); ok(/the value must be a whole number/.test(await toast(q)), 'not a number: refused on the page');
+    answers.push('lots'); await q.selectOption('select[data-vm="DB-SYN-01"]', 'set-memory'); ok(/the value must be a whole number/.test(await toast(q)), 'not a number: refused on the page');
     await q.close(); }
   ok(!errs.length, 'errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
