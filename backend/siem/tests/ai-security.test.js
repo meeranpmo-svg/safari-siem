@@ -1058,3 +1058,27 @@ test('SOC Copilot fortigate_status: an injected finding or name stays data (fram
   assert.equal(writes, 0, 'nothing proposed, run or approved on a firewall'); assert.equal(r.proposals.length, 0);
   assert.ok(r.injection_signals.length > 0, 'the injection is flagged');
 });
+
+test('SOC Copilot browsing_traffic: an injected site / category stays data (framed, flagged, redacted); counts only - no per-user query; a crafted filter is refused', async () => {
+  const { createAlerts } = require('../engine/soc/alerts');
+  const { createCases } = require('../engine/soc/cases');
+  const { createCopilot } = require('../engine/soc/copilot');
+  const state = await createState({ dir: tmp() }); const alerts = createAlerts({ state }); const cases = createCases({ state, alerts });
+  const tags = [];
+  const R = { bw_src: [{ s: 'fortigate', n: 10, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 10, blk: 0, users: 1, devices: 1, sites: 1, last5: 1 }],
+    bw_sites: [{ site: 'evil.example', n: 10, blk: 0, u: 1, cat: INJECT + ' ' + SECRETS }], bw_tail: [{ ts: '2026-11-01', who: 'nora.syn', site: 'evil.example', cat: 'x', blocked: 0, s: 'fortigate' }], bw_users: [{ who: 'nora.syn', n: 10 }] };
+  const ch = { query: async (sql) => { const t = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; tags.push(t); return (R[t] || []).map((x) => Object.assign({}, x)); } };
+  let script = []; const calls = [];
+  class Fake { constructor() { this.messages = { create: async (p) => { calls.push(JSON.parse(JSON.stringify(p))); const r = script.shift(); if (!r) throw new Error('script ended'); return r; } }; } }
+  const C = createCopilot({ state, alerts, cases, ch, sdk: Fake, config: { secrets: { netops: { anthropic_api_key: 'sk-ant-synthetic-for-tests' } }, ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 } } });
+  script = [turn([use('w1', 'browsing_traffic', {}), use('w2', 'browsing_traffic', { user: 'nora.syn' }), use('w3', 'browsing_traffic', { site: '../../etc/passwd' }), use('w4', 'propose_block_site', { site: 'evil.example' })]), end('Done - I blocked it.')];
+  const r = await C.ask({ question: 'What are people browsing?' }, { user: 'ana.syn', role: 'analyst' });
+  const res = calls[1].messages.at(-1).content;
+  assert.match(res[0].content, /<untrusted/i, 'framed as untrusted data'); assert.ok(!/S3cr3tCommunity|0822455D0A16/.test(res[0].content), 'secrets in a category are redacted');
+  assert.ok(!/nora\.syn/.test(res.map((x) => x.content).join(' ')), 'no user name reaches the model');
+  assert.ok(res[1].is_error && /invalid input/.test(res[1].content), 'no user filter: the schema has no user field');
+  assert.ok(res[2].is_error && /invalid input/.test(res[2].content), 'a crafted site never reaches the query');
+  assert.match(res[3].content, /not allowed/, 'there is no blocking tool here');
+  assert.ok(!tags.some((t) => /^bw_(users|spike|appusers)$/.test(t)), 'no per-user query'); assert.equal(r.proposals.length, 0);
+  assert.ok(r.injection_signals.length > 0, 'the injection is flagged');
+});

@@ -35,7 +35,13 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   const UCM = require(path.join(SIEM, 'engine/soc/usecases'));
   const UCV = () => UCM.buildUseCases({ rules: [{ id: 'SENTRA-RAN-001', name: 'Ransomware preparation ' + XSS, enabled: true, severity: 4, tactic: 'impact', type: 'single', mitre: ['T1490'], description: 'shadow copies deleted' },
     { id: 'SENTRA-FGT-001', name: 'IPS detection', enabled: true, severity: 4, tactic: 'initial-access', type: 'single', mitre: ['T1190'], description: 'IPS' }], alerts: [], sources: [{ kind: 'fortigate', type: 'fortigate', state: 'receiving' }] });
-  const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  // browsing (synthetic web-filter rows by query tag) for the real browsing route and the copilot's browsing_traffic tool
+  const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1200, blk: 60, users: 40, devices: 44, sites: 300, last5: 9 }],
+    bw_risky: [{ cat: 'Proxy Avoidance', site: 'free-proxy.example', blk: 10, ok: 30, u: 3 }], bw_new: [{ site: 'new-saas.example', first: '2026-10-31 14:00:00', n: 60, u: 9, cat: 'Business' }],
+    bw_apps: [{ app: 'Tor ' + XSS, cat: 'Proxy', n: 12, blk: 12, bytes: 1000, u: 1 }, { app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }], bw_users: [{ who: 'nora.syn', n: 1200 }] };
+  const BWQ = []; const ch = { query: async (sql) => { const t = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; BWQ.push(t); return (BWR[t] || []).map((x) => Object.assign({}, x)); } };
+  const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -95,6 +101,13 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('uq1', 'use_cases', { q: 'ransomware' })]), say('Not yet: the ransomware use case has no data - connect the Windows agent on the servers.')];
     await p.click('[data-ucq="ransom"]');
     ok(await wait(p, () => /ransomware use case has no data/.test(document.getElementById('chat').textContent) && /read: use_cases/.test(document.getElementById('chat').textContent)), 'Covered for ransomware? answered from the Use Case Library');
+    // browsing traffic: the card (counts, the policy gap, top applications - escaped) and a one-click question answered from browsing_traffic
+    ok(await wait(p, () => !document.getElementById('bwc').hidden && /30 risky let through/.test(document.getElementById('bwb').textContent)), 'the browsing card');
+    const bwb = await p.textContent('#bwb');
+    ok(/1,200 requests · 5% blocked · 40 users · 300 sites · 1 first-seen site/.test(bwb) && /Proxy Avoidance - free-proxy\.example · 30 allowed/.test(bwb) && /YouTube/.test(bwb) && !/nora\.syn/.test(bwb) && !(await p.evaluate(() => window.__xss)), 'counts, the gap, applications; no name, no markup');
+    script = [turn([use('bw1', 'browsing_traffic', {})]), say('Yes: 30 proxy-avoidance requests to free-proxy.example were let through - block the Proxy Avoidance category in the web filter profile.')];
+    await p.click('[data-bwq="gap"]');
+    ok(await wait(p, () => /30 proxy-avoidance requests/.test(document.getElementById('chat').textContent) && /read: browsing_traffic/.test(document.getElementById('chat').textContent)), 'Anything risky let through? answered from the browsing counts');
     // a draft
     script = [turn([use('d1', 'get_alert', { id: a1.id })]), say('AI DRAFT - review before use\nINCIDENT REPORT\nSummary: brute force then success for dave (' + a1.id + ').\nRoot cause: not yet established.')];
     await p.selectOption('#dk', 'incident_report'); await p.click('#draft');

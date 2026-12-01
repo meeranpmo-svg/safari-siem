@@ -187,3 +187,39 @@ test('use cases: the copilot answers coverage questions from the Use Case Librar
     assert.match(res[1].content, /SENTRA-AUTH-001/); assert.match(res[2].content, /invalid input: input\.tactic has an invalid format/);
   } finally { w.cleanup(); }
 });
+
+test('browsing traffic: the copilot answers from counts only - no per-user query runs, no name reaches the model; filters checked; not connected says what to send', async () => {
+  const calls = [];
+  const rows = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1200, blk: 60, users: 40, devices: 44, sites: 300, last5: 9 }],
+    bw_sites: [{ site: 'free-proxy.example', n: 40, blk: 10, u: 3, cat: 'Proxy Avoidance' }], bw_cats: [{ cat: 'Proxy Avoidance', n: 40, blk: 10, u: 3 }],
+    bw_risky: [{ cat: 'Proxy Avoidance', site: 'free-proxy.example', blk: 10, ok: 30, u: 3 }], bw_new: [{ site: 'new-saas.example', first: '2026-10-31 14:00:00', n: 60, u: 9, cat: 'Business' }],
+    bw_tail: [{ ts: '2026-11-01 09:59:58', who: 'nora.syn', site: 'free-proxy.example', cat: 'Proxy Avoidance', blocked: 0, s: 'fortigate' }],
+    bw_users: [{ who: 'nora.syn', n: 1200 }], bw_spike: [{ who: 'nora.syn', h: 1, n: 900 }], bw_appusers: [{ who: 'nora.syn', n: 3 }],
+    bw_apps: [{ app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }], bw_devs: [{ dev: 'FGT-SYN-HQ', n: 1200, blk: 60, gap: 30, u: 40, last: '2026-11-01 09:59:58' }] };
+  const ch = { query: async (sql, p) => { const tag = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; calls.push({ tag, p }); return (rows[tag] || []).map((r) => Object.assign({}, r)); } };
+  const w = world({ ch, now: () => NOW }); try {
+    w.set([turn([use('b1', 'browsing_traffic', { hours: 1, app: 'YouTube' })]), say('In the last hour: 1,200 requests, 5 % blocked; 30 proxy-avoidance requests were let through on FGT-SYN-HQ - a policy gap.')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Is anything risky let through?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'browsing_traffic'));
+    const res = w.calls[1].messages.at(-1).content[0].content, out = JSON.parse(res.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1'));
+    assert.equal(out.totals.requests, 1200); assert.equal(out.risky.allowed, 30); assert.equal(out.risky.policy_gaps[0].site, 'free-proxy.example');
+    assert.equal(out.per_fortigate[0].risky_allowed, 30); assert.equal(out.applications[0].app, 'YouTube'); assert.equal(out.hours, 1); assert.equal(out.filter.app, 'YouTube');
+    assert.ok(!/nora\.syn/.test(res), 'no user name reaches the model'); assert.match(out.note, /Counts only/); assert.match(out.note, /indicators, not proof/);
+    assert.ok(!calls.some((c) => /^bw_(users|spike|appusers)$/.test(c.tag)), 'no per-user query runs for the copilot');
+    assert.ok(calls.some((c) => c.tag === 'bw_tot' && c.p.app.value === 'YouTube'), 'the filter reaches the SIEM as a parameter');
+    assert.ok(r.body.steps.some((s) => s.tool === 'browsing_traffic' && s.ok !== false));
+    // a crafted filter is refused by the schema - nothing queried
+    const before = calls.length;
+    w.set([turn([use('b2', 'browsing_traffic', { site: "x' OR 1=1 --" })]), say('Refused.')]);
+    await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Site?' } });
+    assert.ok(w.calls[3].messages.at(-1).content[0].is_error, 'invalid site refused'); assert.equal(calls.length, before, 'nothing queried');
+    // a viewer cannot ask the copilot at all (PDPL floor)
+    const rv = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'viewer', user: 'vera.syn', body: { question: 'browsing?' } });
+    assert.equal(rv.status, 403);
+  } finally { w.cleanup(); }
+  const w2 = world({ ch: { query: async () => [] } }); try {
+    w2.set([turn([use('b3', 'browsing_traffic', {})]), say('Not connected.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Browsing?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /No web-filter log/);
+  } finally { w2.cleanup(); }
+});
