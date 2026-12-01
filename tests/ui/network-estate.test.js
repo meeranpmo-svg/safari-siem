@@ -11,6 +11,12 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>', T0 = Date.now(), day = (d) => new Date(T0 + d * 86400000).toISOString().slice(0, 10);
 const FW = (name, o) => Object.assign({ name, serial: 'FG' + name.length, site: 'Riyadh', model: 'FortiGate-60F', firmware: '7.2.8', health: 'ok', conn: 'up', conf: 'in-sync', ha_mode: 'standalone', ha_members: [], links: [], findings: [], z: {}, res: { cpu: 20, mem: 40 },
   licences: [{ name: 'forticare', expires: day(200) }, { name: 'antivirus', expires: day(45) }] }, o || {});
+// the Use Case Library through the REAL engine (synthetic rules): firewall receiving, DNS not connected, a Windows rule (not network)
+const UCM = require(path.resolve(__dirname, '../../backend/siem/engine/soc/usecases'));
+const UCV = () => UCM.buildUseCases({ rules: [{ id: 'SENTRA-FGT-001', name: 'IPS detection ' + XSS, enabled: true, severity: 4, tactic: 'initial-access', type: 'single', mitre: ['T1190'], description: 'IPS' },
+  { id: 'SENTRA-DNS-001', name: 'DNS tunnelling', enabled: true, severity: 3, tactic: 'command-and-control', type: 'single', mitre: ['T1071.004'], description: 'long names' },
+  { id: 'SENTRA-AUTH-001', name: 'Brute force', enabled: true, severity: 3, tactic: 'credential-access', type: 'threshold', mitre: ['T1110'], description: 'failures' }],
+  alerts: [{ rule_id: 'SENTRA-FGT-001', created: Date.now() - 3600e3, status: 'new' }], sources: [{ kind: 'palo-alto', type: 'syslog', state: 'receiving' }] });   // a firewall whose logs carry no DNS queries
 let DYNV = { checks: [
   { id: 'dyn365-syn', name: 'Dynamics 365 - syn-live.operations.dynamics.com', app: 'Microsoft Dynamics 365', url: 'https://syn-live.operations.dynamics.com/', status: 'up', d1: { uptime_pct: 99.9 }, last: { ok: true },
     where: { verdict: 'network', text: 'The network is slower: round trip 240 ms (normally 90 ms) - check the internet link', rtt_now: 240, rtt_base: 90, wait_now: 310, wait_base: 300 }, recent: [] },
@@ -35,6 +41,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/netops/tasks') return body((x) => j(200, { id: 'NCH-1', status: 'proposed', device: x.device }));
     if (u === '/api/soc/netops/ncm/backup') return body(() => j(200, { started: true }));
     // single sign-on (synthetic): administrators read the sign-in configuration, operators the AD group mapping
+    if (u === '/api/soc/soc/usecases') return j(200, UCV());
     if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
     if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
     if (u === '/api/itam/sso-groups') return WHO.role === 'viewer' ? j(403, { error: 'requires operator' }) : j(200, { open: { id: 'SSG-000003', status: 'proposed', by: 'omar.syn' }, applied: { mappings: [{ group: 'SENTRA-Net', role: 'operator' }, { group: 'SENTRA-NetAdm', role: 'admin' }] } });
@@ -66,6 +73,10 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     await p.waitForFunction(() => /FGCH-000001/.test(document.getElementById('chg').textContent), null, { timeout: 8000 });
     const pr = POSTS.find((x) => x[1] === '/api/soc/fortimanager/changes'); ok(pr && pr[2].type === 'firmware-upgrade' && pr[2].devices.join() === 'FW-SYN-JED' && pr[2].version === '7.2.8' && pr[2].window === '2026-12-05T02:00' && pr[2].rollback === 'previous image (synthetic)' && /approved FortiOS/.test(pr[2].reason), 'propose from a FortiGate row: ' + JSON.stringify(pr && pr[2]));
     ok(!(await p.$('[data-dec]')), 'an operator sees no Approve');
+    // network detection coverage (Use Case Library): only the network use cases, the tile, the sources with how to connect
+    await p.waitForSelector('#ucc:not([hidden])'); const ut = await p.textContent('#ucc');
+    ok(/1 of 2 network use cases have their data · 1 alert\(s\) in 30 days/.test(ut) && /DNS queries/.test(ut) && /not connected/.test(ut) && /domain controllers' DNS analytical log/.test(ut) && !/Brute force/.test(ut), 'network use cases only, with the source to connect');
+    ok(/Network detection\s*50%\s*1 of 2 use cases have data/.test(await p.$eval('#kp', (e) => e.innerText)) && !(await p.evaluate(() => window.PWN)), 'the tile; a hostile rule name stays text');
     // the FortiGate poll: when, FortiManager / standalone, a failed poll as text; each row says how it is reached; CPU / memory from metrics
     const fp = await p.textContent('#fwpoll');
     ok(/Polled .* · 2 through FortiManager · 1 standalone \(read directly\)/.test(fp) && /last poll had errors/.test(fp) && /no answer from 10\.0\.100\.2:8443/.test(fp) && !(await p.evaluate(() => window.PWN)), 'the poll status: ' + fp.slice(0, 160));
