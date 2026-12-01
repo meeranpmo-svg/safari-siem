@@ -1,0 +1,57 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dynamics 365 Diagnosis</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Microsoft Dynamics 365 slowness over /api/soc/netops/dynamics/diagnose (engine/netops/dynamics-diag.js): the likely causes ranked
+     from what this platform measures - the synthetic checks (network round trip vs the service's wait against their own normal),
+     the FortiGates (load, SD-WAN members out of SLA) and their SSL inspection (read-only) - each with its evidence and fix. The
+     FortiGate fix is a change plan a second person approves on FortiGate Administration; nothing is written from this page. -->
+<style>
+.mut{color:#8b93a4}.sm{font-size:12px}.cz{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:12px 14px;margin:0 0 10px}.cz.first{border-color:#e3b341}
+.cz h3{margin:0 0 6px;font-size:15px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.cz ul{margin:6px 0 0;padding-left:18px}.fx{background:rgba(127,140,160,.08);border-radius:10px;padding:8px 10px;margin-top:8px}
+.kv{display:grid;grid-template-columns:200px 1fr;gap:4px 12px;font-size:13px}.kv>div:nth-child(odd){color:#8b93a4}@media(max-width:600px){.kv{grid-template-columns:1fr}}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Applications · Microsoft Dynamics 365</div><h1>Dynamics 365 Diagnosis</h1><div class="mut sm">Why Dynamics is slow and what fixes it - from the checks of Dynamics, the FortiGates on the path and their SSL inspection, measured here</div></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="run" class="pri">Diagnose now</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <section class="card"><h2>What was measured</h2><div id="meas"></div></section>
+ <section class="card"><h2>Likely causes <span class="c">most likely first - each with its evidence and fix</span></h2><div id="causes"></div></section>
+ <section class="card" id="setc" hidden><h2>FortiGate SSL exemption list</h2><div id="set"></div></section>
+ <p class="mut sm">The time a report spends inside Dynamics (its query and calculation) is on top of what is measured here; when the path and the front door are normal, the fix is in the report. A FortiGate fix is only proposed here - a second person approves it.</p>
+</div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, ME = { role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
+  function can(r) { return (RANK[ME.role] || 0) >= RANK[r]; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function pill(t, c) { return '<span class="pill ' + (c || '') + '">' + esc(t) + '</span>'; }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, '/api/soc' + u); x.withCredentials = true; x.timeout = 120000; x.zybQuiet = true; if (m !== 'GET') x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || (x.status === 404 ? 'The Dynamics diagnosis is not on this SIEM yet - run the platform update.' : 'HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(new Error('The SIEM is not reachable')); }; x.send(m !== 'GET' ? JSON.stringify(b || {}) : null); }); }
+  function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 6000); }
+  var CONF = { high: 'bad', certain: 'bad', medium: 'warn', low: '' };
+  function draw() {
+    var m = V.measured || {}, d = m.dynamics, w = d ? d.where || {} : {};
+    $('up').textContent = 'diagnosed ' + new Date(V.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    $('meas').innerHTML = '<div class="kv"><div>Dynamics environment</div><div>' + (d ? esc(d.front.host) + ' ' + pill(d.front.status, d.front.status === 'up' ? 'ok' : d.front.status === 'down' ? 'bad' : 'warn') + (d.front.d1 != null ? ' · ' + esc(d.front.d1) + '% available 24 h' : '') : '<span class="mut">not measured - add the Dynamics 365 check in Synthetic Monitoring</span>') + '</div>'
+      + '<div>Network round trip</div><div>' + (w.rtt_now != null ? '<b>' + esc(w.rtt_now) + ' ms</b>' + (w.rtt_base != null ? ' (normally ' + esc(w.rtt_base) + ' ms)' : '') : '–') + '</div>'
+      + '<div>Dynamics\' wait</div><div>' + (w.wait_now != null ? '<b>' + esc(w.wait_now) + ' ms</b>' + (w.wait_base != null ? ' (normally ' + esc(w.wait_base) + ' ms)' : '') : '–') + '</div>'
+      + '<div>FortiGates on the path</div><div>' + esc(m.fortigates || 0) + ' · ' + esc(m.configuration || '') + '</div></div>';
+    $('causes').innerHTML = V.causes.map(function (c, i) {
+      return '<div class="cz' + (i ? '' : ' first') + '" data-cause="' + esc(c.id) + '"><h3>' + (i ? '' : '🎯 ') + esc(c.title) + ' ' + pill(c.confidence + ' confidence', CONF[c.confidence] || '') + '</h3>'
+        + '<div class="sm"><b>Evidence</b><ul>' + c.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul></div>'
+        + c.fixes.map(function (f) { return '<div class="fx"><b>Fix: ' + esc(f.title) + '</b><ul class="sm">' + (f.steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ul>'
+          + (f.fix === 'ssl-exempt' ? (f.can_propose && can('operator') ? '<button type="button" class="pri" data-propose="' + esc(f.fix) + '">Propose this FortiGate change</button> <span class="sm mut">a second person approves it on FortiGate Administration</span>' : '<div class="sm mut">' + esc(f.needs || 'Operators propose this change') + '</div>') : '') + '</div>'; }).join('') + '</div>'; }).join('');
+    var L = V.lists || [];
+    $('setc').hidden = !can('admin');
+    $('set').innerHTML = '<p class="sm">The address group your SSL inspection profile exempts (FortiGate → Security Profiles → SSL/SSH Inspection → Exempt from SSL inspection → Addresses). Add it first as an allow / block list on FortiGate Administration.</p><select id="sx" aria-label="SSL exemption list"><option value="">— not set —</option>'
+      + L.map(function (x) { return '<option value="' + esc(x.id) + '"' + ((V.settings || {}).ssl_exempt_list === x.id ? ' selected' : '') + '>' + esc(x.label + ' (' + x.adom + ')') + '</option>'; }).join('') + '</select>';
+  }
+  function run() { $('run').disabled = true; $('err').innerHTML = ''; return req('GET', '/netops/dynamics/diagnose').then(function (j) { V = j; $('main').hidden = false; draw(); }, function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 403 ? 'The diagnosis reads the FortiGate configuration, so it is for operators and above.' : e.message) + '</div></div>'; }).then(function () { $('run').disabled = false; }); }
+  document.addEventListener('click', function (e) { var b = e.target.closest('[data-propose]'); if (!b) return; b.disabled = true;
+    req('POST', '/netops/dynamics/fix', { fix: b.getAttribute('data-propose') }).then(function (r) { toast('Proposed ' + r.changes.map(function (c) { return c.id; }).join(', ') + ' - a second person approves on FortiGate Administration'); }, function (er) { b.disabled = false; toast(er.message); }); });
+  document.addEventListener('change', function (e) { if (e.target && e.target.id === 'sx') req('PUT', '/netops/dynamics/settings', { ssl_exempt_list: e.target.value || undefined }).then(function () { toast('Saved'); return run(); }, function (er) { toast(er.message); }); });
+  $('run').addEventListener('click', run);
+  var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.zybQuiet = true; w.onload = function () { try { ME = JSON.parse(w.responseText) || ME; } catch (e) { ME = { role: 'viewer' }; /* not signed in here */ } run(); }; w.onerror = function () { run(); }; w.send();
+})();
+</script></body></html>

@@ -99,6 +99,8 @@ const AUDIT_PATHS = {
   snmp_community: '/api/v2/cmdb/system.snmp/community', snmp_user: '/api/v2/cmdb/system.snmp/user', ha: '/api/v2/cmdb/system/ha',
   autoupdate: '/api/v2/cmdb/system.autoupdate/schedule', phase1: '/api/v2/cmdb/vpn.ipsec/phase1-interface', sslvpn: '/api/v2/cmdb/vpn.ssl/settings',
   // address and service objects: which rules carry traffic to given hosts and ports (FortiGate Traffic Logging)
+  // SSL / SSH inspection profiles: which outbound rules deep-inspect HTTPS and what they exempt (Dynamics 365 slowness diagnosis)
+  ssl_profiles: '/api/v2/cmdb/firewall/ssl-ssh-profile',
   address: '/api/v2/cmdb/firewall/address', addrgrp: '/api/v2/cmdb/firewall/addrgrp', service: '/api/v2/cmdb/firewall.service/custom', service_group: '/api/v2/cmdb/firewall.service/group',
 };
 const SECRET_KEY = /^(password\d?|passwd|.*-pwd|psksecret.*|ppk-secret|authpasswd|.*private-key.*|key|.*-key\d?|token|.*secret|community)$/i;

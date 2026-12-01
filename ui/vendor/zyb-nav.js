@@ -2844,6 +2844,13 @@ window.ZYB_NAV = [
     "g": "Performance"
    },
    {
+    "h": "dynamics-diagnosis.html",
+    "s": "Dynamics 365 Diagnosis",
+    "t": "Microsoft Dynamics 365 slowness - cause and fix",
+    "d": "Why Dynamics 365 is slow and what fixes it: the network round trip and the service's wait against their own normal, the FortiGates on the path (load, SD-WAN links out of SLA) and their SSL deep inspection, the likely causes ranked with evidence, and the fix - a FortiGate change a second person approves, a Microsoft ticket with the figures, or the report tuned inside Dynamics",
+    "g": "Performance"
+   },
+   {
     "h": "synthetic.html",
     "s": "Synthetic & Apdex",
     "g": "Performance",

@@ -139,7 +139,9 @@ function createCopilot(deps = {}) {
       return { checks: D.map((c) => { const w = c.where || {}; return { name: c.name, host: host(c.url), status: c.status, availability_24h_pct: c.d1 ? c.d1.uptime_pct : null, availability_7d_pct: c.d7 ? c.d7.uptime_pct : null,
         where: w.verdict || null, explanation: w.text || '', rtt_now_ms: w.rtt_now == null ? null : w.rtt_now, rtt_normal_ms: w.rtt_base == null ? null : w.rtt_base, wait_now_ms: w.wait_now == null ? null : w.wait_now, wait_normal_ms: w.wait_base == null ? null : w.wait_base,
         last_run: c.last ? { at: new Date(c.last.at).toISOString(), ok: c.last.ok, http: c.last.status, error: c.last.error || '' } : null }; }),
-        note: 'Measured from the SIEM server with GET-only checks; nothing is read from Dynamics. A report built inside Dynamics adds its own time on top.' };
+        // the latest Dynamics 365 Diagnosis an operator ran (dynamics-diag.js): the likely causes with their evidence - not re-run from here
+        last_diagnosis: deps.dynDiag && deps.dynDiag.last() ? deps.dynDiag.last() : null,
+        note: 'Measured from the SIEM server with GET-only checks; nothing is read from Dynamics. A report built inside Dynamics adds its own time on top. The causes and fixes: Dynamics 365 Diagnosis (dynamics-diagnosis.html), run by an operator.' };
     }
     if (name === 'intel_sightings') { if (!deps.intelView) return { note: 'threat intelligence is not loaded' }; const o = deps.intelView.overview(); return o.enabled ? { sightings: o.sightings.slice(0, 20), total: o.sightings_total, open: o.open_sightings } : { note: o.note }; }
     if (name === 'xdr_incident') { if (!deps.xdr) return { note: 'XDR is not running' }; const m = deps.xdr.byAlert().get(i.alert_id); if (!m) return { incident: null }; const inc = deps.xdr.incident(m.id); return inc ? { id: inc.id, title: inc.title, score: inc.score, why: inc.why, domains: Object.keys(inc.domains || {}), tactics: inc.tactics } : m; }

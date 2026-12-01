@@ -23,8 +23,8 @@
       foot: (down.length ? down.map(function (c) { return c.name; }).join(', ') + ' failing' : WL[w.verdict] || 'measuring') + (up24 != null ? ' · ' + up24 + '% available 24 h' : ''),
       runs: (front.recent || []).filter(function (x) { return x.ok && x.rtt != null && x.wait != null; }).slice(-20), findings: [] };
     down.forEach(function (c) { out.findings.push({ sev: 'high', t: c.name + ' is failing' + (c.last && c.last.error ? ': ' + c.last.error : ''), fix: /login\.microsoftonline/i.test(c.url || '') ? 'Microsoft sign-in is not answering from here - people cannot sign in to Dynamics either; check the internet link, then Microsoft 365 service health' : 'Check the internet link and the FortiGate path to *.dynamics.com, then the Dynamics service health in the Power Platform / Lifecycle Services admin centre', page: 'synthetic.html' }); });
-    if (!down.length && (w.verdict === 'service' || w.verdict === 'both')) out.findings.push({ sev: 'medium', t: 'Dynamics 365 is answering slower than usual', fix: w.text + ' - raise it with Microsoft / the Dynamics partner with these figures', page: 'synthetic.html' });
-    if (!down.length && (w.verdict === 'network' || w.verdict === 'both')) out.findings.push({ sev: 'medium', t: 'The network path to Dynamics 365 is slower than usual', fix: w.text, page: 'synthetic.html' });
+    if (!down.length && (w.verdict === 'service' || w.verdict === 'both')) out.findings.push({ sev: 'medium', t: 'Dynamics 365 is answering slower than usual', fix: w.text + ' - raise it with Microsoft / the Dynamics partner with these figures (Dynamics 365 Diagnosis)', page: 'dynamics-diagnosis.html' });
+    if (!down.length && (w.verdict === 'network' || w.verdict === 'both')) out.findings.push({ sev: 'medium', t: 'The network path to Dynamics 365 is slower than usual', fix: w.text + ' (Dynamics 365 Diagnosis: the link and the FortiGate)', page: 'dynamics-diagnosis.html' });
     return out;
   }
   window.zybDyn = { load: load, summary: summary, labels: WL };

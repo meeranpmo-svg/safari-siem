@@ -125,13 +125,13 @@ test('Dynamics 365 status: the copilot reads the Dynamics checks (network round 
     { id: 'dyn365-syn', name: 'Dynamics 365 - syn-live.operations.dynamics.com', app: 'Microsoft Dynamics 365', url: 'https://syn-live.operations.dynamics.com/', status: 'degraded', d1: { uptime_pct: 99.9 }, d7: { uptime_pct: 99.8 }, last: { at: NOW, ok: true, status: 302, error: '' },
       where: { verdict: 'service', text: 'The service is slower: wait 2400 ms (normally 300 ms)', rtt_now: 92, rtt_base: 90, wait_now: 2400, wait_base: 300 } },
     { id: 'portal', name: 'Portal', app: 'Portal', url: 'https://portal.syn.test/', status: 'up', d1: {}, d7: {}, last: null }] }) };
-  const w = world({ syntheticInstance: syn }); try {
+  const w = world({ syntheticInstance: syn, dynDiag: { last: () => ({ at: '2026-12-01T08:00:00Z', verdict: 'microsoft', causes: [{ id: 'microsoft', title: 'Dynamics itself is answering slower than usual', confidence: 'high', evidence: ['wait 2400 ms'] }] }) } }); try {
     w.set([turn([use('d1', 'dynamics_status', {})]), say('Dynamics 365 is slower on Microsoft\'s side: wait 2400 ms against 300 ms normally; the network is normal (92 ms).')]);
     const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Why are payroll reports in Dynamics slow?' } });
     assert.equal(r.status, 200, JSON.stringify(r.body)); assert.match(r.body.answer, /Microsoft's side/);
     assert.ok(w.calls[0].tools.some((t) => t.name === 'dynamics_status'), 'offered to an analyst');
     const out = w.calls[1].messages.at(-1).content[0].content;
-    assert.match(out, /"where":"service"/); assert.match(out, /"wait_now_ms":2400/); assert.match(out, /"rtt_normal_ms":90/); assert.ok(!/portal\.syn\.test/.test(out), 'only the Dynamics checks');
+    assert.match(out, /"where":"service"/); assert.match(out, /"last_diagnosis":\{"at":"2026-12-01T08:00:00Z","verdict":"microsoft"/, 'the latest diagnosis, not re-run'); assert.match(out, /"wait_now_ms":2400/); assert.match(out, /"rtt_normal_ms":90/); assert.ok(!/portal\.syn\.test/.test(out), 'only the Dynamics checks');
     assert.equal((await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'viewer', user: 'vera.syn', body: { question: 'Is Dynamics slow?' } })).status, 403, 'a viewer is refused before the model');
   } finally { w.cleanup(); }
   const w2 = world({ syntheticInstance: { view: () => ({ checks: [] }) } }); try {

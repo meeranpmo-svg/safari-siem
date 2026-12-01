@@ -118,7 +118,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
     var w=u.where||{},T={up:'ok',slow:'warn',down:'bad',starting:''};
     $('dynb').innerHTML='<div class="row" style="align-items:center;flex-wrap:wrap;gap:10px"><span class="pill '+(T[u.state]||'')+'">'+esc(u.state)+'</span><span>'+esc(u.foot)+'</span>'
       +(w.rtt_now!=null?'<span class="sm mute">round trip '+esc(w.rtt_now)+' ms'+(w.rtt_base!=null?' (normally '+esc(w.rtt_base)+')':'')+' · service wait '+esc(w.wait_now)+' ms'+(w.wait_base!=null?' (normally '+esc(w.wait_base)+')':'')+'</span>':'')
-      +'<span style="flex:1"></span>'+(ROLE!=='viewer'?'<button type="button" class="btn ai sm" id="dynask"><i class="ti ti-sparkles"></i>Ask the AI about it</button>':'')+'<a class="sm" href="synthetic.html">Synthetic Monitoring →</a></div>'
+      +'<span style="flex:1"></span>'+(ROLE!=='viewer'?'<button type="button" class="btn ai sm" id="dynask"><i class="ti ti-sparkles"></i>Ask the AI about it</button>':'')+'<a class="sm" href="dynamics-diagnosis.html">Diagnose →</a> <a class="sm" href="synthetic.html">Synthetic Monitoring →</a></div>'
       +(u.findings.length?'<ul class="sm" style="margin:8px 0 0">'+u.findings.map(function(f){return '<li><b>'+esc(f.t)+'</b> - '+esc(f.fix)+'</li>';}).join('')+'</ul>':'');});}
   document.addEventListener('click',function(e){if(e.target&&e.target.closest&&e.target.closest('#dynask')){$('q').value=DYNQ;ask(DYNQ);}});
   // FortiGate firewalls: the poll and the firewalls that need a look (GET /fortimanager/fleet), and a question for the AI - answered from
