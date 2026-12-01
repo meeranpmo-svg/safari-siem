@@ -120,7 +120,7 @@ test('cases API: create, owner, notes, evidence, tasks, alerts, status (resoluti
     r = await s.api.call('POST', `/api/soc/approvals/${(await s.api.call('GET', `/api/soc/cases/${id}`)).body.recommended_actions[0].id}/decide`, { role: 'operator', body: { decision: 'approved' } });
     assert.equal(r.status, 403, 'approvals need admin');
     r = await s.api.call('GET', '/api/soc/playbooks');
-    assert.equal(r.body.items.length, 6);
+    assert.equal(r.body.items.length, 8, 'the built-in playbooks (ransomware and DNS tunnelling added)');
   } finally { s.done(); }
 });
 

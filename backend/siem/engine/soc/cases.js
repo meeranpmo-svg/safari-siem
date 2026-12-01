@@ -22,7 +22,8 @@
  *   { id: "APR-000001", case_id, task_id, action_id, title, target_type, targets[], params, rationale,
  *     status: pending|approved|rejected, requested_at, requested_by, decided_at, decided_by, comment,
  *     execution: 'not-executed-by-engine' }
- *   Deciding only records the decision — this engine never executes response actions.
+ *   Deciding only records the decision. Carrying an APPROVED action out is soc/fixes.js (a person presses Run, or marks it done);
+ *   approvals.recordExecution(id, execution, by) records it here (execution{status, by, at, how, results}).
  */
 const { WorkflowError, isClosed } = require('./alerts');
 const defaultPlaybooks = require('./playbooks');
@@ -329,6 +330,15 @@ function createCases(opts = {}) {
           c.updated = now();
         });
       }
+      return r;
+    },
+    // an approved action carried out (soc/fixes.js): what was done, by whom, the result - on the approval and in the case timeline
+    recordExecution(id, ex, by) {
+      const a = apr.get(id);
+      if (!a) throw new WorkflowError(404, `approval ${id} not found`);
+      if (a.status !== 'approved') throw new WorkflowError(409, `approval ${id} is ${a.status} - only an approved action is carried out`);
+      const r = apr.patch(id, (x) => { x.execution = Object.assign({}, ex); });
+      if (col.get(a.case_id)) col.patch(a.case_id, (c) => { tl(c, by, 'approval', `${id} ${ex.status === 'done' ? 'carried out' : 'FAILED'}: ${a.title} - ${String(ex.how || '').slice(0, 200)}`); c.updated = now(); });
       return r;
     },
   };

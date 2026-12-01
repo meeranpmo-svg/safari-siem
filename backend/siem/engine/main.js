@@ -245,7 +245,8 @@ async function main({ configPath, installSignals = true } = {}) {
   routeModules.push('soc/nextgen.js');        // Sentra Next-Gen SIEM: unify / hunt & detect / respond, measured on this installation
   routeModules.push('soc/platform.js');       // "Run backup now" (queues zyb-backup via a systemd path unit) + backup status
   routeModules.push('soc/departments.js');    // threats by AD department (alerts → account / host last logon → department)
-  routeModules.push('soc/usecases.js');      // Use Case Library: every detection in plain language, whether it has data, how it performed, its response
+  routeModules.push('soc/usecases.js');
+  routeModules.push('soc/fixes.js');         // one-click fixes for APPROVED response actions: FortiGate block list run here, hand-offs to Falcon / AD      // Use Case Library: every detection in plain language, whether it has data, how it performed, its response
   routeModules.push('soc/credposture.js');   // credential encryption evidence (SAMA 3.3.9): sealed secrets, key custody, self-test, transport, disk scan
   routeModules.push('soc/mailstats.js');      // mail volume: sent / received / internal / spam (Email dashboard)
   routeModules.push('soc/webtraffic.js');     // portal traffic from the web server access logs (Portal Traffic page)
