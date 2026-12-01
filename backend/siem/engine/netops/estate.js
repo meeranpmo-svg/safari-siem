@@ -30,6 +30,31 @@ function createEstate(deps) {
   const fleet = () => { const F = deps.fmgApi; try { return F && F.status && F.status().configured ? F.fleet() : null; } catch (e) { (deps.log || { warn() {} }).warn('estate: FortiManager fleet not readable', { err: String(e.message).slice(0, 160) }); return null; } };
   const net = () => deps.netopsInstance || null;
 
+  function firmwareStatus(FL) {
+    const out = { fortigate: null, h3c: null, plans: [], open: 0, verifying: 0, failed: 0, waiting: 0, on_target: 0, known: 0, behind: 0 };
+    const has = (d, c) => (d.findings || []).some((x) => x.code === c);
+    if (FL && FL.devices && FL.devices.length) {
+      const g = { devices: FL.devices.length, on_target: 0, patch: 0, behind: 0, unknown: 0 };
+      for (const d of FL.devices) { if (!d.firmware) g.unknown++; else if (has(d, 'firmware')) g.behind++; else if (has(d, 'firmware-patch')) g.patch++; else g.on_target++; }
+      out.fortigate = g;
+      try { for (const c of ((deps.fmgApi.changes && deps.fmgApi.changes()) || []).filter((x) => x.type === 'firmware-upgrade').slice(0, 30)) out.plans.push({ vendor: 'FortiGate', id: c.id, status: c.status, target: c.version, model: c.model || '', devices: c.devices || [], window: c.window || null, pending: c.pending || [], error: c.error || null, page: 'fortigate-fleet.html' }); }
+      catch (e) { (deps.log || { warn() {} }).warn('estate: FortiGate firmware plans not read', { err: String(e.message).slice(0, 200) }); }
+    }
+    const H = deps.h3cInstance;
+    if (H && H.firmware) {
+      try { const f = H.firmware();
+        if (f.kpis.switches) out.h3c = { switches: f.kpis.switches, on_target: Math.max(0, f.kpis.switches - f.kpis.behind - f.kpis.no_target), behind: f.kpis.behind, no_target: f.kpis.no_target, models: f.models.map((m) => ({ model: m.model, switches: m.switches, releases: m.releases, target: m.target, behind: m.behind })) };
+        for (const pl of (f.plans || []).slice(0, 30)) out.plans.push({ vendor: 'H3C', id: pl.id, status: pl.status, target: pl.target, model: pl.model, devices: pl.names || [], window: pl.window || null, pending: pl.pending || [], error: pl.error || null, page: 'h3c-switches.html' });
+      } catch (e) { (deps.log || { warn() {} }).warn('estate: H3C firmware not read', { err: String(e.message).slice(0, 200) }); }
+    }
+    const G = out.fortigate, X = out.h3c;
+    out.on_target = (G ? G.on_target : 0) + (X ? X.on_target : 0); out.known = (G ? G.devices - G.unknown : 0) + (X ? X.switches - X.no_target : 0); out.behind = (G ? G.behind : 0) + (X ? X.behind : 0);
+    for (const p of out.plans) { if (['proposed', 'approved', 'verifying'].includes(p.status)) out.open++; if (p.status === 'verifying') out.verifying++; if (p.status === 'failed') out.failed++; if (p.status === 'proposed') out.waiting++; }
+    const rank = { failed: 0, verifying: 1, approved: 2, proposed: 3 };
+    out.plans.sort((a, b) => (rank[a.status] != null ? rank[a.status] : 9) - (rank[b.status] != null ? rank[b.status] : 9) || String(b.id).localeCompare(String(a.id)));
+    out.plans = out.plans.slice(0, 30);
+    return out;
+  }
   function build() {
     const t = now(), FL = fleet(), N = net(), R = [], today = Date.parse(new Date(t).toISOString().slice(0, 10) + 'T00:00:00Z');   // days left counted in whole days from today
     // ---- firewalls (FortiManager) with an explainable risk score
@@ -80,7 +105,10 @@ function createEstate(deps) {
       expired: L.filter((l) => l.days != null && l.days < 0).length, due30: L.filter((l) => l.days != null && l.days >= 0 && l.days <= 30).length, due90: L.filter((l) => l.days != null && l.days > 30 && l.days <= 90).length,
       devices_without_support: devNoSupport, devices_unknown: fw.filter((d) => !d.licences.length).map((d) => d.name), coterm: busy.slice(0, 2).map((c) => c.month) };
     // ---- firmware compliance per model (fmg.js targets)
-    const models = FL ? FL.models.map((m) => ({ model: m.model, devices: m.devices, target: m.target, newest: m.newest, on_target: m.target ? (m.versions[m.target] || 0) : null, versions: m.versions })) : [];
+    const models = FL ? FL.models.map((m) => ({ model: m.model, devices: m.devices, target: m.target, newest: m.newest, on_target: m.target ? (m.versions[m.target] || 0) : null, versions: m.versions, offered_branch: m.offered_branch || null, offered_latest: m.offered_latest || null })) : [];
+    // ---- firmware status: FortiGates (target / patch offered by FortiGuard / behind) and H3C switches (target release per model), and
+    // the upgrade plans of both (four-eyes, a window, verified after the upgrade - planned and checked here, never run from here)
+    const FW = firmwareStatus(FL);
     const risk = R.filter((r) => r.risk > 0).sort((a, b) => b.risk - a.risk).slice(0, 15);
     // ---- what the AI noticed, with the figures
     const N2 = [], down = fw.filter((d) => d.conn === 'down').length, swDown = sw.filter((s) => s.up === false).length;
@@ -92,6 +120,10 @@ function createEstate(deps) {
     if (lic.coterm.length && L.length >= 10) N2.push({ tone: 'info', text: 'Most renewals fall in ' + lic.coterm.join(' and ') + ' - co-terming the others to those months gives one renewal order.' });
     const behind = models.filter((m) => m.target && m.on_target != null && m.on_target < m.devices);
     if (behind.length) N2.push({ tone: 'warn', text: behind.reduce((a, m) => a + (m.devices - m.on_target), 0) + ' FortiGates are not on their model\'s target firmware (' + behind.slice(0, 3).map((m) => m.model).join(', ') + ').' });
+    if (FW.h3c && FW.h3c.behind) N2.push({ tone: 'warn', text: FW.h3c.behind + ' H3C switches are not on their model\'s target release.' });
+    if (FW.h3c && FW.h3c.no_target) N2.push({ tone: 'info', text: FW.h3c.no_target + ' H3C switches have no target release - an administrator sets one per model (H3C Switch Manager → Firmware).' });
+    if (FW.fortigate && FW.fortigate.patch) N2.push({ tone: 'info', text: 'FortiGuard offers a newer patch on their branch to ' + FW.fortigate.patch + ' FortiGate(s) - read its release notes, then set it as the model\'s target.' });
+    if (FW.failed) N2.push({ tone: 'bad', text: FW.failed + ' firmware upgrade plan(s) failed the version check after the upgrade.' });
     const unusual = fw.filter((d) => Math.abs(d.z.cpu || 0) >= 3 || Math.abs(d.z.mem || 0) >= 3); if (unusual.length) N2.push({ tone: 'warn', text: unusual.length + ' FortiGates show CPU or memory unusual for their own baseline: ' + unusual.slice(0, 4).map((d) => d.name).join(', ') + '.' });
     const errSw = sw.filter((s) => s.err_ports), hotSw = sw.filter((s) => s.hot_ports);
     if (errSw.length) N2.push({ tone: 'warn', text: errSw.reduce((a, s) => a + s.err_ports, 0) + ' switch ports are logging errors on ' + errSw.length + ' switches - check cables and duplex.' });
@@ -101,12 +133,13 @@ function createEstate(deps) {
     const sug = [];
     for (const m of behind) sug.push({ kind: 'firmware', title: 'Upgrade ' + (m.devices - m.on_target) + ' ' + m.model + ' to ' + m.target, where: 'fortigate-fleet.html', note: 'Propose it here or in FortiGate Fleet; a second administrator approves; run it in a maintenance window.',
       action: { type: 'firmware-upgrade', version: m.target, devices: fw.filter((d) => d.model === m.model && d.firmware && d.firmware !== m.target).map((d) => d.name).slice(0, 100) } });
+    for (const m of (FW.h3c ? FW.h3c.models : []).filter((x) => x.target && x.behind)) sug.push({ kind: 'firmware', title: 'Upgrade ' + m.behind + ' ' + m.model + ' switch(es) to ' + m.target, where: 'h3c-switches.html', note: 'H3C Switch Manager → Firmware: tick the switches, plan the upgrade with a window; a second person approves; the platform checks the release afterwards.' });
     if (lic.expired + lic.due30) sug.push({ kind: 'renewal', title: 'Renew ' + (lic.expired + lic.due30) + ' FortiCare / FortiGuard licences', where: 'support-contracts.html', note: 'Support Contracts: record the renewal with its reference; the dates refresh from the devices after the renewal is applied.' });
     if (errSw.length) sug.push({ kind: 'switch', title: 'Check ' + errSw.length + ' switches with port errors', where: 'switch-port-map.html', note: 'Switch Port Map shows the port and what is connected.' });
     return { at: new Date(t).toISOString(), fortimanager: { connected: !!FL, status: FL ? FL.status : null },
       kpis: { firewalls: fw.length, fw_ok: fw.filter((d) => d.health === 'ok').length, fw_down: down, out_of_sync: fw.filter((d) => d.conf === 'modified').length, switches: sw.length, sw_up: sw.filter((s) => s.up).length, sw_down: swDown,
-        licences: L.length, expired: lic.expired, due30: lic.due30, changes_open: FL ? FL.changes_open || 0 : 0, tunnels: FL ? FL.kpis.tunnels : null },
-      firewalls: fw.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name)), switches: sw.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name)), licences: lic, models, risk, noticed: N2, suggestions: sug,
+        licences: L.length, expired: lic.expired, due30: lic.due30, fw_on_target: FW.on_target, fw_known: FW.known, fw_behind: FW.behind, fw_plans_open: FW.open, changes_open: FL ? FL.changes_open || 0 : 0, tunnels: FL ? FL.kpis.tunnels : null },
+      firewalls: fw.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name)), switches: sw.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name)), licences: lic, models, firmware: FW, risk, noticed: N2, suggestions: sug,
       note: !FL && !sw.length ? 'Nothing is connected yet: connect FortiManager (or add standalone FortiGates) on Connections, and add the switches on the AI Network Engineer -> Devices.' : '' };
   }
   return { build };

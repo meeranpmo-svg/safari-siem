@@ -62,3 +62,22 @@ test('estate: the route is a read for any signed-in user', async () => {
   assert.equal(R.length, 1); assert.equal(R[0].m, 'GET'); assert.equal(R[0].p, '/api/soc/netops/estate');
   assert.equal(E.lname('web_filtering'), 'Web filtering'); assert.equal(E.lname('some_new_service'), 'Some new service');
 });
+
+test('estate: firmware status - FortiGates (on target, patch offered, behind), H3C switches against the target per model, the upgrade plans of both', () => {
+  const devs = [FW('FW-SYN-A', { findings: [{ code: 'firmware-patch' }] }), FW('FW-SYN-B', { firmware: '7.0.12', findings: [{ code: 'firmware' }] }), FW('FW-SYN-C'), FW('FW-SYN-D', { firmware: '' })];
+  const fmg = Object.assign(fakeFmg(devs), { changes: () => [{ id: 'FGCH-000002', type: 'firmware-upgrade', status: 'verifying', version: '7.2.10', devices: ['FW-SYN-B'], pending: ['FW-SYN-B'] }, { id: 'FGCH-000001', type: 'install-package', status: 'failed', devices: ['FW-SYN-A'] }] });
+  const h3c = { firmware: () => ({ kpis: { switches: 5, behind: 2, no_target: 1, open_plans: 1 }, models: [{ model: 'S5130S-28S-EI', switches: 3, releases: { R6616P01: 2, R6728: 1 }, target: 'R6728', behind: 2 }, { model: 'S6520X-30QC-EI', switches: 2, releases: { R6635: 2 }, target: null, behind: 0 }],
+    plans: [{ id: 'H3FW-000001', status: 'failed', target: 'R6728', model: 'S5130S-28S-EI', names: ['SYN-ACC-A'], error: 'not on R6728 48 h after the upgrade: SYN-ACC-A' }, { id: 'H3FW-000002', status: 'proposed', target: 'R6728', model: 'S5130S-28S-EI', names: ['SYN-ACC-B'] }] }) };
+  const v = E.createEstate({ fmgApi: fmg, h3cInstance: h3c, netopsInstance: fakeNet([]), now: () => T0 }).build(), F = v.firmware;
+  assert.deepEqual(F.fortigate, { devices: 4, on_target: 1, patch: 1, behind: 1, unknown: 1 });
+  assert.deepEqual([F.h3c.switches, F.h3c.on_target, F.h3c.behind, F.h3c.no_target], [5, 2, 2, 1]);
+  assert.deepEqual(F.plans.map((p) => p.id), ['H3FW-000001', 'FGCH-000002', 'H3FW-000002'], 'only firmware plans; failed first, then verifying, then waiting');
+  assert.deepEqual([F.open, F.verifying, F.failed, F.waiting], [2, 1, 1, 1]);
+  assert.deepEqual([v.kpis.fw_on_target, v.kpis.fw_known, v.kpis.fw_behind, v.kpis.fw_plans_open], [3, 7, 3, 2], 'on target out of the devices whose version and target are known');
+  const said = v.noticed.map((x) => x.text).join(' | ');
+  assert.match(said, /2 H3C switches are not on their model's target release/); assert.match(said, /1 H3C switches have no target release/); assert.match(said, /newer patch on their branch to 1 FortiGate/); assert.match(said, /1 firmware upgrade plan\(s\) failed/);
+  assert.ok(v.suggestions.some((x) => x.where === 'h3c-switches.html' && /Upgrade 2 S5130S-28S-EI switch\(es\) to R6728/.test(x.title) && !x.action), 'an H3C suggestion points to the Firmware view (no action run from here)');
+  // H3C not available / broken: FortiGates still shown, a warning logged
+  const warned = []; const w = E.createEstate({ fmgApi: fakeFmg(devs), h3cInstance: { firmware: () => { throw new Error('boom'); } }, netopsInstance: fakeNet([]), log: { warn: (m) => warned.push(m) }, now: () => T0 }).build();
+  assert.equal(w.firmware.h3c, null); assert.equal(w.firmware.fortigate.devices, 4); assert.ok(warned.some((m) => /H3C firmware/.test(m)));
+});
