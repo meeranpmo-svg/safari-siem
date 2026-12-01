@@ -39,6 +39,10 @@ const API = {
       recent: [{ at: Date.now() - 240000, ok: true, rtt: 90, wait: 310 }, { at: Date.now() - 120000, ok: true, rtt: 91, wait: 2300 }, { at: Date.now(), ok: true, rtt: 92, wait: 2400 }] },
     { id: 'ms-signin', name: 'Microsoft sign-in <img src=x onerror=alert(11)>', app: 'Microsoft Dynamics 365', url: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration', status: 'down', d1: { uptime_pct: 40 }, last: { ok: false, error: 'timed out after 15000 ms' }, where: { verdict: 'down' }, recent: [] },
     { id: 'syn-portal', name: 'Portal', app: 'Portal', url: 'https://portal.syn.test/', status: 'down', d1: {}, last: { ok: false }, recent: [] }] },
+  // the Use Case Library (synthetic): 60 % coverage, one source to connect, one noisy rule
+  '/api/soc/soc/usecases': { kpis: { total: 12, enabled: 10, active: 6, coverage_pct: 60, no_data: 4, fired_30d: 37, noisy: 1 },
+    coverage: { by_tactic: [{ tactic: 'initial-access', label: 'Initial access', active: 2, no_data: 1 }, { tactic: 'impact', label: 'Impact', active: 1, no_data: 3 }] },
+    next_steps: [{ kind: 'connect', text: 'Connect Endpoint protection (EDR) - unlocks 3 use case(s) <img src=x onerror=alert(13)>', how: 'Integration Hub → CrowdStrike Falcon SIEM Connector' }, { kind: 'tune', text: 'Brute force is noisy', how: 'Alarm Rules' }] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
@@ -89,7 +93,13 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html,usecase-library.html', 'every tile names its module');
+  // detection coverage: the tile, the panel by tactic, the source to connect and the noisy rules on the attention list
+  ok(/Detection coverage 60% 6 of 10 use cases have data/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the detection coverage tile');
+  ok(await p.$eval('#p-ucl', (e) => /6 of 10 use cases working · 4 blind spot\(s\) · 1 noisy · 37 alerts in 30 d/.test(e.textContent) && e.getAttribute('data-go') === 'usecase-library.html')
+    && JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-ucl')).data.datasets.map((d) => d.data))) === '[[2,1],[1,3]]', 'the coverage panel by tactic');
+  const auc = await p.$eval('#att', (e) => e.innerText);
+  ok(/Detection · Connect Endpoint protection \(EDR\) - unlocks 3 use case\(s\) <img src=x onerror=alert\(13\)>/.test(auc) && /1 noisy rule\(s\)/.test(auc) && !/Brute force is noisy/.test(auc), 'the source to connect and the noisy rules, as text');
   // each FortiGate's CPU and memory (the busiest first), the poll: when, standalone count, tunnels, a failed poll on the attention list
   ok(await p.$eval('#p-fgr', (e) => /polled \d\d:\d\d · 1 standalone · tunnels 5 up, 1 down · last poll had errors/.test(e.textContent)) && JSON.stringify(await p.evaluate(() => { const ch = Chart.getChart(document.getElementById('c-fgr')); return [ch.data.labels, ch.data.datasets.map((d) => d.data)]; })) === JSON.stringify([['FGT-SYN-01', 'FGT-SYN-02'], [[35, 12], [92, 40]]]), 'FortiGates: CPU and memory per firewall, busiest first');
   const af = await p.$eval('#att', (e) => e.innerText);
