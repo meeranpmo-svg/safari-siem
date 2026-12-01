@@ -10,8 +10,8 @@ const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const NOW = new Date().toISOString();
 const API = {
-  '/api/soc/fortimanager/fleet': { devices: [{ name: 'FGT-SYN-01', ip: '10.20.0.1' }, { name: 'FGT-SYN-02', ip: '10.20.0.2' }], status: { last_poll_at: NOW }, kpis: { devices: 4, ok: 2, watch: 0, attention: 1, down: 1, links_down: 1, firmware_behind: 2 },
-    findings: [{ severity: 'critical', device: 'FGT-SYN-01', title: 'offline <img src=x onerror=alert(1)>', fix: 'Check power and the uplink' }, { severity: 'medium', device: 'FGT-SYN-02', title: 'firmware behind target', fix: 'Plan an upgrade' }] },
+  '/api/soc/fortimanager/fleet': { devices: [{ name: 'FGT-SYN-01', ip: '10.20.0.1', sslvpn: { sessions: 5, users: 4, without_mfa: 2 } }, { name: 'FGT-SYN-02', ip: '10.20.0.2', sslvpn: { sessions: 1, users: 1, without_mfa: 0 } }], status: { last_poll_at: NOW }, kpis: { devices: 4, ok: 2, watch: 0, attention: 1, down: 1, links_down: 1, firmware_behind: 2 },
+    findings: [{ device: 'FGT-SYN-01', severity: 'high', code: 'vpn-no-mfa', title: '2 SSL VPN user(s) connected without FortiToken', fix: 'Give each a FortiToken' }, { severity: 'critical', device: 'FGT-SYN-01', title: 'offline <img src=x onerror=alert(1)>', fix: 'Check power and the uplink' }, { severity: 'medium', device: 'FGT-SYN-02', title: 'firmware behind target', fix: 'Plan an upgrade' }] },
   '/api/soc/nac/endpoints': { total: 3, learning: false, endpoints: [{ mac: '02:00:00:00:00:01', host: 'PC-SYN-1', risk: 70, reasons: [{ why: 'cloned MAC' }] }, { mac: '02:00:00:00:00:02', risk: 10, reasons: [] }, { mac: '02:00:00:00:00:03', risk: 40, reasons: [] }],
     sites: [{ site: 'Site SYN-A', endpoints: 2, risky: 1 }, { site: 'Site SYN-B', endpoints: 1, risky: 1 }] },
   '/api/soc/ndr': { ran: false, note: 'NDR has not run yet - it runs every hour over the firewalls\' traffic logs, or press Run now.' },
@@ -63,6 +63,10 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   ok(await p.$eval('#p-edr', (e) => /20 sensors · 85% of 20 computers covered · 4 open alert/.test(e.textContent) && e.getAttribute('data-go') === 'crowdstrike.html') && await p.$eval('#c-edr', (c) => c.getAttribute('role') === 'img'), 'the Falcon panel: sensors, coverage, open alerts, the ring drawn; opens Falcon EDR');
   ok(/Falcon · 1 critical endpoint alert/.test(s.att) && /2 person\(s\) whose computer has no Falcon sensor/.test(s.att) && /1 sensor\(s\) in reduced functionality mode/.test(s.att) && /PC-SYN-<b>9<\/b> is network-contained/.test(s.att), 'Falcon in the attention list, escaped: ' + s.att.slice(0, 400));
   ok(!(await p.$('#att b b')), 'a host name stays text');
+  // SSL VPN: the users connected now, red when some have no FortiToken; the MFA findings under their own label, to FortiGate Administration
+  ok(s.tiles.some((t) => /\bbad\b/.test(t) && /SSL VPN users now\s*5/.test(t) && /6 session\(s\) · 2 without FortiToken/.test(t)), 'the SSL VPN tile: 5 users, 6 sessions, 2 without FortiToken, red');
+  ok(/SSL VPN · FGT-SYN-01: 2 SSL VPN user\(s\) connected without FortiToken/.test(s.att), 'the attention list: SSL VPN without FortiToken');
+  ok(await p.$$eval('#att .act', (L) => L.some((a) => a.getAttribute('data-go') === 'fortigate-admin.html' && /^\s*high\s*SSL VPN · FGT-SYN-01/.test(a.textContent))), 'the SSL VPN item opens FortiGate Administration');
   ok(s.tiles.some((t) => /\bwarn\b/.test(t) && /Aramco/.test(t) && /62%/.test(t)), 'Aramco readiness tile amber with 62%');
   ok(s.tiles.some((t) => /Open AI work/.test(t) && /3/.test(t)), 'open work from both engines counted');
   ok(/bad/.test(s.first) && /FGT-SYN-01/.test(s.att.split('\n')[0] + s.att), 'critical finding ranked first');
@@ -72,7 +76,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html', 'every tile names its module');
   ok((await p.$$eval('.oc-p', (L) => L.filter((x) => !x.getAttribute('data-go')).length)) === 0 && (await p.$$eval('#att .act', (L) => L.every((x) => x.getAttribute('data-go')))), 'every panel and finding names its module');
   ok(JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-wk')).data.labels)) === JSON.stringify(['Firewall Engineer', 'Hyper-V Administrator']), 'AI engineer names short on the axis, never cut off');
   const barAt = (id, ds, i) => p.evaluate(([id, ds, i]) => { const c = document.getElementById(id); c.scrollIntoView({ block: 'center' }); const ch = Chart.getChart(c), b = ch.getDatasetMeta(ds).data[i], r = c.getBoundingClientRect(); return b.horizontal ? { x: r.left + (b.x + b.base) / 2, y: r.top + b.y } : { x: r.left + b.x, y: r.top + (b.y + b.base) / 2 }; }, [id, ds, i]);

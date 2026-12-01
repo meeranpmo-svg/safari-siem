@@ -86,14 +86,18 @@
   document.addEventListener('click', goFrom);
   document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-go]')) goFrom(e); });
   function draw(R) {
-    var g = [], att = [], k = { fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '' }, later = [];
+    var g = [], att = [], k = { fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '', vpn: '', vpnc: '', vpns: '' }, later = [];
     var r = R.fw, src = SRC[0], src8 = SRC[8], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
     if (!on(src)) { /* not used by this organisation: no panel */ } else if (!r.ok) g.push(note('fw', src.name, why(r.e), src.page));
     else if (!r.v.kpis || !r.v.kpis.devices) g.push(note('fw', src.name, 'No FortiGate polled yet - connect FortiManager or a standalone FortiGate in the Integration Hub.', src.page));
     else { var f = r.v.kpis; k.fw = f.ok + '/' + f.devices; k.fwc = f.down ? 'bad' : f.attention ? 'warn' : 'ok';
       g.push(panel('fw', src.name, k.fwc, f.links_down + ' link(s) down · ' + f.firmware_behind + ' behind on firmware', src.page));
       later.push(function () { var HS = ['ok', 'watch', 'attention', 'down']; C.ring($('c-fw'), ['Healthy', 'Watch', 'Attention', 'Down'], [f.ok, f.watch, f.attention, f.down], ['ok', 'acc', 'warn', 'crit'], { v: f.ok + '/' + f.devices, l: 'healthy' }, { onClick: function (i) { go(src0.page + '#health=' + HS[i]); } }); });
-      (r.v.findings || []).slice(0, 40).forEach(function (x) { att.push({ sev: x.severity, src: 'Firewall', t: x.device + ': ' + x.title, fix: x.fix, page: src.page }); }); }
+      // SSL VPN and FortiToken (the counts on each FortiGate of the fleet; names stay on FortiGate Administration for operators)
+      var VP = (r.v.devices || []).reduce(function (o, d) { var x = d.sslvpn; if (x) { o.read++; o.s += x.sessions || 0; o.u += x.users || 0; o.n += x.without_mfa || 0; } return o; }, { read: 0, s: 0, u: 0, n: 0 });
+      if (VP.read) { k.vpn = String(VP.u); k.vpns = VP.s + ' session(s)' + (VP.n ? ' · ' + VP.n + ' without FortiToken' : ' · all with FortiToken'); k.vpnc = VP.n ? 'bad' : 'ok'; }
+      var VPC = /^(vpn-no-mfa|local-no-2fa|token-locked|token-expiring)$/;
+      (r.v.findings || []).slice(0, 40).forEach(function (x) { var v = VPC.test(x.code || ''); att.push({ sev: x.severity, src: v ? 'SSL VPN' : 'Firewall', t: x.device + ': ' + x.title, fix: x.fix, page: v ? 'fortigate-admin.html' : src.page }); }); }
     r = R.nac; src = SRC[1];
     if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('nac', src.name, why(r.e), src.page));
     else if (!r.v.total) g.push(note('nac', src.name, 'No endpoint seen yet - it learns from the FortiGates and the switch port maps.', src.page));
@@ -171,8 +175,8 @@
       later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
-      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec);
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page];
+      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '');
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });
