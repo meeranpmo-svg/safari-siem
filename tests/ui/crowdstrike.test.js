@@ -18,14 +18,15 @@ const SNAP = { at: t(0.1), hosts: [host(1), host(2, { hostname: XSS }), host(3, 
     { composite_id: 'syn:ind:' + D(6) + ':a3', display_name: 'Blocked malware (synthetic)', severity: 40, severity_name: 'Medium', status: 'closed', tactic: 'Execution', device: { device_id: D(6), hostname: 'PC-SYN-6' }, pattern_disposition_description: 'Prevention, quarantined.', created_timestamp: t(80) }],
   prevention: [{ id: 'p1', name: 'Standard (synthetic)', platform_name: 'Windows', enabled: true, prevention_settings: [{ settings: [{ id: 'QuarantineOnWrite', name: 'Quarantine on write', type: 'toggle', value: { enabled: false } }] }] }],
   sensorUpdate: [{ id: 'u1', name: 'N-1 (synthetic)', platform_name: 'Windows', enabled: true, settings: { uninstall_protection: 'ENABLED' } }] };
-let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], CONN = true;
-function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id: 'g', name: 'NOSENSOR-SYN', type: 'laptop', status: 'in_use' }], now: NOW, role: WHO.role, conn: CONN ? {} : null });
+let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], CONN = true, LIC = null;
+function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id: 'g', name: 'NOSENSOR-SYN', type: 'laptop', status: 'in_use', owner: 'sara.user <b>x</b>' }, { id: 'h', name: 'PC-SYN-1', type: 'workstation', status: 'in_use', owner: 'omar.user' }], now: NOW, role: WHO.role, conn: CONN ? {} : null, licences: LIC });
   v.connection = CONN ? { cloud: 'eu-1', label: 'Falcon (synthetic)', by: 'syed.syn', at: t(5), action_login: false, error: null } : null; v.clouds = Object.keys(F.CLOUDS); v.action_names = F.ACTIONS; v.ai = { enabled: true };
   v.actions = [{ id: 'CSA-00001', action: 'contain', target: D(1), label: 'PC-SYN-1', reason: 'credential dumping (synthetic)', status: 'proposed', risk: 'high', proposed_by: 'omar.syn', at: t(1) }]; return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/itam/falcon' && req.method === 'GET') return json(200, view());
+    if (u.pathname === '/api/itam/falcon/licences' && req.method === 'PUT') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const j = JSON.parse(b); posted.push({ url: u.pathname, method: 'PUT', body: j }); LIC = { purchased: j.purchased, renewal: j.renewal || null }; json(200, LIC); }); return; }
     if (u.pathname.startsWith('/api/itam/falcon')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, method: req.method, body });
       if (/\/ask$/.test(u.pathname)) return json(200, { answer: 'Contain PC-SYN-1: ' + XSS, proposed: [] });
       if (/\/actions$/.test(u.pathname)) return json(200, { id: 'CSA-00009', action: body.action, label: 'PC-SYN-1', status: 'proposed' });
@@ -67,6 +68,21 @@ function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id:
     ok(!(await p.$eval('#setc', (e) => e.hidden)) && (await p.$eval('#cs', (e) => e.value)) === '' && (await p.$eval('#cs', (e) => e.type)) === 'password', 'the connection form, no secret shown');
     await p.fill('#ci', '0123456789abcdef0123456789abcdef'); await p.fill('#cs', 'Synthetic-secret-0001-abc'); await p.click('#savec'); await p.waitForTimeout(400);
     ok(posted.some((x) => x.url === '/api/itam/falcon/connection' && x.method === 'PUT' && x.body.cloud === 'eu-1' && x.body.client_id.length === 32) && posted.some((x) => /\/sync$/.test(x.url)), 'save, then read'); await p.close();
+    // coverage and licences: the coverage tile, people without EDR, sensors IT Asset Management does not know (an administrator adds
+    // them), the licences bought set by an administrator and compared with the sensors in use
+    { const q = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); q.on('pageerror', (x) => errs.push(x.message)); const ans = ['4', '2027-03-31']; q.on('dialog', (d) => d.accept(ans.shift() || ''));
+      await q.goto(base); await q.waitForSelector('#kp .t');
+      ok(/EDR coverage\s*50 %\s*1 of 2 computers/.test(await q.textContent('#kp')), 'the coverage tile: ' + (await q.textContent('#kp')).slice(0, 200));
+      await q.click('#tabs [data-tab="cov"]'); await q.waitForSelector('#licset');
+      const cv = await q.textContent('#tab');
+      ok(/People without EDR\s*1/.test(cv) && /sara\.user <b>x<\/b>/.test(cv) && !(await q.$('#tab b b')) && /NOSENSOR-SYN/.test(cv), 'the person without EDR and their computer, escaped');
+      ok(/Not in the inventory\s*6/.test(cv) && /DC-SYN-01/.test(cv) && /licences bought: not set/.test(cv), 'Falcon sensors not in the inventory; licences not set yet');
+      await q.click('#licset'); await q.waitForFunction(() => /4 licences bought · renewal 2027-03-31/.test(document.getElementById('tab').textContent), null, { timeout: 8000 });
+      ok(posted.some((x) => x.url === '/api/itam/falcon/licences' && x.body.purchased === 4 && x.body.renewal === '2027-03-31'), 'licences saved by an administrator');
+      ok(/over the licence/.test(await q.textContent('#tab')), 'more sensors in use than licences bought: said');
+      await q.check('[data-reg="' + 'b'.repeat(31) + '3"]'); await q.click('#regsel'); await q.waitForTimeout(400);
+      ok(posted.some((x) => x.url === '/api/itam/falcon/register' && x.body.ids.length === 1 && x.body.ids[0] === 'b'.repeat(31) + '3'), 'the ticked sensor added to IT Asset Management');
+      await q.close(); }
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open();
     ok(await p.$eval('#sync', (e) => e.hidden) && await p.$eval('#askc', (e) => e.hidden), 'a viewer cannot read now or ask');
     await p.click('#find tr[data-fi="0"]'); ok(!(await p.$('#drawer [data-prop]')) && !/user\.syn/.test(await p.textContent('#drawer')), 'a viewer has no actions and no user names'); await p.close();

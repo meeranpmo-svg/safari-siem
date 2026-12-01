@@ -33,7 +33,7 @@
   <section class="card"><h2>Hosts by platform <span class="c">click a slice</span></h2><div class="cv"><canvas id="cv-pf"></canvas></div></section>
  </div>
  <section class="card"><h2>What needs attention <span class="c" id="fc"></span></h2><div class="tw" id="find"></div></section>
- <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="alerts" class="on">Alerts</button><button type="button" data-tab="hosts">Hosts</button><button type="button" data-tab="policies">Policies</button><button type="button" data-tab="gaps">Without a sensor</button><button type="button" data-tab="actions">Actions <span id="nact"></span></button></div>
+ <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="alerts" class="on">Alerts</button><button type="button" data-tab="hosts">Hosts</button><button type="button" data-tab="policies">Policies</button><button type="button" data-tab="cov">Coverage &amp; licences</button><button type="button" data-tab="gaps">Without a sensor</button><button type="button" data-tab="actions">Actions <span id="nact"></span></button></div>
   <div class="flt" id="flt"></div><div class="tw" id="tab"></div></section>
  <section class="card" id="askc"><h2>Ask the AI Endpoint Security Administrator</h2><textarea id="q" placeholder="What is critical right now and what should I do first? Which servers have outdated sensors?" aria-label="Question"></textarea>
   <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Read-only tools; containment is only ever a proposal a second administrator approves.</span></div><div id="ans"></div></section>
@@ -66,6 +66,7 @@
     $('kp').innerHTML = tile('Hosts', K.hosts, K.servers + ' server(s) / DC', '', 'hosts:') + tile('Seen in 24 h', K.online, K.hosts ? Math.round(100 * K.online / K.hosts) + '%' : '', K.online < K.hosts ? 'warn' : 'ok', 'hosts:offline')
       + tile('Open alerts', K.open_alerts, K.critical_open + ' critical · ' + K.high_open + ' high', K.critical_open ? 'bad' : K.open_alerts ? 'warn' : 'ok', 'alerts:open') + tile('Not blocked', K.not_prevented, 'high / critical, detected only', K.not_prevented ? 'bad' : 'ok', 'alerts:not_prevented')
       + tile('Contained', K.contained, 'network-isolated now', K.contained ? 'warn' : '', 'hosts:contained') + tile('Sensor issues', sensor, K.stale + ' stale · ' + K.outdated + ' outdated · ' + K.rfm + ' RFM', sensor ? 'warn' : 'ok', 'hosts:issues')
+      + (V.coverage ? tile('EDR coverage', V.coverage.pct == null ? '–' : V.coverage.pct + ' %', V.coverage.covered + ' of ' + V.coverage.computers + ' computers', V.coverage.pct == null ? '' : V.coverage.pct >= 98 ? 'ok' : V.coverage.pct >= 90 ? 'warn' : 'bad', 'cov:') : '')
       + tile('Weak policies', K.weak_policies, 'protections switched off', K.weak_policies ? 'warn' : 'ok', 'policies:') + tile('Without a sensor', K.coverage_gap, 'in IT Asset Management', K.coverage_gap ? 'bad' : 'ok', 'gaps:');
     $('ins').innerHTML = v.insights.map(function (s) { return '<li><i></i><span>' + esc(s) + '</span></li>'; }).join('');
     if (C) {
@@ -106,6 +107,22 @@
       T.innerHTML = table(['Policy', 'Kind', 'Platform', 'Hosts', 'Enabled', 'What is weak'], V.policies.map(function (p) { var weak = p.kind === 'prevention' ? (p.off || []).join(', ') : /disabled/i.test(p.uninstall_protection) ? 'uninstall protection off' : '';
         return '<tr><td><b>' + esc(p.name) + '</b></td><td class="sm">' + esc(p.kind) + '</td><td class="sm">' + esc(p.platform) + '</td><td>' + esc(p.hosts) + '</td><td>' + (p.enabled ? '<span class="pill ok">yes</span>' : '<span class="pill high">no</span>') + '</td><td class="sm">' + (weak ? '<span style="color:#e3b341">' + esc(weak) + '</span>' : '<span class="mut">nothing switched off</span>') + (p.build ? '<div class="mut">build: ' + esc(p.build) + '</div>' : '') + '</td></tr>'; }), 'No policies read.')
         + '<p class="sm mut">Policies are changed in the Falcon console by the security team (pilot group first); this page only reads them.</p>';
+    } else if (TAB === 'cov') {
+      // coverage and licences: every computer in IT Asset Management with or without a sensor, the people without EDR, sensors the
+      // inventory does not know (an administrator adds them), duplicates and sensors unseen for 30 days (licences to reclaim)
+      var C = V.coverage || {}, Li = C.licences || {}; $('flt').innerHTML = '';
+      var lic = Li.purchased == null ? '<span class="pill warn">licences bought: not set</span>' : '<b>' + esc(Li.purchased) + '</b> licences bought' + (Li.renewal ? ' · renewal ' + esc(Li.renewal) : '');
+      var state = Li.purchased == null ? '' : Li.over ? ' <span class="pill high">' + esc(Li.over) + ' over the licence</span>' : Li.unused ? ' <span class="pill warn">' + esc(Li.unused) + ' unused</span>' : ' <span class="pill ok">matches</span>';
+      T.innerHTML = '<div class="k" style="margin-bottom:10px">' + tile('EDR coverage', C.pct == null ? '–' : C.pct + ' %', (C.covered || 0) + ' of ' + (C.computers || 0) + ' computers', C.pct == null ? '' : C.pct >= 98 ? 'ok' : C.pct >= 90 ? 'warn' : 'bad', 'gaps:')
+          + tile('People without EDR', C.users_without_count || 0, 'their own computer has no sensor', C.users_without_count ? 'bad' : 'ok') + tile('Not in the inventory', C.not_in_inventory_count || 0, 'Falcon sensors IT Asset Management does not know', C.not_in_inventory_count ? 'warn' : 'ok')
+          + tile('Sensors in use', Li.in_use == null ? '–' : Li.in_use, 'seen in 30 days (licence count)', Li.over ? 'bad' : '') + tile('To reclaim', Li.reclaimable || 0, 'duplicates + unseen 30 days', Li.reclaimable ? 'warn' : 'ok') + '</div>'
+        + '<p>' + lic + ' · ' + esc(Li.in_use == null ? '?' : Li.in_use) + ' sensors in use' + state + (can('admin') ? ' <button type="button" id="licset">Set licences</button>' : '') + '</p>'
+        + (C.users_without ? '<h3 class="sm">People whose computer has no sensor <span class="mut">(asset owner in IT Asset Management)</span></h3>' + table(['Person', 'Computers', 'Without a sensor'], C.users_without.map(function (p) { return '<tr><td><b>' + esc(p.user) + '</b></td><td>' + esc(p.computers) + '</td><td class="sm">' + esc(p.without.join(', ')) + '</td></tr>'; }), 'Everyone with an assigned computer has a sensor.') : '')
+        + '<h3 class="sm">Falcon sensors IT Asset Management does not know' + (can('admin') && (C.not_in_inventory || []).length ? ' <button type="button" id="regsel">Add the selected to the inventory</button>' : '') + '</h3>'
+        + table([can('admin') ? '' : ' ', 'Host', 'Type', 'Platform', 'IP', 'Last seen'], (C.not_in_inventory || []).map(function (h) { return '<tr><td>' + (can('admin') ? '<input type="checkbox" data-reg="' + esc(h.id) + '" aria-label="Add ' + esc(h.hostname) + '">' : '') + '</td><td><b>' + esc(h.hostname) + '</b></td><td class="sm">' + esc(h.type) + '</td><td class="sm">' + esc(h.platform) + '</td><td class="sm">' + esc(h.ip) + '</td><td class="sm">' + esc(h.last_seen ? new Date(h.last_seen).toLocaleString() : '–') + '</td></tr>'; }), 'Every Falcon sensor is on a computer IT Asset Management knows.')
+        + '<h3 class="sm">Licences to reclaim</h3>' + table(['Host', 'Why', 'Last seen'], (C.duplicates || []).map(function (d) { return '<tr><td><b>' + esc(d.hostname) + '</b></td><td class="sm">' + esc(d.sensors + ' sensor records - hide the ' + d.reclaim.length + ' older one(s) in the Falcon console') + '</td><td class="sm">' + esc(d.reclaim.map(function (x) { return x.last_seen ? new Date(x.last_seen).toLocaleDateString() : '?'; }).join(', ')) + '</td></tr>'; })
+          .concat((C.unseen_30 || []).map(function (h) { return '<tr><td><b>' + esc(h.hostname) + '</b></td><td class="sm">' + esc('not seen for ' + h.stale_days + ' days - retired? hide it in the Falcon console') + '</td><td class="sm">' + esc(h.last_seen ? new Date(h.last_seen).toLocaleDateString() : '–') + '</td></tr>'; })), 'No duplicate or long-unseen sensor.')
+        + '<p class="sm mut">Sensors seen in the last 30 days count against the licence. Hiding a host in Falcon (Host management → Hide host) frees its licence; installing on the computers without a sensor uses the unused ones.</p>';
     } else if (TAB === 'gaps') {
       $('flt').innerHTML = '<input id="fq" placeholder="Search name, site" aria-label="Search" value="' + esc(F.q) + '">';
       T.innerHTML = table(['Computer', 'Type', 'Site'], V.gaps.filter(function (g) { return !q || (g.name + ' ' + g.site).toLowerCase().indexOf(q) >= 0; }).map(function (g) { return '<tr><td><b>' + esc(g.name) + '</b></td><td class="sm">' + esc(g.type) + '</td><td class="sm">' + esc(g.site) + '</td></tr>'; }), V.at ? 'Every computer in IT Asset Management has a sensor.' : 'Nothing read yet.')
@@ -159,7 +176,7 @@
   function fromHash() {
     var h = decodeURIComponent((location.hash || '').slice(1)); if (!h || !V) return;
     var m = /^(alert|host)=(.+)$/.exec(h); if (m) { if (m[1] === 'alert') { F.alerts = 'all'; go('alerts'); drawerAlert(m[2]); } else { go('hosts'); drawerHost(m[2]); } return; }
-    var g = h.split(':'); if (['alerts', 'hosts', 'policies', 'gaps', 'actions'].indexOf(g[0]) < 0) return;
+    var g = h.split(':'); if (['alerts', 'hosts', 'policies', 'gaps', 'actions', 'cov'].indexOf(g[0]) < 0) return;
     F.day = ''; F.tactic = ''; F.platform = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; if (g[0] === 'hosts') F.hosts = g[1] || ''; go(g[0]);
   }
   var HASHED = false; window.addEventListener('hashchange', fromHash);
@@ -170,6 +187,11 @@
   document.addEventListener('input', function (e) { if (e.target && e.target.id === 'fq') { F.q = e.target.value; var pos = e.target.selectionStart; tab(); var n = $('fq'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (x) { /* not a text input */ } } } });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('drawer').hidden) { $('drawer').hidden = true; return; } var t = e.target.closest && e.target.closest('[data-go]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
   document.addEventListener('click', function (e) {
+    if (e.target.id === 'licset') { var cur = V.coverage && V.coverage.licences || {}, n = prompt('Falcon licences bought (from the contract):', cur.purchased == null ? '' : cur.purchased); if (n === null) return; n = String(n).trim();
+      if (!/^\d{1,7}$/.test(n)) { flash('Licences: a whole number'); return; } var rn = prompt('Renewal date (YYYY-MM-DD, optional):', cur.renewal || ''); var b = { purchased: Number(n) }; if (rn && rn.trim()) b.renewal = rn.trim();
+      req('PUT', '/falcon/licences', b).then(function () { flash('Licences saved'); return load(); }).catch(function (er) { flash('Not saved: ' + er.message); }); return; }
+    if (e.target.id === 'regsel') { var ids = [].map.call(document.querySelectorAll('[data-reg]:checked'), function (x) { return x.getAttribute('data-reg'); }); if (!ids.length) { flash('Tick the hosts to add first'); return; }
+      e.target.disabled = true; req('POST', '/falcon/register', { ids: ids }).then(function (r) { flash(r.added.length + ' added to IT Asset Management' + (r.skipped.length ? ', ' + r.skipped.length + ' skipped (' + r.skipped[0].why + ')' : '')); return load(); }).catch(function (er) { e.target.disabled = false; flash('Not added: ' + er.message); }); return; }
     var t = e.target.closest && e.target.closest('[data-go],[data-tab],[data-fi],[data-alert],[data-host],[data-prop],[data-dec],[data-done],#clr,#dx,#savec,#rmc,#savea,#rma'); if (!t) return;
     if (t.hasAttribute('data-go')) { var g = t.getAttribute('data-go').split(':'); F.day = ''; F.tactic = ''; F.platform = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; if (g[0] === 'hosts') F.hosts = g[1] || ''; go(g[0]); }
     else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); tab(); }

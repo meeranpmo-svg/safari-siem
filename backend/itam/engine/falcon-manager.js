@@ -15,6 +15,10 @@
  *               administrator sets (scopes Hosts write, Alerts write; its own allow-list of three calls); without it the approval
  *               says to do it in the Falcon console and a person marks it done. A domain controller is never contained from here.
  *               Real Time Response, uninstalling sensors, policy changes and host hiding are not possible from this module at all.
+ *   coverage    every server / VM / workstation / laptop in IT Asset Management with or without a sensor (%), the people whose own
+ *               computer has none (asset owner), Falcon sensors on machines IT Asset Management does not know (to register), duplicate
+ *               sensors (the same computer twice - a reinstall), sensors not seen for 30 days (licences to reclaim), and the licences
+ *               bought (set by an administrator) against the sensors in use (seen in 30 days): over-deployed or unused
  *   AI          the AI Endpoint Security Administrator answers from these figures (read-only tools) and may propose an action -
  *               through ai-guard (budget, redaction, untrusted tool output, UNTRUSTED_RULE)
  *   GET  /falcon                                   viewer    the analysis (user names and command lines for operators and above)
@@ -25,6 +29,9 @@
  *   POST /falcon/actions/:id/decide                admin     {decision: approved|rejected, comment}                         audited
  *   POST /falcon/actions/:id/done                  operator  {note} - an approved action done in the Falcon console          audited
  *   POST /falcon/ask                               operator  {question}                                                      audited
+ *   PUT  /falcon/licences                          admin     {purchased (0..1000000), renewal? YYYY-MM-DD} - the licences bought  audited
+ *   POST /falcon/register                          admin     {ids[] (≤200)} - Falcon hosts IT Asset Management does not know,
+ *                                                            added as assets (server / workstation, name, IP, OS)              audited
  *   POST /falcon/presence                          viewer    {machines[{name, ip?}] (≤1000)} → per machine its sensor in the last
  *                                                            Falcon reading, by short host name else IP: protected | contained | rfm |
  *                                                            stale | outdated | none | not-connected (other pages: Hyper-V, Servers…)
@@ -111,7 +118,7 @@ function weakSettings(p) {   // prevention toggles / ML sliders that are switche
   }
   return off;
 }
-function analyse({ snap = null, assets = [], now = Date.now(), role = 'viewer', conn = null } = {}) {
+function analyse({ snap = null, assets = [], now = Date.now(), role = 'viewer', conn = null, licences = null } = {}) {
   const findings = [], add = (sev, kind, title, why, fix, ref) => findings.push({ severity: sev, kind, title, why, fix, ref: ref || null });
   const seePersonal = (RANK[role] || 0) >= RANK.operator;
   const S = snap || { hosts: [], alerts: [], prevention: [], sensorUpdate: [] }, at = snap ? Date.parse(snap.at) || now : now;
@@ -162,7 +169,30 @@ function analyse({ snap = null, assets = [], now = Date.now(), role = 'viewer', 
   // computers in IT Asset Management without a sensor
   const fNames = new Set(hosts.map((h) => shortName(h.hostname)));
   const gaps = assets.filter((a) => ['server', 'vm', 'workstation', 'laptop'].includes(a.type) && !/retired|disposed|in_stock|lost|stolen/i.test(a.status || '') && !fNames.has(shortName(a.hostname || a.name)))
-    .map((a) => ({ id: s(a.id, 80), name: s(a.hostname || a.name, 120), type: s(a.type, 20), site: s(a.site || a.location, 80) }));
+    .map((a) => ({ id: s(a.id, 80), name: s(a.hostname || a.name, 120), type: s(a.type, 20), site: s(a.site || a.location, 80), owner: seePersonal ? s(a.owner, 120) : undefined }));
+  // coverage, the people without EDR, machines not in the inventory, duplicates, licences to reclaim, licences bought vs in use
+  const isComp = (a) => ['server', 'vm', 'workstation', 'laptop'].includes(a.type) && !/retired|disposed|in_stock|lost|stolen/i.test(a.status || '');
+  const comps = assets.filter(isComp), aNames = new Set(comps.map((a) => shortName(a.hostname || a.name)));
+  const byName = {}; for (const h of hosts) { const k = shortName(h.hostname); if (k) (byName[k] = byName[k] || []).push(h); }
+  const duplicates = Object.keys(byName).filter((k) => byName[k].length > 1).map((k) => { const L = byName[k].slice().sort((a, b) => String(b.last_seen || '').localeCompare(String(a.last_seen || '')));
+    return { hostname: L[0].hostname, sensors: L.length, keep: L[0].id, reclaim: L.slice(1).map((h) => ({ id: h.id, last_seen: h.last_seen, agent_version: h.agent_version })) }; });
+  const unseen30 = hosts.filter((h) => h.stale_days != null && h.stale_days >= 30).map((h) => ({ id: h.id, hostname: h.hostname, last_seen: h.last_seen, stale_days: h.stale_days, platform: h.platform }));
+  const notInInventory = hosts.filter((h) => !aNames.has(shortName(h.hostname))).map((h) => ({ id: h.id, hostname: h.hostname, ip: h.ip, type: h.type, platform: h.platform, last_seen: h.last_seen }));
+  const inUse = hosts.filter((h) => h.stale_days != null && h.stale_days < 30).length;
+  const people = {}; for (const a of comps) { const o = s(a.owner, 120); if (!o) continue; const p = people[o.toLowerCase()] = people[o.toLowerCase()] || { user: o, computers: 0, without: [] }; p.computers++; if (!fNames.has(shortName(a.hostname || a.name))) p.without.push(s(a.hostname || a.name, 120)); }
+  const usersWithout = Object.values(people).filter((p) => p.without.length).sort((a, b) => b.without.length - a.without.length);
+  const L = licences && Number.isFinite(licences.purchased) ? licences : null;
+  const coverage = { computers: comps.length, covered: comps.length - gaps.length, pct: comps.length && snap ? Math.round(1000 * (comps.length - gaps.length) / comps.length) / 10 : null,
+    users: Object.keys(people).length, users_without: seePersonal ? usersWithout.slice(0, 500) : undefined, users_without_count: usersWithout.length,
+    not_in_inventory: notInInventory.slice(0, 500), not_in_inventory_count: notInInventory.length, duplicates: duplicates.slice(0, 300), unseen_30: unseen30.slice(0, 500),
+    licences: { purchased: L ? L.purchased : null, renewal: L ? L.renewal || null : null, in_use: snap ? inUse : null, sensors: hosts.length,
+      over: L && snap && inUse > L.purchased ? inUse - L.purchased : 0, unused: L && snap && L.purchased > inUse ? L.purchased - inUse : 0,
+      reclaimable: unseen30.length + duplicates.reduce((n, d) => n + d.reclaim.length, 0) } };
+  if (snap && usersWithout.length) add(usersWithout.length > 10 ? 'high' : 'medium', 'users-without', `${usersWithout.length} person(s) whose computer has no Falcon sensor`, 'From the asset owner in IT Asset Management' + (seePersonal ? ': ' + usersWithout.slice(0, 5).map((p) => p.user).join(', ') : ''), 'Install the sensor on their computers (Falcon console → Sensor downloads), or correct the owner in IT Asset Management');
+  if (snap && notInInventory.length) add('medium', 'not-in-inventory', `${notInInventory.length} Falcon sensor(s) on machines IT Asset Management does not know`, notInInventory.slice(0, 6).map((h) => h.hostname).join(', '), 'Register them in IT Asset Management (Coverage tab → Add to inventory) so they are owned, patched and audited');
+  if (snap && duplicates.length) add('low', 'duplicates', `${duplicates.length} computer(s) with more than one sensor record`, duplicates.slice(0, 6).map((d) => d.hostname + ' ×' + d.sensors).join(', '), 'A reinstall leaves the old record using a licence: hide the older host in the Falcon console (Host management → Hide host)');
+  if (L && snap && inUse > L.purchased) add('high', 'licences-over', `${inUse} sensors in use, ${L.purchased} licences bought - ${inUse - L.purchased} over`, 'Sensors seen in the last 30 days count against the licence', 'Reclaim the ' + coverage.licences.reclaimable + ' stale / duplicate sensor(s), or buy more licences before the true-up');
+  else if (L && snap && L.purchased - inUse > Math.max(10, L.purchased * 0.1)) add('low', 'licences-unused', `${L.purchased - inUse} of ${L.purchased} licences unused`, inUse + ' sensors in use (seen in 30 days)', (gaps.length ? 'Use them: ' + gaps.length + ' computer(s) still have no sensor. ' : '') + 'Otherwise reduce the licence count at renewal');
   if (snap && gaps.length) add(gaps.length > 10 ? 'high' : 'medium', 'coverage', `${gaps.length} computer(s) in IT Asset Management without a Falcon sensor`, gaps.slice(0, 6).map((g) => g.name).join(', '), 'Install the sensor (Falcon console → Sensor downloads, with the CID) or exempt the asset on the Endpoint coverage page with a reason.', 'coverage');
   const PR = { critical: 4, high: 3, medium: 2, low: 1 }; findings.sort((a, b) => PR[b.severity] - PR[a.severity]);
   const days = []; for (let i = 13; i >= 0; i--) { const d = new Date(at - i * DAY).toISOString().slice(0, 10); const L = alerts.filter((a) => String(a.created).slice(0, 10) === d); days.push({ day: d, critical: L.filter((a) => a.severity === 'critical').length, high: L.filter((a) => a.severity === 'high').length, medium: L.filter((a) => a.severity === 'medium').length, low: L.filter((a) => SEV[a.severity] <= 1).length }); }
@@ -183,13 +213,13 @@ function analyse({ snap = null, assets = [], now = Date.now(), role = 'viewer', 
     if (gaps.length) insights.push(`${gaps.length} computer(s) in the asset inventory have no sensor.`);
     if (outdated.length || rfm.length || stale.length) insights.push(`Sensor health: ${outdated.length} outdated, ${rfm.length} in reduced functionality mode, ${stale.length} not seen for 7+ days.`);
   }
-  return { at: snap ? snap.at : null, score, kpis, hosts, alerts: alerts.slice(0, 2000), policies, findings, insights, days, gaps: gaps.slice(0, 500),
+  return { at: snap ? snap.at : null, score, kpis, hosts, alerts: alerts.slice(0, 2000), policies, findings, insights, days, gaps: gaps.slice(0, 500), coverage,
     by_platform: count(hosts, (h) => h.platform), by_type: count(hosts, (h) => h.type), by_version: count(hosts, (h) => (h.agent_version.match(/^\d+\.\d+/) || [])[0] || ''), tactics: count(open, (a) => a.tactic).slice(0, 10), top_hosts: count(open, (a) => a.host).slice(0, 10) };
 }
 
 function createFalconManager(app, opts = {}) {
   const store = app.store, now = opts.now || Date.now, iso0 = () => new Date(now()).toISOString();
-  const snapCol = store.collection('falcon_snap'), connCol = store.collection('falcon_conn'), actCol = store.collection('falcon_actions'), loginCol = store.collection('falcon_action_login');
+  const licCol = store.collection('falcon_licences'), snapCol = store.collection('falcon_snap'), connCol = store.collection('falcon_conn'), actCol = store.collection('falcon_actions'), loginCol = store.collection('falcon_action_login');
   const dc = (app.config && app.config.discovery) || {};
   const sealer = opts.sealer || require('./discovery/vault').createSealer({ keyFile: dc.vault_key_file, createKey: dc.vault_create_key !== false, purpose: 'sentra-itam-falcon' });
   const audit = (who, action, target, detail) => { if (app.audit) app.audit({ by: who.user, role: who.role || '', ip: who.ip || '', action, target, detail }); };
@@ -230,7 +260,7 @@ function createFalconManager(app, opts = {}) {
   function assets() { try { return store.collection('assets').all().slice(0, 50000); } catch (e) { return []; /* no asset inventory: the coverage check is left out */ } }
   function view(role) {
     const c = conn(), snap = snapCol.get('falcon'), good = snap && snap.at ? snap : null;
-    const v = analyse({ snap: good, assets: assets(), now: now(), role, conn: c });
+    const v = analyse({ snap: good, assets: assets(), now: now(), role, conn: c, licences: licCol.get('falcon') || null });
     v.connection = c ? { cloud: c.cloud, label: c.label, by: c.by, at: c.at, action_login: !!loginCol.get('falcon'), error: snap && snap.error_at && (!snap.at || snap.error_at > snap.at) ? snap.error : null } : null;
     v.clouds = Object.keys(CLOUDS); v.action_names = ACTIONS;
     v.actions = actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))).slice(0, 100); v.ai = aiStatus();
@@ -359,6 +389,36 @@ function createFalconManager(app, opts = {}) {
     audit(who, 'falcon.ask', 'falcon', { chars: b.question.length, proposed, injection_signals: [...new Set(flags)].length });
     return { answer: final || 'Stopped after 8 steps; ask a narrower question.', proposed, injection_signals: [...new Set(flags)] };
   }
+  // the licences bought (an administrator enters them from the contract): compared with the sensors in use
+  function setLicences(b0, who) {
+    if (!isHuman(who.user)) throw httpErr(403, 'a person sets the licence count');
+    const b = body(b0).int('purchased', { required: true, min: 0, max: 1000000 }).date('renewal', {}).done();
+    const was = licCol.get('falcon');
+    licCol.put({ id: 'falcon', purchased: b.purchased, renewal: b.renewal || null, by: who.user, at: iso0() });
+    audit(who, 'falcon.licences', 'falcon', { purchased: b.purchased, was: was ? was.purchased : null, renewal: b.renewal || null });
+    return { purchased: b.purchased, renewal: b.renewal || null };
+  }
+  // Falcon sensors on machines IT Asset Management does not know: an administrator adds them to the inventory (each through the asset
+  // register's own create - id, history, audit), from the last reading only; one already known by name is skipped, never duplicated
+  function register(b0, who) {
+    if (!isHuman(who.user)) throw httpErr(403, 'a person adds assets');
+    const b = body(b0).list('ids', { required: true, max: 200, item: 'str', itemMax: 40, unique: true }).done();
+    for (const [i, id] of b.ids.entries()) if (!DEVICE_ID.test(id)) throw httpErr(400, `ids[${i}] is not a Falcon host id`);
+    const snap = snapCol.get('falcon'); if (!snap || !snap.at) throw httpErr(409, 'Falcon has not been read yet');
+    if (!app.assets || typeof app.assets.create !== 'function') throw httpErr(503, 'the asset register is not available');
+    const v = analyse({ snap, now: now() }), known = new Set(assets().filter((a) => !/retired|disposed/i.test(a.status || '')).map((a) => shortName(a.hostname || a.name)));
+    const added = [], skipped = [];
+    for (const id of b.ids) {
+      const h = v.hosts.find((x) => x.id === id);
+      if (!h) { skipped.push({ id, why: 'not in the last Falcon reading' }); continue; }
+      if (known.has(shortName(h.hostname))) { skipped.push({ id, hostname: h.hostname, why: 'already in IT Asset Management' }); continue; }
+      const type = /server|domain controller/i.test(h.type) ? 'server' : 'workstation';
+      const r = app.assets.create({ name: h.hostname, type, mgmt_ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(h.ip) ? h.ip : undefined, os: h.os || undefined, status: 'in_use', source_id: 'falcon:' + h.id, no_network_source: false }, who, { source: 'import' });
+      known.add(shortName(h.hostname)); added.push({ id, hostname: h.hostname, asset_id: r.asset.id, type });
+    }
+    audit(who, 'falcon.register', 'falcon', { added: added.length, skipped: skipped.length, asset_ids: added.map((a) => a.asset_id).slice(0, 50) });
+    return { added, skipped };
+  }
   // the sensor of each machine another page lists (Hyper-V, Server Availability, end-user devices): read from the last Falcon reading
   // only - nothing is fetched from Falcon here. Matched by the short host name (HQPSUPERM01 = hqpsuperm01.safari.com.sa), else the IP.
   function presence(b0) {
@@ -385,13 +445,15 @@ function createFalconManager(app, opts = {}) {
     return { connected: true, at: good.at, machines: out };
   }
   const tick = guardOf(app, 'falcon.sync', () => (conn() ? sync(null) : undefined));
-  return { view, presence, sync, setConnection, setActionLogin, propose, decide, done, ask, tick, aiStatus, TOOLS, actions: () => actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))) };
+  return { view, presence, setLicences, register, sync, setConnection, setActionLogin, propose, decide, done, ask, tick, aiStatus, TOOLS, actions: () => actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))) };
 }
 
 function registerFalcon(srv, app, X, o = {}) {
   srv.route('GET', '/falcon', (ctx) => { ctx.need('viewer'); return X.view(ctx.who && ctx.who.role); });
   srv.route('PUT', '/falcon/connection', (ctx) => { ctx.need('admin'); return X.setConnection(ctx.body, ctx.who); }, { maxBody: 2048 });
   srv.route('PUT', '/falcon/action-login', (ctx) => { ctx.need('admin'); return X.setActionLogin(ctx.body, ctx.who); }, { maxBody: 2048 });
+  srv.route('POST', '/falcon/register', (ctx) => { ctx.need('admin'); return X.register(ctx.body, ctx.who); }, { maxBody: 16384 });
+  srv.route('PUT', '/falcon/licences', (ctx) => { ctx.need('admin'); return X.setLicences(ctx.body, ctx.who); }, { maxBody: 1024 });
   srv.route('POST', '/falcon/presence', (ctx) => { ctx.need('viewer'); return X.presence(ctx.body); }, { maxBody: 131072 });
   srv.route('POST', '/falcon/sync', async (ctx) => { ctx.need('operator'); body(ctx.body || {}).done(); return X.sync(ctx.who); });
   srv.route('POST', '/falcon/actions', (ctx) => { ctx.need('operator'); return X.propose(ctx.body, ctx.who); }, { maxBody: 4096 });

@@ -183,3 +183,38 @@ test('presence: the sensor of the machines another page lists (Hyper-V, Serversâ
   r = await P({ machines: Array.from({ length: 1001 }, (_, i) => ({ name: 'H' + i })) }); assert.equal(r.status, 400);
   assert.equal((await w.e.req('POST', '/falcon/presence', { body: { machines: [{ name: 'A' }] }, user: '', role: '' })).status === 200, false, 'signed-in users only');
 });
+
+test('coverage and licences: computers with / without a sensor, people without EDR, sensors not in the inventory (added by an admin), duplicates, stale, licences bought vs in use', async (t) => {
+  const w = await world(t); await w.call('PUT', '/falcon/connection', ADM, RO); await w.call('POST', '/falcon/sync', OP);
+  const A = w.e.app.store.collection('assets');
+  A.put({ id: 'own1', name: 'HOST-SYN-1', type: 'workstation', status: 'in_use', owner: 'sara.user' });
+  A.put({ id: 'own2', name: 'LAPTOP-NOSENSOR-SYN', type: 'laptop', status: 'in_use', owner: 'sara.user' });
+  A.put({ id: 'own3', name: 'HOST-SYN-2', type: 'workstation', status: 'in_use', owner: 'omar.user' });
+  let v = (await w.call('GET', '/falcon', OP)).json, C = v.coverage;
+  assert.equal(C.computers, 4, 'servers / VMs / workstations / laptops in use'); assert.equal(C.covered, 2); assert.equal(C.pct, 50);
+  assert.deepEqual(C.users_without.map((p) => [p.user, p.without]), [['sara.user', ['LAPTOP-NOSENSOR-SYN']]], 'the person whose own computer has no sensor');
+  assert.equal(C.users_without_count, 1); assert.ok(v.findings.some((f) => f.kind === 'users-without'));
+  assert.ok(C.not_in_inventory.some((h) => h.hostname === 'DC-SYN-01') && C.not_in_inventory_count === 5, 'Falcon sensors IT Asset Management does not know: ' + C.not_in_inventory.map((h) => h.hostname));
+  assert.deepEqual(C.unseen_30, [], 'HOST-SYN-3 is 12 days unseen: stale, not yet a licence to reclaim');
+  assert.equal(C.licences.purchased, null); assert.equal(C.licences.in_use, 7);
+  assert.equal((await w.call('GET', '/falcon', VW)).json.coverage.users_without, undefined, 'a viewer gets counts, not names');
+  // licences: admin only, validated, audited; over-deployed said
+  assert.equal((await w.call('PUT', '/falcon/licences', OP, { purchased: 5 })).status, 403);
+  let r = await w.call('PUT', '/falcon/licences', ADM, { purchased: -1 }); assert.equal(r.status, 400);
+  r = await w.call('PUT', '/falcon/licences', ADM, { purchased: 5, renewal: '2027-03-31' }); assert.equal(r.status, 200, r.text);
+  C = (await w.call('GET', '/falcon', OP)).json.coverage; assert.equal(C.licences.over, 2); assert.equal(C.licences.renewal, '2027-03-31');
+  assert.ok((await w.call('GET', '/falcon', OP)).json.findings.some((f) => f.kind === 'licences-over' && /7 sensors in use, 5 licences bought - 2 over/.test(f.title)));
+  assert.ok(w.e.app.store.auditTail(50).some((x) => x.action === 'falcon.licences' && x.detail.purchased === 5 && x.detail.was === null));
+  await w.call('PUT', '/falcon/licences', ADM, { purchased: 100 });
+  C = (await w.call('GET', '/falcon', OP)).json.coverage; assert.equal(C.licences.unused, 93); assert.equal(C.licences.over, 0);
+  // add the unknown sensors to the inventory: admin, validated, never twice, audited
+  const dc = C.not_in_inventory.find((h) => h.hostname === 'DC-SYN-01').id;
+  assert.equal((await w.call('POST', '/falcon/register', OP, { ids: [dc] })).status, 403, 'an operator cannot add assets');
+  r = await w.call('POST', '/falcon/register', ADM, { ids: ['not-a-device'] }); assert.equal(r.status, 400); assert.match(r.json.error, /ids\[0\] is not a Falcon host id/);
+  r = await w.call('POST', '/falcon/register', ADM, { ids: [dc, 'f'.repeat(32)] }); assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.added.length, 1); assert.equal(r.json.added[0].type, 'server', 'a domain controller is a server'); assert.match(r.json.skipped[0].why, /not in the last Falcon reading/);
+  const made = A.get(r.json.added[0].asset_id); assert.equal(made.name, 'DC-SYN-01'); assert.equal(made.source, 'import'); assert.ok(made.lifecycle.some((e) => e.event === 'created'));
+  r = await w.call('POST', '/falcon/register', ADM, { ids: [dc] }); assert.equal(r.json.added.length, 0); assert.match(r.json.skipped[0].why, /already in IT Asset Management/);
+  assert.ok(w.e.app.store.auditTail(50).some((x) => x.action === 'falcon.register' && x.detail.added === 1));
+  assert.equal((await w.call('GET', '/falcon', OP)).json.coverage.not_in_inventory_count, 4);
+});
