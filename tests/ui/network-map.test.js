@@ -50,10 +50,16 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     const rv = await r.h(ctx); return out.c ? { c: out.c, b: { error: out.e } } : { c: 200, b: rv };
   }
   let WHO = { user: 'nora.syn', role: 'operator' };
+  const UCM = require(path.join(SIEM, 'engine/soc/usecases'));
+  const SOURCES = [{ id: 'fw-syn-src', label: 'FW-SYN syslog', kind: 'palo-alto', type: 'syslog', match_ip: '10.0.0.1', state: 'receiving' }, { id: 'core-src', label: 'Core switches', kind: 'cisco', type: 'cisco', match_ip: '10.0.0.0/30', state: 'silent' }];
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await dispatch(req.method, u.pathname, Object.fromEntries(u.searchParams), b ? JSON.parse(b) : {}, WHO.role, WHO.user); json(r.c, r.b); }); return; }
+    // the log sources (FW-SYN sends its logs; CORE-SYN's source is silent) and the Use Case Library through the real engine
+    if (u.pathname === '/api/soc/onboard/sources') return json(200, { sources: SOURCES });
+    if (u.pathname === '/api/soc/soc/usecases') return json(200, UCM.buildUseCases({ rules: [{ id: 'SENTRA-FGT-001', name: 'IPS detection ' + XSS, enabled: true, severity: 4, tactic: 'initial-access', type: 'single', mitre: ['T1190'], description: 'IPS' },
+      { id: 'SENTRA-INTEL-002', name: 'Traffic to an IOC IP', enabled: true, severity: 3, tactic: 'command-and-control', type: 'single', mitre: ['T1071'], description: 'IOC' }, { id: 'SENTRA-AUTH-001', name: 'Brute force', enabled: true, severity: 3, tactic: 'credential-access', type: 'threshold', mitre: ['T1110'], description: 'x' }], alerts: [], sources: SOURCES }));
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not found' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -90,6 +96,14 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     await p.click('[data-tab="fgt"]'); const ft = await p.textContent('#view');
     ok(/FGT-SYN-JED/.test(ft) && /not on the map - add it to the network inventory/.test(ft) && !!(await p.$('[data-fgtnode="fw-syn"]')), 'the FortiGates tab: on the map or not');
     await p.click('[data-fgtnode="fw-syn"]'); ok(await wait(p, () => !!document.querySelector('#map .node.sel[data-node="fw-syn"]')), 'Show on the map selects it');
+    // logs & detections: which device sends its logs (FW-SYN receiving; the core's subnet source silent; access switches not sending)
+    ok(/1 \/ \d+\s*network devices sending logs/i.test(await p.textContent('#kpis')), 'KPI: network devices sending logs');
+    ok(await p.$eval('#map .node[data-node="fw-syn"] .logdot', (c) => c.getAttribute('data-log')) === 'receiving' && await p.$eval('#map .node[data-node="core-syn"] .logdot', (c) => c.getAttribute('data-log')) === 'silent', 'a log dot per device: receiving / silent (subnet match)');
+    await p.click('[data-tab="logs"]'); const lv = await p.textContent('#view');
+    ok(/Firewalls & network devices/.test(lv) && /ACC-A-SYN/.test(lv) && /not sending/.test(lv) && !/Brute force/.test(lv), 'the Logs & detections tab: network sources and devices');
+    await p.click('[data-fgtnode="core-syn"]'); await p.waitForTimeout(200); await p.click('#map .node[data-node="core-syn"]');
+    ok(await wait(p, () => /Logs & detections/.test(document.getElementById('side').textContent) && /configured, nothing received \(Core switches\)/.test(document.getElementById('side').textContent)), 'the node detail: its log state and the detections that read it');
+    ok(!(await p.evaluate(() => window.__xss)), 'a hostile rule name stays text');
     // a device
     await p.click('#map .node[data-node="core-syn"]');
     ok(await wait(p, () => /CORE-SYN/.test(document.getElementById('side').textContent) && /10\.0\.0\.2/.test(document.getElementById('side').textContent)), 'device detail with IP for an operator');
