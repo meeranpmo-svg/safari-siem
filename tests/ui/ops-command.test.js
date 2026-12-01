@@ -10,7 +10,7 @@ const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const NOW = new Date().toISOString();
 const API = {
-  '/api/soc/fortimanager/fleet': { devices: [{ name: 'FGT-SYN-01', ip: '10.20.0.1', sslvpn: { sessions: 5, users: 4, without_mfa: 2 } }, { name: 'FGT-SYN-02', ip: '10.20.0.2', sslvpn: { sessions: 1, users: 1, without_mfa: 0 } }], status: { last_poll_at: NOW }, kpis: { devices: 4, ok: 2, watch: 0, attention: 1, down: 1, links_down: 1, firmware_behind: 2 },
+  '/api/soc/fortimanager/fleet': { devices: [{ name: 'FGT-SYN-01', ip: '10.20.0.1', firmware: '7.2.8', findings: [{ code: 'firmware-patch' }], sslvpn: { sessions: 5, users: 4, without_mfa: 2 } }, { name: 'FGT-SYN-02', ip: '10.20.0.2', firmware: '7.2.4', findings: [{ code: 'firmware' }], sslvpn: { sessions: 1, users: 1, without_mfa: 0 } }], status: { last_poll_at: NOW }, kpis: { devices: 4, ok: 2, watch: 0, attention: 1, down: 1, links_down: 1, firmware_behind: 2 },
     findings: [{ device: 'FGT-SYN-01', severity: 'high', code: 'vpn-no-mfa', title: '2 SSL VPN user(s) connected without FortiToken', fix: 'Give each a FortiToken' }, { severity: 'critical', device: 'FGT-SYN-01', title: 'offline <img src=x onerror=alert(1)>', fix: 'Check power and the uplink' }, { severity: 'medium', device: 'FGT-SYN-02', title: 'firmware behind target', fix: 'Plan an upgrade' }] },
   '/api/soc/nac/endpoints': { total: 3, learning: false, endpoints: [{ mac: '02:00:00:00:00:01', host: 'PC-SYN-1', risk: 70, reasons: [{ why: 'cloned MAC' }] }, { mac: '02:00:00:00:00:02', risk: 10, reasons: [] }, { mac: '02:00:00:00:00:03', risk: 40, reasons: [] }],
     sites: [{ site: 'Site SYN-A', endpoints: 2, risky: 1 }, { site: 'Site SYN-B', endpoints: 1, risky: 1 }] },
@@ -26,6 +26,9 @@ const API = {
   '/api/itam/duty/engineers': { engineers: [{ id: 'hv-adm-syn', name: 'AI Hyper-V Administrator', on_duty: true, open: 1, critical: 0, by_status: {}, resolved_24h: 0 }] },
   '/api/itam/duty/reports': { reports: [] },
   '/api/itam/falcon': { connection: { cloud: 'us-2' }, at: NOW, kpis: { hosts: 20, stale: 2, rfm: 1, contained: 1, outdated: 3, open_alerts: 4, critical_open: 1, coverage_gap: 3 }, coverage: { pct: 85, computers: 20, covered: 17, users_without_count: 2, licences: { over: 0 } }, hosts: [{ hostname: 'PC-SYN-<b>9</b>', contained: true }] },
+  // firmware: H3C against the target per model, the upgrade plans of both (one failed, one waiting for approval)
+  '/api/soc/netops/h3c/firmware': { kpis: { switches: 6, behind: 2, no_target: 1, open_plans: 1 }, plans: [{ id: 'H3FW-000001', status: 'proposed', target: 'R6728', names: ['SYN-ACC-A'] }, { id: 'H3FW-000002', status: 'failed', target: 'R6728', names: ['SYN-ACC-B'], error: 'not on R6728 48 h after the upgrade: SYN-ACC-B <img src=x onerror=alert(7)>' }] },
+  '/api/soc/fortimanager/changes': { changes: [{ id: 'FGCH-000009', type: 'firmware-upgrade', status: 'verifying', version: '7.2.10', devices: ['FGT-SYN-02'] }, { id: 'FGCH-000008', type: 'install-package', status: 'failed', devices: ['FGT-SYN-01'] }] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
@@ -76,7 +79,16 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html', 'every tile names its module');
+  // firmware: on target across FortiGates and H3C, the panel by vendor, what needs attention (behind, no target, waiting, a failed plan)
+  const kpt = await p.$eval('#kp', (e) => e.innerText.replace(/\s+/g, ' '));
+  ok(/Firmware on target 3\/8 3 behind the target · 2 plan\(s\) open/.test(kpt), 'the firmware tile: ' + kpt.slice(-120));
+  ok(await p.$eval('#p-fwu', (e) => /being verified/.test(e.textContent)) && JSON.stringify(await p.evaluate(() => { const ch = Chart.getChart(document.getElementById('c-fwu')); return [ch.data.labels, ch.data.datasets.map((d) => d.data)]; })) === JSON.stringify([['FortiGates', 'H3C switches'], [[0, 3], [1, 0], [1, 2], [0, 1]]]), 'the firmware panel: on target / patch / behind / no target, per vendor');
+  const at = await p.$eval('#att', (e) => e.innerText);
+  ok(/2 H3C switch\(es\) behind/.test(at) && /1 H3C switch\(es\) without a target/.test(at) && /1 firmware plan\(s\) waiting for a second person/.test(at) && /H3C H3FW-000002 not verified: R6728 on SYN-ACC-B/.test(at), 'firmware on the attention list');
+  // regression: each item ends with its fix and an "open" link (no "undefined"); the FortiGates' SIEM state is asked once and listed once
+  ok(!/undefined/.test(at) && /Plan an upgrade/.test(at) && (at.match(/FGT-SYN-02 stopped sending its logs/g) || []).length === 1 && fwQ.length === 1, 'attention items whole, the SIEM asked once (' + fwQ.length + ')');
+  ok(!/FGCH-000008/.test(at) && /<img src=x onerror=alert\(7\)>/.test(at), 'only firmware plans; the error stays text');
   ok((await p.$$eval('.oc-p', (L) => L.filter((x) => !x.getAttribute('data-go')).length)) === 0 && (await p.$$eval('#att .act', (L) => L.every((x) => x.getAttribute('data-go')))), 'every panel and finding names its module');
   ok(JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-wk')).data.labels)) === JSON.stringify(['Firewall Engineer', 'Hyper-V Administrator']), 'AI engineer names short on the axis, never cut off');
   const barAt = (id, ds, i) => p.evaluate(([id, ds, i]) => { const c = document.getElementById(id); c.scrollIntoView({ block: 'center' }); const ch = Chart.getChart(c), b = ch.getDatasetMeta(ds).data[i], r = c.getBoundingClientRect(); return b.horizontal ? { x: r.left + (b.x + b.base) / 2, y: r.top + b.y } : { x: r.left + b.x, y: r.top + (b.y + b.base) / 2 }; }, [id, ds, i]);
