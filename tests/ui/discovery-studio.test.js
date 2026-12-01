@@ -65,6 +65,18 @@ const DAY = 86400000, iso = (t) => new Date(t).toISOString();
     ok(await wait(p, () => !document.getElementById('main').hidden), 'page loads');
     ok(/7/.test(await p.textContent('#kpis')) && /ready to add/.test(await p.textContent('#kpis')), 'KPIs');
     ok((await p.$$('#funnel rect')).length === 4 && (await p.$$('#donut path')).length >= 3, 'funnel and recommendation donut');
+    // every funnel label is readable: inside its bar when it fits, otherwise beside it - never spilling across a narrow bar (a 0 stage)
+    const lab = await p.evaluate(() => { const R = [...document.querySelectorAll('#funnel rect')], T = [...document.querySelectorAll('#funnel text')];
+      return T.map((t, i) => { const r = R[i].getBBox(), b = t.getBBox(); return { text: t.textContent, inside: b.x >= r.x - 0.5 && b.x + b.width <= r.x + r.width + 0.5, beside: b.x >= r.x + r.width }; }); });
+    ok(lab.length === 4 && lab.every((l) => l.inside || l.beside), 'funnel labels inside or beside their bar: ' + JSON.stringify(lab));
+    // the case from the field: 1 seen, 0 new, 1 decided, 1 in the register - the "new · 0" label must not spill across its tiny bar
+    { const q = await browser.newPage({ viewport: { width: 1400, height: 1000 } }); q.on('pageerror', (x) => errs.push(x.message));
+      await q.route('**/api/itam/discovery-studio*', async (route) => { const r = await route.fetch(), j = await r.json(); j.summary.devices = 1; j.summary.new = 0; j.status_counts = { approved: 1 }; await route.fulfill({ response: r, json: j }); });
+      await q.goto(p.url()); await q.waitForSelector('#funnel rect');
+      const L2 = await q.evaluate(() => { const R = [...document.querySelectorAll('#funnel rect')], T = [...document.querySelectorAll('#funnel text')];
+        return T.map((t, i) => { const r = R[i].getBBox(), b = t.getBBox(); return { text: t.textContent, inside: b.x >= r.x - 0.5 && b.x + b.width <= r.x + r.width + 0.5, beside: b.x >= r.x + r.width, dashed: !!R[i].getAttribute('stroke-dasharray') }; }); });
+      const nw = L2.find((l) => /^new · 0$/.test(l.text));
+      ok(nw && nw.beside && nw.dashed && L2.every((l) => l.inside || l.beside), 'a 0 stage: a dashed outline, its label beside it: ' + JSON.stringify(L2)); await q.close(); }
     ok(/learning from 20 past decisions/.test(await p.textContent('#learn')), 'what the learning rests on');
     ok(/Merge 1 device/.test(await p.textContent('#first')) && /HQ \(synthetic\): devices seen fell/.test(await p.textContent('#first')), 'do first');
     // results
