@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GM IT Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-leader.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GM IT Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-leader.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0B0C10;--panel:#13151B;--raise:#1A1D25;--border:#2E3440;--edge:#252933;--text:#ECEEF2;--title:#fff;--mute:#8C93A1;--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--info:#79b8ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -42,6 +42,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
   <div class="card"><h2>💰 IT budget <span class="c"><button type="button" class="sm" data-go="budget.html">Open →</button></span></h2><div id="bud"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>🧭 Security posture &amp; compliance <span class="c"><button type="button" class="sm" data-go="ai-ciso.html">Open →</button></span></h2><div id="pos"><div class="empty">Loading…</div></div></div>
   <div class="card" id="appsc"><h2>🧩 Business services <span class="c"><button type="button" class="sm" data-go="apm.html">Open →</button></span></h2><div id="apps"><div class="empty">Loading…</div></div></div>
+  <div class="card" id="dpc"><h2>📈 Dynamics 365 (ERP) experience <span class="c"><button type="button" class="sm" data-go="dynamics-performance.html">Open →</button></span></h2><div id="dp"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>✋ Waiting for a decision <span class="c"><button type="button" class="sm" data-go="ai-ciso.html">Open →</button></span></h2><div id="dec"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>🔁 Business requests to IT <span class="c"><button type="button" class="sm" data-go="workflow-automation.html">Open →</button></span></h2><div id="wf"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>📑 Renewals &amp; licences <span class="c"><button type="button" class="sm" data-go="support-contracts.html">Open →</button></span></h2><div id="ren"><div class="empty">Loading…</div></div></div>
@@ -102,6 +103,20 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
     var E=P.ai&&P.ai.by_engineer||[];h+=E.length?'<div class="cv s"><canvas id="estai"></canvas></div>':'';
     $('est').innerHTML=h;
     if(E.length&&CH)CH.bars($('estai'),E.map(function(e){return e.engineer.replace(/^AI /,'');}),[{label:'High / critical',data:E.map(function(e){return e.high;}),color:'crit'},{label:'Other open',data:E.map(function(e){return e.open-e.high;}),color:'purple'}],{stacked:true,horizontal:true});}
+  // Dynamics 365 (ERP) experience (GET /api/soc/netops/dynamics/perf through zybDynPerf.summary - counts only): the speed staff
+  // feel today against its own normal, where a slowdown sits, who acts on it, the heavy batch jobs in business hours
+  var OWN={everything:'IT network team with Microsoft',form:'the Dynamics partner',user:'IT support (that person\'s PC / connection)'};
+  function drawDp(r){var v=okj(r),S=v&&window.zybDynPerf?window.zybDynPerf.summary(v):null;
+    if(!S){$('dp').innerHTML=na(why(r,'Dynamics 365 Performance')||'Dynamics 365 Performance did not answer');return;}
+    if(!S.configured){$('dp').innerHTML=na('Not measured yet - Dynamics 365 telemetry is not connected. '+S.note);return;}
+    var K=S.kpis,sec=function(x){return x==null?'–':(x/1000).toFixed(1)+' s';},ratio=K.p95_ms!=null&&K.p95_normal?K.p95_ms/K.p95_normal:null,c=S.tone==='bad'?'bad':S.tone==='warn'?'warn':S.tone==='ok'?'ok':'';
+    $('dp').innerHTML='<div class="k">'+tile('Slowest screens (p95)',sec(K.p95_ms),K.p95_normal!=null?'normally '+sec(K.p95_normal):'learning its normal',c,'dynamics-performance.html')
+      +tile('Against the normal',ratio==null?'–':ratio>=1.05?'×'+ratio.toFixed(1):'as usual','today vs its own 7 days',c,'dynamics-performance.html')
+      +tile('People slower than usual',K.users_slower,'a count - who is on the detail page',K.users_slower?'warn':'ok','dynamics-performance.html')
+      +tile('Slow screens / queries',K.slow_forms+' / '+K.slow_queries,'for the Dynamics partner',K.slow_forms||K.slow_queries?'warn':'ok','dynamics-performance.html')
+      +tile('Heavy batch in business hours',K.batch_in_business_hours,'to reschedule',K.batch_in_business_hours?'warn':'ok','dynamics-performance.html')+'</div>'
+      +'<p class="sm"><b>'+esc(S.sentence)+'</b>'+(OWN[S.where]?' Who acts: <b>'+esc(OWN[S.where])+'</b>.':'')+'</p>'
+      +(S.findings.length?'<ul class="sm">'+S.findings.slice(0,3).map(function(f){return '<li><b>'+esc(f.t)+'</b> - '+esc(f.todo)+'</li>';}).join('')+'</ul>':'');}
   function draw(R){
     var B=(function(b){return b&&b.summary?b:null;})(okj(R.budget)), C=okj(R.ciso), SC=okj(R.contracts), LI=okj(R.licences);
     var APM=R.apmStatus.json&&R.apmStatus.json.configured&&R.apmMon.json&&Array.isArray(R.apmMon.json.items)?R.apmMon.json.items.filter(function(m){return m.managed!==false;}):null;
@@ -157,11 +172,12 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
     // brief
     var lb=C&&C.last_brief;$('brief').innerHTML=!C?na(why(R.ciso,'the AI CISO overview')):lb?'<p><b>'+esc(lb.headline)+'</b></p><p class="note">'+esc(dt(lb.at)+' · '+(lb.kind==='rules'?'rule-based brief (no AI configured or AI unavailable)':'written by the AI from the platform records, every claim cited'))+'</p>':na('No board brief yet - write one on AI CISO (also written every working morning).');
     try{drawWf(R.wf);}catch(e){$('wf').innerHTML=na('Workflow Automation could not be drawn: '+(e&&e.message||e));}
+    drawDp(R.dperf);
     $('up').textContent='updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
   }
   var busy=false;
   function load(){if(busy)return;busy=true;
-    var Q={budget:'/api/itam/budget',ciso:'/api/itam/ciso/overview',contracts:'/api/itam/support-contracts',licences:'/api/itam/licences',apmStatus:'/api/soc/integrations/apm/status',apmMon:'/api/soc/integrations/apm/monitors',wf:'/api/itam/workflow/attention',wall:'/api/itam/ops-wall'},K=Object.keys(Q);
+    var Q={budget:'/api/itam/budget',ciso:'/api/itam/ciso/overview',contracts:'/api/itam/support-contracts',licences:'/api/itam/licences',apmStatus:'/api/soc/integrations/apm/status',apmMon:'/api/soc/integrations/apm/monitors',wf:'/api/itam/workflow/attention',wall:'/api/itam/ops-wall',dperf:'/api/soc/netops/dynamics/perf'},K=Object.keys(Q);
     Promise.all(K.map(function(k){return get(Q[k]);})).then(function(rs){busy=false;var R={};K.forEach(function(k,i){R[k]=rs[i];});
       try{draw(R);}catch(e){$('kk').innerHTML=na('The page could not be drawn: '+(e&&e.message||e));}});}
   document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-go]');if(b)location.href=b.getAttribute('data-go');});

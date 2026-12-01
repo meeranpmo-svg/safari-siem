@@ -9,6 +9,8 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 let MODE = 'live', WHO = { user: 'cio.syn', role: 'operator' };
+// Dynamics 365 (ERP) through the real Dynamics 365 Performance engine over SYNTHETIC telemetry; DPM null = not installed (404)
+const { dynPerf } = require('./dynperf-stub'); const DPS = { forms: dynPerf(), everything: dynPerf({ everything: true }), none: dynPerf({ configured: false }) }; let DPM = null;
 const NOW = Date.now();
 const D = {
   '/api/itam/budget': { fy: 2027, currency: 'SAR', summary: { lines: 40, unpriced: 3, total: 71200000, envelope_total: 96000000 },
@@ -42,6 +44,7 @@ const D = {
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname.startsWith('/api/')) {
       if (MODE === 'none') return json(404, { error: 'not found' });
+      if (u.pathname === '/api/soc/netops/dynamics/perf') return DPM ? DPS[DPM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
       let b = D[u.pathname]; if (!b) return json(404, { error: 'not in this test' });
       if (WHO.role === 'viewer' && u.pathname === '/api/itam/support-contracts') b = Object.assign({}, b, { summary: Object.assign({}, b.summary, { renewal_cost_90d: undefined }), contracts: b.contracts.map((c) => Object.assign({}, c, { cost: undefined })) });
       return json(200, b);
@@ -87,7 +90,17 @@ const D = {
 
     MODE = 'live'; WHO = { user: 'nora.syn', role: 'viewer' }; await open();
     ok(/RENEWALS ≤ 90 DAYS\s*1\s/i.test(await T('#kk')) && !/420/.test(await T('#ren')), 'viewer: renewals as a count, no cost');
+    // Dynamics 365 (ERP) experience: not installed / not connected say so; everything slower - seconds, x normal, who acts;
+    // one form - the Dynamics partner; counts only, markup as text
+    ok(/Dynamics 365 Performance is not installed on the server/.test(await T('#dp')), 'Dynamics: not installed, said');
+    DPM = 'none'; await open(); await page.waitForFunction(() => /Not measured yet/.test(document.getElementById('dp').textContent)); ok(/Monitoring and telemetry parameters/.test(await T('#dp')), 'Dynamics not connected: not measured, what to connect');
+    DPM = 'everything'; WHO = { user: 'cio.syn', role: 'operator' }; await open(); await page.waitForFunction(() => /Who acts/.test(document.getElementById('dp').textContent));
+    const dt2 = await T('#dp');
+    ok(/SLOWEST SCREENS \(P95\)\s*8\.0 s\s*normally 1\.5 s/i.test(dt2) && /AGAINST THE NORMAL\s*×5\.3/i.test(dt2) && /IT network team with Microsoft/.test(dt2) && /HEAVY BATCH IN BUSINESS HOURS\s*1/i.test(dt2), 'everything slower: seconds, x normal, who acts, batch: ' + dt2.slice(0, 260));
+    ok(!/nora\.syn|omar\.syn|sara\.syn/.test(dt2) && !(await page.evaluate(() => window.__xss)), 'no person, no markup');
+    await page.click('#dp [data-go="dynamics-performance.html"]'); await page.waitForURL(/dynamics-performance\.html/); ok(true, 'a tile opens Dynamics 365 Performance');
+    DPM = 'forms'; await open(); await page.waitForFunction(() => /Who acts/.test(document.getElementById('dp').textContent)); ok(/One form is slow for everyone/.test(await T('#dp')) && /the Dynamics partner/.test(await T('#dp')), 'one form: the Dynamics partner acts'); DPM = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); }
+  } finally { await browser.close(); srv.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log(bad ? 'FAILED ' + bad + '/' + n + ' checks' : 'OK ' + n + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });
