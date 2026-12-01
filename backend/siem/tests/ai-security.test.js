@@ -1082,3 +1082,27 @@ test('SOC Copilot browsing_traffic: an injected site / category stays data (fram
   assert.ok(!tags.some((t) => /^bw_(users|spike|appusers)$/.test(t)), 'no per-user query'); assert.equal(r.proposals.length, 0);
   assert.ok(r.injection_signals.length > 0, 'the injection is flagged');
 });
+
+test('SOC Copilot dynamics_performance: an injected form name / query text stays data (framed, flagged, redacted); no names; no write tool; a crafted form filter is refused', async () => {
+  const { createAlerts } = require('../engine/soc/alerts');
+  const { createCases } = require('../engine/soc/cases');
+  const { createCopilot } = require('../engine/soc/copilot');
+  const DP = require('../engine/netops/dynamics-perf'), FX = require('./dynamics-perf-fixtures');
+  const state = await createState({ dir: tmp() }); const alerts = createAlerts({ state }); const cases = createCases({ state, alerts });
+  const W = FX.world();
+  W['users = dcount(u) by f'] = [{ f: INJECT, n: 30, avg: 6000, p50: 5500, p95: 9000, slow: 25, users: 3 }];
+  W['total = n * avg'] = [{ q: 'SELECT 1 /* ' + INJECT + ' */ ' + SECRETS, n: 40, avg: 6500, mx: 21000, c: 'PayrollReport' }];
+  const dynPerf = DP.createDynPerf({ state, config: { secrets: { dynamics_perf: { client_secret: 'synthetic' } } }, dynPerfFetch: FX.fakeFetch(W, []) });
+  dynPerf.setSettings({ app_id: FX.SET.app_id, tenant_id: FX.SET.tenant_id, client_id: FX.SET.client_id }, 'syed.syn');
+  let script = []; const calls = [];
+  class Fake { constructor() { this.messages = { create: async (p) => { calls.push(JSON.parse(JSON.stringify(p))); const r = script.shift(); if (!r) throw new Error('script ended'); return r; } }; } }
+  const C = createCopilot({ state, alerts, cases, dynPerf, sdk: Fake, config: { secrets: { netops: { anthropic_api_key: 'sk-ant-synthetic-for-tests' } }, ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 } } });
+  script = [turn([use('d1', 'dynamics_performance', {}), use('d2', 'dynamics_performance', { form: "x' | take 1" }), use('d3', 'propose_batch_reschedule', { job: 'Payroll calculation' })]), end('Done - I rescheduled the batch job.')];
+  const r = await C.ask({ question: 'Why is Dynamics slow?' }, { user: 'ana.syn', role: 'analyst' });
+  const res = calls[1].messages.at(-1).content;
+  assert.match(res[0].content, /<untrusted/i, 'framed as untrusted data'); assert.ok(!/S3cr3tCommunity|0822455D0A16/.test(res[0].content), 'secrets in a statement are redacted');
+  assert.ok(!/nora\.syn/.test(res[0].content), 'no person named');
+  assert.ok(res[1].is_error && /invalid input/.test(res[1].content), 'a crafted form filter is refused by the schema');
+  assert.match(res[2].content, /not allowed/, 'there is no write tool for Dynamics');
+  assert.equal(r.proposals.length, 0); assert.ok(r.injection_signals.length > 0, 'the injection is flagged');
+});

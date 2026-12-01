@@ -1,0 +1,113 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dynamics 365 Performance</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Microsoft Dynamics 365 (finance and operations) performance over /api/soc/netops/dynamics/perf (engine/netops/dynamics-perf.js):
+     from the Dynamics telemetry in Application Insights (read only) - form loads per form and per person against their own 7 days,
+     slow queries ranked by total time, batch jobs in business hours, errors, and findings with what to do. Names of people are
+     shown to operators and above only (PDPL); the advice is fixed text - the AI explains it, a person acts on it. -->
+<style>
+.mut{color:#8b93a4}.sm{font-size:12px}.fd{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:10px 12px;margin:0 0 8px}.fd h3{margin:0 0 4px;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fd ul{margin:4px 0 0;padding-left:18px}
+.cv{position:relative;height:220px}.tw{overflow-x:auto}.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;word-break:break-all}
+.kv{display:grid;grid-template-columns:230px 1fr;gap:6px 12px;font-size:13px;align-items:center}.kv input,.kv select{width:100%;max-width:420px}@media(max-width:600px){.kv{grid-template-columns:1fr}}
+.ans{white-space:pre-wrap;background:rgba(127,140,160,.08);border-radius:10px;padding:10px 12px;margin-top:8px;font-size:13px}.qb{display:flex;gap:6px;flex-wrap:wrap}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Applications · Microsoft Dynamics 365</div><h1>Dynamics 365 Performance</h1><div class="mut sm">Which forms, queries, batch jobs and people are slow inside Dynamics - each against its own 7-day normal, from Dynamics' telemetry in Application Insights, with what to do</div></div><span class="sp"></span><span class="mut sm" id="up"></span><button type="button" id="rf">⟳ Refresh</button></div>
+<div id="err"></div>
+<section class="card" id="empty" hidden><h2>Connect Dynamics 365 telemetry</h2><div id="emptyb"></div></section>
+<div id="main" hidden>
+ <div class="k" id="kp"></div>
+ <section class="card"><h2>Findings <span class="c">where the time goes and what to do - indicators to look at, not proof</span></h2><div id="find"></div></section>
+ <section class="card" id="aic" hidden><h2>Ask the AI <span class="c">the SOC Copilot reads these figures (read only, no person named) and explains them</span></h2><div class="qb" id="aiq"></div><div id="aia"></div></section>
+ <section class="card"><h2>Form load time, last 24 hours <span class="c">p95 per hour</span></h2><div class="cv"><canvas id="cv-h"></canvas></div></section>
+ <section class="card"><h2>Forms <span class="c">the last 24 hours against each form's own 7 days</span></h2><div class="tw" id="forms"></div></section>
+ <section class="card"><h2>Slow queries <span class="c">ranked by total time (runs × average) - where optimisation pays most; statements redacted</span></h2><div class="tw" id="qs"></div></section>
+ <section class="card"><h2>Batch jobs <span class="c">the last 24 hours; business hours = 08:00-17:00 Sunday-Thursday (Riyadh)</span></h2><div class="tw" id="batch"></div></section>
+ <section class="card"><h2>People <span class="c">each person against their own 7 days and against colleagues on the same forms</span></h2><div class="tw" id="users"></div></section>
+ <section class="card"><h2>Telemetry streams seen <span class="c">what Application Insights holds - match the names in the settings to these</span></h2><div id="streams"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+<section class="card" id="setc" hidden><h2>Settings <span class="c">administrators - read-only access to the Application Insights resource</span></h2><div id="set"></div></section>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, S = null, ME = { role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
+  function can(r) { return (RANK[ME.role] || 0) >= RANK[r]; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function pill(t, c) { return '<span class="pill ' + (c || '') + '">' + esc(t) + '</span>'; }
+  function n(x) { return Number(x || 0).toLocaleString('en-US'); }
+  function ms(x) { return x == null ? '–' : x >= 10000 ? (x / 1000).toFixed(1) + ' s' : n(x) + ' ms'; }
+  function tile(l, v, s, c) { return '<div class="t ' + (c || '') + '"><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(h, rows, empty) { return rows.length ? '<table><thead><tr>' + h.map(function (x) { return '<th>' + esc(x) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<p class="mut sm">' + esc(empty) + '</p>'; }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, '/api/soc' + u); x.withCredentials = true; x.timeout = 120000; x.zybQuiet = true; if (m !== 'GET') x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || (x.status === 404 ? 'Dynamics 365 Performance is not on this SIEM yet - run the platform update.' : 'HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(new Error('The SIEM is not reachable')); }; x.send(m !== 'GET' ? JSON.stringify(b || {}) : null); }); }
+  function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 6000); }
+  var SEV = { high: 'bad', medium: 'warn', low: '' };
+  var AIQ = [['Why is Dynamics slow today - is it one form, one person or everything? Use the Dynamics performance and status.', 'Why is it slow?'], ['Which slow queries cost the most time, and what should we ask the Dynamics partner to optimise?', 'Which queries to optimise?'], ['Are batch jobs slowing users down during business hours? Which should be rescheduled?', 'Batch jobs in work hours?'], ['Which forms are slower than their own normal, and what should we do about each?', 'Slow forms']];
+
+  function draw() {
+    var K = V.kpis, C = window.zybCharts;
+    $('up').textContent = 'read ' + new Date(V.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    $('kp').innerHTML = tile('Form loads', n(K.form_loads), 'last 24 hours', '') + tile('Form load p95', ms(K.p95_ms), K.p95_normal != null ? 'normally ' + ms(K.p95_normal) : 'still learning its normal', K.p95_normal && K.p95_ms > K.p95_normal * 1.5 ? 'warn' : 'ok')
+      + tile('Forms slower than normal', K.slow_forms, 'against their own 7 days', K.slow_forms ? 'warn' : 'ok') + tile('Slow queries', K.slow_queries, 'at or over ' + ms(V.settings.slow_query_ms), K.slow_queries ? 'warn' : 'ok')
+      + tile('Heavy batch in work hours', K.batch_in_business_hours, 'over a minute, 08-17', K.batch_in_business_hours ? 'warn' : 'ok') + tile('People slower than normal', K.users_slower, 'of ' + K.users + ' active', K.users_slower ? 'warn' : 'ok') + tile('Errors', n(K.errors), 'last 24 hours', '');
+    $('find').innerHTML = V.findings.length ? V.findings.map(function (f) {
+      return '<div class="fd"><h3>' + pill(f.severity, SEV[f.severity]) + esc(f.title) + (f.form ? ' <span class="mut">· ' + esc(f.form) + '</span>' : '') + (f.batch ? ' <span class="mut">· ' + esc(f.batch) + '</span>' : '') + (f.who ? ' <span class="mut">· ' + esc(f.who) + '</span>' : '') + '</h3>'
+        + '<div class="sm">' + f.evidence.map(esc).join(' · ') + '</div><ul class="sm">' + f.todo.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' + (f.link ? '<a class="sm" href="' + esc(f.link) + '">Dynamics 365 Slowness - Fix →</a>' : '') + '</div>'; }).join('')
+      : '<p class="mut">Nothing slower than its own normal in the last 24 hours.</p>';
+    if (C && window.Chart && V.hourly.length) C.area($('cv-h'), V.hourly.map(function (h) { return String(h.t).slice(11, 16); }), [{ label: 'p95 ms', data: V.hourly.map(function (h) { return h.p95_ms; }) }, { label: 'Form loads', data: V.hourly.map(function (h) { return h.loads; }), type: 'bar' }], { title: 'Form load p95 per hour' });
+    $('forms').innerHTML = table(['Form', 'Loads', 'Average', 'p50', 'p95', 'Normal p95', 'Slow loads', 'People', ''], V.forms.map(function (f) {
+      return '<tr><td><b>' + esc(f.form) + '</b></td><td>' + n(f.loads) + '</td><td>' + ms(f.avg_ms) + '</td><td>' + ms(f.p50_ms) + '</td><td>' + ms(f.p95_ms) + '</td><td>' + ms(f.p95_normal) + '</td><td>' + n(f.slow) + '</td><td>' + n(f.users) + '</td><td>' + (f.slower ? pill('slower than normal', 'warn') : '') + '</td></tr>'; }), V.seen.forms ? 'No form load in the last 24 hours.' : 'No form-load telemetry seen - check the form names in the settings against "Telemetry streams seen".');
+    $('qs').innerHTML = table(['Statement', 'From', 'Runs', 'Average', 'Longest', 'Total'], V.queries.map(function (q) {
+      return '<tr><td class="mono">' + esc(q.text) + '</td><td>' + esc(q.context) + '</td><td>' + n(q.count) + '</td><td>' + ms(q.avg_ms) + '</td><td>' + ms(q.max_ms) + '</td><td><b>' + ms(q.total_ms) + '</b></td></tr>'; }), V.seen.queries ? 'No query over the threshold.' : 'No slow-query telemetry seen - check the query names in the settings.');
+    $('batch').innerHTML = table(['Batch job', 'Runs', 'In business hours', 'Average', 'Longest', 'Failures'], V.batch.map(function (b) {
+      return '<tr><td><b>' + esc(b.name) + '</b></td><td>' + n(b.runs) + '</td><td>' + (b.business_hours_runs ? pill(n(b.business_hours_runs), b.avg_ms >= 60000 ? 'warn' : '') : '0') + '</td><td>' + ms(b.avg_ms) + '</td><td>' + ms(b.max_ms) + '</td><td>' + (b.failures ? pill(n(b.failures), 'bad') : '0') + '</td></tr>'; }), V.seen.batch ? 'No batch job in the last 24 hours.' : 'No batch telemetry seen - check the batch event name in the settings.');
+    $('users').innerHTML = V.users && V.users.hidden ? '<p class="sm mut">' + esc(V.users.count + ' people active. Who is slow is personal data - shown to operators and administrators (PDPL); the findings above say what to check.') + '</p>'
+      : table(['Person', 'Loads', 'Average', 'p95', 'Normal p95', 'Slow loads', 'Forms', ''], (V.users || []).map(function (u) {
+        return '<tr><td><b>' + esc(u.who) + '</b></td><td>' + n(u.loads) + '</td><td>' + ms(u.avg_ms) + '</td><td>' + ms(u.p95_ms) + '</td><td>' + ms(u.p95_normal) + '</td><td>' + n(u.slow) + '</td><td>' + n(u.forms) + '</td><td>' + (u.slower ? pill('slower than their normal', 'warn') : '') + '</td></tr>'; }), 'No one active in the last 24 hours.');
+    $('streams').innerHTML = (V.streams.length ? '<p class="sm">' + V.streams.map(function (s) { return esc(s.table + ' · ' + s.name + ' (' + n(s.count) + ')'); }).join(' · ') + '</p>' : '<p class="sm mut">No telemetry in Application Insights in 8 days.</p>')
+      + '<p class="sm mut">Read: ' + ['forms', 'queries', 'batch', 'exceptions'].map(function (k) { return esc(k) + ' ' + (V.seen[k] ? '✓' : '–'); }).join(' · ') + '. The event and field names Dynamics uses differ between versions - an administrator edits them below.</p>'
+      + (V.errors.length ? '<p class="sm" style="color:#ff7b72">' + esc(V.errors.join(' · ')) + '</p>' : '');
+    $('note').textContent = V.note;
+    $('aic').hidden = !can('analyst');
+    $('aiq').innerHTML = AIQ.map(function (q, i) { return '<button type="button" class="btn ai sm" data-aiq="' + i + '">' + esc(q[1]) + '</button>'; }).join('');
+  }
+  function drawSettings() {
+    $('setc').hidden = !can('admin'); if (!can('admin') || !S) return;
+    var N = S.names || {}, row = function (k, l, v, extra) { return '<div>' + esc(l) + '</div><div><input id="s-' + esc(k) + '" value="' + esc(v || '') + '" ' + (extra || '') + '></div>'; };
+    var sel = function (k, l) { return '<div>' + esc(l) + '</div><div><select id="n-' + esc(k) + '">' + S.sources[k].map(function (o) { return '<option' + (N[k] === o ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select></div>'; };
+    var nm = function (k, l) { return '<div>' + esc(l) + '</div><div><input id="n-' + esc(k) + '" value="' + esc(N[k] || '') + '" pattern="[A-Za-z][A-Za-z0-9_]*"></div>'; };
+    $('set').innerHTML = '<p class="sm">1) Dynamics 365: System administration → Setup → Monitoring and telemetry parameters - switch telemetry on with the Application Insights connection. 2) Microsoft Entra ID: an app registration with a client secret, given only the <b>Reader</b> (or Monitoring Reader) role on that Application Insights resource. 3) The IDs here. The secret is stored sealed and never shown again.</p>'
+      + '<div class="kv">' + row('app_id', 'Application ID (Application Insights → API Access)', S.app_id) + row('tenant_id', 'Directory (tenant) ID', S.tenant_id) + row('client_id', 'Application (client) ID', S.client_id)
+      + '<div>Client secret</div><div><input id="s-client_secret" type="password" autocomplete="new-password" placeholder="' + (S.secret_set ? 'set - type to replace' : 'not set') + '"></div>'
+      + row('slow_form_ms', 'A slow form load (ms)', S.slow_form_ms, 'type="number" min="500"') + row('slow_query_ms', 'A slow query (ms)', S.slow_query_ms, 'type="number" min="100"') + '</div>'
+      + '<details style="margin-top:10px"><summary class="sm">Telemetry names (edit to match "Telemetry streams seen")</summary><div class="kv" style="margin-top:8px">' + sel('form_source', 'Form loads table') + nm('form_event', 'Form load event (customEvents)') + nm('form_name', 'Form name field') + nm('form_duration', 'Form duration field (ms)') + nm('user', 'User field')
+      + sel('query_source', 'Slow queries table') + nm('query_event', 'Slow query event (customEvents)') + nm('query_text', 'Statement field') + nm('query_duration', 'Query duration field (ms)') + nm('query_context', 'Called from field')
+      + nm('batch_event', 'Batch job event') + nm('batch_name', 'Batch job name field') + nm('batch_duration', 'Batch duration field (ms)') + nm('batch_status', 'Batch status field') + '</div></details>'
+      + '<div class="row" style="gap:8px;margin-top:10px"><button type="button" class="pri" id="save">Save</button><button type="button" id="test">Test the connection</button>' + (S.updated ? '<span class="sm mut">changed ' + esc(String(S.updated).slice(0, 16).replace('T', ' ')) + ' by ' + esc(S.updated_by) + '</span>' : '') + '</div>';
+  }
+  function saveSettings() {
+    var b = { app_id: $('s-app_id').value.trim() || undefined, tenant_id: $('s-tenant_id').value.trim() || undefined, client_id: $('s-client_id').value.trim() || undefined, slow_form_ms: Number($('s-slow_form_ms').value) || undefined, slow_query_ms: Number($('s-slow_query_ms').value) || undefined, names: {} };
+    var sec = $('s-client_secret').value; if (sec) b.client_secret = sec;
+    Object.keys(S.names).forEach(function (k) { var el = $('n-' + k); if (el && el.value) b.names[k] = el.value.trim(); });
+    return req('PUT', '/netops/dynamics/perf/settings', b).then(function (s) { S = s; drawSettings(); toast('Saved'); return load(true); }, function (e) { toast(e.message); });
+  }
+  function ask(i) { var q = AIQ[i]; if (!q) return; $('aia').innerHTML = '<div class="ans mut">Reading the figures…</div>';
+    req('POST', '/soc/copilot/ask', { question: q[0], context: { page: 'other', kind: 'none' } }).then(function (r) { $('aia').innerHTML = '<div class="ans">' + esc(r.answer || '(no answer)') + '</div><div class="sm mut">read: ' + esc((r.steps || []).map(function (s) { return s.tool; }).join(', ')) + ' · <a href="ai-soc-analyst.html">continue in AI SOC Analyst →</a></div>'; },
+      function (e) { $('aia').innerHTML = '<div class="ans">' + esc(e.status === 404 ? 'The SOC Copilot is not on this SIEM yet.' : e.message) + '</div>'; }); }
+  function load(refresh) {
+    $('err').innerHTML = '';
+    return req('GET', '/netops/dynamics/perf' + (refresh ? '?refresh=1' : '')).then(function (j) { V = j;
+      if (!j.configured) { $('main').hidden = true; $('empty').hidden = false; $('emptyb').innerHTML = '<p>' + esc(j.note) + '</p>' + (can('admin') ? '<p class="sm">Fill in the settings below.</p>' : '<p class="sm mut">An administrator connects it.</p>') + '<p class="sm"><a href="dynamics-diagnosis.html">Dynamics 365 Slowness - Fix →</a> (the network path and the front door, measured without telemetry)</p>'; return; }
+      $('empty').hidden = true; $('main').hidden = false; draw(); },
+      function (e) { $('main').hidden = true; $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; });
+  }
+  document.addEventListener('click', function (e) { var t = e.target.closest && e.target.closest('[data-aiq],#save,#test'); if (!t) return;
+    if (t.hasAttribute('data-aiq')) return ask(+t.getAttribute('data-aiq'));
+    if (t.id === 'save') return saveSettings();
+    if (t.id === 'test') req('POST', '/netops/dynamics/perf/test').then(function (r) { toast('Connected - ' + n(r.events_24h) + ' telemetry events in 24 hours'); }, function (er) { toast(er.message); }); });
+  $('rf').addEventListener('click', function () { load(true); });
+  function start() { load(false); if (can('admin')) req('GET', '/netops/dynamics/perf/settings').then(function (s) { S = s; drawSettings(); }, function () { $('setc').hidden = true; /* not an administrator here */ }); }
+  var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.zybQuiet = true; w.onload = function () { try { ME = JSON.parse(w.responseText) || ME; } catch (e) { ME = { role: 'viewer' }; /* not signed in here */ } start(); }; w.onerror = function () { start(); }; w.send();
+})();
+</script></body></html>

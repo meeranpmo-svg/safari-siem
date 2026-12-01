@@ -298,6 +298,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('netops/routes.js'); // AI Network Engineer: device polling, findings, troubleshooting, AI assistant, change plans
   if (state) routeModules.push('netops/synthetic-routes.js'); // Synthetic Monitoring & Apdex, WLC feed, health by device type (after netops: uses deps.netopsInstance)
   if (state) routeModules.push('netops/dynamics-diag.js'); // Dynamics 365 slowness: cause from the synthetic checks, the FortiGates and their SSL inspection; four-eyes fix
+  if (state) routeModules.push('netops/dynamics-perf.js'); // Dynamics 365 performance per user / form, slow queries, batch - from its Application Insights telemetry (read only)
   if (state) routeModules.push('netops/h3c.js');   // H3C Switch Manager: fleet, front panel, guided troubleshooting, four-eyes port changes (after netops)
   if (state) routeModules.push('collect/webhook-ingest.js');  // inbound webhooks POST /ingest/webhook/<name> (own token + HMAC); admin config /collect/webhooks
   if (state) routeModules.push('sysadmin/routes.js'); // AI Windows Server + Exchange Server Administrators (read-only WinRM checks, health, AI, change plans)

@@ -2848,7 +2848,30 @@ window.ZYB_NAV = [
     "s": "Dynamics 365 Slowness - Fix",
     "t": "Microsoft Dynamics 365 slowness - cause and fix (payroll / report slowness)",
     "d": "Why Dynamics 365 is slow and what fixes it: the network round trip and the service's wait against their own normal, the FortiGates on the path (load, SD-WAN links out of SLA) and their SSL deep inspection, the likely causes ranked with evidence, and the fix - a FortiGate change a second person approves, a Microsoft ticket with the figures, or the report tuned inside Dynamics",
-    "g": "Performance"
+    "g": "Performance",
+    "fw": {
+     "nca": [
+      "2-15",
+      "2-12"
+     ],
+     "pdpl": []
+    }
+   },
+   {
+    "h": "dynamics-performance.html",
+    "s": "Dynamics 365 Performance",
+    "t": "Microsoft Dynamics 365 performance - slow forms, queries, batch jobs and people",
+    "d": "Which forms, queries, batch jobs and people are slow inside Dynamics 365, each against its own 7-day normal, from Dynamics' telemetry in Application Insights (read only): slow queries ranked by total time, batch jobs in business hours, one form slow for everyone vs one person slower than colleagues vs everything at once, each with what to do; ask the AI to explain",
+    "g": "Performance",
+    "fw": {
+     "nca": [
+      "2-15",
+      "2-12"
+     ],
+     "pdpl": [
+      "Art. 19"
+     ]
+    }
    },
    {
     "h": "synthetic.html",

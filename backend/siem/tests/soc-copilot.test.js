@@ -223,3 +223,24 @@ test('browsing traffic: the copilot answers from counts only - no per-user query
     assert.match(w2.calls[1].messages.at(-1).content[0].content, /No web-filter log/);
   } finally { w2.cleanup(); }
 });
+
+test('Dynamics 365 performance: the copilot reads forms, slow queries, batch and findings - never a person\'s name; a form filter; not connected says what to switch on', async () => {
+  const DP = require('../engine/netops/dynamics-perf'), FX = require('./dynamics-perf-fixtures');
+  const st = createState({ dir: tmpDir(), log: quietLog }), calls = [];
+  const dynPerf = DP.createDynPerf({ state: st, log: quietLog, now: () => NOW, config: { secrets: { dynamics_perf: { client_secret: 'synthetic' } } }, dynPerfFetch: FX.fakeFetch(FX.world(), calls) });
+  dynPerf.setSettings({ app_id: FX.SET.app_id, tenant_id: FX.SET.tenant_id, client_id: FX.SET.client_id }, 'syed.syn');
+  const w = world({ dynPerf }); try {
+    w.set([turn([use('p1', 'dynamics_performance', { form: 'Payroll' })]), say('PayrollReport is slower than its own normal for everyone (p95 9000 ms vs 2000 ms); the slow query on PAYROLLWORKER is most of the time - for the partner.')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Why is payroll slow?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'dynamics_performance'));
+    const res = w.calls[1].messages.at(-1).content[0].content, out = JSON.parse(res.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1'));
+    assert.deepEqual(out.forms.map((f) => f.form), ['PayrollReport']); assert.ok(out.findings.some((f) => f.id === 'form:PayrollReport')); assert.equal(out.slow_queries[0].context, 'PayrollReport');
+    assert.ok(out.findings.some((f) => f.id === 'user') && !/nora\.syn|omar\.syn|sara\.syn/.test(res), 'the per-person finding is counted, not named');
+    assert.ok(!/Sup3rS3cret/.test(res), 'a password in a statement is redacted'); assert.match(out.note, /No person is named/);
+  } finally { w.cleanup(); }
+  const w2 = world({ dynPerf: DP.createDynPerf({ state: createState({ dir: tmpDir(), log: quietLog }), log: quietLog, config: {} }) }); try {
+    w2.set([turn([use('p2', 'dynamics_performance', {})]), say('Not connected.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Dynamics?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /Monitoring and telemetry parameters/);
+  } finally { w2.cleanup(); }
+});
