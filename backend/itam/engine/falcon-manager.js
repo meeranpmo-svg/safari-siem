@@ -15,6 +15,9 @@
  *               administrator sets (scopes Hosts write, Alerts write; its own allow-list of three calls); without it the approval
  *               says to do it in the Falcon console and a person marks it done. A domain controller is never contained from here.
  *               Real Time Response, uninstalling sensors, policy changes and host hiding are not possible from this module at all.
+ *   data protection  Falcon Data Protection (scope "Data Protection: Read", optional): the policies per platform (Windows, Mac) and
+ *               the classifications they enforce - enabled, what each blocks or only monitors; findings when none is enabled, a
+ *               policy enforces nothing, a classification only monitors. Without the scope it is said, the rest is read as before.
  *   coverage    every server / VM / workstation / laptop in IT Asset Management with or without a sensor (%), the people whose own
  *               computer has none (asset owner), Falcon sensors on machines IT Asset Management does not know (to register), duplicate
  *               sensors (the same computer twice - a reinstall), sensors not seen for 30 days (licences to reclaim), and the licences
@@ -60,7 +63,8 @@ const OPEN = (st) => /^(new|in_progress|reopened)$/.test(low(st));
 const READ = (m, p) => (m === 'POST' && p === '/oauth2/token')
   || (m === 'GET' && /^\/devices\/queries\/devices\/v1\?/.test(p)) || (m === 'POST' && p === '/devices/entities/devices/v2')
   || (m === 'GET' && /^\/alerts\/queries\/alerts\/v2\?/.test(p)) || (m === 'POST' && p === '/alerts/entities/alerts/v2')
-  || (m === 'GET' && /^\/policy\/combined\/(prevention\/v1|sensor-update\/v2)\?/.test(p));
+  || (m === 'GET' && /^\/policy\/combined\/(prevention\/v1|sensor-update\/v2)\?/.test(p))
+  || (m === 'GET' && /^\/data-protection\/(queries|entities)\/(policies|classifications)\/v2\?/.test(p));
 const ACT = (m, p) => (m === 'POST' && p === '/oauth2/token')
   || (m === 'POST' && /^\/devices\/entities\/devices-actions\/v2\?action_name=(contain|lift_containment)$/.test(p)) || (m === 'PATCH' && p === '/alerts/entities/alerts/v3');
 
@@ -100,7 +104,16 @@ async function readFalcon(conn, secret, o = {}) {
     const alerts = await many('/alerts/entities/alerts/v2', 'composite_ids', alertIds, 1000);
     const prevention = ((await c.get('/policy/combined/prevention/v1?limit=5000')) || {}).resources || [];
     const sensorUpdate = ((await c.get('/policy/combined/sensor-update/v2?limit=5000')) || {}).resources || [];
-    return { at: new Date(now).toISOString(), hosts, alerts, prevention, sensorUpdate };
+    // Falcon Data Protection (optional module and scope): its own failure is recorded, never fails the reading
+    let dataProtection;
+    try {
+      const ent = async (kind, idList) => { const out = []; for (let i = 0; i < idList.length; i += 100) { const q = idList.slice(i, i + 100).map((x) => 'ids=' + encodeURIComponent(x)).join('&'); out.push(...(((await c.get('/data-protection/entities/' + kind + '/v2?' + q)) || {}).resources || [])); } return out; };
+      const pol = [];
+      for (const pf of ['win', 'mac']) { const idl = (((await c.get('/data-protection/queries/policies/v2?platform_name=' + pf + '&limit=500')) || {}).resources || []).slice(0, 500); pol.push(...(await ent('policies', idl)).map((x) => Object.assign({ platform_name: pf }, x))); }
+      const cl = (((await c.get('/data-protection/queries/classifications/v2?limit=500')) || {}).resources || []).slice(0, 500);
+      dataProtection = { policies: pol, classifications: await ent('classifications', cl) };
+    } catch (e) { dataProtection = { error: s(e.message, 300), status: e.status || null }; }
+    return { at: new Date(now).toISOString(), hosts, alerts, prevention, sensorUpdate, dataProtection };
   } finally { c.logout(); }
 }
 
@@ -170,6 +183,24 @@ function analyse({ snap = null, assets = [], now = Date.now(), role = 'viewer', 
   const fNames = new Set(hosts.map((h) => shortName(h.hostname)));
   const gaps = assets.filter((a) => ['server', 'vm', 'workstation', 'laptop'].includes(a.type) && !/retired|disposed|in_stock|lost|stolen/i.test(a.status || '') && !fNames.has(shortName(a.hostname || a.name)))
     .map((a) => ({ id: s(a.id, 80), name: s(a.hostname || a.name, 120), type: s(a.type, 20), site: s(a.site || a.location, 80), owner: seePersonal ? s(a.owner, 120) : undefined }));
+  // Falcon Data Protection: the policies and the classifications they enforce (field names read tolerantly - a missing one is unknown)
+  const DPr = S.dataProtection || null, dpOn = (p) => (p.is_enabled != null ? p.is_enabled !== false : p.enabled != null ? p.enabled !== false : null);
+  const dpClass = DPr && !DPr.error ? (DPr.classifications || []).map((c) => { const pr = c.properties || {}; return { id: s(c.id, 80), name: s(c.name, 120), mode: s(pr.protection_mode, 30) || null,
+    patterns: (pr.content_patterns || []).length, labels: (pr.sensitivity_labels || []).length, file_types: (pr.file_types || []).length, web_sources: (pr.web_sources || []).length }; }) : [];
+  const cName = new Map(dpClass.map((c) => [c.id, c.name]));
+  const dpPol = DPr && !DPr.error ? (DPr.policies || []).map((p) => { const pr = p.properties || {}, cls = Array.isArray(pr.classifications) ? pr.classifications : [];
+    return { id: s(p.id, 80), name: s(p.name, 120), platform: s(p.platform_name, 10) === 'mac' ? 'Mac' : 'Windows', enabled: dpOn(p), precedence: Number.isFinite(Number(p.precedence)) ? Number(p.precedence) : null,
+      classifications: cls.slice(0, 50).map((c) => s(cName.get(typeof c === 'string' ? c : c && c.id) || (typeof c === 'string' ? c : c && (c.name || c.id)), 120)), network_inspection: pr.enable_network_inspection == null ? null : !!pr.enable_network_inspection,
+      notifications: pr.allow_notifications == null ? null : s(pr.allow_notifications, 30), host_groups: Array.isArray(p.host_groups) ? p.host_groups.length : null, description: s(p.description, 300) }; })
+    .sort((a, b) => a.platform.localeCompare(b.platform) || (a.precedence == null ? 1e9 : a.precedence) - (b.precedence == null ? 1e9 : b.precedence)) : [];
+  const data_protection = !snap ? null : !DPr ? { read: false, why: 'not read yet - it is read with the next sync' } : DPr.error ? { read: false, why: DPr.error, scope_missing: DPr.status === 424 }
+    : { read: true, policies: dpPol, classifications: dpClass, enabled: dpPol.filter((p) => p.enabled === true).length };
+  if (data_protection && data_protection.read) {
+    if (!dpPol.length) add('high', 'dp-none', 'No Falcon Data Protection policy', 'Data Protection is readable but has no policy - files with sensitive data can leave by USB, cloud, web and e-mail unchecked', 'Falcon console → Data Protection → Policies: create a policy with your classifications (pilot group first)');
+    else if (!data_protection.enabled) add('high', 'dp-disabled', 'Every Falcon Data Protection policy is disabled', dpPol.map((p) => p.name + ' (' + p.platform + ')').slice(0, 6).join(', '), 'Enable the policy for a pilot host group, then widen');
+    for (const p of dpPol.filter((x) => x.enabled !== false && !x.classifications.length)) add('medium', 'dp-empty', `Data Protection policy "${p.name}" (${p.platform}) enforces no classification`, 'A policy without a classification inspects nothing', 'Add the classifications (personal data, financial, confidential) to the policy');
+    const mon = dpClass.filter((c) => /monitor/i.test(c.mode || '')); if (mon.length) add('low', 'dp-monitor', `${mon.length} Data Protection classification(s) only monitor`, mon.slice(0, 6).map((c) => c.name).join(', '), 'Once the monitoring shows no false positives, set them to block (personal data under PDPL first)');
+  } else if (data_protection && data_protection.scope_missing) add('low', 'dp-scope', 'Falcon Data Protection policies are not readable', data_protection.why, 'Falcon console → API clients and keys → the read-only client: add "Data Protection: Read" (only if the Data Protection module is licensed)');
   // coverage, the people without EDR, machines not in the inventory, duplicates, licences to reclaim, licences bought vs in use
   const isComp = (a) => ['server', 'vm', 'workstation', 'laptop'].includes(a.type) && !/retired|disposed|in_stock|lost|stolen/i.test(a.status || '');
   const comps = assets.filter(isComp), aNames = new Set(comps.map((a) => shortName(a.hostname || a.name)));
@@ -213,7 +244,7 @@ function analyse({ snap = null, assets = [], now = Date.now(), role = 'viewer', 
     if (gaps.length) insights.push(`${gaps.length} computer(s) in the asset inventory have no sensor.`);
     if (outdated.length || rfm.length || stale.length) insights.push(`Sensor health: ${outdated.length} outdated, ${rfm.length} in reduced functionality mode, ${stale.length} not seen for 7+ days.`);
   }
-  return { at: snap ? snap.at : null, score, kpis, hosts, alerts: alerts.slice(0, 2000), policies, findings, insights, days, gaps: gaps.slice(0, 500), coverage,
+  return { at: snap ? snap.at : null, score, kpis, hosts, alerts: alerts.slice(0, 2000), policies, findings, insights, days, gaps: gaps.slice(0, 500), coverage, data_protection,
     by_platform: count(hosts, (h) => h.platform), by_type: count(hosts, (h) => h.type), by_version: count(hosts, (h) => (h.agent_version.match(/^\d+\.\d+/) || [])[0] || ''), tactics: count(open, (a) => a.tactic).slice(0, 10), top_hosts: count(open, (a) => a.host).slice(0, 10) };
 }
 

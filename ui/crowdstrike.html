@@ -33,7 +33,7 @@
   <section class="card"><h2>Hosts by platform <span class="c">click a slice</span></h2><div class="cv"><canvas id="cv-pf"></canvas></div></section>
  </div>
  <section class="card"><h2>What needs attention <span class="c" id="fc"></span></h2><div class="tw" id="find"></div></section>
- <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="alerts" class="on">Alerts</button><button type="button" data-tab="hosts">Hosts</button><button type="button" data-tab="policies">Policies</button><button type="button" data-tab="cov">Coverage &amp; licences</button><button type="button" data-tab="gaps">Without a sensor</button><button type="button" data-tab="actions">Actions <span id="nact"></span></button></div>
+ <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="alerts" class="on">Alerts</button><button type="button" data-tab="hosts">Hosts</button><button type="button" data-tab="policies">Policies</button><button type="button" data-tab="cov">Coverage &amp; licences</button><button type="button" data-tab="dp">Data protection</button><button type="button" data-tab="gaps">Without a sensor</button><button type="button" data-tab="actions">Actions <span id="nact"></span></button></div>
   <div class="flt" id="flt"></div><div class="tw" id="tab"></div></section>
  <section class="card" id="askc"><h2>Ask the AI Endpoint Security Administrator</h2><textarea id="q" placeholder="What is critical right now and what should I do first? Which servers have outdated sensors?" aria-label="Question"></textarea>
   <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Read-only tools; containment is only ever a proposal a second administrator approves.</span></div><div id="ans"></div></section>
@@ -107,6 +107,23 @@
       T.innerHTML = table(['Policy', 'Kind', 'Platform', 'Hosts', 'Enabled', 'What is weak'], V.policies.map(function (p) { var weak = p.kind === 'prevention' ? (p.off || []).join(', ') : /disabled/i.test(p.uninstall_protection) ? 'uninstall protection off' : '';
         return '<tr><td><b>' + esc(p.name) + '</b></td><td class="sm">' + esc(p.kind) + '</td><td class="sm">' + esc(p.platform) + '</td><td>' + esc(p.hosts) + '</td><td>' + (p.enabled ? '<span class="pill ok">yes</span>' : '<span class="pill high">no</span>') + '</td><td class="sm">' + (weak ? '<span style="color:#e3b341">' + esc(weak) + '</span>' : '<span class="mut">nothing switched off</span>') + (p.build ? '<div class="mut">build: ' + esc(p.build) + '</div>' : '') + '</td></tr>'; }), 'No policies read.')
         + '<p class="sm mut">Policies are changed in the Falcon console by the security team (pilot group first); this page only reads them.</p>';
+    } else if (TAB === 'dp') {
+      // Falcon Data Protection: the policies per platform and the classifications they enforce (read-only; changed in the Falcon console)
+      var DP = V.data_protection; $('flt').innerHTML = '';
+      if (!DP) T.innerHTML = '<p class="mut">Falcon is not connected or not read yet.</p>';
+      else if (!DP.read) T.innerHTML = '<div class="card" style="border-color:#f5a623"><b>Falcon Data Protection is not read.</b><p class="sm">' + esc(DP.why || '') + '</p>'
+        + (DP.scope_missing ? '<p class="sm">In the Falcon console: Support and resources → API clients and keys → the platform\'s read-only client → Edit → tick <b>Data Protection: Read</b> → Save. Only needed if your Falcon subscription includes Data Protection. The next sync (10 minutes) reads it.</p>' : '') + '</div>';
+      else {
+        var mon = (DP.classifications || []).filter(function (c) { return /monitor/i.test(c.mode || ''); }).length;
+        T.innerHTML = '<div class="k" style="margin-bottom:10px">' + tile('Policies', DP.policies.length, DP.enabled + ' enabled', !DP.policies.length || !DP.enabled ? 'bad' : 'ok') + tile('Classifications', DP.classifications.length, mon ? mon + ' only monitor' : 'what the policies look for', mon ? 'warn' : '')
+            + tile('Policies enforcing nothing', DP.policies.filter(function (p) { return p.enabled !== false && !p.classifications.length; }).length, 'no classification', DP.policies.some(function (p) { return p.enabled !== false && !p.classifications.length; }) ? 'warn' : 'ok') + '</div>'
+          + '<h3 class="sm">Policies</h3>' + table(['Policy', 'Platform', 'Enabled', 'Order', 'Classifications enforced', 'Network inspection'], DP.policies.map(function (p) {
+              return '<tr><td><b>' + esc(p.name) + '</b>' + (p.description ? '<div class="sm mut">' + esc(p.description) + '</div>' : '') + '</td><td class="sm">' + esc(p.platform) + '</td><td>' + (p.enabled === true ? '<span class="pill ok">yes</span>' : p.enabled === false ? '<span class="pill high">no</span>' : '<span class="mut">?</span>') + '</td><td class="sm">' + esc(p.precedence == null ? '–' : p.precedence)
+                + '</td><td class="sm">' + (p.classifications.length ? esc(p.classifications.join(', ')) : '<span class="pill warn">none - inspects nothing</span>') + '</td><td class="sm">' + (p.network_inspection == null ? '–' : p.network_inspection ? 'on' : 'off') + '</td></tr>'; }), 'No Data Protection policy - create one in the Falcon console (Data Protection → Policies).')
+          + '<h3 class="sm">Classifications</h3>' + table(['Classification', 'Action', 'Content patterns', 'Sensitivity labels', 'File types', 'Web sources'], DP.classifications.map(function (c) {
+              return '<tr><td><b>' + esc(c.name) + '</b></td><td>' + (c.mode ? '<span class="pill ' + (/block/i.test(c.mode) ? 'ok' : /monitor/i.test(c.mode) ? 'warn' : '') + '">' + esc(c.mode) + '</span>' : '<span class="mut">?</span>') + '</td><td>' + esc(c.patterns) + '</td><td>' + esc(c.labels) + '</td><td>' + esc(c.file_types) + '</td><td>' + esc(c.web_sources) + '</td></tr>'; }), 'No classification yet.')
+          + '<p class="sm mut">Read-only: policies and classifications are changed in the Falcon console (Data Protection), pilot group first. Personal data (PDPL) classifications should block once monitoring shows no false positives.</p>';
+      }
     } else if (TAB === 'cov') {
       // coverage and licences: every computer in IT Asset Management with or without a sensor, the people without EDR, sensors the
       // inventory does not know (an administrator adds them), duplicates and sensors unseen for 30 days (licences to reclaim)
@@ -176,7 +193,7 @@
   function fromHash() {
     var h = decodeURIComponent((location.hash || '').slice(1)); if (!h || !V) return;
     var m = /^(alert|host)=(.+)$/.exec(h); if (m) { if (m[1] === 'alert') { F.alerts = 'all'; go('alerts'); drawerAlert(m[2]); } else { go('hosts'); drawerHost(m[2]); } return; }
-    var g = h.split(':'); if (['alerts', 'hosts', 'policies', 'gaps', 'actions', 'cov'].indexOf(g[0]) < 0) return;
+    var g = h.split(':'); if (['alerts', 'hosts', 'policies', 'gaps', 'actions', 'cov', 'dp'].indexOf(g[0]) < 0) return;
     F.day = ''; F.tactic = ''; F.platform = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; if (g[0] === 'hosts') F.hosts = g[1] || ''; go(g[0]);
   }
   var HASHED = false; window.addEventListener('hashchange', fromHash);

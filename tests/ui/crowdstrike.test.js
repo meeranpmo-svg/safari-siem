@@ -17,7 +17,9 @@ const SNAP = { at: t(0.1), hosts: [host(1), host(2, { hostname: XSS }), host(3, 
     { composite_id: 'syn:ind:' + D(3) + ':a2', display_name: 'Suspicious task on the DC (synthetic)', severity: 70, severity_name: 'High', status: 'new', tactic: 'Persistence', device: { device_id: D(3), hostname: 'DC-SYN-01' }, pattern_disposition_description: 'Detection, standard detection.', created_timestamp: t(3) },
     { composite_id: 'syn:ind:' + D(6) + ':a3', display_name: 'Blocked malware (synthetic)', severity: 40, severity_name: 'Medium', status: 'closed', tactic: 'Execution', device: { device_id: D(6), hostname: 'PC-SYN-6' }, pattern_disposition_description: 'Prevention, quarantined.', created_timestamp: t(80) }],
   prevention: [{ id: 'p1', name: 'Standard (synthetic)', platform_name: 'Windows', enabled: true, prevention_settings: [{ settings: [{ id: 'QuarantineOnWrite', name: 'Quarantine on write', type: 'toggle', value: { enabled: false } }] }] }],
-  sensorUpdate: [{ id: 'u1', name: 'N-1 (synthetic)', platform_name: 'Windows', enabled: true, settings: { uninstall_protection: 'ENABLED' } }] };
+  sensorUpdate: [{ id: 'u1', name: 'N-1 (synthetic)', platform_name: 'Windows', enabled: true, settings: { uninstall_protection: 'ENABLED' } }],
+  dataProtection: { policies: [{ id: 'dp1', name: 'Personal data <b>x</b>', platform_name: 'win', is_enabled: true, precedence: 1, properties: { classifications: ['c1'], enable_network_inspection: true } }, { id: 'dp2', name: 'Empty (synthetic)', platform_name: 'mac', is_enabled: true, properties: { classifications: [] } }],
+    classifications: [{ id: 'c1', name: 'National ID (synthetic)', properties: { protection_mode: 'monitor', content_patterns: ['p'] } }] } };
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], CONN = true, LIC = null;
 function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id: 'g', name: 'NOSENSOR-SYN', type: 'laptop', status: 'in_use', owner: 'sara.user <b>x</b>' }, { id: 'h', name: 'PC-SYN-1', type: 'workstation', status: 'in_use', owner: 'omar.user' }], now: NOW, role: WHO.role, conn: CONN ? {} : null, licences: LIC });
   v.connection = CONN ? { cloud: 'eu-1', label: 'Falcon (synthetic)', by: 'syed.syn', at: t(5), action_login: false, error: null } : null; v.clouds = Object.keys(F.CLOUDS); v.action_names = F.ACTIONS; v.ai = { enabled: true };
@@ -82,6 +84,12 @@ function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id:
       ok(/over the licence/.test(await q.textContent('#tab')), 'more sensors in use than licences bought: said');
       await q.check('[data-reg="' + 'b'.repeat(31) + '3"]'); await q.click('#regsel'); await q.waitForTimeout(400);
       ok(posted.some((x) => x.url === '/api/itam/falcon/register' && x.body.ids.length === 1 && x.body.ids[0] === 'b'.repeat(31) + '3'), 'the ticked sensor added to IT Asset Management');
+      await q.close(); }
+    // Falcon Data Protection: the policies and the classifications they enforce; a policy enforcing nothing and a monitor-only classification said
+    { const q = await open(); await q.click('#tabs [data-tab="dp"]'); await q.waitForFunction(() => /Classifications/.test(document.getElementById('tab').textContent), null, { timeout: 8000 });
+      const dp = await q.textContent('#tab');
+      ok(/Policies\s*2\s*2 enabled/.test(dp) && /Personal data <b>x<\/b>/.test(dp) && !(await q.$('#tab td b b')) && /National ID \(synthetic\)/.test(dp), 'Data Protection: the policies and their classifications, escaped');
+      ok(/none - inspects nothing/.test(dp) && /monitor/.test(dp) && /1 only monitor/.test(dp), 'a policy enforcing nothing and a monitor-only classification are said');
       await q.close(); }
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open();
     ok(await p.$eval('#sync', (e) => e.hidden) && await p.$eval('#askc', (e) => e.hidden), 'a viewer cannot read now or ask');

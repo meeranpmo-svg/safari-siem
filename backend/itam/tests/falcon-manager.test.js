@@ -218,3 +218,38 @@ test('coverage and licences: computers with / without a sensor, people without E
   assert.ok(w.e.app.store.auditTail(50).some((x) => x.action === 'falcon.register' && x.detail.added === 1));
   assert.equal((await w.call('GET', '/falcon', OP)).json.coverage.not_in_inventory_count, 4);
 });
+
+test('Falcon Data Protection: policies per platform and their classifications read (read-only, allow-listed); findings; no scope said, the rest read', async () => {
+  const seen = [], S = snap();
+  const DPP = { win: [{ id: 'dpw1', name: 'Personal data (synthetic)', is_enabled: true, precedence: 1, properties: { classifications: ['c1', 'c2'], enable_network_inspection: true } }, { id: 'dpw2', name: 'Empty (synthetic)', is_enabled: true, precedence: 2, properties: { classifications: [] } }],
+    mac: [{ id: 'dpm1', name: 'Mac <b>x</b>', is_enabled: false, properties: { classifications: ['c1'] } }] };
+  const CL = [{ id: 'c1', name: 'National ID (synthetic)', properties: { protection_mode: 'block', content_patterns: ['p1'] } }, { id: 'c2', name: 'Salaries (synthetic)', properties: { protection_mode: 'monitor', file_types: ['xlsx'] } }];
+  let DP403 = false;
+  const request = async (url, o) => { const p = url.replace(/^https:\/\/api\.eu-1\.crowdstrike\.com/, ''); seen.push(o.method + ' ' + p);
+    if (p === '/oauth2/token') return { status: 201, json: { access_token: 'tok-syn' } };
+    if (/^\/data-protection\//.test(p)) { if (DP403) return { status: 403, json: {} };
+      assert.equal(o.method, 'GET', 'Data Protection is only read');
+      const q = /platform_name=(win|mac)/.exec(p); if (/queries\/policies/.test(p)) return { status: 200, json: { resources: DPP[q[1]].map((x) => x.id) } };
+      if (/entities\/policies/.test(p)) { const ids = [...p.matchAll(/ids=([^&]+)/g)].map((m) => m[1]); return { status: 200, json: { resources: [...DPP.win, ...DPP.mac].filter((x) => ids.includes(x.id)) } }; }
+      if (/queries\/classifications/.test(p)) return { status: 200, json: { resources: CL.map((c) => c.id) } };
+      if (/entities\/classifications/.test(p)) return { status: 200, json: { resources: CL } }; }
+    if (/devices\/queries|alerts\/queries/.test(p)) return { status: 200, json: { resources: [] } };
+    return { status: 200, json: { resources: [] } }; };
+  const r = await F.readFalcon({ cloud: 'eu-1' }, { client_id: '0123456789abcdef0123456789abcdef', client_secret: 'Synthetic-secret-0001-abcdef' }, { request, now: NOW });
+  assert.equal(r.dataProtection.policies.length, 3); assert.equal(r.dataProtection.classifications.length, 2);
+  assert.ok(seen.some((x) => /queries\/policies\/v2\?platform_name=win/.test(x)) && seen.some((x) => /platform_name=mac/.test(x)), 'both platforms asked');
+  assert.ok(seen.every((x) => F.READ(x.split(' ')[0], x.split(' ')[1])), 'every call on the read allow-list');
+  assert.ok(!F.READ('DELETE', '/data-protection/entities/policies/v2?ids=x') && !F.READ('PATCH', '/data-protection/entities/policies/v2?ids=x') && !F.READ('POST', '/data-protection/entities/policies/v2?x=1'), 'never a change');
+  const v = F.analyse({ snap: Object.assign({}, S, { dataProtection: r.dataProtection }), now: NOW, role: 'operator' }), D = v.data_protection;
+  assert.equal(D.read, true); assert.equal(D.enabled, 2); assert.deepEqual(D.policies.map((p) => [p.platform, p.name, p.classifications.join('+')]), [['Mac', 'Mac <b>x</b>', 'National ID (synthetic)'], ['Windows', 'Personal data (synthetic)', 'National ID (synthetic)+Salaries (synthetic)'], ['Windows', 'Empty (synthetic)', '']]);
+  const K = (k) => v.findings.filter((f) => f.kind === k);
+  assert.equal(K('dp-empty').length, 1); assert.match(K('dp-empty')[0].title, /Empty \(synthetic\)/); assert.equal(K('dp-monitor').length, 1); assert.match(K('dp-monitor')[0].why, /Salaries/); assert.equal(K('dp-none').length + K('dp-disabled').length, 0);
+  const none = F.analyse({ snap: Object.assign({}, S, { dataProtection: { policies: [], classifications: [] } }), now: NOW }); assert.equal(none.findings.filter((f) => f.kind === 'dp-none').length, 1);
+  const off = F.analyse({ snap: Object.assign({}, S, { dataProtection: { policies: [{ id: 'x', name: 'Off', is_enabled: false, properties: { classifications: ['c1'] } }], classifications: CL } }), now: NOW }); assert.equal(off.findings.filter((f) => f.kind === 'dp-disabled').length, 1);
+  // no "Data Protection: Read" scope: said, the reading of hosts / alerts / policies stands
+  DP403 = true; const r2 = await F.readFalcon({ cloud: 'eu-1' }, { client_id: '0123456789abcdef0123456789abcdef', client_secret: 'Synthetic-secret-0001-abcdef' }, { request, now: NOW });
+  assert.ok(Array.isArray(r2.hosts)); assert.match(r2.dataProtection.error, /HTTP 403/);
+  const v2 = F.analyse({ snap: Object.assign({}, S, { dataProtection: r2.dataProtection }), now: NOW }); assert.equal(v2.data_protection.read, false); assert.equal(v2.data_protection.scope_missing, true);
+  assert.match(v2.findings.find((f) => f.kind === 'dp-scope').fix, /Data Protection: Read/);
+  assert.equal(F.analyse({ snap: null, now: NOW }).data_protection, null, 'not connected: nothing claimed');
+});
