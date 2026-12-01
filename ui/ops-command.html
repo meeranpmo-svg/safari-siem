@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -32,8 +32,6 @@
   'use strict';
   var S = window.zybSoc, esc = S.esc, $ = function (i) { return document.getElementById(i); }, C = window.zybCharts;
   function itam(p) { return getJ('/api/itam' + p); }
-  // the sign-in service's configuration (administrators): read only - nothing about sign-in, 2FA or accounts is changed from here
-  function auth(p) { return getJ('/auth' + p); }
   function getJ(u) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open('GET', u); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says what happened */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || 'HTTP ' + x.status), { status: x.status })); };
     x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('not reachable'), { status: 0 })); }; x.send(); }); }
@@ -56,7 +54,7 @@
     { id: 'h3cfw', name: 'H3C switch firmware', page: 'h3c-switches.html', get: function () { return S.req('GET', '/netops/h3c/firmware'); } },
     { id: 'fwchg', name: 'FortiGate changes', page: 'fortigate-fleet.html', get: function () { return S.req('GET', '/fortimanager/changes'); } },
     // single sign-on: the identity provider and its switch (sign-in service, administrators), the AD group → role mapping and its approval (operators)
-    { id: 'sso', name: 'Single sign-on', page: 'sso-access.html', get: function () { return auth('/admin/config'); } },
+    { id: 'sso', name: 'Single sign-on', page: 'sso-access.html', get: function () { return getJ('/auth/admin/config'); } },
     { id: 'ssog', name: 'SSO access from AD', page: 'sso-access.html', get: function () { return itam('/sso-groups'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
@@ -202,26 +200,13 @@
 
     // SINGLE SIGN-ON: on / off, the provider, MFA, the AD groups mapped to each role, a mapping waiting for a second administrator.
     // Read only; local accounts and their 2FA are not touched (they stay the way in when the identity provider is down)
-    var so = R.sso, sg = R.ssog, SS = so && so.ok && so.v ? (so.v.sso || {}) : null, SG = sg && sg.ok ? sg.v : null;
-    if (on(SRC[12])) {
-      if (!SS && !SG) { if (so && so.e && so.e.status !== 403) g.push(note('sso', 'Single sign-on', why(so.e), 'sso-access.html')); else if (so && so.e && so.e.status === 403 && !(sg && sg.ok)) { /* a viewer: neither is readable - no panel */ } }
-      else if (SS && !SS.issuer && !SS.clientId) { k.sso = 'not set up'; k.ssoc = ''; k.ssos = 'local accounts with 2FA';
-        g.push(note('sso', 'Single sign-on', 'Not set up: people sign in with platform accounts and 2FA. To sign in with AD accounts: Integration Hub → Single sign-on (AD FS on premises, or Microsoft Entra ID).', 'connections.html')); }
-      else {
-        var RM = SS ? SS.roleMap || {} : (SG && SG.applied ? (SG.applied.mappings || []).reduce(function (o, m) { o[m.group] = m.role; return o; }, {}) : {}), byR = { admin: 0, operator: 0, viewer: 0 };
-        Object.keys(RM).forEach(function (x) { var r = String(RM[x]).toLowerCase(); if (byR[r] != null) byR[r]++; });
-        var nm = Object.keys(RM).length, en = SS ? !!SS.enabled : null, op = SG && SG.open;
-        k.sso = en == null ? nm + ' group(s)' : en ? 'on' : 'off'; k.ssoc = en === false ? 'warn' : en && (!nm || SS.requireMfa === false || (SS.defaultRole && SS.defaultRole !== 'none')) ? 'bad' : en ? 'ok' : '';
-        k.ssos = SS ? String(SS.provider || 'OpenID Connect') + (SS.requireMfa ? ' · MFA required' : ' · MFA not required') : 'AD groups mapped';
-        g.push(panel('sso', 'Single sign-on', k.ssoc, (SS ? (en ? 'On' : 'Not switched on') + ' · ' + String(SS.provider || 'OpenID Connect') + ' · ' : '') + nm + ' AD group(s) mapped' + (op ? ' · ' + op.id + ' ' + op.status : ''), 'sso-access.html'));
-        later.push(function () { C.ring($('c-sso'), ['Admin', 'Operator', 'Viewer'], [byR.admin, byR.operator, byR.viewer], ['crit', 'acc', 'ok'], { v: nm, l: 'AD groups mapped' }, { onClick: function () { go('sso-access.html'); } }); });
-        if (SS && en && !nm) att.push({ sev: 'high', src: 'Sign-in', t: 'Single sign-on is on but no AD group is mapped to a role - nobody can sign in with it', fix: 'Map AD groups to roles (SSO Access from AD); a second administrator approves', page: 'sso-access.html' });
-        if (SS && en && SS.requireMfa === false) att.push({ sev: 'high', src: 'Sign-in', t: 'Single sign-on does not require MFA', fix: 'Require MFA in Identity & Sign-in, and an MFA access control policy on AD FS (or Conditional Access on Entra ID)', page: 'connections.html' });
-        if (SS && en && SS.defaultRole && SS.defaultRole !== 'none') att.push({ sev: 'high', src: 'Sign-in', t: 'Anyone who signs in with single sign-on and is in no mapped group gets the ' + SS.defaultRole + ' role', fix: 'Set the default role to none: only mapped AD groups get access', page: 'connections.html' });
-        if (SS && !en) att.push({ sev: 'low', src: 'Sign-in', t: 'Single sign-on is set up (' + String(SS.provider || 'OpenID Connect') + ') but not switched on', fix: 'Test it, map the AD groups, then switch it on in the single sign-on set-up', page: 'connections.html' });
-        if (SS && SS.issuer && SS.hasSecret === false) att.push({ sev: 'medium', src: 'Sign-in', t: 'Single sign-on has no client secret stored', fix: 'Paste the AD FS shared secret / Entra client secret in the single sign-on set-up', page: 'connections.html' });
-        if (op) att.push({ sev: 'low', src: 'Sign-in', t: 'AD group mapping ' + op.id + ' ' + (op.status === 'approved' ? 'approved - waiting to be applied' : 'waiting for a second administrator'), fix: 'Proposed by ' + (op.by || '?') + '; a different administrator ' + (op.status === 'approved' ? 'applies it' : 'approves it'), page: 'sso-access.html' });
-      }
+    if (on(SRC[12]) && window.zybSso) {
+      var so = R.sso, sg = R.ssog, SU = window.zybSso.summary({ cfg: so.ok ? (so.v.sso || {}) : null, cfgErr: so.ok ? null : so.e, groups: sg.ok ? sg.v : null, groupsErr: sg.ok ? null : sg.e });
+      if (SU.show && !SU.setUp) { if (SU.tile) { k.sso = SU.tile.v; k.ssoc = SU.tile.tone; k.ssos = SU.tile.sub; } g.push(note('sso', 'Single sign-on', SU.note, SU.tile ? 'connections.html' : 'sso-access.html')); }
+      else if (SU.show) { k.sso = SU.tile.v; k.ssoc = SU.tile.tone; k.ssos = SU.tile.sub;
+        g.push(panel('sso', 'Single sign-on', k.ssoc, SU.foot, 'sso-access.html'));
+        later.push(function () { C.ring($('c-sso'), ['Admin', 'Operator', 'Viewer'], [SU.byRole.admin, SU.byRole.operator, SU.byRole.viewer], ['crit', 'acc', 'ok'], { v: SU.mapped, l: 'AD groups mapped' }, { onClick: function () { go('sso-access.html'); } }); });
+        SU.findings.forEach(function (f) { att.push({ sev: f.sev, src: 'Sign-in', t: f.t, fix: f.fix, page: f.page }); }); }
     }
 
     // the AI engineers' open work, both engines

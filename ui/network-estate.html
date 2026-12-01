@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Network Estate &amp; Licensing</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Network Estate &amp; Licensing</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Network Estate & Licensing over /api/soc/netops/estate (engine/netops/estate.js), read-only: FortiGates (FortiManager and
      standalone), switches, every FortiCare / FortiGuard licence with its end date, an explainable risk score per device, the
@@ -29,6 +29,7 @@
   <section class="card"><h2>Licence status <span class="c">FortiCare and FortiGuard</span></h2><div class="cv"><canvas id="cv-lic"></canvas></div></section>
  </div>
  <section class="card" id="fwst"><h2>Firmware status <span class="c">FortiGates and H3C switches against the target per model · upgrade plans (four-eyes, a window, verified after the upgrade)</span></h2><div id="fwsum"></div><div class="tw" id="fwm"></div><div id="fwp"></div></section>
+ <section class="card" id="ssoc" hidden><h2>Sign-in to the platform <span class="c">single sign-on with AD - read only; platform accounts with 2FA stay the way in</span></h2><div id="sso"></div></section>
  <section class="card"><h2>What the AI noticed <span class="c">AI · ML</span></h2><ul class="ins" id="ins"></ul></section>
  <section class="card"><h2>Next steps <span class="c">suggested change plans - a person proposes, a second administrator approves</span></h2><div id="sug"></div></section>
  <section class="card" id="chgc"><h2>Changes &amp; approvals <span class="c">four-eyes: the person who proposes never approves; a second administrator approves, then an operator runs it</span></h2><div id="chg"><div class="empty">Loading…</div></div></section>
@@ -76,7 +77,7 @@
       var ok = L.items.filter(function (l) { return l.days != null && l.days > 90; }).length;
       if (L.items.length) C.ring($('cv-lic'), ['Expired', '≤ 30 days', '31-90 days', 'Over 90 days', 'No date'], [L.expired, L.due30, L.due90, ok, L.items.filter(function (l) { return l.days == null; }).length], ['crit', 'warn', 'pink', 'ok', 'mute'], { v: L.items.length, l: 'licences' }, { title: 'Licence status' }); else C.empty($('cv-lic'), 'No licence read yet.');
     }
-    drawFw(v.firmware);
+    drawFw(v.firmware); loadSso();
     $('ins').innerHTML = v.noticed.length ? v.noticed.map(function (n) { return '<li><span class="dot ' + esc(n.tone) + '"></span><span>' + esc(n.text) + '</span></li>'; }).join('') : '<li class="mut">Nothing stands out: every device answers and every licence is current.</li>';
     $('sug').innerHTML = v.suggestions.length ? v.suggestions.map(function (s, i) { return '<div class="sug"><b>' + esc(s.title) + '</b><span class="mut sm">' + esc(s.note) + '</span> <a class="sm" href="' + esc(s.where) + '">Open →</a>' + (s.action && s.action.devices && s.action.devices.length && can('operator') ? ' <button type="button" class="sm" data-sugp="' + i + '">Propose this</button>' : '') + '</div>'; }).join('') : '<div class="empty">Nothing to plan now.</div>';
     $('risk').innerHTML = v.risk.length ? '<table><thead><tr><th>Device</th><th>Kind</th><th>Site</th><th>Risk</th><th>Why</th></tr></thead><tbody>' + v.risk.map(function (r) { return '<tr><td><b>' + esc(r.name) + '</b><div class="mut sm">' + esc(r.model) + '</div></td><td>' + esc(r.kind) + '</td><td>' + esc(r.site) + '</td><td>' + rk(r.risk) + '</td><td class="sm">' + r.why.map(function (w) { return esc('+' + w.points + ' ' + w.reason); }).join('<br>') + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No device carries risk now.</div>';
@@ -113,6 +114,17 @@
     $('fwp').innerHTML = F.plans.length ? '<h3 class="sm">Upgrade plans <span class="mut">' + esc(F.open) + ' open · ' + esc(F.verifying) + ' being verified' + (F.failed ? ' · ' + esc(F.failed) + ' failed' : '') + '</span></h3><table><thead><tr><th>Plan</th><th>Target</th><th>Devices</th><th>Window</th><th>State</th><th></th></tr></thead><tbody>' + F.plans.map(function (p) {
       return '<tr data-fwplan="' + esc(p.id) + '"><td><b>' + esc(p.id) + '</b><div class="mut sm">' + esc(p.vendor + (p.model ? ' · ' + p.model : '')) + '</div></td><td>' + esc(p.target) + '</td><td class="sm">' + esc(p.devices.slice(0, 6).join(', ') + (p.devices.length > 6 ? ' …' : '')) + '</td><td class="sm">' + esc(p.window ? p.window.replace('T', ' ') : '–') + '</td><td>' + pill(p.status, PS[p.status] || '')
         + (p.status === 'verifying' && p.pending.length ? '<div class="sm mut">still behind: ' + esc(p.pending.join(', ')) + '</div>' : p.status === 'proposed' ? '<div class="sm mut">waiting for a second person</div>' : '') + (p.error ? '<div class="sm" style="color:#ff7b72">' + esc(p.error) + '</div>' : '') + '</td><td><a class="sm" href="' + esc(p.page) + '">Open →</a></td></tr>'; }).join('') + '</tbody></table>' : '<p class="mut sm">No firmware upgrade plan yet - plan one on FortiGate Fleet or H3C Switch Manager → Firmware.</p>';
+  }
+  // single sign-on: who can reach the network tools with their AD account, and how safely (zyb-sso-status.js, shared with Operations Command)
+  var SSO = null;
+  function loadSso() { if (!window.zybSso) return; if (SSO) return drawSso(); window.zybSso.load().then(function (d) { SSO = window.zybSso.summary(d); drawSso(); }, function () { /* load() never rejects; nothing to show */ }); }
+  function drawSso() {
+    var u = SSO, el = $('sso'); if (!u || !u.show) { $('ssoc').hidden = true; return; } $('ssoc').hidden = false;
+    var kp = $('kp'); if (u.tile && kp && !kp.querySelector('[data-sso]')) { kp.insertAdjacentHTML('beforeend', tile('Single sign-on', u.tile.v, u.tile.sub, u.tile.tone)); var t = kp.lastElementChild; if (t) t.setAttribute('data-sso', '1'); }
+    if (!u.setUp) { el.innerHTML = '<p class="sm">' + esc(u.note) + '</p><a class="sm" href="' + (u.tile ? 'connections.html' : 'sso-access.html') + '">Open →</a>'; return; }
+    var TONE = { high: 'bad', medium: 'warn', low: 'info' };
+    el.innerHTML = '<div class="sug"><b>' + esc(u.foot) + '</b><span class="sm">' + pill(u.byRole.admin + ' admin', u.byRole.admin ? 'warn' : '') + ' ' + pill(u.byRole.operator + ' operator', 'info') + ' ' + pill(u.byRole.viewer + ' viewer', 'ok') + (u.mfa === false ? ' ' + pill('MFA not required', 'bad') : u.mfa ? ' ' + pill('MFA required', 'ok') : '') + '</span> <a class="sm" href="sso-access.html">Open →</a></div>'
+      + (u.findings.length ? '<ul class="ins">' + u.findings.map(function (f) { return '<li><span class="dot ' + esc(TONE[f.sev] || 'info') + '"></span><span>' + esc(f.t) + '<div class="mut sm">' + esc(f.fix) + ' <a href="' + esc(f.page) + '">open</a></div></span></li>'; }).join('') + '</ul>' : '<p class="mut sm">Nothing to fix in single sign-on.</p>');
   }
   function v_models() { return (V && V.models) || []; }
   function load() { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/estate'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;

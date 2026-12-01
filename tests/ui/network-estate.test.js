@@ -11,6 +11,7 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>', T0 = Date.now(), day = (d) => new Date(T0 + d * 86400000).toISOString().slice(0, 10);
 const FW = (name, o) => Object.assign({ name, serial: 'FG' + name.length, site: 'Riyadh', model: 'FortiGate-60F', firmware: '7.2.8', health: 'ok', conn: 'up', conf: 'in-sync', ha_mode: 'standalone', ha_members: [], links: [], findings: [], z: {}, res: { cpu: 20, mem: 40 },
   licences: [{ name: 'forticare', expires: day(200) }, { name: 'antivirus', expires: day(45) }] }, o || {});
+let SSOCFG = { enabled: true, provider: 'ADFS', issuer: 'https://sts.synthetic.test/adfs', clientId: 'syn', hasSecret: true, requireMfa: true, defaultRole: 'viewer', roleMap: { 'SENTRA-Net': 'operator', 'SENTRA-NetAdm': 'admin', 'SENTRA-View': 'viewer' } };
 let CONNECTED = true, WHO = { user: 'op.syn', role: 'operator' }; const POSTS = []; let FCH = [];
 const H3CFW = { kpis: { switches: 4, behind: 1, no_target: 1, open_plans: 1 }, models: [{ model: 'S5130S-28S-EI', switches: 3, releases: { R6616P01: 1, R6728: 2 }, target: 'R6728', behind: 1 }, { model: 'S6520X-30QC-EI', switches: 1, releases: { R6635: 1 }, target: null, behind: 0 }],
   plans: [{ id: 'H3FW-000001', status: 'failed', target: 'R6728', model: 'S5130S-28S-EI', names: ['SYN-ACC-A'], window: '2026-11-20T01:00', error: 'not on R6728 48 h after the upgrade: SYN-ACC-A ' + XSS }] };
@@ -28,6 +29,9 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/netops/tasks/catalogue') return j(200, { types: [{ type: 'port-shutdown', risk: 'medium' }, { type: 'port-description', risk: 'low' }] });
     if (u === '/api/soc/netops/tasks') return body((x) => j(200, { id: 'NCH-1', status: 'proposed', device: x.device }));
     if (u === '/api/soc/netops/ncm/backup') return body(() => j(200, { started: true }));
+    // single sign-on (synthetic): administrators read the sign-in configuration, operators the AD group mapping
+    if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
+    if (u === '/api/itam/sso-groups') return WHO.role === 'viewer' ? j(403, { error: 'requires operator' }) : j(200, { open: { id: 'SSG-000003', status: 'proposed', by: 'omar.syn' }, applied: { mappings: [{ group: 'SENTRA-Net', role: 'operator' }, { group: 'SENTRA-NetAdm', role: 'admin' }] } });
     if (u === '/api/soc/netops/estate') return j(200, E.createEstate(deps()).build());
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (e, d) => { if (e) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); r.end(d); }); });
@@ -56,6 +60,9 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     await p.waitForFunction(() => /FGCH-000001/.test(document.getElementById('chg').textContent), null, { timeout: 8000 });
     const pr = POSTS.find((x) => x[1] === '/api/soc/fortimanager/changes'); ok(pr && pr[2].type === 'firmware-upgrade' && pr[2].devices.join() === 'FW-SYN-JED' && pr[2].version === '7.2.8' && pr[2].window === '2026-12-05T02:00' && pr[2].rollback === 'previous image (synthetic)' && /approved FortiOS/.test(pr[2].reason), 'propose from a FortiGate row: ' + JSON.stringify(pr && pr[2]));
     ok(!(await p.$('[data-dec]')), 'an operator sees no Approve');
+    // single sign-on, operator: the AD group mapping (2 groups) and the proposal waiting; the on / off switch is for administrators
+    await p.waitForSelector('#ssoc:not([hidden])'); let so = await p.textContent('#ssoc');
+    ok(/2 AD group\(s\) mapped · SSG-000003 proposed/.test(so) && /1 admin/.test(so) && /1 operator/.test(so) && /AD group mapping SSG-000003 waiting for a second administrator/.test(so), 'SSO for an operator: ' + so.replace(/\s+/g, ' ').slice(0, 160));
     // firmware status: the tile, per vendor and model (with what FortiGuard offers), the plans of both - a hostile error stays text
     ok(/Firmware on target 4 \/ 6 2 behind/.test((await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ')), 'firmware tile: ' + (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ').slice(-80));
     const fs1 = await p.textContent('#fwst');
@@ -74,7 +81,12 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     WHO = { user: 'adm2.syn', role: 'admin' }; p = await open(); await p.waitForSelector('[data-dec]'); await p.click('[data-dec$="|approved"]'); await p.waitForSelector('[data-run]');
     ok(FCH[0].status === 'approved' && FCH[0].decided_by === 'adm2.syn', 'a second administrator approves');
     p.on('dialog', (d) => d.accept()); await p.click('[data-run]'); await p.waitForTimeout(500); ok(FCH[0].status === 'done', 'run after approval'); await p.close();
-    WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.close();
+    // single sign-on, administrator: on, provider, MFA; a default role for unmapped people is flagged
+    WHO = { user: 'adm3.syn', role: 'admin' }; p = await open(); await p.waitForSelector('#ssoc:not([hidden])'); let sa = await p.textContent('#ssoc');
+    ok(/On · ADFS · 3 AD group\(s\) mapped/.test(sa) && /MFA required/.test(sa) && /in no mapped group gets the viewer role/.test(sa) && /Single sign-on\s*on\s*ADFS · MFA required/.test(await p.$eval('#kp', (e) => e.innerText)), 'SSO for an administrator: on, provider, MFA, the default-role risk');
+    await p.close(); SSOCFG = {}; p = await open(); await p.waitForSelector('#ssoc:not([hidden])');
+    ok(/Not set up: people sign in with platform accounts and 2FA/.test(await p.textContent('#ssoc')), 'SSO not set up: how, and accounts with 2FA stay'); await p.close();
+    WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.waitForTimeout(600); ok(await p.$eval('#ssoc', (x) => x.hidden), 'a viewer: no sign-in card (neither is readable)'); await p.close();
     CONNECTED = false; p = await open(); ok(/Nothing connected yet/.test(await p.textContent('#none')) && /connect FortiManager/.test(await p.textContent('#none')), 'nothing connected: where to connect'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "network-estate.html"') && / network-estate\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
