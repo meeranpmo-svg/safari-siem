@@ -230,3 +230,31 @@ test('routes: roles (refused below admin / operator), validation errors name the
   r = await call('GET /api/soc/netops/health/types', 'viewer'); assert.equal(r.b.types.find((x) => x.type === 'servers').up, 1); assert.equal(r.b.types.find((x) => x.type === 'wlcs').unknown, 1);
   r = await call('GET /api/soc/netops/wlc', 'viewer'); assert.equal(r.b.configured, true); assert.equal(r.b.controllers[0].state, 'waiting');
 });
+
+test('where the time goes: network round trip vs service wait, the last 2 hours against the check\'s own 7 days', async (t) => {
+  // pure: learning, normal, network, service, both, down
+  const st = (o) => Object.assign({ runs: 50, uptime_pct: 100, rtt_ms: 90, wait_ms: 300, rtt_n: 50, wait_n: 50 }, o);
+  assert.equal(S.whereTime(st({ runs: 0 }), st()).verdict, null);
+  assert.equal(S.whereTime(st(), st({ rtt_n: 5, wait_n: 5 })).verdict, 'learning');
+  assert.equal(S.whereTime(st(), st()).verdict, 'normal');
+  const net = S.whereTime(st({ rtt_ms: 240 }), st()); assert.equal(net.verdict, 'network'); assert.match(net.text, /round trip 240 ms \(normally 90 ms\).*internet link/);
+  const srv = S.whereTime(st({ wait_ms: 2400 }), st()); assert.equal(srv.verdict, 'service'); assert.match(srv.text, /wait 2400 ms \(normally 300 ms\).*provider/);
+  assert.equal(S.whereTime(st({ rtt_ms: 240, wait_ms: 2400 }), st()).verdict, 'both');
+  assert.equal(S.whereTime(st({ rtt_ms: 105 }), st()).verdict, 'normal', 'a small change is not a finding');
+  assert.equal(S.whereTime(st({ uptime_pct: 20 }), st()).verdict, 'down');
+  // through real runs: a day of quick answers, then the service slows down (the server waits 130 ms) - the network does not
+  const srvH = site(), port = await listen(srvH); t.after(() => srvH.close());
+  // a clock that runs in real time from a chosen point (the timings need it to move during a request)
+  let clock = Date.parse('2026-12-01T06:00:00Z') - 3 * 86400000; let real = Date.now();
+  const at = (v) => { clock = v; real = Date.now(); };
+  const syn = S.createSynthetic({ state: await createState({ dir: tmp('sentra-syn-') }), log: quiet, resolve: async () => '127.0.0.1', now: () => clock + (Date.now() - real) });
+  syn.setSettings({ allow: ['dyn.test'] }, 'syn.admin');
+  const put = (p) => syn.put({ id: 'dyn365', name: 'Dynamics 365 (synthetic)', app: 'Dynamics 365', url: `http://dyn.test:${port}${p}`, timeout_ms: 5000 }, 'syn.admin');
+  put('/ok');
+  for (let i = 0; i < 30; i++) { const r = await syn.runNow('dyn365'); assert.equal(typeof r.ms.rtt, 'number'); assert.equal(typeof r.ms.wait, 'number'); at(clock + 2 * 3600000); }
+  put('/slow'); at(Date.parse('2026-12-01T06:00:00Z'));
+  for (let i = 0; i < 3; i++) { const r = await syn.runNow('dyn365'); assert.ok(r.ms.wait >= 120, 'the server wait is measured: ' + r.ms.wait); at(clock + 60000); }
+  const w = syn.view().checks.find((c) => c.id === 'dyn365').where;
+  assert.equal(w.verdict, 'service', JSON.stringify(w)); assert.ok(w.wait_now >= 120 && w.runs_base >= 12);
+  assert.ok(syn.detail('dyn365').recent.every((x) => 'rtt' in x && 'wait' in x), 'each run keeps its round trip and wait');
+});

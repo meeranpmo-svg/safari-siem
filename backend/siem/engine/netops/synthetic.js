@@ -21,6 +21,10 @@ const { guard: guardJob } = require('../util/errors');
  * failed) and added to an hourly aggregate (state "syn_hourly", 90 days: counts, errors, time histogram), the latest result
  * and the last 60 runs ("syn_last"), and - with ClickHouse - net_metrics rows (device "syn:<id>") like every netops metric.
  * p50 / p95 come from the hourly histogram: they are the upper bound of the bucket (marked approximate on the page).
+ * Where the time goes (whereTime, pure): every run also records the network round trip (the TCP handshake of its first request -
+ * one round trip, nothing of the application in it) and the service wait (first byte after the TLS handshake of that request -
+ * the application / its front door thinking). The last 2 hours are compared with the check's OWN previous 7 days: slower
+ * network, slower service, both, or normal - so "is it our link or the SaaS provider?" is answered with figures, not a guess.
  * Portal Apdex (portalApdex): the same Apdex over the web server access logs the Portal Traffic page reads (request time
  * from $request_time; a 5xx answer is frustrated). Nothing is estimated: no request time in the log format = no Apdex.
  */
@@ -94,14 +98,29 @@ function pctl(hist, q) {
 }
 function sum(rows) {
   const o = { n: 0, s: 0, t: 0, f: 0, err: 0, ms: 0, ok_n: 0, hist: new Array(HIST.length + 1).fill(0) };
-  for (const r of rows) { o.n += r.n; o.s += r.s; o.t += r.t; o.f += r.f; o.err += r.err; o.ms += r.ms || 0; o.ok_n += r.ok_n || 0; (r.hist || []).forEach((v, i) => { o.hist[i] += v; }); }
+  for (const r of rows) { o.n += r.n; o.s += r.s; o.t += r.t; o.f += r.f; o.err += r.err; o.ms += r.ms || 0; o.ok_n += r.ok_n || 0; (r.hist || []).forEach((v, i) => { o.hist[i] += v; });
+    o.rtt_s = (o.rtt_s || 0) + (r.rtt_s || 0); o.rtt_n = (o.rtt_n || 0) + (r.rtt_n || 0); o.wait_s = (o.wait_s || 0) + (r.wait_s || 0); o.wait_n = (o.wait_n || 0) + (r.wait_n || 0); }
   return o;
 }
 function stats(a) {
-  if (!a || !a.n) return { runs: 0, apdex: null, rating: null, uptime_pct: null, error_rate_pct: null, avg_ms: null, p50_ms: null, p95_ms: null, satisfied: 0, tolerating: 0, frustrated: 0 };
+  if (!a || !a.n) return { runs: 0, apdex: null, rating: null, uptime_pct: null, error_rate_pct: null, avg_ms: null, p50_ms: null, p95_ms: null, satisfied: 0, tolerating: 0, frustrated: 0, rtt_ms: null, wait_ms: null };
   const sc = apdex(a);
   return { runs: a.n, apdex: sc, rating: rating(sc), uptime_pct: Math.round((a.n - a.err) / a.n * 10000) / 100, error_rate_pct: Math.round(a.err / a.n * 10000) / 100,
-    avg_ms: a.ok_n ? Math.round(a.ms / a.ok_n) : null, p50_ms: pctl(a.hist, 0.5), p95_ms: pctl(a.hist, 0.95), satisfied: a.s, tolerating: a.t, frustrated: a.f };
+    avg_ms: a.ok_n ? Math.round(a.ms / a.ok_n) : null, p50_ms: pctl(a.hist, 0.5), p95_ms: pctl(a.hist, 0.95), satisfied: a.s, tolerating: a.t, frustrated: a.f,
+    rtt_ms: a.rtt_n ? Math.round(a.rtt_s / a.rtt_n) : null, wait_ms: a.wait_n ? Math.round(a.wait_s / a.wait_n) : null, rtt_n: a.rtt_n || 0, wait_n: a.wait_n || 0 };
+}
+// the last 2 hours against the check's own 7 days before: which part got slower - the network round trip or the service wait
+function whereTime(now, base) {
+  const out = { verdict: null, text: '', rtt_now: now.rtt_ms, rtt_base: base.rtt_ms, wait_now: now.wait_ms, wait_base: base.wait_ms, runs_now: now.runs, runs_base: base.runs };
+  if (!now.runs) return out;
+  if (now.uptime_pct != null && now.uptime_pct < 50) return Object.assign(out, { verdict: 'down', text: 'Failing in the last 2 hours (' + now.uptime_pct + ' % of runs passed) - see the error of the last run' });
+  if (!now.rtt_n || !now.wait_n || base.rtt_n < 12 || base.wait_n < 12) return Object.assign(out, { verdict: 'learning', text: 'Learning its normal: at least a day of runs is needed to compare' });
+  const netUp = now.rtt_ms > base.rtt_ms * 1.5 && now.rtt_ms - base.rtt_ms >= 20, srvUp = now.wait_ms > base.wait_ms * 1.5 && now.wait_ms - base.wait_ms >= 100;
+  const f = (a, b, w) => w + ' ' + a + ' ms (normally ' + b + ' ms)';
+  if (netUp && srvUp) return Object.assign(out, { verdict: 'both', text: 'Both slower: ' + f(now.rtt_ms, base.rtt_ms, 'network round trip') + ', ' + f(now.wait_ms, base.wait_ms, 'service wait') });
+  if (netUp) return Object.assign(out, { verdict: 'network', text: 'The network is slower: ' + f(now.rtt_ms, base.rtt_ms, 'round trip') + ' - check the internet link, SD-WAN path and packet loss; the service itself answers as usual (' + now.wait_ms + ' ms)' });
+  if (srvUp) return Object.assign(out, { verdict: 'service', text: 'The service is slower: ' + f(now.wait_ms, base.wait_ms, 'wait') + ' - the provider\'s side; the network round trip is normal (' + now.rtt_ms + ' ms) - open a ticket with the provider with these figures' });
+  return Object.assign(out, { verdict: 'normal', text: 'As usual: round trip ' + now.rtt_ms + ' ms, service wait ' + now.wait_ms + ' ms' });
 }
 
 /* ---------------- links (transaction steps follow a link by its text) */
@@ -246,7 +265,9 @@ function createSynthetic({ state, config, log, ch, now, resolve, lookup } = {}) 
       const tS = clock(); let r, hops = 0;
       for (;;) {
         r = await fetchOnce(u, i === 0 && steps.length === 1 ? c.method : 'GET', c, clock());
-        if (hops === 0) { if (i === 0) { out.ms = { dns: r.ms.dns, connect: r.ms.connect, tls: r.ms.tls }; } }
+        if (hops === 0) { if (i === 0) { out.ms = { dns: r.ms.dns, connect: r.ms.connect, tls: r.ms.tls,
+          // the network round trip (TCP handshake) and the service wait (first byte after the handshakes) of the very first request
+          rtt: r.ms.connect != null ? r.ms.connect : null, wait: r.ms.ttfb != null ? Math.max(0, r.ms.ttfb - (r.ms.connect || 0) - (r.ms.tls || 0)) : null }; } }
         if (r.cert && !out.cert) out.cert = r.cert;
         if (r.error || !(r.status >= 300 && r.status < 400 && r.location && c.follow_redirects !== false)) break;
         if (++hops > (c.max_redirects == null ? 5 : c.max_redirects)) { r.error = 'more than ' + c.max_redirects + ' redirects'; break; }
@@ -276,14 +297,15 @@ function createSynthetic({ state, config, log, ch, now, resolve, lookup } = {}) 
   function record(c, r) {
     const hour = Math.floor(r.at / HOUR) * HOUR, id = c.id + ':' + hour, h = hourly.get(id) || { id, check: c.id, hour, n: 0, s: 0, t: 0, f: 0, err: 0, ms: 0, ok_n: 0, hist: new Array(HIST.length + 1).fill(0) };
     const x = Object.assign({}, h, { hist: h.hist.slice() });
-    x.n++; x[r.apdex]++; if (!r.ok) x.err++; else { x.ms += r.ms.total; x.ok_n++; x.hist[bucketOf(r.ms.total)]++; }
+    x.n++; x[r.apdex]++; if (!r.ok) x.err++; else { x.ms += r.ms.total; x.ok_n++; x.hist[bucketOf(r.ms.total)]++;
+      if (r.ms.rtt != null) { x.rtt_s = (x.rtt_s || 0) + r.ms.rtt; x.rtt_n = (x.rtt_n || 0) + 1; } if (r.ms.wait != null) { x.wait_s = (x.wait_s || 0) + r.ms.wait; x.wait_n = (x.wait_n || 0) + 1; } }
     hourly.put(x);
     const prev = last.get(c.id) || { id: c.id, recent: [] };
-    const recent = [{ at: r.at, ok: r.ok, ms: r.ms.total, status: r.status || 0, apdex: r.apdex }].concat(prev.recent || []).slice(0, 60);
+    const recent = [{ at: r.at, ok: r.ok, ms: r.ms.total, rtt: r.ms.rtt == null ? null : r.ms.rtt, wait: r.ms.wait == null ? null : r.ms.wait, status: r.status || 0, apdex: r.apdex }].concat(prev.recent || []).slice(0, 60);
     last.put({ id: c.id, last: r, recent, cert: r.cert || prev.cert || null });
     if (ch) {
       const ts = Math.floor(r.at / 1000), rows = [], add = (metric, v) => { if (v != null && Number.isFinite(Number(v))) rows.push({ ts, device: 'syn:' + c.id, site: c.app || '', key: '', metric, value: Number(v) }); };
-      add('syn_up', r.ok ? 1 : 0); add('syn_total_ms', r.ms.total); add('syn_ttfb_ms', r.ms.ttfb); add('syn_dns_ms', r.ms.dns); add('syn_connect_ms', r.ms.connect); add('syn_tls_ms', r.ms.tls);
+      add('syn_up', r.ok ? 1 : 0); add('syn_total_ms', r.ms.total); add('syn_rtt_ms', r.ms.rtt); add('syn_wait_ms', r.ms.wait); add('syn_ttfb_ms', r.ms.ttfb); add('syn_dns_ms', r.ms.dns); add('syn_connect_ms', r.ms.connect); add('syn_tls_ms', r.ms.tls);
       if (r.cert) add('syn_cert_days', r.cert.days_left);
       ch.insertRows(db + '.net_metrics', rows).catch((e) => L.every('synthetic-metrics', 60000, 'warn', 'synthetic metrics insert failed', { err: e.message }));
     }
@@ -320,7 +342,8 @@ function createSynthetic({ state, config, log, ch, now, resolve, lookup } = {}) 
     return { id: c.id, name: c.name, app: c.app || '', url: c.url, method: c.method, steps: (c.steps || []).length, step_list: c.steps || [], enabled: c.enabled !== false, interval_s: c.interval_s, apdex_t_ms: c.apdex_t_ms, timeout_ms: c.timeout_ms,
       expect_status: c.expect_status, expect_text: c.expect_text || '', follow_redirects: c.follow_redirects !== false, max_redirects: c.max_redirects, tls_verify: c.tls_verify !== false, cert_warn_days: c.cert_warn_days,
       status, last: r ? { at: r.at, ok: r.ok, status: r.status || 0, error: r.error || '', ms: r.ms, redirects: r.redirects || 0, blocked: !!r.blocked } : null,
-      cert: cert ? Object.assign({ state: certState }, cert) : null, d1, d7, d30, recent: (l.recent || []).slice(0, 30).reverse() };
+      cert: cert ? Object.assign({ state: certState }, cert) : null, d1, d7, d30, recent: (l.recent || []).slice(0, 30).reverse(),
+      where: whereTime(stats(windowOf(c.id, Math.floor((t - 2 * HOUR) / HOUR) * HOUR)), stats(sum(hourly.all((h) => h.check === c.id && h.hour >= t - 7 * DAY - 2 * HOUR && h.hour < Math.floor((t - 2 * HOUR) / HOUR) * HOUR)))) };
   }
   function view() {
     const t = clock(), rows = checks.all().map((c) => rowOf(c, t)).sort((a, b) => ({ down: 0, degraded: 1, pending: 2, up: 3 }[a.status] - { down: 0, degraded: 1, pending: 2, up: 3 }[b.status]) || a.name.localeCompare(b.name));
@@ -378,4 +401,4 @@ function createSynthetic({ state, config, log, ch, now, resolve, lookup } = {}) 
   };
 }
 
-module.exports = { createSynthetic, decide, parseAllow, never, isPrivate, classify, apdex, rating, pctl, stats, sum, bucketOf, findLink, normSteps, validUrl, HIST, DEFAULTS };
+module.exports = { whereTime, createSynthetic, decide, parseAllow, never, isPrivate, classify, apdex, rating, pctl, stats, sum, bucketOf, findLink, normSteps, validUrl, HIST, DEFAULTS };

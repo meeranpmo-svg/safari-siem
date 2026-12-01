@@ -17,6 +17,7 @@ const CHECKS = [
     status: 'up', last: { at: T0, ok: true, status: 200, error: '', ms: { dns: 12, connect: 20, tls: 40, ttfb: 180, total: 230 }, redirects: 0 }, cert: { state: 'ok', days_left: 210, issuer: 'SYN CA', subject: 'portal.syn.test', valid_to: T0 + 210 * 86400000, authorized: true }, d1, d7: d1, d30: d1, recent: [] },
   { id: 'syn-claims', name: '<img src=x onerror=alert(1)>', app: 'SYN Claims', url: 'https://claims.syn.test/', method: 'GET', steps: 2, step_list: [{ url: 'https://claims.syn.test/' }, { link_text: 'Motor claims', expect_text: 'Status' }], enabled: true, interval_s: 300, apdex_t_ms: 800, timeout_ms: 10000, expect_status: [], expect_text: '', follow_redirects: true, max_redirects: 5, tls_verify: true, cert_warn_days: 30,
     status: 'down', last: { at: T0, ok: false, status: 503, error: 'step 2: HTTP 503', ms: { dns: 10, connect: 15, tls: 30, ttfb: 900, total: 1200 }, redirects: 1 }, cert: { state: 'expiring', days_left: 9, issuer: 'SYN CA', subject: 'claims.syn.test', valid_to: T0 + 9 * 86400000, authorized: true },
+    where: { verdict: 'service', text: 'The service is slower: wait 2400 ms (normally 300 ms) - the provider\'s side', rtt_now: 92, rtt_base: 90, wait_now: 2400, wait_base: 300, runs_now: 24, runs_base: 2000 },
     d1: S({ runs: 288, apdex: 0.61, rating: 'poor', uptime_pct: 96.5, error_rate_pct: 3.5, p50_ms: 750, p95_ms: 3000, satisfied: 150, tolerating: 52, frustrated: 86 }), d7: S({ uptime_pct: 99.2 }), d30: S({ uptime_pct: 99.6 }), recent: [] },
   { id: 'syn-new', name: 'SYN Intranet', app: '', url: 'http://intranet.syn.test/', method: 'HEAD', steps: 0, step_list: [], enabled: true, interval_s: 600, apdex_t_ms: 500, timeout_ms: 10000, expect_status: [], expect_text: '', follow_redirects: true, max_redirects: 5, tls_verify: true, cert_warn_days: 30,
     status: 'pending', last: null, cert: null, d1: S(), d7: S(), d30: S(), recent: [] }];
@@ -55,7 +56,7 @@ let ROLE = 'admin', EMPTY = false, MISSING = false; const CALLS = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/dashboards/';
   const { chromium } = require(process.env.PLAYWRIGHT || 'playwright');
   const browser = await chromium.launch(), errs = [];
-  const open = async () => { const p = await browser.newPage({ viewport: { width: 1500, height: 950 } }); p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => { if (/Delete this check/.test(d.message())) return d.accept(); errs.push('dialog ' + d.message()); d.dismiss(); }); await p.goto(base + 'synthetic.html?standalone=1'); return p; };
+  const open = async () => { const p = await browser.newPage({ viewport: { width: 1500, height: 950 } }); p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => { if (/Delete this check|allowed hosts\?/.test(d.message())) return d.accept(); errs.push('dialog ' + d.message()); d.dismiss(); }); await p.goto(base + 'synthetic.html?standalone=1'); return p; };
   const txt = (p, sel) => p.evaluate((s) => (document.querySelector(s) || {}).textContent || '', sel);
   try {
     let p = await open(); await p.waitForSelector('#chk tr[data-id]');
@@ -76,6 +77,7 @@ let ROLE = 'admin', EMPTY = false, MISSING = false; const CALLS = [];
     await p.click('#chk tr[data-id="syn-claims"] td:nth-child(3)'); await p.waitForFunction(() => /Last 48 hours/.test((document.getElementById('zd-b') || {}).textContent || ''));
     const dr = await txt(p, '#zd-b');
     ok(/Server \(first byte\)/.test(dr) && /Daily \(30 days\)/.test(dr) && /2026-11-12/.test(dr) && /motor/.test(dr) && /HTTP 503/.test(dr), 'drawer: breakdown, steps, daily: ' + dr.slice(0, 200));
+    ok(/Where the time goes/.test(dr) && /service slower/.test(dr) && /wait 2400 ms \(normally 300 ms\)/.test(dr) && /92 ms now · 90 ms normally/.test(dr), 'drawer: where the time goes - network vs service');
     ok((await p.$$('#zd-b svg rect')).length > 20 && (await p.$$('#zd-b svg circle')).length > 20, 'hourly chart drawn');
     await p.evaluate(() => document.querySelector('#zd-b [data-a="run"]').click()); await p.waitForTimeout(300);
     ok(CALLS.some((c) => c.m === 'POST' && /synthetic\/checks\/syn-claims\/run$/.test(c.u)), 'Run now from the drawer');
@@ -96,6 +98,12 @@ let ROLE = 'admin', EMPTY = false, MISSING = false; const CALLS = [];
     await p.click('#cf button[type=submit]'); await p.waitForTimeout(300);
     const post = CALLS.filter((c) => c.m === 'POST' && /synthetic\/checks$/.test(c.u)).pop();
     ok(post && post.b.name === 'SYN Motor quote' && post.b.method === 'GET' && JSON.stringify(post.b.steps) === JSON.stringify([{ url: 'https://quote.syn.test/' }, { link_text: 'Motor', expect_text: 'Get a quote' }]) && post.b.id === undefined, 'add check with steps: ' + JSON.stringify(post && post.b));
+    // the ready-made Dynamics 365 checks: a wrong address refused in the page; the allowed hosts added after confirmation; two checks
+    await p.fill('#dynh', 'example.com'); await p.click('[data-a="dyn"]'); await p.waitForTimeout(200); ok(/A Dynamics 365 address/.test(await txt(p, '.toast:last-of-type')), 'not a Dynamics address: refused');
+    const b4 = CALLS.length; await p.fill('#dynh', 'https://safari-syn.operations.dynamics.com/?cmp=1'); await p.click('[data-a="dyn"]'); await p.waitForTimeout(600);
+    const dc = CALLS.slice(b4), dput = dc.find((c) => c.m === 'PUT'), dposts = dc.filter((c) => c.m === 'POST' && /synthetic\/checks$/.test(c.u));
+    ok(dput && dput.b.allow.join() === '*.syn.test,*.dynamics.com,login.microsoftonline.com', 'the allowed hosts get Dynamics and the Microsoft sign-in: ' + JSON.stringify(dput && dput.b));
+    ok(dposts.length === 2 && dposts[0].b.url === 'https://safari-syn.operations.dynamics.com/' && dposts[0].b.follow_redirects === false && dposts[0].b.expect_status.join() === '200,302' && dposts[0].b.method === 'GET' && /openid-configuration$/.test(dposts[1].b.url), 'two checks: the Dynamics front door (redirect not followed) and the Microsoft sign-in');
     const before = CALLS.length;
     await p.fill('#cf [name=name]', 'x'); await p.fill('#cf [name=url]', 'https://quote.syn.test/'); await p.fill('#cf [name=steps]', 'post https://quote.syn.test/form'); await p.click('#cf button[type=submit]'); await p.waitForTimeout(300);
     ok(CALLS.slice(before).every((c) => !(c.m === 'POST' && /synthetic\/checks$/.test(c.u))) && /starts with "url" or "link"/.test(await txt(p, '.toast:last-of-type')), 'a step that is not url / link is refused in the page');
