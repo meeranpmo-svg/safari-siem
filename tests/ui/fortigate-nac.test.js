@@ -8,11 +8,12 @@
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node fortigate-nac.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
+const falconAsked = [];
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 let USER = 'op.syn', ROLE = 'operator', EMPTY = true, DEC = [], AION = true, SIEMUP = true; const siemQ = [];
 const E = (mac, risk, reasons, o) => Object.assign({ mac, ip: '10.7.0.5', host: 'PC-' + mac.slice(-2), os: 'Windows', hw: 'Dell', user: '', site: 'Site 7', fortigate: 'FGT-S7', last_seen: '2026-11-25T11:00:00Z', risk, reasons, notes: [], authorised: false, quarantine: null }, o);
 const VIEW = () => ({ connected: true, learning: false, sources: { fortigate: 2, switch_ports: 3, switches: 1 }, total: EMPTY ? 0 : 3, sites: [{ site: 'Site 7', endpoints: 3, risky: 1, exposure: 33 }], decisions: DEC,
-  endpoints: EMPTY ? [] : [E('aa:00:00:00:00:01', 65, [{ points: 35, code: 'two-sites', why: 'at FGT-S7 and FGT-S8 within 30 min <img src=x onerror=alert(1)>' }, { points: 30, code: 'identity', why: 'reported as windows and then linux' }], { sw: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vlan: '20', desc: 'PRINTER', shared: 1 }, quarantine_steps: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vendor: 'H3C Comware', lines: ['system-view', 'interface GE1/0/4', 'port access vlan 999', 'quit', 'save'], note: 'moves the port to quarantine VLAN 999' } }), E('aa:00:00:00:00:02', 10, [{ points: 10, code: 'unauthorised', why: 'seen for 20 days' }]), E('aa:00:00:00:00:03', 0, [], { authorised: true, host: 'PRINTER' })] });
+  endpoints: EMPTY ? [] : [E('aa:00:00:00:00:01', 65, [{ points: 35, code: 'two-sites', why: 'at FGT-S7 and FGT-S8 within 30 min <img src=x onerror=alert(1)>' }, { points: 30, code: 'identity', why: 'reported as windows and then linux' }], { sw: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vlan: '20', desc: 'PRINTER', shared: 1 }, quarantine_steps: { switch: 'SW-2F-SYN', port: 'GE1/0/4', vendor: 'H3C Comware', lines: ['system-view', 'interface GE1/0/4', 'port access vlan 999', 'quit', 'save'], note: 'moves the port to quarantine VLAN 999' } }), E('aa:00:00:00:00:02', 10, [{ points: 10, code: 'unauthorised', why: 'seen for 20 days' }]), E('aa:00:00:00:00:03', 0, [], { authorised: true, host: 'PRINTER', os: 'Printer firmware' })] });
 const posts = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -30,6 +31,7 @@ const posts = [];
       return json(200, { total: 1, items: [{ id: 'DI-9', engineer: 'nac', severity: 'high', title: 'aa:00:00:00:00:01 at two sites at once <img src=x onerror=alert(3)>', target: 'aa:00:00:00:00:01', status: 'open' }] }); }
     if (u === '/api/soc/netops/fortigate-admin/ask') return body(() => { DEC.unshift({ id: 'NAC-00009', mac: 'aa:00:00:00:00:01', action: 'quarantine', reason: 'cloned MAC (synthetic)', status: 'proposed', proposed_by: 'ai:security-admin', requested_by: USER });
       json(200, { answer: 'aa:00:00:00:00:01 is at two sites within 30 minutes <img src=x onerror=alert(4)>', proposed: ['NAC-00009'] }); });
+    if (u === '/api/itam/falcon/presence') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); falconAsked.push(q.machines); json(200, { connected: true, machines: q.machines.map((m) => (m.name === 'PC-01' ? { state: 'protected', why: 'online' } : { state: 'none', why: 'no sensor <b>x</b>' })) }); }); return; }
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
   });
@@ -41,6 +43,11 @@ const posts = [];
   const toast = async (p) => { await p.waitForSelector('.toast', { timeout: 8000 }); const t = await p.$$eval('.toast', (x) => x.map((e) => e.textContent).join(' | ')); await p.$$eval('.toast', (x) => x.forEach((e) => e.remove())); return t; };
   let p = await open(); await p.waitForFunction(() => /Device detection/.test(document.body.innerText)); ok(true, 'empty state says what to switch on'); await p.close();
   EMPTY = false; p = await open(); await p.waitForSelector('#body table');
+  // the CrowdStrike Falcon sensor of each computer the FortiGates see; a printer is not asked
+  await p.waitForFunction(() => document.querySelectorAll('#body [data-edr-n] .zedr').length === 2, null, { timeout: 10000 }).catch(() => { /* checked below */ });
+  ok((await p.$$eval('#body thead th', (L) => L.map((x) => x.textContent))).join(',').includes('SIEM,Falcon'), 'a Falcon column after SIEM');
+  ok(/● Falcon/.test(await p.$eval('#body [data-edr-n="PC-01"]', (e) => e.textContent).catch(() => '')) && /No Falcon sensor/.test(await p.$eval('#body [data-edr-n="PC-02"]', (e) => e.textContent).catch(() => '')), 'a protected PC, a PC without a sensor');
+  ok(!(await p.$('[data-edr-n="PRINTER"]')) && falconAsked.flat().every((m) => m.name !== 'PRINTER') && !(await p.$('#body [data-edr-n] b')), 'a printer is not asked; why escaped');
   // SIEM: does each endpoint send logs - sending, stopped, or a neutral "no logs" (most endpoints are not expected to)
   await p.waitForFunction(() => /\d+ \/ \d+/.test((document.querySelector('#siemt .v') || {}).textContent || ''));
   const sc = await p.$$eval('#body tbody tr', (L) => L.map((r) => r.cells[0].querySelector('b').textContent + '|' + r.cells[1].innerText.replace(/\s+/g, ' ').trim()));
