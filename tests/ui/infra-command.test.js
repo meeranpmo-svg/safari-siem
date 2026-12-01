@@ -12,7 +12,7 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-infra.js'), 'utf8'))(win);
 const BASE = win.ZYB_POC[0].data();
-let WHO = { user: 'nora.poc', role: 'operator' }, posted = [], NOAZ = false, SIEMUP = true; const siemAsked = [];
+let WHO = { user: 'nora.poc', role: 'operator' }, posted = [], NOAZ = false, SIEMUP = true; const siemAsked = [], falconAsked = [];
 function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].title += ' ' + XSS; v.stack[0].host.vms[0].name += ' ' + XSS; if (NOAZ) { v.sources.azure = false; v.cloud = []; } return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -22,6 +22,7 @@ function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].tit
     // connected to the SIEM or not: hosts whose name ends in an odd digit send logs, VMs never, Azure VMs are set up but silent (synthetic)
     if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { if (!SIEMUP) return json(502, { error: 'down' }); let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemAsked.push(q);
       json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, /HV0[13579]$/.test(x.name) ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 900 } : /^AZ-|^HQ-ERP-01$/.test(x.name) ? { state: 'registered', why: 'set up <b>x</b>' } : { state: 'none', why: 'no log in 30 days' })) }); }); return; }
+    if (u.pathname === '/api/itam/falcon/presence') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); falconAsked.push(q.machines); json(200, { connected: true, machines: q.machines.map((m) => (/HV0[1-4]$/.test(m.name) ? { state: 'protected', why: 'online' } : /^AZ-/.test(m.name) ? { state: 'none', why: 'no sensor <b>x</b>' } : { state: 'stale', why: 'not seen for 40 days' })) }); }); return; }
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -65,6 +66,12 @@ function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].tit
     ok(/JEDHV01 SIEM connected/.test(await txt(p, '#orph')) && /JEDHV02 not in SIEM/.test(await txt(p, '#orph')), 'hosts without hardware: a SIEM column');
     const st = await txt(p, '#siemt'); ok(/Sending to SIEM \d+ \/ \d+ \d+ not sending logs/.test(st), 'the tile: ' + st);
     await p.selectOption('#fs', 'risk'); ok(/SIEM (connected|set up|not in SIEM)/.test(await p.textContent('#lanes')) && !/SIEM …/.test(await p.textContent('#lanes')), 'a filter redraw keeps the SIEM state'); await p.close();
+    // the CrowdStrike Falcon sensor beside the SIEM state: hosts, Azure VMs, hosts without hardware; asked once
+    const fa0 = falconAsked.length; p = await open(); await p.waitForFunction(() => document.querySelectorAll('[data-edr-n] .zedr').length > 3, null, { timeout: 15000 });
+    ok(/● Falcon/.test(await p.textContent('#lanes')) && /No Falcon sensor/.test(await p.textContent('#az')) && /Falcon stale/.test(await p.textContent('#lanes')) && /JEDHV01 .*● Falcon/.test(await txt(p, '#orph')), 'Falcon: hosts protected or stale, an Azure VM without a sensor, hosts without hardware too');
+    ok(falconAsked.length === fa0 + 1 && falconAsked[fa0].length === 24 && !(await p.$('#az [data-edr-n] b')), 'asked once; why escaped');
+    ok((await p.$$eval('#orph th', (L) => L.map((x) => x.textContent))).includes('SIEM · Falcon'), 'the column named SIEM · Falcon');
+    await p.close();
     SIEMUP = false; p = await open(); await p.waitForFunction(() => /SIEM unknown/.test(document.getElementById('lanes').textContent));
     ok(!/not in SIEM/.test(await p.textContent('#lanes')) && /\?/.test(await txt(p, '#siemt .v')), 'the SIEM not answering: unknown, never "not in SIEM"'); await p.close(); SIEMUP = true;
     p = await open();
