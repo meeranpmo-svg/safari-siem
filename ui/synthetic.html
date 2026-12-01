@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic Monitoring &amp; Apdex</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic Monitoring &amp; Apdex</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-dyn-perf.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0B0C10;--panel:#13151B;--raise:#1A1D25;--border:#2E3440;--edge:#252933;--text:#ECEEF2;--title:#fff;--mute:#8C93A1;--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--info:#79b8ff;--acc:#a371f7;--accent:#D7262D}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -28,6 +28,7 @@ form.fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}form
 </style></head><body><main>
 <div class="top"><div><div class="eb">Applications · digital experience</div><h1>Synthetic Monitoring &amp; Apdex</h1></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="refresh">⟳ Refresh</button></div>
 <div class="k" id="kpi"><div class="t"><div class="l">Loading</div><div class="v">…</div></div></div>
+<section class="card" id="dyc" hidden><h2>Dynamics 365 - outside and inside</h2><p class="d">The front door as these checks see it (network round trip and service wait against their own 7 days) beside the forms inside Dynamics (form-load speed from its telemetry against their own 7 days) - together they say where a slowdown is. Counts only.</p><div id="dy"></div></section>
 <div class="tabs" role="tablist"><button type="button" role="tab" aria-selected="true" data-tab="chk">Checks</button><button type="button" role="tab" aria-selected="false" data-tab="app">Applications</button><button type="button" role="tab" aria-selected="false" data-tab="crt">Certificates</button><button type="button" role="tab" aria-selected="false" data-tab="por">Portal Apdex</button><button type="button" role="tab" aria-selected="false" data-tab="set" id="tab-set" hidden>Settings &amp; checks</button></div>
 <section id="t-chk" role="tabpanel" class="card"><div class="f"><input type="search" id="q" placeholder="Search check, application, URL" aria-label="Search"><select id="fst" aria-label="Status"><option value="">All statuses</option><option value="down">Down</option><option value="degraded">Degraded</option><option value="up">Up</option><option value="pending">Not run yet</option></select></div><div class="tw" id="chk"></div>
   <p class="note">Apdex = (satisfied + tolerating / 2) / runs, against each check's threshold T: satisfied up to T, tolerating up to 4 T, frustrated above or failed. p50 / p95 are read from an hourly histogram (≈ the upper bound of the bucket).</p></section>
@@ -65,13 +66,33 @@ form.fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}form
 
   function load(){return req('GET','/synthetic').then(function(v){V=v;if(v.role&&RANK[v.role]!=null&&RANK[v.role]>(RANK[ROLE]||0))ROLE=v.role;draw();$('up').textContent='updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});})
     .catch(function(e){$('kpi').innerHTML='';$('chk').innerHTML='<p class="err">'+esc(e.status===404?'Synthetic monitoring is not installed in the SIEM engine yet - run the update (update-platform.ps1).':e.status===403?'Your role cannot read synthetic monitoring.':e.message)+'</p>';});}
+  // Dynamics 365 outside (the synthetic check's whereTime) and inside (zybDynPerf: form loads against their own normal) → one verdict
+  var DP=null,DPAT=0;
+  function loadDp(){if(!window.zybDynPerf||Date.now()-DPAT<300000)return;DPAT=Date.now();window.zybDynPerf.load().then(function(v){DP=v;drawDy();});}
+  function drawDy(){var C=((V&&V.checks)||[]).filter(function(c){return /dynamics 365/i.test(c.app||'')||/\.dynamics\.com/i.test(c.url||'');}),front=C.filter(function(c){return /\.dynamics\.com/i.test(c.url||'');})[0]||C[0]||null,S=DP&&window.zybDynPerf?window.zybDynPerf.summary(DP):null;
+    if(!front&&!S){$('dyc').hidden=true;return;}$('dyc').hidden=false;
+    var w=front&&front.where||{},fv=front?(front.status==='down'?'down':w.verdict||'learning'):null,iw=S&&S.configured?S.where:null,v;
+    if(fv==='down')v=['bad','Dynamics 365 is failing from here: '+((front.last&&front.last.error)||'the check failed')+' - the path or Microsoft, before any form is involved.'];
+    else if(iw==='everything'&&(fv==='network'||fv==='both'))v=['bad','The network path: the front-door round trip and every form are slower together - check the link and the FortiGate on Dynamics 365 Slowness - Fix.'];
+    else if(iw==='everything'&&fv==='service')v=['bad','Microsoft\'s service: the front door waits longer and every form is slower, while the round trip is as usual - raise it with Microsoft with these figures.'];
+    else if(iw==='everything'&&fv==='normal')v=['warn','Inside Dynamics, not the path: the front door answers at its usual speed while every form is slower - service load or batch jobs inside Dynamics; raise it with Microsoft / the Dynamics partner.'];
+    else if(iw==='form')v=['warn','One form is slow for everyone - its query, for the Dynamics partner'+(fv==='normal'?'; the path and the front door are as usual.':'.')];
+    else if(iw==='user')v=['warn','One person is slower than colleagues on the same forms - their PC or connection'+(fv==='normal'?'; the front door is as usual.':'.')];
+    else if(iw==='normal'&&(fv==='network'||fv==='service'||fv==='both'))v=['warn','The front door is slower than usual, but the forms load at their usual speed - nothing users feel yet; watch it.'];
+    else if(iw==='normal'&&fv==='normal')v=['ok','Dynamics 365 is at its usual speed, outside and inside.'];
+    else v=['',S&&S.configured?(S.sentence||'Learning the normal speed.'):front?'Only the front door is measured - connect Dynamics 365 Performance to see the forms inside.':'Only the forms inside are measured - add the ready-made Microsoft Dynamics 365 check (Settings & checks) to measure the front door.'];
+    var K=(S&&S.kpis)||{};
+    $('dy').innerHTML='<p><span class="pill '+esc(v[0])+'">'+esc(v[0]==='ok'?'as usual':v[0]==='bad'?'act':v[0]==='warn'?'look':'partial')+'</span> <b>'+esc(v[1])+'</b></p>'
+      +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px"><div><h3 style="margin:4px 0">Outside - the front door</h3>'+(front?'<p>'+wh(w.verdict?w:null)+' '+esc(front.name)+'</p>'+(w.text?'<p class="muted" style="font-size:12px">'+esc(w.text)+'</p>':''):'<p class="muted">No Dynamics 365 check yet - add the ready-made Microsoft Dynamics 365 check in Settings &amp; checks.</p>')+'</div>'
+      +'<div><h3 style="margin:4px 0">Inside - the forms</h3>'+(S&&S.configured?'<p>Slowest loads (p95): <b>'+esc(K.p95_ms==null?'–':ms(K.p95_ms))+'</b>'+(K.p95_normal!=null?' · normally '+esc(ms(K.p95_normal)):'')+'</p><p class="muted" style="font-size:12px">'+esc((K.slow_forms||0)+' slow form(s) · '+(K.slow_queries||0)+' slow query(ies) · '+(K.users_slower||0)+' person(s) slower than usual')+'</p>':'<p class="muted">'+esc(S?S.note:'Dynamics 365 Performance is not available on this SIEM.')+'</p>')+'</div></div>'
+      +'<p style="font-size:12px"><a href="dynamics-performance.html">Dynamics 365 Performance →</a> · <a href="dynamics-diagnosis.html">Dynamics 365 Slowness - Fix →</a></p>';}
   function draw(){var s=V.summary,d=s.d1||{};
     $('tab-set').hidden=!can('admin');
     $('kpi').innerHTML=[['Checks',s.checks,s.pending?s.pending+' not run yet':'monitored','info'],['Up',s.up,'',s.up?'ok':''],['Degraded',s.degraded,'slow (Apdex below 0.70) or certificate',s.degraded?'warn':''],['Down',s.down,'failed on the last run',s.down?'bad':'ok'],
       ['Apdex 24 h',d.apdex==null?'–':d.apdex.toFixed(2),d.rating?RLBL[d.rating]:'no runs yet',d.rating?RATE[d.rating]:''],['Availability 24 h',d.uptime_pct==null?'–':pc(d.uptime_pct),d.runs?d.runs+' runs':'',d.uptime_pct==null?'':d.uptime_pct>=99.9?'ok':d.uptime_pct>=99?'warn':'bad'],
       ['Certificates',s.certs_expiring+s.certs_bad,s.certs_bad?s.certs_bad+' expired or not trusted':'expiring soon',s.certs_bad?'bad':s.certs_expiring?'warn':'ok']]
       .map(function(k){return '<div class="t '+k[3]+'"><div class="l">'+esc(k[0])+'</div><div class="v">'+esc(String(k[1]))+'</div><div class="s">'+esc(k[2])+'</div></div>';}).join('');
-    drawChecks();drawApps();drawCerts();if(can('admin'))drawSet();}
+    drawChecks();drawApps();drawCerts();if(can('admin'))drawSet();drawDy();loadDp();}
   // where the time goes: the last 2 hours against the check's own 7 days - network round trip vs service wait (engine whereTime)
   var WV={normal:['as usual','ok'],network:['network slower','warn'],service:['service slower','warn'],both:['both slower','err'],down:['failing','err'],learning:['learning','']};
   function wh(w){if(!w||!w.verdict)return '<span class="muted">–</span>';var x=WV[w.verdict]||[w.verdict,''];return '<span class="pill '+x[1]+'" title="'+esc(w.text)+'">'+esc(x[0])+'</span>'+(w.rtt_now!=null?'<div class="muted" style="font-size:11.5px">RTT '+ms(w.rtt_now)+' · wait '+ms(w.wait_now)+'</div>':'');}

@@ -21,7 +21,7 @@ const CHECKS = [
     d1: S({ runs: 288, apdex: 0.61, rating: 'poor', uptime_pct: 96.5, error_rate_pct: 3.5, p50_ms: 750, p95_ms: 3000, satisfied: 150, tolerating: 52, frustrated: 86 }), d7: S({ uptime_pct: 99.2 }), d30: S({ uptime_pct: 99.6 }), recent: [] },
   { id: 'syn-new', name: 'SYN Intranet', app: '', url: 'http://intranet.syn.test/', method: 'HEAD', steps: 0, step_list: [], enabled: true, interval_s: 600, apdex_t_ms: 500, timeout_ms: 10000, expect_status: [], expect_text: '', follow_redirects: true, max_redirects: 5, tls_verify: true, cert_warn_days: 30,
     status: 'pending', last: null, cert: null, d1: S(), d7: S(), d30: S(), recent: [] }];
-const VIEW = () => ({ summary: { checks: 3, up: 1, degraded: 0, down: 1, pending: 1, certs_expiring: 1, certs_bad: 0, d1: S({ runs: 576, apdex: 0.79, rating: 'fair', uptime_pct: 98.25 }) }, checks: EMPTY ? [] : CHECKS,
+const VIEW = () => ({ summary: { checks: 3, up: 1, degraded: 0, down: 1, pending: 1, certs_expiring: 1, certs_bad: 0, d1: S({ runs: 576, apdex: 0.79, rating: 'fair', uptime_pct: 98.25 }) }, checks: EMPTY ? [] : DYNW ? CHECKS.concat([DYNCHK()]) : CHECKS,
   apps: [Object.assign({ app: 'SYN Claims', checks: 1, down: 1 }, CHECKS[1].d1), Object.assign({ app: 'SYN Portal', checks: 1, down: 0 }, d1)],
   certs: [{ id: 'syn-claims', name: CHECKS[1].name, url: CHECKS[1].url, state: 'expiring', days_left: 9, valid_to: T0 + 9 * 86400000, issuer: 'SYN CA', subject: 'claims.syn.test' }, { id: 'syn-portal', name: 'SYN Customer portal', url: CHECKS[0].url, state: 'ok', days_left: 210, valid_to: T0 + 210 * 86400000, issuer: 'SYN CA', subject: 'portal.syn.test' }],
   engine: { enabled: true, running: true }, role: ROLE, settings: ROLE === 'admin' ? { allow: ['*.syn.test'], allow_private: false, default_t_ms: 500 } : undefined });
@@ -29,6 +29,13 @@ const DETAIL = { check: CHECKS[1], hours: Array.from({ length: 49 }, (_, i) => S
   days: [Object.assign({ day: '2026-11-12' }, CHECKS[1].d1), Object.assign({ day: '2026-11-13' }, d1)], recent: [],
   last_result: { at: T0, ok: false, status: 503, error: 'step 2: HTTP 503', ms: CHECKS[1].last.ms, redirects: 1, steps: [{ url: 'https://claims.syn.test/', status: 200, ms: 300, ok: true }, { url: 'https://claims.syn.test/motor', status: 503, ms: 900, ok: false, error: 'HTTP 503' }] } };
 let ROLE = 'admin', EMPTY = false, MISSING = false; const CALLS = [];
+// Dynamics 365 outside (a synthetic check, DYNW = its verdict) and inside (the real Dynamics 365 Performance engine over SYNTHETIC
+// telemetry, DPM = which world); off by default so the checks above see the page as before
+const { dynPerf } = require('./dynperf-stub'); const DPS = { forms: dynPerf(), everything: dynPerf({ everything: true }), none: dynPerf({ configured: false }) };
+let DPM = null, DYNW = null;
+const DYNCHK = () => ({ id: 'syn-dyn', name: 'Dynamics 365 - syn-live.operations.dynamics.com', app: 'Microsoft Dynamics 365', url: 'https://syn-live.operations.dynamics.com/', method: 'GET', steps: 0, step_list: [], enabled: true, interval_s: 300, apdex_t_ms: 1000, timeout_ms: 10000, expect_status: [], expect_text: '', follow_redirects: true, max_redirects: 5,
+  status: 'up', last: { at: T0, ok: true, status: 302, error: '', ms: { dns: 5, connect: 90, tls: 100, ttfb: 400, total: 600 }, redirects: 0 }, cert: null, d1: S({ runs: 288, apdex: 0.9, uptime_pct: 100 }), d7: S({ uptime_pct: 100 }), d30: S({ uptime_pct: 100 }), recent: [],
+  where: { verdict: DYNW, text: { normal: 'As usual: round trip 90 ms, wait 300 ms', network: 'The network is slower: round trip 260 ms (normally 90 ms)', service: 'The service is slower: wait 2400 ms (normally 300 ms)' }[DYNW], rtt_now: DYNW === 'network' ? 260 : 90, rtt_base: 90, wait_now: DYNW === 'service' ? 2400 : 300, wait_base: 300 } });
 (async () => {
   const srv = http.createServer((q, r) => {
     const u = q.url.split('?')[0], j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
@@ -37,6 +44,7 @@ let ROLE = 'admin', EMPTY = false, MISSING = false; const CALLS = [];
       let b = ''; q.on('data', (c) => { b += c; }); q.on('end', () => {
         CALLS.push({ m: q.method, u: q.url, b: b ? JSON.parse(b) : null });
         const P = '/api/soc/netops/';
+        if (u === '/api/soc/netops/dynamics/perf') return DPM ? DPS[DPM].get(ROLE).then((x) => j(x.status, x.body)) : j(404, { error: 'not found' });
         if (MISSING) return j(404, { error: 'not found' });
         if (u === P + 'synthetic' && q.method === 'GET') return j(200, VIEW());
         if (u === P + 'synthetic/checks/syn-claims' && q.method === 'GET') return j(200, DETAIL);
@@ -127,8 +135,20 @@ let ROLE = 'admin', EMPTY = false, MISSING = false; const CALLS = [];
     ok(/No synthetic checks yet/.test(await txt(p, '#chk')) && /Settings & checks/.test(await txt(p, '#chk')), 'empty state says what to do'); await p.close();
     EMPTY = false; MISSING = true; p = await open(); await p.waitForSelector('#chk .err');
     ok(/not installed in the SIEM engine yet/.test(await txt(p, '#chk')), 'engine without the module: says so'); await p.close();
+    // Dynamics 365 outside and inside: neither → no card; one verdict per combination; counts only, markup stays text
+    MISSING = false; ROLE = 'operator'; p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#dyc', (e) => e.hidden), 'no Dynamics check and no telemetry: no card'); await p.close();
+    const dy = async (w, m, re, msg) => { DYNW = w; DPM = m; const q = await open(); const okk = await q.waitForFunction((r) => new RegExp(r).test(document.getElementById('dy').textContent), re, { timeout: 15000 }).then(() => true, () => false);
+      const t = await txt(q, '#dy'); ok(okk && !/nora\.syn|omar\.syn|sara\.syn/.test(t) && !(await q.evaluate(() => window.__xss)), msg + ': ' + t.slice(0, 160)); await q.close(); return t; };
+    await dy('network', 'everything', 'The network path: the front-door round trip and every form are slower', 'path: front door round trip slower + every form slower');
+    await dy('service', 'everything', "Microsoft's service", 'service: front door waits longer + every form slower');
+    const t3 = await dy('normal', 'everything', 'Inside Dynamics, not the path', 'inside Dynamics: front door as usual, every form slower');
+    ok(/Slowest loads \(p95\)/.test(t3) && /person\(s\) slower than usual/.test(t3) && /As usual: round trip 90 ms/.test(t3), 'both sides shown with their figures');
+    await dy('normal', 'forms', 'One form is slow for everyone - its query, for the Dynamics partner; the path and the front door are as usual', 'one form');
+    await dy('network', 'none', 'Only the front door is measured - connect Dynamics 365 Performance', 'telemetry not connected: the front door alone, and what to connect');
+    await dy(null, 'forms', 'add the ready-made Microsoft Dynamics 365 check', 'no Dynamics check: the forms alone, and what to add');
+    DYNW = null; DPM = null;
     ok(!errs.length, 'no page errors / unexpected dialogs: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); }
+  } finally { await browser.close(); srv.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log((bad ? 'FAILED ' + bad + ' of ' : 'OK ') + n + ' checks');
   process.exit(bad ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
