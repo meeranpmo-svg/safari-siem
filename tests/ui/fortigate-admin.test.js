@@ -8,7 +8,15 @@
 // change controls and no rule base; FortiManager not set up says so; POC mode; menu and installer.
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node fortigate-admin.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
-const DASH = path.resolve(__dirname, '../../ui');
+const DASH = path.resolve(__dirname, '../../ui'), SIEM = path.resolve(__dirname, '../../backend/siem');
+// Dynamics 365 performance through the real engine over SYNTHETIC telemetry: DPALL makes every form slower at once
+const DPF = require(path.join(SIEM, 'tests/dynamics-perf-fixtures')), { fakeApi, tmpDir, quietLog } = require(path.join(SIEM, 'tests/soc-fakes')), { createState } = require(path.join(SIEM, 'engine/soc/state'));
+const dpDir = tmpDir(), dpAll = DPF.world();
+dpAll["by key = 'all', day"] = DPF.days('all', [1500, 1520, 1480, 1510, 1500, 1495, 1505], 6000, 300);
+dpAll['by key = f, day'] = [...DPF.days('CustTable', [800, 820, 790, 810, 805, 800, 815], 4000), ...DPF.days('PayrollReport', [2000, 2100, 1900, 2050, 2000, 1950, 2100], 9000), ...DPF.days('LedgerJournal', [1000, 1020, 990, 1010, 1000, 1005, 995], 5000)];
+const mkDp = (W, conf) => { const a = fakeApi({ realRanks: true }), d = path.join(dpDir, String(Math.random()).slice(2)); fs.mkdirSync(d); require(path.join(SIEM, 'engine/netops/dynamics-perf')).register(a, { state: createState({ dir: d, log: quietLog }), log: quietLog, config: { _paths: { secrets: path.join(d, 'secrets.json') }, secrets: {} }, now: () => DPF.NOW, dynPerfFetch: DPF.fakeFetch(W, []) });
+  if (conf) a.call('PUT', '/api/soc/netops/dynamics/perf/settings', { role: 'admin', user: 'ada.syn', body: DPF.SET }); return a; };
+const DPAPI = { none: mkDp(DPF.world(), false), forms: mkDp(DPF.world(), true), all: mkDp(dpAll, true) }; let DPM = 'none';
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-fgtadmin.js'), 'utf8'))(win);
@@ -38,6 +46,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/api/soc/duty/items') { duty.push({ engineer: u.searchParams.get('engineer'), status: u.searchParams.get('status') });
       return json(200, { total: 2, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-JED-01-POC changed outside FortiManager ' + XSS, target: 'FGT-JED-01-POC', status: 'investigating' },
         { id: 'DI-2', engineer: 'fortigate', severity: 'medium', title: 'FortiOS behind on FGT-HQ-01-POC', target: 'FGT-HQ-01-POC', status: 'open' }] }); }
+    if (u.pathname === '/api/soc/netops/dynamics/perf') return DPAPI[DPM].call('GET', u.pathname, { role: WHO.role, user: WHO.user }).then((x) => json(x.status, x.body));
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -125,7 +134,16 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     MODE = 'off'; p = await browser.newPage(); p.on('pageerror', (x) => errs.push(x.message)); await p.goto(base + '?standalone=1'); await p.waitForTimeout(1200); ok(/not set up/.test(await p.textContent('#err')), 'FortiManager not set up: says so'); await p.close(); MODE = 'ok';
     WHO = { user: 'nora.syn', role: 'operator' }; p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .fg')).length === 5, 'POC: illustrative FortiGates, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "fortigate-admin.html"') && / fortigate-admin\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
+    // Dynamics 365 through the FortiGates: not connected → what to connect; forms slow → the FortiGates are not implicated;
+    // everything slower → the FortiGates under load / SD-WAN out of SLA, SSL inspection pointed at the fix page; no person
+    MODE = 'on'; WHO = { user: 'nora.syn', role: 'operator' }; p = await open(); ok(await p.waitForFunction(() => /Monitoring and telemetry parameters/.test(document.getElementById('dp').textContent)).then(() => true, () => false), 'Dynamics not connected: what to connect'); await p.close();
+    DPM = 'forms'; p = await open(); ok(await p.waitForFunction(() => /The FortiGates are not implicated/.test(document.getElementById('dp').textContent)).then(() => true, () => false) && /Particular forms are slow for everyone/.test(await p.textContent('#dp')), 'forms slow: not the FortiGates'); await p.close();
+    DPM = 'all'; FLEET.devices.find((d) => d.name === 'FGT-HQ-01-POC').metrics.cpu = 93; FLEET.devices.find((d) => d.name === 'FGT-DMM-01-POC').links = [{ member: 'wan2 <b>x</b>', state: 'up', sla_ok: false }];
+    p = await open(); ok(await p.waitForFunction(() => /Every Dynamics form is slower at once/.test(document.getElementById('dp').textContent)).then(() => true, () => false), 'everything slower');
+    const dpt = await p.textContent('#dp');
+    ok(/FGT-HQ-01-POC - CPU 93%/.test(dpt) && /FGT-JED-01-POC - memory 89%/.test(dpt) && /FGT-DMM-01-POC - SD-WAN wan2 <b>x<\/b> out of SLA/.test(dpt) && !/FGT-JUB-01-POC/.test(dpt) && /SSL deep inspection/.test(dpt) && /a second person approves/.test(dpt) && !/nora\.syn|omar\.syn|sara\.syn/.test(dpt), 'the FortiGate-side suspects (load, SD-WAN), SSL inspection to the fix page; no person, markup as text');
+    await p.click('#dp [data-dpdev="FGT-HQ-01-POC"]'); ok(await p.waitForSelector('#dev:not([hidden])', { timeout: 10000 }).then(() => true, () => false), 'a suspect opens that FortiGate'); await p.close(); DPM = 'none';
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); }
+  } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' fortigate-admin checks'); process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });

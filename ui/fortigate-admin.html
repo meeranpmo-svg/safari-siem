@@ -31,6 +31,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
 <div id="err"></div>
 <div id="fleet" hidden>
  <div class="g2"><section class="card"><div class="k" id="kp" style="margin:0"></div></section><section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section></div>
+ <section class="card" id="dpc" hidden><h2>Dynamics 365 through the FortiGates <span class="c">Dynamics 365 form-load speed against its own 7-day normal - and, when everything is slower at once, the FortiGate-side suspects to rule in or out; read only</span></h2><div id="dp"></div></section>
  <section class="card"><h2>FortiGates <span class="c" id="cnt"></span></h2><div class="flt"><input id="fx" placeholder="Search name, site, model, firmware" aria-label="Search"><span id="chip"></span></div><div class="cards" id="cards"></div></section>
 </div>
 <div id="dev" hidden>
@@ -209,9 +210,35 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
   function proposeRule(op, pid) { var why = window.prompt((op === 'disable' ? 'Disable rule ' : 'Log all traffic of rule ') + pid + ' on ' + D.name + '. Why? (the approver reads this; say who confirmed it with the rule owner)'); if (!why) return;
     propose({ type: 'policy-edit', devices: [D.name], policyid: Number(pid), op: op, reason: why }); }
 
+  // Dynamics 365 performance (GET /netops/dynamics/perf, counts only): where a slowdown sits; when everything is slower at once
+  // (the Microsoft service or the network path), each FortiGate's CPU / memory and SD-WAN members down or out of SLA from the
+  // fleet already on the page, and SSL deep inspection (checked on Dynamics 365 Slowness - Fix, which proposes the exemption)
+  var DP = null;
+  function loadDp() { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/dynamics/perf'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not readable: no card */ } DP = x.status === 200 && j ? j : null; drawDp(); };
+    x.onerror = x.ontimeout = function () { DP = null; drawDp(); /* the engine did not answer: the fleet still works */ }; x.send(); }
+  function drawDp() {
+    if (!DP) { $('dpc').hidden = true; return; } $('dpc').hidden = false;
+    var links = '<div class="sm"><a href="dynamics-performance.html">Dynamics 365 Performance →</a> · <a href="dynamics-diagnosis.html">Dynamics 365 Slowness - Fix →</a></div>';
+    if (!DP.configured) { $('dp').innerHTML = '<p class="sm mut">' + esc(DP.note || 'Dynamics 365 telemetry is not connected yet.') + '</p>' + links; return; }
+    var K = DP.kpis || {}, Fd = DP.findings || [], all = Fd.some(function (f) { return f.id === 'everything'; }), form = Fd.some(function (f) { return /^form:/.test(f.id); }), usr = Fd.some(function (f) { return f.id === 'user' || /^user:/.test(f.id); });
+    var h = '<p class="sm"><b>Slowest loads (p95): ' + esc(K.p95_ms == null ? '–' : K.p95_ms + ' ms') + '</b>' + esc(K.p95_normal != null ? ' · normally ' + K.p95_normal + ' ms' : ' · learning its normal') + '</p>';
+    if (all) {
+      var S = ((V && V.devices) || []).map(function (d) { var m = d.metrics || {}, L = d.links || [], why = [];
+        if (m.cpu != null && m.cpu >= 80) why.push('CPU ' + m.cpu + '%'); if (m.mem != null && m.mem >= 85) why.push('memory ' + m.mem + '%');
+        L.filter(function (l) { return l.state === 'down'; }).forEach(function (l) { why.push('SD-WAN ' + l.member + ' down'); });
+        L.filter(function (l) { return l.state === 'up' && l.sla_ok === false; }).forEach(function (l) { why.push('SD-WAN ' + l.member + ' out of SLA'); });
+        return { d: d, why: why }; }).filter(function (x) { return x.why.length; });
+      h += '<p class="sm"><span class="pill bad">everything slower</span> Every Dynamics form is slower at once - the Microsoft service or the network path. FortiGate-side suspects:</p>'
+        + (S.length ? '<ul class="sm">' + S.map(function (x) { return '<li><a href="#' + encodeURIComponent(x.d.name) + '" data-dpdev="' + esc(x.d.name) + '"><b>' + esc(x.d.name) + '</b></a> - ' + esc(x.why.join(', ')) + '</li>'; }).join('') + '</ul>' : '<p class="sm mut">No FortiGate is under load or has an SD-WAN member down or out of SLA.</p>')
+        + '<p class="sm">SSL deep inspection of Dynamics traffic is the most frequent firewall cause: Dynamics 365 Slowness - Fix checks the inspection profiles and proposes exempting Dynamics - a plan a second person approves.</p>';
+    } else h += '<p class="sm">' + (form ? '<span class="pill medium">forms</span> Particular forms are slow for everyone - their queries, for the Dynamics partner. The FortiGates are not implicated.' : usr ? '<span class="pill medium">people</span> Some people are slower than colleagues on the same forms - their PC or connection. The FortiGates are not implicated.' : '<span class="pill ok">normal</span> Dynamics 365 is at its normal speed.') + '</p>';
+    $('dp').innerHTML = h + links;
+  }
+  document.addEventListener('click', function (e) { var a = e.target && e.target.closest && e.target.closest('[data-dpdev]'); if (a) { e.preventDefault(); openDev(a.getAttribute('data-dpdev')); } });
   function loadFleet() { if (!ACL) loadAcl(); return req('GET', '/netops/fortigate-admin').then(function (j) { V = j; ME.role = j.role || ME.role; $('fleet').hidden = false; $('dev').hidden = true; $('back').hidden = true; $('h1').textContent = 'FortiGate Administration'; $('sub').textContent = 'Every FortiGate through FortiManager: health, rule base, audit and what to do next - each change approved by a second person';
     $('pollb').hidden = $('auditb').hidden = !can('operator'); $('askc').hidden = !can('operator'); $('aiview').hidden = can('operator'); $('aist').textContent = j.ai && j.ai.enabled ? 'Reads FortiManager and the audit; a change is only ever a plan a second person approves.' : 'AI not available: ' + ((j.ai && j.ai.reason) || '');
-    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawFleet(); aiWork(); },
+    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawFleet(); aiWork(); loadDp(); },
     function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'FortiGate Administration is not on this server yet - run the platform update.' : e.status === 503 ? e.message : e.message) + '</div></div>'; }); }
   function openDev(name, keep) { return req('GET', '/netops/fortigate-admin/devices/' + encodeURIComponent(name)).then(function (j) { D = j; if (!keep) { TAB = 'rules'; RF = ''; RQ = ''; } $('fleet').hidden = true; $('dev').hidden = false; $('back').hidden = false; if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name); drawDev(); aiDraw(); }, say); }
   // the AI Security Administrator's open work (the AI Firewall Engineer's patrol): the whole fleet, or the FortiGate that is open
