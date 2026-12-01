@@ -319,3 +319,78 @@ test('standalone FortiGate certificate (POST /fortimanager/direct/peek): admin o
   assert.equal((await call({ host: 'https://x/y' })).s, 400); assert.equal((await call({ name: 'NOPE' })).s, 404); assert.equal((await call({})).s, 400);
   assert.ok(audits.some((a) => a.a === 'netops.fortigate.direct.peek' && a.t === 'FGT-BR-SYN' && a.d.matches_pinned === false));
 });
+
+test('access lists: allow / block a website, an IP and an LDAP group - only in the lists an admin named, four-eyes, written, read back, put back when not shown, then installed', async () => {
+  const { F, fk, config, secrets } = mk();
+  await F.poll();
+  config.fortimanager.write_enabled = true; secrets.fortimanager.write_key = 'fmg-write-syn';
+  config.fortimanager.access_lists = [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web exceptions' }, { id: 'ipblock', kind: 'address', adom: 'Sites', target: 'ZYB-BLOCKED', label: 'Blocked IPs' },
+    { id: 'netusers', kind: 'usergroup', adom: 'Sites', target: 'INTERNET-USERS', ldap_server: 'AD-SYN', label: 'Internet users' }];
+  // a stateful FortiManager for the three objects; "lie" makes the read-back miss the change once
+  const URLS = [{ id: 1, url: 'old.example.com', action: 'block' }], GRP = { member: ['zyb-198.51.100.1'] }, UG = { match: [{ id: 1, 'server-name': 'AD-SYN', 'group-name': 'CN=Staff,OU=Groups,DC=syn,DC=local' }] }, ADDR = {};
+  let lie = false; const inner = fk.transport, res = (data, code = 0) => ({ id: 1, result: [{ status: { code, message: code ? 'synthetic' : 'OK' }, data }] });
+  const writes = [];
+  const T = async (b, o) => { const p = b.params[0], u = p.url; if (o.write) writes.push(b.method + ' ' + u);
+    if (o.write && !/^\/pm\/config\/adom\/Sites\/obj\/|^\/securityconsole\/install\/package$/.test(u)) throw new Error('write outside the named objects: ' + u);
+    if (u === '/pm/config/adom/Sites/obj/webfilter/urlfilter/3/entries') { if (b.method === 'get') return res(lie ? [] : URLS); if (b.method === 'add') { URLS.push(Object.assign({ id: URLS.length + 5 }, p.data)); return res({ id: URLS.length + 5 }); } }
+    const de = /^\/pm\/config\/adom\/Sites\/obj\/webfilter\/urlfilter\/3\/entries\/(\d+)$/.exec(u); if (de && b.method === 'delete') { const i = URLS.findIndex((x) => x.id === Number(de[1])); if (i >= 0) URLS.splice(i, 1); return res(null); }
+    if (u === '/pm/config/adom/Sites/obj/firewall/addrgrp/ZYB-BLOCKED') { if (b.method === 'get') return res(lie ? { member: GRP.member.slice(0, 1) } : GRP); if (b.method === 'update') { GRP.member = p.data.member.slice(); return res(null); } }
+    const ad = /^\/pm\/config\/adom\/Sites\/obj\/firewall\/address\/(.+)$/.exec(u); if (ad && b.method === 'get') return ADDR[ad[1]] ? res(ADDR[ad[1]]) : res(null, -3);
+    if (u === '/pm\/config\/adom\/Sites\/obj\/firewall\/address' || u === '/pm/config/adom/Sites/obj/firewall/address') { ADDR[p.data.name] = p.data; return res({ name: p.data.name }); }
+    if (u === '/pm/config/adom/Sites/obj/user/group/INTERNET-USERS') { if (b.method === 'get') return res(UG); if (b.method === 'update') { UG.match = p.data.match; return res(null); } }
+    return inner(b, o); };
+  const F2 = M.createFmg({ config, secrets, state: mk().state, transport: T, now: () => NOW }); await F2.poll();
+  const P = (o) => F2.propose(Object.assign({ type: 'access-list', devices: ['FGT-SITE-07'], package: 'sites-std', reason: 'request from the finance team (synthetic)' }, o), 'op.syn');
+  // validation: only a named list, the right ADOM, a sane value
+  assert.throws(() => P({ list: 'nope', op: 'add', value: 'x.example.com' }), /not one of the lists an administrator named \(web, ipblock, netusers\)/);
+  assert.throws(() => P({ list: 'web', op: 'add', value: '*' }), /never "\*"/);
+  assert.throws(() => P({ list: 'web', op: 'add', value: 'bad url with spaces' }), /without spaces/);
+  assert.throws(() => P({ list: 'web', op: 'add', value: 'x.example.com', action: 'delete-all' }), /action: block, allow, exempt, monitor/);
+  assert.throws(() => P({ list: 'ipblock', op: 'add', value: '10.0.0.0/8' }), /\/16 or narrower/);
+  assert.throws(() => P({ list: 'ipblock', op: 'add', value: 'not an ip' }), /IPv4 address, a subnet/);
+  assert.throws(() => P({ list: 'netusers', op: 'add', value: 'finance' }), /LDAP distinguished name/);
+  assert.throws(() => P({ list: 'web', op: 'add', value: 'x.example.com', devices: ['FGT-HQ-01'] }), /FortiGates of ADOM Sites/);
+  // a website blocked: four-eyes, written to list 3, read back, then the package installed
+  const w = P({ list: 'web', op: 'add', value: 'https://files.example.com', action: 'block' });
+  assert.equal(w.value, 'files.example.com'); assert.match(w.title, /Add files\.example\.com \(block\) to Web exceptions/);
+  assert.throws(() => F2.decide(w.id, 'approved', 'op.syn'), /four-eyes/); F2.decide(w.id, 'approved', 'sec.syn');
+  let r = await F2.run(w.id, 'op.syn'); assert.equal(r.status, 'running', JSON.stringify(r.history)); assert.equal(r.task, 4242);
+  assert.ok(URLS.some((e) => e.url === 'files.example.com' && e.action === 'block' && e.type === 'simple'));
+  assert.ok(writes.indexOf('add /pm/config/adom/Sites/obj/webfilter/urlfilter/3/entries') < writes.indexOf('exec /securityconsole/install/package'), 'written, then installed');
+  // an IP blocked: an address object and the group member; then removed again
+  const ip = P({ list: 'ipblock', op: 'add', value: '203.0.113.9' }); F2.decide(ip.id, 'approved', 'sec.syn'); r = await F2.run(ip.id, 'op.syn');
+  assert.equal(r.status, 'running'); assert.deepEqual(GRP.member, ['zyb-198.51.100.1', 'zyb-203.0.113.9']); assert.deepEqual(ADDR['zyb-203.0.113.9'].subnet, ['203.0.113.9', '255.255.255.255']);
+  const rm = P({ list: 'ipblock', op: 'remove', value: '203.0.113.9' }); F2.decide(rm.id, 'approved', 'sec.syn'); await F2.run(rm.id, 'op.syn'); assert.deepEqual(GRP.member, ['zyb-198.51.100.1']);
+  // the group is never emptied
+  const last = P({ list: 'ipblock', op: 'remove', value: '198.51.100.1' }); F2.decide(last.id, 'approved', 'sec.syn'); r = await F2.run(last.id, 'op.syn');
+  assert.equal(r.status, 'failed'); assert.match(r.error, /group would be empty/); assert.deepEqual(GRP.member, ['zyb-198.51.100.1']);
+  // an LDAP group allowed through the firewall user group
+  const g = P({ list: 'netusers', op: 'add', value: 'CN=Finance,OU=Groups,DC=syn,DC=local' }); F2.decide(g.id, 'approved', 'sec.syn'); r = await F2.run(g.id, 'op.syn');
+  assert.equal(r.status, 'running'); assert.deepEqual(UG.match.map((m) => [m['server-name'], m['group-name']]), [['AD-SYN', 'CN=Staff,OU=Groups,DC=syn,DC=local'], ['AD-SYN', 'CN=Finance,OU=Groups,DC=syn,DC=local']]);
+  // the read-back does not show the change: put back as it was, failed, nothing installed
+  lie = true; const n0 = writes.filter((x) => /install/.test(x)).length;
+  const bad = P({ list: 'ipblock', op: 'add', value: '203.0.113.77' }); F2.decide(bad.id, 'approved', 'sec.syn'); r = await F2.run(bad.id, 'op.syn');
+  assert.equal(r.status, 'failed'); assert.equal(r.rolled_back, true); assert.deepEqual(GRP.member, ['zyb-198.51.100.1'], 'put back');
+  assert.equal(writes.filter((x) => /install/.test(x)).length, n0, 'nothing installed after a failed change');
+  // the list named in the approval changed before the run: refused
+  lie = false; const ch = P({ list: 'web', op: 'add', value: 'other.example.com' }); F2.decide(ch.id, 'approved', 'sec.syn');
+  config.fortimanager.access_lists[0] = Object.assign({}, config.fortimanager.access_lists[0], { adom: 'root' }); r = await F2.run(ch.id, 'op.syn'); assert.equal(r.status, 'failed'); assert.match(r.error, /list changed/);
+});
+
+test('access lists route: admin only, validated, audited; the change carries list / value / action', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fmg-al-')), state = createState({ dir: path.join(dir, 's') });
+  const cfgPath = path.join(dir, 'config.json'), secPath = path.join(dir, 'secrets.json'); fs.writeFileSync(cfgPath, '{}'); fs.writeFileSync(secPath, '{}');
+  const config = { fortimanager: {}, _paths: { config: cfgPath, secrets: secPath } }, audits = [];
+  const R = {}; require('../engine/netops/fmg-routes').register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { config, state, log: { error() {}, info() {}, warn() {} }, fmgTransport: fakeFmg().transport, noTimer: true });
+  const call = async (m, p, b, role = 'admin') => { const o = {}; const rank = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
+    await R[m + ' /api/soc' + p]({ body: b, params: {}, query: {}, user: 'syed.syn', role, need: (x) => { if (rank[role] < rank[x]) { o.s = 403; return false; } return true; }, audit: (a, t, d) => audits.push([a, t, d]), ok(x) { o.s = 200; o.b = x; }, fail(c, m2) { o.s = c; o.e = m2; } }).then((rv) => { if (o.s === undefined) { o.s = 200; o.b = rv; } }, (e) => { o.s = e.status || e.code; o.e = e.message; }); return o; };
+  const good = { lists: [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web exceptions', default_action: 'block' }, { id: 'netusers', kind: 'usergroup', adom: 'Sites', target: 'INTERNET-USERS', ldap_server: 'AD-SYN' }] };
+  assert.equal((await call('PUT', '/fortimanager/access-lists', good, 'operator')).s, 403);
+  let r = await call('PUT', '/fortimanager/access-lists', { lists: [{ id: 'web', kind: 'url', adom: 'Sites', target: 'abc' }] }); assert.equal(r.s, 400); assert.match(r.e, /the number \(ID\) of the web filter URL list/);
+  r = await call('PUT', '/fortimanager/access-lists', { lists: [{ id: 'u', kind: 'usergroup', adom: 'Sites', target: 'G' }] }); assert.equal(r.s, 400); assert.match(r.e, /id: 2-40|ldap_server/);
+  r = await call('PUT', '/fortimanager/access-lists', { lists: [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', rule: 'all' }] }); assert.equal(r.s, 400); assert.match(r.e, /lists\[0\]\.rule is not a field/);
+  r = await call('PUT', '/fortimanager/access-lists', good); assert.equal(r.s, 200, r.e); assert.equal(r.b.lists.length, 2);
+  assert.deepEqual(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).fortimanager.access_lists.map((l) => l.id), ['web', 'netusers'], 'kept in the config file');
+  assert.equal(audits.at(-1)[0], 'netops.fortimanager.access_lists');
+  assert.equal((await call('GET', '/fortimanager/access-lists', undefined, 'viewer')).b.lists.length, 2, 'everyone signed in sees the lists');
+});

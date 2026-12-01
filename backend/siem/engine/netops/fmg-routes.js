@@ -26,7 +26,7 @@ const SF = require('../secretfile');
 const { body, param } = require('../util/check');
 const { HttpError, wrap, audit, prefixOf } = require('../soc/routeutil');
 const { guard } = require('../util/errors');
-const { createFmg, NAME } = require('./fmg');
+const { createFmg, NAME, LIST_KINDS, URL_ACTIONS } = require('./fmg');
 const { fortigateCommands } = require('./fgt-setup');
 
 const FP = /^(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/;
@@ -74,6 +74,29 @@ function register(api, deps) {
   // standalone FortiGates (not in FortiManager), reached by a DDNS name or address: admin only; the API key is write-only
   const DHOST = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
   const dview = () => ((cfg.fortimanager || {}).direct || []).map((d) => Object.assign({}, d, { api_key_set: !!((sec().direct || {})[d.name]) }));
+  // the lists the platform may change (allow / block a website, an IP or an LDAP group): named by an administrator, one per object
+  api.route('GET', `${P}/fortimanager/access-lists`, wrap(deps, null, () => ({ lists: (cfg.fortimanager || {}).access_lists || [], kinds: LIST_KINDS, url_actions: URL_ACTIONS })));
+  api.route('PUT', `${P}/fortimanager/access-lists`, wrap(deps, 'admin', async (ctx) => {
+    const b = body(ctx.body).list('lists', { required: false, max: 40, def: [] }).done(), out = [], ids = new Set();
+    for (const [i, x] of (b.lists || []).entries()) {
+      if (!x || typeof x !== 'object' || Array.isArray(x)) throw new HttpError(400, `lists[${i}] must be an object`);
+      for (const k of Object.keys(x)) if (!['id', 'label', 'kind', 'adom', 'target', 'ldap_server', 'default_action'].includes(k)) throw new HttpError(400, `lists[${i}].${String(k).slice(0, 20)} is not a field`);
+      const id = String(x.id || '').trim().toLowerCase(), kind = String(x.kind || ''), adom = String(x.adom || ''), target = String(x.target == null ? '' : x.target).trim();
+      if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(id) || ids.has(id)) throw new HttpError(400, `lists[${i}].id: 2-40 lower-case letters, digits or -, each once`);
+      if (!LIST_KINDS[kind]) throw new HttpError(400, `lists[${i}].kind: one of ${Object.keys(LIST_KINDS).join(', ')}`);
+      if (!NAME.test(adom)) throw new HttpError(400, `lists[${i}].adom: the ADOM name`);
+      if (kind === 'url' ? !/^\d{1,6}$/.test(target) : !NAME.test(target)) throw new HttpError(400, `lists[${i}].target: ` + (kind === 'url' ? 'the number (ID) of the web filter URL list in FortiManager' : 'the object name as FortiManager shows it'));
+      if (kind === 'usergroup' && !NAME.test(String(x.ldap_server || ''))) throw new HttpError(400, `lists[${i}].ldap_server: the LDAP server name in FortiManager (User & Authentication → LDAP servers)`);
+      if (x.default_action != null && !URL_ACTIONS.includes(x.default_action)) throw new HttpError(400, `lists[${i}].default_action: ${URL_ACTIONS.join(', ')}`);
+      const label = String(x.label || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 80);
+      ids.add(id); out.push(Object.assign({ id, kind, adom, target, label: label || target }, kind === 'usergroup' ? { ldap_server: String(x.ldap_server) } : {}, kind === 'url' && x.default_action ? { default_action: x.default_action } : {}));
+    }
+    const paths = cfg._paths || {}; if (!paths.config) throw new HttpError(409, 'config file not available');
+    const file = read(paths.config); file.fortimanager = Object.assign({}, file.fortimanager || {}, { access_lists: out }); writeJson(paths.config, file);
+    cfg.fortimanager = Object.assign(cfg.fortimanager || {}, { access_lists: out });
+    audit(ctx, 'netops.fortimanager.access_lists', '', { lists: out.map((l) => l.id + ':' + l.kind + ':' + l.adom + '/' + l.target) });
+    return { lists: out };
+  }));
   api.route('GET', `${P}/fortimanager/direct`, wrap(deps, 'admin', () => ({ devices: dview() })));
   api.route('PUT', `${P}/fortimanager/direct/:name`, wrap(deps, 'admin', async (ctx) => {
     const name = String(ctx.params.name || ''); if (!NAME.test(name)) throw new HttpError(400, 'name: the FortiGate name (letters, digits, - . _)');
@@ -135,9 +158,9 @@ function register(api, deps) {
   api.route('GET', `${P}/fortimanager/devices/:id`, wrap(deps, null, (ctx) => { const id = String(ctx.params.id || ''); if (!/^[A-Za-z0-9 ._()-]{1,63}$/.test(id)) throw new HttpError(400, 'id: a FortiGate serial or name'); return F.device(id); }));
   api.route('GET', `${P}/fortimanager/changes`, wrap(deps, null, () => ({ changes: F.changes(), types: F.TYPES, write_enabled: F.status().write_enabled })));
   api.route('POST', `${P}/fortimanager/changes`, wrap(deps, 'operator', async (ctx) => {
-    const b = body(ctx.body).oneOf('type', Object.keys(F.TYPES), { required: true }).list('devices', { required: true, max: 100, item: 'str', itemMax: 63 }).str('package', { max: 127 }).str('version', { max: 12 }).str('window', { max: 16 }).str('reason', { required: true, max: 600 }).int('policyid', { min: 1, max: 1000000 }).str('op', { max: 20 }).done();
+    const b = body(ctx.body).oneOf('type', Object.keys(F.TYPES), { required: true }).list('devices', { required: true, max: 100, item: 'str', itemMax: 63 }).str('package', { max: 127 }).str('version', { max: 12 }).str('window', { max: 16 }).str('reason', { required: true, max: 600 }).int('policyid', { min: 1, max: 1000000 }).str('op', { max: 20 }).str('list', { max: 40 }).str('value', { max: 260 }).str('action', { max: 10 }).done();
     const c = F.propose(b, ctx.user);
-    audit(ctx, 'netops.fortimanager.change.propose', c.id, { type: c.type, devices: c.devices.length, adom: c.adom, package: c.package || null, version: c.version || null, policyid: c.policyid || null, op: c.op || null });
+    audit(ctx, 'netops.fortimanager.change.propose', c.id, { type: c.type, devices: c.devices.length, adom: c.adom, package: c.package || null, version: c.version || null, policyid: c.policyid || null, op: c.op || null, list: c.list || null, value: c.value || null, action: c.action || null });
     return c;
   }));
   const id = (ctx) => param(String(ctx.params.id || ''), 'id');

@@ -20,6 +20,12 @@
  *   policy-edit       one rule of the device's policy package: disable it, or log all its traffic (a fixed field and value); the
  *                     rule's present value is read first, the change is written to the package with the WRITE key, read back,
  *                     and put back as it was when the read-back does not show it; the FortiGate gets it with an install-package
+ *   access-list       add or remove ONE entry of a list an administrator named for this (fortimanager.access_lists): a web filter
+ *                     URL list (website allow / block / exempt), an address group (IP / subnet / FQDN allow or block list used
+ *                     by existing rules) or a firewall user group (an LDAP / Active Directory group DN). Read first, written with
+ *                     the WRITE key, read back and put back as it was when the read-back does not show it; then the policy
+ *                     package is installed on the named FortiGates (a FortiManager task followed to the end). Never a new rule,
+ *                     never another object; a subnet wider than /16 and "*" are refused; an address group is never emptied.
  * A change the AI proposed on a person's behalf records that person (requested_by): they do not approve it either.
  * Nothing the model or a page sends becomes an API call: the call is built here from validated names that exist in the poll.
  *   createFmg({ config, secrets, state, log, transport?, now? })
@@ -31,8 +37,35 @@ const H = require('./http');
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$/;          // FortiManager device / ADOM / package names
 const SERIAL = /^[A-Z0-9]{6,20}$/;
 const VER = /^\d{1,2}\.\d{1,2}\.\d{1,3}$/;
-const TYPES = { 'install-package': 'Install a policy package', 'retrieve-config': 'Retrieve the configuration into FortiManager', 'firmware-upgrade': 'Upgrade FortiOS', 'policy-edit': 'Fix a firewall rule in the policy package' };
-const EXECUTED = new Set(['install-package', 'policy-edit']);
+const TYPES = { 'access-list': 'Allow / block list entry (website, IP or LDAP group)', 'install-package': 'Install a policy package', 'retrieve-config': 'Retrieve the configuration into FortiManager', 'firmware-upgrade': 'Upgrade FortiOS', 'policy-edit': 'Fix a firewall rule in the policy package' };
+const EXECUTED = new Set(['install-package', 'policy-edit', 'access-list']);
+// the lists an administrator named (fortimanager.access_lists[]): kind url | address | usergroup, in one ADOM
+const LIST_KINDS = { url: 'Web filter URL list', address: 'Address group', usergroup: 'Firewall user group (LDAP)' };
+const URL_ACTIONS = ['block', 'allow', 'exempt', 'monitor'];
+const IP4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+const FQDN = /^(?=.{1,253}$)(\*\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+const LDAP_DN = /^(CN|OU|UID)=[^,=\u0000-\u001f]{1,64}(,(CN|OU|DC|O)=[^,=\u0000-\u001f]{1,64}){1,12}$/i;
+const maskOf = (n) => [24, 16, 8, 0].map((sh) => ((n >= 32 ? 0xffffffff : ((0xffffffff << (32 - n)) >>> 0)) >>> sh) & 255).join('.');
+// a value as the list stores it, or a message naming what is wrong
+function listValue(kind, v) {
+  v = String(v == null ? '' : v).trim();
+  if (kind === 'url') {
+    v = v.replace(/^https?:\/\//i, '');
+    if (!v || v === '*' || /^\*\.?\*?$/.test(v)) return { error: 'value: a website such as www.example.com, *.example.com or example.com/path - never "*"' };
+    if (!/^[A-Za-z0-9*][A-Za-z0-9*._~:/?#@!$&'()+,;=%-]{0,250}$/.test(v)) return { error: 'value: a website without spaces, such as www.example.com or *.example.com' };
+    return { value: v, type: v.includes('*') ? 'wildcard' : 'simple' };
+  }
+  if (kind === 'address') {
+    const m = /^([0-9.]+)(?:\/(\d{1,2}))?$/.exec(v);
+    if (m && IP4.test(m[1])) { const bits = m[2] == null ? 32 : Number(m[2]); if (bits < 16 || bits > 32) return { error: 'value: a subnet of /16 or narrower (a wider one is a network decision, made in FortiManager)' };
+      return { value: m[1] + (bits === 32 ? '' : '/' + bits), ip: m[1], mask: maskOf(bits), bits }; }
+    if (FQDN.test(v) && !/^\*\./.test(v)) return { value: v.toLowerCase(), fqdn: v.toLowerCase() };
+    return { error: 'value: an IPv4 address, a subnet (/16 to /32) or a host name such as files.example.com' };
+  }
+  if (kind === 'usergroup') { if (!LDAP_DN.test(v)) return { error: 'value: the LDAP distinguished name of the group or user, such as CN=Internet-Blocked,OU=Groups,DC=safari,DC=local' }; return { value: v }; }
+  return { error: 'list: unknown kind' };
+}
+const addrName = (v) => ('zyb-' + v.replace(/\//g, '_').replace(/[^A-Za-z0-9._-]/g, '-')).slice(0, 79);
 // a rule fix is one of these, on one rule of one package - never a free edit: the field and value are fixed here
 const POLICY_OPS = { disable: { title: 'Disable the rule', field: 'status', value: 'disable' }, 'log-all': { title: 'Log all traffic of the rule', field: 'logtraffic', value: 'all' } };
 const SYSTEM_ADOMS = /^(?:Fortinet|FortiAnalyzer|FortiAuthenticator|FortiCache|FortiCarrier|FortiClient|FortiDDoS|FortiDeceptor|FortiFirewall|FortiFirewallCarrier|FortiMail|FortiManager|FortiProxy|FortiSandbox|FortiWeb|Syslog|Unmanaged_Devices|others|rootp)$/i;
@@ -455,6 +488,18 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       const pkg = p.package || d.package; if (!pkg || !/^[A-Za-z0-9][A-Za-z0-9 ._()/-]{0,126}$/.test(pkg) || pkg.split('/').some((x) => !NAME.test(x))) throw bad('package: the device\'s policy package (not read from FortiManager yet - give its name)');
       Object.assign(plan, { package: pkg, policyid: pid, op: p.op, title: op.title + ' ' + pid + ' on ' + d.name });
     }
+    if (p.type === 'access-list') {
+      const L = (C().access_lists || []).find((x) => x.id === p.list);
+      if (!L) throw bad('list: not one of the lists an administrator named (' + ((C().access_lists || []).map((x) => x.id).join(', ') || 'none yet') + ')');
+      if (!['add', 'remove'].includes(p.op)) throw bad('op: add or remove');
+      if (!plan.adom || plan.adom !== L.adom) throw bad('devices: FortiGates of ADOM ' + L.adom + ' (the list is in that ADOM), to install the change on');
+      const v = listValue(L.kind, p.value); if (v.error) throw bad(v.error);
+      let action = null; if (L.kind === 'url') { action = p.action || L.default_action || 'block'; if (!URL_ACTIONS.includes(action)) throw bad('action: ' + URL_ACTIONS.join(', ')); }
+      const pkgs = [...new Set(names.map((n) => known.get(n).package).filter(Boolean))], pkg = p.package || (pkgs.length === 1 ? pkgs[0] : null);
+      if (!pkg || pkg.split('/').some((x) => !NAME.test(x))) throw bad('package: the policy package to install after the change (the devices use ' + (pkgs.join(', ') || 'unknown packages') + ')');
+      Object.assign(plan, { list: L.id, list_kind: L.kind, list_label: L.label || L.target, op: p.op, value: v.value, action, package: pkg,
+        title: (p.op === 'add' ? 'Add ' : 'Remove ') + v.value + (action ? ' (' + action + ')' : '') + (p.op === 'add' ? ' to ' : ' from ') + (L.label || L.target) });
+    }
     if (p.type === 'firmware-upgrade') {
       if (!VER.test(String(p.version || ''))) throw bad('version: FortiOS version such as 7.2.10');
       const models = [...new Set(names.map((n) => known.get(n).model))]; if (models.length > 1) throw bad('devices: one model per upgrade plan (' + models.join(', ') + ')');
@@ -484,6 +529,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     const miss = c.devices.filter((n) => !known.has(n) || known.get(n).adom !== c.adom); if (miss.length) throw new FmgError(409, 'no longer managed in ADOM ' + c.adom + ': ' + miss.join(', '));
     chg.patch(id, (x) => { x.status = 'running'; x.run_by = by; x.run_at = new Date(NOW()).toISOString(); x.history.push({ at: x.run_at, by, what: 'run' }); return x; });
     if (c.type === 'policy-edit') return runPolicyEdit(c, by);
+    if (c.type === 'access-list') { const w = await runAccess(c, by); if (w.status !== 'running') return w; }
     try {
       const data = await rpc('exec', '/securityconsole/install/package', { data: { adom: c.adom, pkg: c.package, scope: c.devices.map((n) => ({ name: n, vdom: 'root' })), flags: ['none'] } }, { write: true });
       const task = data && (data.task != null ? data.task : data.taskid);
@@ -512,6 +558,63 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
       return end('done', op.field + ' ' + prev + ' → ' + op.value + ' in package ' + c.package + ' - install the package to send it to the FortiGate', { previous: prev, needs_install: true });
     } catch (e) { return end('failed', 'FortiManager refused: ' + e.message, { error: e.message, previous: prev }); }
   }
+  // one entry of a named list: read, write with the WRITE key, read back (put back as it was when it does not show), then the install
+  async function runAccess(c, by) {
+    const LS = (C().access_lists || []).find((x) => x.id === c.list), at = () => new Date(NOW()).toISOString();
+    const end = (status, what, extra) => chg.patch(c.id, (x) => Object.assign(x, extra || {}, { status, done_at: at(), history: x.history.concat([{ at: at(), by, what }]) }));
+    const note = (what, extra) => chg.patch(c.id, (x) => Object.assign(x, extra || {}, { history: x.history.concat([{ at: at(), by, what }]) }));
+    if (!LS || LS.adom !== c.adom || LS.kind !== c.list_kind) return end('failed', 'the list ' + c.list + ' is no longer configured as it was approved', { error: 'list changed' });
+    const v = listValue(LS.kind, c.value); if (v.error) return end('failed', v.error, { error: v.error });
+    const base = `/pm/config/adom/${c.adom}/obj`;
+    try {
+      if (LS.kind === 'url') {
+        const path = `${base}/webfilter/urlfilter/${Number(LS.target)}/entries`;
+        const has = async () => ((await rpc('get', path, { fields: ['id', 'url', 'action'] })) || []).filter((e) => String(e.url || '').toLowerCase() === v.value.toLowerCase());
+        const before = await has();
+        if (c.op === 'add') {
+          if (before.some((e) => String(e.action) === c.action)) return note(v.value + ' is already in ' + (LS.label || LS.target) + ' as ' + c.action + ' - nothing to write');
+          if (before.length) return end('failed', v.value + ' is already in the list as ' + before.map((e) => e.action).join('/') + ' - remove that entry first', { error: 'already listed with another action' });
+          await rpc('add', path, { data: { url: v.value, type: v.type, action: c.action, status: 'enable' } }, { write: true });
+          const after = await has(); if (!after.some((e) => String(e.action) === c.action)) { for (const e of after) await rpc('delete', path + '/' + Number(e.id), {}, { write: true }).catch((x) => L.error('fortimanager: url entry not put back', { id: c.id, err: x.message })); return end('failed', 'the read-back did not show ' + v.value + ' - removed again', { error: 'verification failed', rolled_back: true }); }
+        } else {
+          if (!before.length) return note(v.value + ' is not in ' + (LS.label || LS.target) + ' - nothing to remove');
+          for (const e of before) await rpc('delete', path + '/' + Number(e.id), {}, { write: true });
+          if ((await has()).length) return end('failed', 'the read-back still shows ' + v.value, { error: 'verification failed' });
+        }
+      } else if (LS.kind === 'address') {
+        const gp = `${base}/firewall/addrgrp/${LS.target}`, nm = addrName(v.value);
+        const members = async () => { const g = await rpc('get', gp, { fields: ['name', 'member'] }); return [].concat((g && g.member) || []).map(String); };
+        const prev = await members();
+        if (c.op === 'add') {
+          if (prev.includes(nm)) return note(v.value + ' is already in ' + LS.target + ' - nothing to write');
+          let exists = true; try { await rpc('get', `${base}/firewall/address/${nm}`, { fields: ['name'] }); } catch (e) { exists = false; }
+          if (!exists) await rpc('add', `${base}/firewall/address`, { data: v.fqdn ? { name: nm, type: 'fqdn', fqdn: v.fqdn, comment: 'added by ' + c.id } : { name: nm, type: 'ipmask', subnet: [v.ip, v.mask], comment: 'added by ' + c.id } }, { write: true });
+          await rpc('update', gp, { data: { member: prev.concat([nm]) } }, { write: true });
+        } else {
+          if (!prev.includes(nm)) return note(v.value + ' is not in ' + LS.target + ' - nothing to remove');
+          if (prev.length === 1) return end('failed', LS.target + ' would be empty - FortiOS does not allow an empty group; remove the rule or add another entry first', { error: 'group would be empty' });
+          await rpc('update', gp, { data: { member: prev.filter((m) => m !== nm) } }, { write: true });
+        }
+        const now = await members();
+        if (now.includes(nm) !== (c.op === 'add')) { await rpc('update', gp, { data: { member: prev } }, { write: true }).catch((x) => L.error('fortimanager: group not put back', { id: c.id, err: x.message })); return end('failed', 'the read-back of ' + LS.target + ' did not show the change - put back as it was', { error: 'verification failed', rolled_back: true }); }
+      } else {
+        const gp = `${base}/user/group/${LS.target}`, low = (x) => String(x || '').toLowerCase();
+        const matches = async () => { const g = await rpc('get', gp, { fields: ['name', 'match'] }); return [].concat((g && g.match) || []); };
+        const prev = await matches(), mine = (m) => low(m['group-name']) === low(v.value) && (!LS.ldap_server || low(m['server-name']) === low(LS.ldap_server));
+        if (c.op === 'add') {
+          if (prev.some(mine)) return note(v.value + ' is already in ' + LS.target + ' - nothing to write');
+          const next = prev.concat([{ id: prev.reduce((n, m) => Math.max(n, Number(m.id) || 0), 0) + 1, 'server-name': LS.ldap_server, 'group-name': v.value }]);
+          await rpc('update', gp, { data: { match: next } }, { write: true });
+        } else {
+          if (!prev.some(mine)) return note(v.value + ' is not in ' + LS.target + ' - nothing to remove');
+          await rpc('update', gp, { data: { match: prev.filter((m) => !mine(m)) } }, { write: true });
+        }
+        const now = await matches();
+        if (now.some(mine) !== (c.op === 'add')) { await rpc('update', gp, { data: { match: prev } }, { write: true }).catch((x) => L.error('fortimanager: user group not put back', { id: c.id, err: x.message })); return end('failed', 'the read-back of ' + LS.target + ' did not show the change - put back as it was', { error: 'verification failed', rolled_back: true }); }
+      }
+    } catch (e) { return end('failed', 'FortiManager refused: ' + e.message, { error: e.message }); }
+    return note('written and read back in FortiManager - installing package ' + c.package + ' on ' + c.devices.join(', '), { written: true });
+  }
   async function refreshTask(id) {
     const c = must(id); if (c.status !== 'running' || c.task == null) return c;
     const t = await rpc('get', '/task/task/' + Number(c.task));
@@ -525,7 +628,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     return chg.patch(id, (x) => { x.status = 'done'; x.done_by = by; x.done_at = new Date(NOW()).toISOString(); x.note = String(note || '').slice(0, 400); x.history.push({ at: x.done_at, by, what: 'done in FortiManager' }); return x; });
   }
   const changes = () => chg.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
-  return { poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS };
+  return { poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
 }
 
-module.exports = { POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
+module.exports = { listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };

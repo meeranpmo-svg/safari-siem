@@ -13,16 +13,19 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-fgtadmin.js'), 'utf8'))(win);
 const FLEET = win.ZYB_POC[0].data(), DEVV = (n0) => JSON.parse(JSON.stringify(win.ZYB_POC[1].data({ pathname: '/x/' + encodeURIComponent(n0) })));
+let ACLS = [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web <b>exceptions</b>', default_action: 'block' }, { id: 'netusers', kind: 'usergroup', adom: 'Sites', target: 'INTERNET-USERS', ldap_server: 'AD-SYN', label: 'Internet users' }, { id: 'other', kind: 'address', adom: 'root', target: 'X', label: 'Other ADOM list' }]; const putAcl = [];
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [], SIEMUP = true; const siemQ = [];
 function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3].name = XSS; if (WHO.role === 'viewer') { delete d.rules; delete d.tests; d.rules_note = 'The rule base is shown to analysts and above.'; }
   d.changes = [{ id: 'FGCH-000001', type: 'policy-edit', title: 'Disable the rule 4 on ' + name, devices: [name], reason: 'unused (synthetic)', status: 'proposed', proposed_by: 'ai:security-admin', requested_by: 'nora.syn', executed_here: true, history: [] },
     { id: 'FGCH-000002', type: 'policy-edit', title: 'Log all traffic of the rule 3', devices: [name], reason: 'no logging (synthetic)', status: 'proposed', proposed_by: 'omar.syn', executed_here: true, history: [] },
-    { id: 'FGCH-000003', type: 'policy-edit', title: 'Disable the rule 6', devices: [name], reason: 'shadowed (synthetic)', status: 'approved', proposed_by: 'omar.syn', decided_by: 'syed.syn', executed_here: true, history: [] }]; return d; }
+    { id: 'FGCH-000003', type: 'policy-edit', title: 'Disable the rule 6', devices: [name], reason: 'shadowed (synthetic)', status: 'approved', proposed_by: 'omar.syn', decided_by: 'syed.syn', executed_here: true, history: [] }]; d.adom = 'Sites'; return d; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }, AION ? {} : { ai: { enabled: false, reason: 'AI switched off in config' } }));
     const m = /^\/api\/soc\/netops\/fortigate-admin\/devices\/(.+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, dev(decodeURIComponent(m[1])));
+    if (u.pathname === '/api/soc/fortimanager/access-lists' && req.method === 'GET') return json(200, { lists: ACLS, kinds: { url: 'Web filter URL list', address: 'Address group', usergroup: 'Firewall user group (LDAP)' }, url_actions: ['block', 'allow', 'exempt', 'monitor'] });
+    if (u.pathname === '/api/soc/fortimanager/access-lists' && req.method === 'PUT') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const j = JSON.parse(b); putAcl.push(j); ACLS = j.lists; json(200, { lists: ACLS }); }); return; }
     if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemQ.push(q); if (!SIEMUP) return json(502, { error: 'down' });
       json(200, { servers: q.servers.map((x) => Object.assign({ name: x.name, ip: x.ip }, x.name === 'FGT-HQ-01-POC' ? { state: 'receiving', last_log: Date.now() - 60000, events_24h: 88000 } : x.name === 'FGT-JED-01-POC' ? { state: 'silent', last_log: Date.now() - 20 * 3600000, why: 'no log for 20 h <b>x</b>' } : { state: 'none', why: 'no log from this FortiGate in 30 days' })) }); }); return; }
     if (req.method === 'POST' && u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const body = b ? JSON.parse(b) : {}; posted.push({ url: u.pathname, body });
@@ -80,9 +83,25 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     await p.click('#tabs [data-tab="changes"]'); await p.click('#tab [data-run="FGCH-000003"]'); await p.waitForTimeout(400); ok(posted.some((x) => /FGCH-000003\/run$/.test(x.url)) && /install the package/.test(await p.textContent('#err')), 'run an approved rule fix');
     await p.click('#tabs [data-tab="propose"]'); await p.selectOption('#pt', 'install-package'); await p.fill('#pr', 'send the rule fixes to the FortiGate (synthetic)'); await p.click('#pgo'); await p.waitForTimeout(300);
     pr = posted.filter((x) => x.url === '/api/soc/fortimanager/changes').pop(); ok(pr.body.type === 'install-package' && pr.body.package === 'Sites/branch-POC', 'propose installing the package');
+    // allow / block: one entry of a list named for this ADOM; the website action only for a URL list; a proposal with the value
+    await p.click('#tabs [data-tab="acl"]'); await p.waitForSelector('#al');
+    ok((await p.$$eval('#al option', (L) => L.map((o) => o.value))).join() === 'web,netusers' && /Web <b>exceptions<\/b>/.test(await p.textContent('#al')), 'the lists of this ADOM only, escaped');
+    ok(!(await p.$eval('#aal', (e) => e.hidden)), 'a URL list: the action is asked');
+    await p.fill('#av', 'files.example.com'); await p.selectOption('#aact', 'block'); await p.fill('#ar', 'block the file-sharing site, request from IT security (synthetic)'); await p.click('#ago'); await p.waitForTimeout(300);
+    pr = posted.filter((x) => x.url === '/api/soc/fortimanager/changes').pop();
+    ok(pr.body.type === 'access-list' && pr.body.list === 'web' && pr.body.op === 'add' && pr.body.value === 'files.example.com' && pr.body.action === 'block' && pr.body.package === 'Sites/branch-POC', 'a website block proposed: ' + JSON.stringify(pr.body));
+    await p.click('#tabs [data-tab="acl"]'); await p.waitForSelector('#al'); await p.selectOption('#al', 'netusers'); ok(await p.$eval('#aal', (e) => e.hidden), 'an LDAP group: no website action');
+    await p.selectOption('#aop', 'remove'); await p.fill('#av', 'CN=Contractors,OU=Groups,DC=syn,DC=local'); await p.fill('#ar', 'contract ended - no internet (synthetic)'); await p.click('#ago'); await p.waitForTimeout(300);
+    pr = posted.filter((x) => x.url === '/api/soc/fortimanager/changes').pop(); ok(pr.body.list === 'netusers' && pr.body.op === 'remove' && /^CN=Contractors/.test(pr.body.value) && pr.body.action === undefined, 'an LDAP group removed: proposed without an action');
+    ok(!(await p.$('#nadd')), 'an operator does not name lists');
     await p.fill('#q', 'which rules can go?'); await p.click('#askb'); await p.waitForFunction(() => /Disable rule 4/.test(document.getElementById('ans').textContent));
     ok(posted.some((x) => /fortigate-admin\/ask$/.test(x.url) && /FGT-JED-01-POC/.test(x.body.question)) && !(await p.evaluate(() => window.PWN)) && /different person/.test(await p.textContent('#ans')), 'the AI asked about this FortiGate; its answer stays text');
     ok(/FGCH-000009 in the Changes tab/.test(await p.textContent('#ans')) && JSON.stringify(await p.$$eval('#ans a', (L) => L.map((x) => x.getAttribute('href')))) === JSON.stringify(['fortigate-nac.html', 'ndr.html']), 'each proposal says where it is approved (NAC, NDR linked)');
+    await p.close();
+    // an administrator names a list (an address group used by a deny rule) - kept with the others
+    WHO = { user: 'syed.syn', role: 'admin' }; p = await open('?standalone=1#FGT-HQ-01-POC', '#dev:not([hidden])'); await p.click('#tabs [data-tab="acl"]'); await p.waitForSelector('#nadd');
+    await p.fill('#nid', 'ip-block'); await p.fill('#nlb', 'Blocked IPs'); await p.selectOption('#nk', 'address'); await p.fill('#ntg', 'ZYB-BLOCKED'); await p.click('#nadd'); await p.waitForTimeout(300);
+    ok(putAcl.length === 1 && putAcl[0].lists.length === 4 && putAcl[0].lists[3].id === 'ip-block' && putAcl[0].lists[3].kind === 'address' && putAcl[0].lists[3].adom === 'Sites' && putAcl[0].lists[3].target === 'ZYB-BLOCKED', 'an administrator names an address group: ' + JSON.stringify(putAcl[0] && putAcl[0].lists[3]));
     await p.close();
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open('?standalone=1#FGT-HQ-01-POC', '#dev:not([hidden])');
     ok(/analysts and above/.test(await p.textContent('#tab')) && await p.$eval('#pollb', (e) => e.hidden) && await p.$eval('#askc', (e) => e.hidden), 'a viewer: no rule base, no poll, no AI');
