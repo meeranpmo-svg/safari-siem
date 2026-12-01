@@ -24,6 +24,8 @@ let A = {
   bw_new: [{ site: 'new-saas.example', first: '2026-10-31 14:00:00', n: 60, u: 9, cat: 'Business' }],
   bw_tail: [{ ts: '2026-11-01 09:59:58', who: 'nora.syn', site: 'free-proxy.example', cat: 'Proxy Avoidance', blocked: 0, s: 'fortigate' }],
   bw_users: [{ who: 'nora.syn', n: 1200, blk: 30, risky: 25, sites: 80 }], bw_spike: spike,
+  bw_apps: [{ app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }, { app: 'Tor <img src=x onerror="window.__xss=1">', cat: 'Proxy', n: 12, blk: 12, bytes: 1000, u: 1 }],
+  bw_appusers: [{ who: 'nora.syn', n: 300, blk: 0, bytes: 2e9 }],
 };
 const CALLS = [];
 const ch = { query: async (sql, p) => { const tag = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; CALLS.push({ tag, p }); return (A[tag] || []).map((r) => Object.assign({}, r)); } };
@@ -63,6 +65,16 @@ const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
     ok(await wait(p, () => /cat: Proxy Avoidance/.test(document.getElementById('flt').textContent)), 'category filter chip');
     ok(CALLS.some((c) => c.tag === 'bw_tot' && c.p.cat.value === 'Proxy Avoidance'), 'the filter reaches the SIEM as a parameter');
     await p.click('[data-clear="cat"]'); ok(await wait(p, () => !document.getElementById('flt').textContent.trim()), 'filter cleared');
+    // by application: the table (sessions, data, risky flagged), click one: the filter chip and who used it; then clear
+    ok(/YouTube/.test(await p.textContent('#apps')) && /5\.0 GB/.test(await p.textContent('#apps')) && /risky/.test(await p.textContent('#apps')), 'applications with data moved; a proxy flagged risky');
+    await p.click('#apps tr[data-app="YouTube"]');
+    ok(await wait(p, () => /app: YouTube/.test(document.getElementById('flt').textContent) && !document.getElementById('appucard').hidden && /nora\.syn/.test(document.getElementById('appusers').textContent)), 'an application: its chip and who used it');
+    ok(CALLS.some((c) => c.tag === 'bw_appusers' && c.p.app.value === 'YouTube'), 'the application reaches the SIEM as a parameter');
+    await p.click('[data-clear="app"]'); ok(await wait(p, () => document.getElementById('appucard').hidden), 'cleared');
+    // by user: click a user - their sites and their applications
+    await p.click('#users tr[data-user="nora.syn"]'); ok(await wait(p, () => /user: nora\.syn/.test(document.getElementById('flt').textContent)), 'a user chip');
+    ok(CALLS.some((c) => c.tag === 'bw_apps' && c.p.user.value === 'nora.syn') && CALLS.some((c) => c.tag === 'bw_sites' && c.p.user.value === 'nora.syn'), 'one person: their sites and applications');
+    await p.click('[data-clear="user"]'); await wait(p, () => !/user:/.test(document.getElementById('flt').textContent));
     // live refresh and pause
     const before = CALLS.filter((c) => c.tag === 'bw_tot').length;
     ok(await wait(p, (b) => true, before, 100), 'tick');

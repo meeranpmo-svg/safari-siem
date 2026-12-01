@@ -87,3 +87,18 @@ test('AI browsing analyst: operators only, read-only tools, an injected site nam
   assert.ok(r.body.injection_signals.length >= 1);
   assert.ok(h.audits.some((x) => x.action === 'web.browsing.ask'));
 });
+
+test('applications (FortiGate application control): sessions, data, users, blocked; one application lists who used it (operators); one user shows their applications', async () => {
+  const B = Object.assign({}, A, { bw_apps: [{ app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }, { app: 'Tor', cat: 'Proxy', n: 12, blk: 12, bytes: 1000, u: 1 }],
+    bw_appusers: [{ who: 'nora.syn', n: 300, blk: 0, bytes: 2e9 }] });
+  const h = harness(B);
+  let v = (await h.call('GET', { hours: '24' }, 'viewer')).body;
+  assert.deepEqual(v.apps.map((a) => [a.app, a.category, a.sessions, a.bytes, a.users, a.risky]), [['YouTube', 'Video/Audio', 900, 5e9, 40, false], ['Tor', 'Proxy', 12, 1000, 1, true]], 'counts for everyone; Tor / proxy flagged risky');
+  assert.equal(v.app_users.hidden, true, 'who used an application: operators only'); assert.ok(!h.calls.some((c) => c.tag === 'bw_appusers'));
+  v = (await h.call('GET', { hours: '24', app: 'YouTube' }, 'operator')).body;
+  assert.equal(v.filter.app, 'YouTube'); assert.equal(v.app_users[0].who, 'nora.syn');
+  const c = h.calls.filter((x) => x.tag === 'bw_appusers').pop(); assert.ok(!/YouTube/.test(c.sql), 'the application is a parameter'); assert.equal(c.p.app.value, 'YouTube');
+  assert.ok(h.audits.some((a) => a.action === 'web.browsing.view' && a.detail.app === 'YouTube'));
+  await h.call('GET', { hours: '24', user: 'nora.syn' }, 'operator'); const u = h.calls.filter((x) => x.tag === 'bw_apps').pop(); assert.equal(u.p.user.value, 'nora.syn'); assert.match(u.sql, /\{user:String\}/, 'one person: their applications');
+  const r = await h.call('GET', { app: "x'; DROP" }, 'operator'); assert.equal(r.status, 400); assert.match(r.error, /app/);
+});

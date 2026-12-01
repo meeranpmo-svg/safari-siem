@@ -30,6 +30,10 @@ tr.ck{cursor:pointer}tr.ck:hover td{background:rgba(255,255,255,.03)}
 <div class="card"><h2>Sites seen for the first time <span class="c">not reached in the 7 days before this period</span></h2><div class="tw" id="newsites"></div></div>
 <div class="card" id="unucard"><h2>Unusual volume <span class="c">last hour against the person's own 7-day hourly average · an indicator, not proof</span></h2><div class="tw" id="unusual"></div></div>
 </div>
+<div class="g2" style="margin-top:12px">
+<div class="card" id="appcard"><h2>Applications <span class="c">as the firewall's application control identified them · click to filter</span></h2><div class="tw" id="apps"></div></div>
+<div class="card" id="appucard" hidden><h2>Who used <span id="appname"></span> <span class="c">operators and administrators · audited</span></h2><div class="tw" id="appusers"></div></div>
+</div>
 <div class="card" style="margin-top:12px" id="usercard"><h2>Top users <span class="c">operators and administrators - browsing is personal data (PDPL); every view is audited</span></h2><div class="tw" id="users"></div></div>
 <div class="card" style="margin-top:12px"><h2>Live feed <span class="c">latest requests</span></h2><div class="tw" id="tail"></div></div>
 <div class="card" style="margin-top:12px" id="aicard"><h2>AI web-security analyst <span class="c">reads the traffic; changes no policy</span></h2><div id="ai"></div></div>
@@ -40,14 +44,14 @@ tr.ck{cursor:pointer}tr.ck:hover td{background:rgba(255,255,255,.03)}
 (function(){
   'use strict';
   var Z=window.zybSoc,esc=Z.esc,$=function(i){return document.getElementById(i);};
-  var V=null,F={cat:'',site:'',user:''},PAUSED=false,TIMER=null,ANS=null;
+  var V=null,F={cat:'',site:'',user:'',app:''},PAUSED=false,TIMER=null,ANS=null;
   var tm=function(t,h){var d=new Date(t);return h>24?d.toLocaleDateString(undefined,{month:'short',day:'numeric'})+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});};
   function why(e){return e.status===404?'Browsing traffic is not installed on the SIEM yet - run the update.':e.status===403?'Your role cannot do this.':e.message;}
-  function q(){return '/web/browsing?hours='+$('hours').value+(F.cat?'&cat='+encodeURIComponent(F.cat):'')+(F.site?'&site='+encodeURIComponent(F.site):'')+(F.user?'&user='+encodeURIComponent(F.user):'');}
+  function q(){return '/web/browsing?hours='+$('hours').value+(F.cat?'&cat='+encodeURIComponent(F.cat):'')+(F.site?'&site='+encodeURIComponent(F.site):'')+(F.user?'&user='+encodeURIComponent(F.user):'')+(F.app?'&app='+encodeURIComponent(F.app):'');}
   function bar(n,mx,red){return '<div class="rbar"><i class="'+(red?'r':'')+'" style="width:'+Math.max(2,n/Math.max(1,mx)*100)+'%"></i></div>';}
   function tbl(head,rows,empty){return rows.length?'<table><thead><tr>'+head.map(function(h){return '<th>'+esc(h)+'</th>';}).join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>':'<div class="empty">'+esc(empty)+'</div>';}
   function draw(v){V=v;$('up').textContent='updated '+new Date().toLocaleTimeString();
-    $('flt').innerHTML=['cat','site','user'].filter(function(k){return F[k];}).map(function(k){return '<button type="button" class="chip" data-clear="'+k+'">'+esc(k+': '+F[k])+' ✕</button>';}).join('');
+    $('flt').innerHTML=['cat','site','user','app'].filter(function(k){return F[k];}).map(function(k){return '<button type="button" class="chip" data-clear="'+k+'">'+esc(k+': '+F[k])+' ✕</button>';}).join('');
     if(!v.configured){$('nc').hidden=false;$('nc').textContent=v.note;$('body').hidden=true;return;}
     $('nc').hidden=true;$('body').hidden=false;var T=v.totals;
     $('kk').innerHTML=Z.tile('Requests',Z.n(T.requests),'')+Z.tile('Right now',Z.n(T.last_5min),'last 5 minutes')+Z.tile('Blocked',Z.n(T.blocked),T.blocked_pct==null?'':T.blocked_pct+' %',T.blocked?'warn':'ok')
@@ -65,14 +69,19 @@ tr.ck{cursor:pointer}tr.ck:hover td{background:rgba(255,255,255,.03)}
     if(v.named){$('unusual').innerHTML=tbl(['Who','Last hour','Usual per hour','Why'],v.unusual.map(function(u){return '<tr class="ck" data-user="'+esc(u.who)+'"><td><b>'+esc(u.who)+'</b></td><td>'+Z.n(u.last_hour)+'</td><td>'+esc(u.usual)+'</td><td class="small">'+esc(u.why)+'</td></tr>';}),'Nobody is far above their own usual volume.');
       var um=Math.max(1,(v.users[0]||{}).requests||1);
       $('users').innerHTML=tbl(['Who','Requests','','Blocked','Risky','Sites'],v.users.map(function(u){return '<tr class="ck" data-user="'+esc(u.who)+'"><td><b>'+esc(u.who)+'</b></td><td>'+Z.n(u.requests)+'</td><td>'+bar(u.requests,um)+'</td><td>'+Z.n(u.blocked)+'</td><td>'+(u.risky?Z.pill(Z.n(u.risky),'bad'):'0')+'</td><td>'+Z.n(u.sites)+'</td></tr>';}),'No user in this period.');}
+    // applications (FortiGate application control): sessions, data moved, users; risky ones (proxies, P2P, anonymisers) flagged
+    var AP=v.apps||[],am=Math.max(1,(AP[0]||{}).sessions||1),gb=function(b){return b>=1e9?(b/1e9).toFixed(1)+' GB':b>=1e6?Math.round(b/1e6)+' MB':b>=1e3?Math.round(b/1e3)+' KB':(b||0)+' B';};
+    $('apps').innerHTML=AP.length?tbl(['Application','Category','Sessions','','Data','Users','Blocked'],AP.map(function(a){return '<tr class="ck" data-app="'+esc(a.app)+'"><td><b>'+esc(a.app)+'</b>'+(a.risky?' '+Z.pill('risky','bad'):'')+'</td><td>'+esc(a.category||'—')+'</td><td>'+Z.n(a.sessions)+'</td><td>'+bar(a.sessions,am)+'</td><td>'+esc(gb(a.bytes))+'</td><td>'+Z.n(a.users)+'</td><td>'+Z.n(a.blocked)+'</td></tr>';}),'')
+      :'<div class="empty">No application seen in this period. Applications come from the FortiGate application control: enable an Application Control profile on the internet rules and log it to the SIEM (log traffic: all, or UTM).</div>';
+    var AU=v.app_users;$('appucard').hidden=!(F.app&&v.named);if(F.app&&v.named){$('appname').textContent=F.app;$('appusers').innerHTML=tbl(['Who','Sessions','Data','Blocked'],(AU||[]).map(function(u){return '<tr class="ck" data-user="'+esc(u.who)+'"><td><b>'+esc(u.who)+'</b></td><td>'+Z.n(u.sessions)+'</td><td>'+esc(gb(u.bytes))+'</td><td>'+Z.n(u.blocked)+'</td></tr>';}),'Nobody in this period.');}
     $('tail').innerHTML=tbl(['Time'].concat(v.named?['Who']:[]).concat(['Site','Category','Result','Source']),v.tail.map(function(x){return '<tr><td class="small">'+esc(String(x.ts).slice(11,19))+'</td>'+(v.named?'<td>'+esc(x.who||'')+'</td>':'')+'<td class="mono">'+esc(x.site)+'</td><td>'+esc(x.category||'—')+'</td><td>'+(x.blocked?Z.pill('blocked','bad'):Z.pill('allowed','ok'))+'</td><td class="small muted">'+esc(x.source)+'</td></tr>';}),'No request in this period.');
     var a=v.ai||{};$('ai').innerHTML=!a.enabled?'<div class="empty">The AI analyst is off: '+esc(a.reason||'not configured')+'.</div>':!Z.can('operator')?'<div class="empty">The AI analyst is for operators and administrators.</div>'
       :'<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="aq" style="flex:1;min-width:320px" placeholder="e.g. Which allowed categories should we block, and what changed this week?"><button type="button" id="ask">Ask</button></div>'+(ANS?'<div class="ans">'+esc(ANS.answer)+'</div>':'');
     $('note').textContent=(v.sources||[]).length?'Sources: '+v.sources.map(function(s){return s.source+' ('+Z.n(s.events_7d)+' in 7 days)';}).join(', ')+'. '+v.note:v.note;}
   function load(){clearTimeout(TIMER);return Z.req('GET',q()).then(draw,function(e){$('nc').hidden=false;$('nc').textContent=why(e);$('up').textContent='not reachable';}).then(function(){if(!PAUSED)TIMER=setTimeout(function(){if(!document.hidden)load();else TIMER=setTimeout(load,15000);},15000);});}
-  document.addEventListener('click',function(ev){var t=ev.target.closest('[data-site],[data-cat],[data-user],[data-clear],button[id]');if(!t)return;
+  document.addEventListener('click',function(ev){var t=ev.target.closest('[data-site],[data-cat],[data-user],[data-app],[data-clear],button[id]');if(!t)return;
     if(t.dataset.clear){F[t.dataset.clear]='';return load();}
-    if(t.dataset.site!=null){F.site=t.dataset.site;return load();}if(t.dataset.cat!=null){F.cat=t.dataset.cat;return load();}if(t.dataset.user!=null){F.user=t.dataset.user;return load();}
+    if(t.dataset.site!=null){F.site=t.dataset.site;return load();}if(t.dataset.cat!=null){F.cat=t.dataset.cat;return load();}if(t.dataset.user!=null){F.user=t.dataset.user;return load();}if(t.dataset.app!=null){F.app=t.dataset.app;return load();}
     if(t.id==='refresh')return load();
     if(t.id==='pause'){PAUSED=!PAUSED;t.textContent=PAUSED?'Resume':'Pause';$('live').querySelector('i').style.animationPlayState=PAUSED?'paused':'running';if(!PAUSED)load();else clearTimeout(TIMER);return;}
     if(t.id==='ask'){var qq=$('aq').value.trim();if(qq.length<3)return;t.disabled=true;t.textContent='Thinking…';return Z.req('POST','/web/browsing/ask',{question:qq}).then(function(r){ANS=r;draw(V);},function(e){t.disabled=false;t.textContent='Ask';Z.toast(why(e));});}

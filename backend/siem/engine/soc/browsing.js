@@ -14,6 +14,9 @@ const ZYB_ORG = require('../util/brand');
  *              unusual users: a user's requests in the last hour against their own hourly average over 7 days (z >= 3 and at
  *              least 200 requests) - an indicator to look at, not proof of wrongdoing
  *   tail       the latest requests (the live feed)
+ *   apps       applications as the firewall's application control identified them (FortiGate app / appcat, from the traffic
+ *              and app-ctrl logs): sessions, data moved, users, blocked; ?app= narrows to one application and lists who used it
+ *              (operators). Filtered by ?user= too, so one person's sites AND applications show together.
  * PDPL: user names and device IPs are personal data - operators and administrators see them, everyone else sees counts; every
  * view with names is audited. The page and the AI keep the "behavioural indicators, not proof" framing.
  * AI: a read-only browsing analyst (util/ai-guard: budget, redaction, untrusted tool output, UNTRUSTED_RULE), operators only.
@@ -33,28 +36,34 @@ const WHO = "if(user != '', user, src_ip)";
 const BLOCKED = "(action = 'blocked' OR outcome = 'failure')";
 const RISKY_RE = '(malicious|malware|phish|newly (registered|observed)|proxy avoid|anonymi[sz]|p2p|peer-to-peer|hacking|spyware|botnet|command and control|c2|crypto ?min|gambling|pornograph|adult|dynamic dns|parked|questionable|high risk|grayware)';
 const RISKY_JS = new RegExp(RISKY_RE, 'i');
+// FortiGate application control categories / applications that hide traffic or bypass the policy (anonymisers, P2P, botnets)
+const APP_RISKY = /^(proxy|p2p|botnet|malicious)|\b(tor|psiphon|ultrasurf|hotspot shield|bittorrent|anydesk|teamviewer)\b/i;
 
 function options(q, now, canName) {
   const hours = WINDOWS[Number(q.hours)] ? Number(q.hours) : 24;
-  const cat = String(q.cat || '').trim(), site = String(q.site || '').trim().toLowerCase(), user = String(q.user || '').trim();
+  const cat = String(q.cat || '').trim(), site = String(q.site || '').trim().toLowerCase(), user = String(q.user || '').trim(), app = String(q.app || '').trim();
+  if (app && !/^[A-Za-z0-9 ._+&/()-]{1,80}$/.test(app)) throw new HttpError(400, 'app must be an application name');
   if (cat && !/^[A-Za-z0-9 ._&/()-]{1,80}$/.test(cat)) throw new HttpError(400, 'cat must be a category name');
   if (site && !/^[a-z0-9.-]{1,253}$/.test(site)) throw new HttpError(400, 'site must be a host name');
   if (user && !/^[A-Za-z0-9._@\\:-]{1,120}$/.test(user)) throw new HttpError(400, 'user must be a user name or IP');
   if (user && !canName) throw new HttpError(403, 'filtering by user is for operators and administrators (PDPL)');
-  return { hours, cat, site, user, to: now, from: now - hours * 3600000, bucket: WINDOWS[hours] };
+  return { hours, cat, site, user, app, to: now, from: now - hours * 3600000, bucket: WINDOWS[hours] };
 }
 
 async function model(ch, db, o, canName) {
   const T = `${db}.events`;
   const p = { f: { type: 'Int64', value: o.from }, t: { type: 'Int64', value: o.to }, b: { type: 'Int64', value: o.bucket }, r5: { type: 'Int64', value: o.to - 300000 },
     h1: { type: 'Int64', value: o.to - 3600000 }, w7: { type: 'Int64', value: o.from - 7 * 86400000 }, s7: { type: 'Int64', value: o.to - 7 * 86400000 },
-    cat: { type: 'String', value: o.cat }, site: { type: 'String', value: o.site }, user: { type: 'String', value: o.user }, rx: { type: 'String', value: RISKY_RE } };
+    cat: { type: 'String', value: o.cat }, site: { type: 'String', value: o.site }, user: { type: 'String', value: o.user }, app: { type: 'String', value: o.app || '' }, rx: { type: 'String', value: RISKY_RE } };
+  // applications (FortiGate application control): any event carrying fields['app'], in the window, for the user if one is chosen
+  const AW = `ts >= fromUnixTimestamp64Milli({f:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND fields['app'] != ''` + (o.user ? ` AND ${WHO} = {user:String}` : '') + (o.app ? ` AND fields['app'] = {app:String}` : '');
+  const ABLK = `(${BLOCKED} OR lower(fields['action']) IN ('block', 'deny', 'blocked', 'reset'))`, BYTES = `toUInt64OrZero(fields['sentbyte']) + toUInt64OrZero(fields['rcvdbyte'])`;
   const F = `category = 'web'` + (o.cat ? ` AND ${CAT} = {cat:String}` : '') + (o.site ? ` AND ${HOST} = {site:String}` : '') + (o.user ? ` AND ${WHO} = {user:String}` : '');
   const W = `ts >= fromUnixTimestamp64Milli({f:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND ${F}`;
   const q = (tag, sql) => ch.query(`/*q:${tag}*/ ` + sql, p, { readonly: true, timeout_ms: 30000 });
   const src = await q('bw_src', `SELECT src_type AS s, count() AS n, max(ts) AS last FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({s7:Int64}) AND category = 'web' GROUP BY s ORDER BY n DESC LIMIT 10`);
   if (!src.length) return { configured: false, sources: [], note: 'No web-filter log has reached the SIEM in 7 days. Send the firewall\'s web-filter / URL logs to the SIEM (FortiGate: log webfilter events to the syslog server; Palo Alto: forward URL filtering logs) - the monitor fills by itself once they arrive.' };
-  const [tot, series, sites, cats, risky, newSites, tail, users, spikes] = await Promise.all([
+  const [tot, series, sites, cats, risky, newSites, tail, users, spikes, apps, appUsers] = await Promise.all([
     q('bw_tot', `SELECT count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(user) AS users, uniqExact(src_ip) AS devices, uniqExact(${HOST}) AS sites, countIf(ts >= fromUnixTimestamp64Milli({r5:Int64})) AS last5 FROM ${T} WHERE ${W}`),
     q('bw_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {f:Int64}, {b:Int64}) AS k, countIf(NOT ${BLOCKED}) AS ok, countIf(${BLOCKED}) AS blk FROM ${T} WHERE ${W} GROUP BY k ORDER BY k`),
     q('bw_sites', `SELECT ${HOST} AS site, count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(${WHO}) AS u, any(${CAT}) AS cat FROM ${T} WHERE ${W} GROUP BY site ORDER BY n DESC LIMIT 25`),
@@ -64,6 +73,8 @@ async function model(ch, db, o, canName) {
     q('bw_tail', `SELECT ts, ${WHO} AS who, ${HOST} AS site, ${CAT} AS cat, ${BLOCKED} AS blocked, src_type AS s FROM ${T} WHERE ${W} ORDER BY ts DESC LIMIT 40`),
     canName ? q('bw_users', `SELECT ${WHO} AS who, count() AS n, countIf(${BLOCKED}) AS blk, countIf(match(lower(${CAT}), {rx:String})) AS risky, uniqExact(${HOST}) AS sites FROM ${T} WHERE ${W} GROUP BY who ORDER BY n DESC LIMIT 25`) : Promise.resolve([]),
     canName ? q('bw_spike', `SELECT ${WHO} AS who, toUnixTimestamp(toStartOfHour(ts)) AS h, count() AS n FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({s7:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND ${F} GROUP BY who, h LIMIT 200000`) : Promise.resolve([]),
+    q('bw_apps', `SELECT fields['app'] AS app, any(fields['appcat']) AS cat, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes, uniqExact(${WHO}) AS u FROM ${T} WHERE ${AW} GROUP BY app ORDER BY n DESC LIMIT 25`),
+    canName && o.app ? q('bw_appusers', `SELECT ${WHO} AS who, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes FROM ${T} WHERE ${AW} GROUP BY who ORDER BY n DESC LIMIT 25`) : Promise.resolve([]),
   ]);
   const t = tot[0] || {}, n = num(t.n), byK = new Map(series.map((x) => [num(x.k), x])), buckets = Math.ceil((o.to - o.from) / o.bucket), S = [];
   for (let i = 0; i < buckets; i++) { const x = byK.get(i) || {}; S.push({ t: o.from + i * o.bucket, allowed: num(x.ok), blocked: num(x.blk) }); }
@@ -82,7 +93,7 @@ async function model(ch, db, o, canName) {
   }
   const rk = risky.map((x) => ({ category: x.cat, site: x.site, blocked: num(x.blk), allowed: num(x.ok), users: num(x.u) }));
   return {
-    configured: true, hours: o.hours, from: o.from, to: o.to, bucket_ms: o.bucket, filter: { cat: o.cat || null, site: o.site || null, user: o.user || null }, named: canName,
+    configured: true, hours: o.hours, from: o.from, to: o.to, bucket_ms: o.bucket, filter: { cat: o.cat || null, site: o.site || null, user: o.user || null, app: o.app || null }, named: canName,
     sources: src.map((s) => ({ source: s.s, events_7d: num(s.n), last: s.last })),
     totals: { requests: n, blocked: num(t.blk), blocked_pct: n ? Math.round(num(t.blk) / n * 1000) / 10 : null, users: num(t.users), devices: num(t.devices), sites: num(t.sites), last_5min: num(t.last5) },
     series: S,
@@ -92,6 +103,8 @@ async function model(ch, db, o, canName) {
     first_seen: newSites.map((x) => ({ site: x.site, first: x.first, requests: num(x.n), users: num(x.u), category: x.cat || null, risky: RISKY_JS.test(x.cat || '') })),
     unusual: canName ? unusual.slice(0, 20) : { hidden: true },
     users: canName ? users.map((x) => ({ who: x.who, requests: num(x.n), blocked: num(x.blk), risky: num(x.risky), sites: num(x.sites) })) : { hidden: true },
+    apps: apps.map((x) => ({ app: x.app, category: x.cat || null, sessions: num(x.n), blocked: num(x.blk), bytes: num(x.bytes), users: num(x.u), risky: RISKY_JS.test(x.cat || '') || APP_RISKY.test(x.cat || '') || APP_RISKY.test(x.app || '') })),
+    app_users: canName ? appUsers.map((x) => ({ who: x.who, sessions: num(x.n), blocked: num(x.blk), bytes: num(x.bytes) })) : { hidden: true },
     tail: tail.map((x) => ({ ts: x.ts, who: canName ? x.who : null, site: x.site, category: x.cat || null, blocked: !!num(x.blocked), source: x.s })),
     note: 'Behavioural indicators, not proof of wrongdoing: a site or a volume is a reason to look, with the user\'s manager and HR process, never a finding by itself. Categories are as the firewall classified them.',
   };
@@ -162,7 +175,7 @@ function register(api, deps) {
   api.route('GET', `${P}/web/browsing`, wrap(deps, null, async (ctx) => {
     const canName = named(ctx), o = options(ctx.query || {}, now(), canName);
     const r = await model(ch, db, o, canName); r.ai = A.status();
-    audit(ctx, 'web.browsing.view', o.user || o.site || o.cat || 'all', { hours: o.hours, named: canName, user_filter: !!o.user });
+    audit(ctx, 'web.browsing.view', o.user || o.site || o.app || o.cat || 'all', { hours: o.hours, named: canName, user_filter: !!o.user, app: o.app || null });
     return ctx.ok(r);
   }));
   api.route('POST', `${P}/web/browsing/ask`, wrap(deps, 'operator', async (ctx) => {
