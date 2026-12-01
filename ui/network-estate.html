@@ -146,7 +146,7 @@
       + '<p class="mut sm">GET-only checks of the Dynamics front door and the Microsoft sign-in, from this server - nothing is read from Dynamics. A slow report built inside Dynamics (e.g. payroll) adds its own time on top.</p>';
   }
   // the network part of the Use Case Library (GET /soc/usecases): use cases fed by the network log sources, which have data, what to connect
-  var NETSRC = { firewall: 1, 'threat-intel': 1, vpn: 1, dns: 1, web: 1, zscaler: 1, wan: 1 }, UC = null, UCAT = 0;
+  var NETSRC = { firewall: 1, switch: 1, 'threat-intel': 1, vpn: 1, dns: 1, web: 1, zscaler: 1, wan: 1 }, UC = null, UCAT = 0;
   function loadUc() { if (UC !== null && Date.now() - UCAT < 60000) return drawUc(); req('GET', '/soc/usecases').then(function (j) { UC = j; UCAT = Date.now(); drawUc(); }, function () { UC = false; drawUc(); /* not on this SIEM yet: no card */ }); }
   function drawUc() {
     if (!UC) { $('ucc').hidden = true; return; }

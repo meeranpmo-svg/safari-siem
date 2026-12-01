@@ -28,6 +28,9 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, fleet());
+    // the Use Case Library through the real engine and the real rule pack: no switch sends its logs yet (synthetic)
+    if (u.pathname === '/api/soc/soc/usecases') { const UCM = require(path.resolve(__dirname, '../../backend/siem/engine/soc/usecases')), RS = require(path.resolve(__dirname, '../../backend/siem/engine/detect/ruleset'));
+      return json(200, UCM.buildUseCases({ rules: RS.loadBuiltinRules(), alerts: [{ rule_id: 'SENTRA-SW-002', created: Date.now() - 3600e3, status: 'new' }], sources: [] })); }
     let m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)\/setup$/.exec(u.pathname); if (m && req.method === 'GET') return WHO.role === 'operator' || WHO.role === 'admin' ? json(200, win.ZYB_POC[2].data({ pathname: u.pathname })) : json(403, { error: 'forbidden' });
     m = /^\/api\/soc\/netops\/h3c\/switches\/([a-z0-9-]+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, view(m[1]));
     // does each switch send syslog to the SIEM (synthetic: the core does, FL2 stopped, the rest not)
@@ -70,6 +73,9 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     ok(/FGT-SYN-HQ/.test(fg) && /91% \/ 64%/.test(fg) && /1 tunnel\(s\) down/.test(fg) && /HQ-CORE-01 GE1\/0\/48/.test(fg) && /no switch sees it over LLDP/.test(fg) && /refused the API key/.test(fg), 'the FortiGate card');
     ok(/FGT-SYN-HQ on GE1\/0\/48\s*attention/.test(await p.textContent('#cards [data-sw="hq-core-01"]')), 'the switch card names the FortiGate it connects to');
     await p.click('#ins li[data-f="fortigate"]'); ok((await p.$$('#cards .swc')).length === 1, 'the FortiGate insight filters to the switch it hangs off'); await p.click('#clr');
+    // detections from switch logs: the H3C-reading use cases, none with data yet, how to send the logs
+    await p.waitForSelector('#ucs:not([hidden])'); const uct = await p.textContent('#ucs');
+    ok(/0 of 7 switch detections have their data · 1 alert\(s\) in 30 days/.test(uct) && /Network loop: MAC address flapping/.test(uct) && /Duplicate IP or ARP spoofing/.test(uct) && /Firewall administrator login failure burst/.test(uct) && /info-center loghost/.test(uct) && /no data - switches not sending/.test(uct), 'detections from switch logs: ' + uct.slice(0, 160));
     await p.click('#ins li[data-f="down"]'); ok((await p.$$('#cards .swc')).length === 1 && /NEOM-SITE-ACC/.test(await p.textContent('#cards')), 'an insight filters the cards');
     await p.click('#clr'); ok((await p.$$('#cards .swc')).length === 6, '✕ show all');
     await p.click('#kp [data-f="errors"]'); ok((await p.$$('#cards .swc')).length === 1, 'a tile filters'); await p.click('#clr');

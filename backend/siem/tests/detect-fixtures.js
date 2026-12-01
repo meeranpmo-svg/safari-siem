@@ -370,6 +370,30 @@ F['SENTRA-DNS-002'] = {
     ...times(250, (i) => dns('n' + i + '.tunnel-syn.example', { ts: T0 + i * 1000, host: 'pc-syn-' + (i % 5) }))],
 };
 
+// H3C switch rules (detect/rules/switch-h3c.json): the fields the Comware parser (engine/parse/h3c.js) produces
+const cw = (mod, mn, msg, o) => { const x = Object.assign({ src_type: 'h3c', category: 'network', action: 'event', host: 'acc-sw-syn-1', message: msg }, o || {}); x.fields = Object.assign({ comware_module: mod, comware_mnemonic: mn }, (o && o.fields) || {}); delete x.iface; return ev(x); };
+const ifev = (state, i, o) => { const e = cw('IFNET', 'LINK_UPDOWN', 'Line protocol state on the interface GigabitEthernet1/0/7 changed to ' + state + '.', Object.assign({ ts: T0 + i * 20000 }, o || {})); e.fields.interface = (o && o.iface) || 'GigabitEthernet1/0/7'; e.fields.state = state; return e; };
+F['SENTRA-SW-001'] = {
+  pos: times(10, (i) => ifev(i % 2 ? 'up' : 'down', i)),
+  neg: [...times(9, (i) => ifev(i % 2 ? 'up' : 'down', i)), ...times(10, (i) => ifev(i % 2 ? 'up' : 'down', i * 4, { iface: 'GigabitEthernet1/0/' + (10 + i) }))],
+};
+F['SENTRA-SW-002'] = {
+  pos: [cw('MAC', 'MAC_FLAPPING', 'MAC address 0a01-0010-0001 in VLAN 10 has flapped from port GE1/0/3 to port GE1/0/9.'), cw('LOOPDETECT', 'LOOPDETECT', 'MAC address 0a01-0010-0002 is flapping between GE1/0/2 and GE1/0/5.')],
+  neg: [cw('MAC', 'MAC_TABLE_FULL', 'The MAC address table is full.'), ev({ src_type: 'cisco', message: 'mac address flapping between Gi1/0/1 and Gi1/0/2' })],
+};
+F['SENTRA-SW-003'] = {
+  pos: times(20, (i) => cw('STP', 'STP_NOTIFIED_TC', 'Instance 0\'s port GigabitEthernet1/0/24 was notified a topology change.', { ts: T0 + i * 10000 })),
+  neg: [...times(19, (i) => cw('STP', 'STP_NOTIFIED_TC', 'Instance 0 topology change.', { ts: T0 + i * 10000 })), ...times(25, (i) => cw('STP', 'STP_FORWARDING', 'Port moved to forwarding.', { ts: T0 + i * 1000 }))],
+};
+F['SENTRA-SW-004'] = {
+  pos: [cw('ARP', 'ARP_DUPLICATE_IPADDR_DETECT', 'Detected an IP address conflict: 10.1.10.20 used by 0a01-0010-0003 and 0a01-0010-0004 on VLAN 10.'), cw('ARP', 'ARP_SENDER_IP_INVALID', 'Sender IP 10.1.10.1 (the gateway) claimed by 0a01-0010-0009.')],
+  neg: [cw('ARP', 'ARP_ENTRY_LEARNED', 'Learned an ARP entry.'), cw('IFNET', 'LINK_UPDOWN', 'duplicate ip text in another module')],
+};
+F['SENTRA-SW-005'] = {
+  pos: [cw('PORTSEC', 'PORTSEC_INTRUSION', 'Intrusion protection triggered on GigabitEthernet1/0/12 by 0a01-0010-0005.'), cw('DOT1X', 'DOT1X_LOGIN_FAILURE', '-IfName=GigabitEthernet1/0/14-MACAddr=0a01-0010-0006; 802.1X user failed to log in.')],
+  neg: [cw('DOT1X', 'DOT1X_LOGIN_SUCC', '802.1X user logged in.'), cw('PORTSEC', 'PORTSEC_LEARNED', 'learned')],
+};
+
 // the SIEM pipeline canary (engine/ops/canary.js): its own labelled test line - never a look-alike from a real device
 F['SENTRA-OPS-900'] = {
   pos: [ev({ host: 'siem-canary', event_code: 'ZYB-CANARY', src_type: 'json', message: (ZYB_ORG.short + ' SIEM pipeline canary CNY-SYN1'), fields: { canary_run: 'CNY-SYN1' } })],

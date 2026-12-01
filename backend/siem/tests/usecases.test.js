@@ -58,3 +58,13 @@ test('detection data: the DNS parent domain (enrich.js) and the file a process c
   const e = { dns_query: 'abc.def.tunnel-syn.example', fields: {}, tags: [] }; createEnricher({})(e); assert.equal(e.fields.dns_parent, 'tunnel-syn.example');
   const n = { tags: [], fields: {} }; createEnricher({})(n); assert.equal(n.fields.dns_parent, undefined, 'no DNS query: no field');
 });
+
+test('H3C switch rules from real Comware lines: the parser gives the fields the switch rules read', () => {
+  const H = require('../engine/parse/h3c'), { createDetector } = require('../engine/detect/engine'), L = require('../engine/detect/ruleset').loadBuiltinRules();
+  const T = Date.parse('2026-12-01T09:00:00Z'), fired = (id, lines) => { const out = []; const d = createDetector({ rules: [L.find((r) => r.id === id)], onAlert: (a) => { if (!a.update) out.push(a); }, now: () => T });
+    lines.forEach((l, i) => { const e = H.parse(l, { src_type: 'h3c' }); assert.ok(e, 'parsed: ' + l); Object.assign(e, { id: 'e' + i, ts: T + i * 1000, rts: T, host: 'ACC-SW-SYN', tags: e.tags || [], fields: e.fields || {} }); d.onEvent(e); }); return out.length; };
+  const flap = []; for (let i = 0; i < 10; i++) flap.push('<188>Dec  1 09:00:0' + (i % 10) + ' 2026 ACC-SW-SYN %%10IFNET/3/PHY_UPDOWN: Physical state on the interface GigabitEthernet1/0/7 changed to ' + (i % 2 ? 'up' : 'down') + '.');
+  assert.equal(fired('SENTRA-SW-001', flap), 1, 'port flapping from IFNET lines');
+  assert.equal(fired('SENTRA-SW-004', ['<188>Dec  1 09:00:00 2026 ACC-SW-SYN %%10ARP/4/ARP_DUPLICATE_IPADDR_DETECT: Detected an IP address conflict.']), 1, 'duplicate IP from an ARP line');
+  assert.equal(fired('SENTRA-SW-002', ['<188>Dec  1 09:00:00 2026 ACC-SW-SYN %%10MAC/4/MAC_FLAPPING: MAC address 0a01-0010-0001 in VLAN 10 has flapped from port GE1/0/3 to port GE1/0/9.']), 1, 'a loop from a MAC flapping line');
+});

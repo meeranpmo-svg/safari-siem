@@ -60,6 +60,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
  <section class="card"><h2>Switches <span class="c" id="cnt"></span></h2>
   <div class="flt"><select id="fs" aria-label="Site"><option value="">All sites</option></select><select id="ff" aria-label="Show"><option value="">All switches</option><option value="down">Not reachable</option><option value="errors">Ports with errors</option><option value="hot">Hot uplinks</option><option value="hardware">Power / fan fault</option><option value="backup">No recent backup</option><option value="firmware">Firmware drift</option><option value="unread">Not readable (no SSH)</option></select><input id="fx" placeholder="Search name, IP, model" aria-label="Search"><span class="chip" id="chip" hidden></span></div>
   <div class="cards" id="cards"></div></section>
+ <section class="card" id="ucs" hidden><h2>🎯 Detections from switch logs <span class="c">the Use Case Library's use cases that read H3C switch logs - whether they get them</span></h2><div id="uc"></div></section>
  <section class="card" id="fgts" hidden><h2>🛡️ FortiGate firewalls <span class="c" id="fgtc">the firewalls these switches connect to (LLDP), from the platform's last FortiGate poll - read only</span></h2><div id="fgt"></div></section>
  <section class="card" id="fwc"><h2>📦 Firmware <span class="c" id="fwcnt">plan and verify - the platform never upgrades or reboots a switch</span></h2><div id="fw"><div class="empty">Reading the firmware…</div></div></section>
  <p class="mut sm" id="note"></p>
@@ -112,6 +113,19 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   }
   // the FortiGates the switches connect to (engine h3c.js fortigateLinks): health, load, the switch ports they hang off
   var FGH = { ok: 'ok', watch: 'low', attention: 'medium', down: 'high' };
+  // the detections that read H3C switch logs (GET /soc/usecases): which have their data, the 30-day outcome, how to send the logs
+  var UC = null;
+  function loadUc() { req('GET', '/soc/usecases').then(function (j) { UC = j; drawUc(); }, function () { UC = null; $('ucs').hidden = true; /* not on this SIEM yet: no card */ }); }
+  function drawUc() {
+    var L = UC ? (UC.usecases || []).filter(function (u) { return u.status !== 'disabled' && (u.source === 'switch' || (u.src_types || []).indexOf('h3c') >= 0); }) : [];
+    if (!L.length) { $('ucs').hidden = true; return; } $('ucs').hidden = false;
+    var ok = L.filter(function (u) { return /^active/.test(u.status); }).length, fam = ((UC.coverage || {}).by_source || []).filter(function (x) { return x.id === 'switch'; })[0], fired = L.reduce(function (n, u) { return n + u.stats.fired_30d; }, 0);
+    var ST = { active: ['active', 'ok'], 'active-quiet': ['active · quiet', 'ok'], silent: ['no data - logs not arriving', 'medium'], 'not-connected': ['no data - switches not sending', 'high'] };
+    $('uc').innerHTML = '<p class="sm">' + esc(ok + ' of ' + L.length + ' switch detections have their data · ' + fired + ' alert(s) in 30 days') + (fam && fam.state !== 'active' ? ' · <b>' + esc(fam.connect) + '</b>' : '') + ' <a href="usecase-library.html">Use Case Library →</a></p>'
+      + table(['Detection', 'What it catches', 'State', '30 days'], L.map(function (u) { var st = ST[u.status] || [u.status, ''];
+        return '<tr><td><b>' + esc(u.name) + '</b><div class="sm mut">' + esc(u.tactic_label + (u.mitre.length ? ' · ' + u.mitre.join(', ') : '')) + '</div></td><td class="sm">' + esc(u.what) + '</td><td><span class="pill ' + esc(st[1]) + '">' + esc(st[0]) + '</span></td><td class="sm">' + (u.stats.fired_30d ? esc(u.stats.fired_30d + ' alert(s)' + (u.stats.false_positive_pct != null ? ' · ' + u.stats.false_positive_pct + '% false' : '')) : 'did not fire') + (u.tuning ? '<div style="color:#e3b341">noisy - tune it</div>' : '') + '</td></tr>'; }), 'None.')
+      + '<p class="sm mut">Each switch card shows whether its own logs reach the SIEM (SIEM ✓ / silent / not in SIEM).</p>';
+  }
   function drawFgt() {
     var G = F && F.fortigates; if (!G || !G.items.length) { $('fgts').hidden = true; return; } $('fgts').hidden = false;
     $('fgt').innerHTML = (G.poll.error ? '<p class="sm" style="color:#ff7b72">Last FortiGate poll had errors: ' + esc(G.poll.error) + ' <a href="connections.html">Integration Hub →</a></p>' : '') + (G.poll.stale ? '<p class="sm mut">The FortiGate poll is old (over 30 minutes).</p>' : '')
@@ -340,7 +354,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
       req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwdone')) + '/done', { note: nt }).then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); return; }
     if (t.hasAttribute('data-fwchk')) { t.disabled = true; req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwchk')) + '/verify').then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); }
   });
-  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); drawFgt(); loadFw(); }, function (e) {
+  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); drawFgt(); loadFw(); loadUc(); }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The H3C Switch Manager is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function openSwitch(id, keep) { return req('GET', '/netops/h3c/switches/' + encodeURIComponent(id)).then(function (j) { S = j; if (!keep) { TAB = 'ports'; PORT = null; $('drawer').hidden = true; $('tsr').innerHTML = 'Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.'; $('ans').innerHTML = ''; }
     $('fleet').hidden = true; $('sw').hidden = false; $('back').hidden = false; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); drawSwitch(); if (keep && PORT && !$('drawer').hidden) drawer(PORT); }, say); }

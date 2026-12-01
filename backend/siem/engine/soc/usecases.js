@@ -21,6 +21,7 @@ const DAY = 86400000;
 // the log sources each rule family needs: onboard source kinds / types that feed it, and where a person connects one
 const FAMILIES = [
   { id: 'windows', label: 'Windows & Active Directory', re: /^SENTRA-(AUTH|AD|ADC|IAM|SYS|EXEC|CRED|RAN|NPS|SQL)-/, kinds: ['windows', 'dc', 'exchange-on-prem', 'radius-nps', 'ad-signin', 'mssql-audit', 'iis'], types: ['windows'], connect: 'Log Sources → add the Windows agent on the domain controllers and servers' },
+  { id: 'switch', label: 'Switches (H3C / Cisco)', re: /^SENTRA-SW-/, kinds: ['h3c-comware', 'cisco', 'newevol-collector'], types: ['h3c', 'cisco', 'syslog-relay'], connect: 'H3C Switch Manager → a switch → Set-up: syslog to the SIEM (info-center loghost), or a NewEvol collector' },
   { id: 'linux', label: 'Linux servers', re: /^SENTRA-LNX-/, kinds: ['linux', 'haproxy', 'nginx-plus'], types: ['linux'], connect: 'Log Sources → Linux (rsyslog to the SIEM)' },
   { id: 'firewall', label: 'Firewalls & network devices', re: /^SENTRA-(FW|FGT|NET|PAN|NSC|WAF|EXFIL)-/, kinds: ['fortigate', 'palo-alto', 'cisco', 'cisco-asa-ftd', 'check-point', 'sophos-firewall', 'sonicwall', 'f5-afm', 'h3c-comware', 'newevol-collector'], types: ['fortigate', 'cisco', 'h3c', 'syslog-relay'], connect: 'Integration Hub → FortiGate (syslog to the SIEM) or a NewEvol collector' },
   { id: 'threat-intel', label: 'Firewall / web filter traffic (threat-intel matching)', re: /^SENTRA-INTEL-/, kinds: ['fortigate', 'palo-alto', 'cisco-asa-ftd', 'zscaler-zia', 'newevol-collector'], types: ['fortigate', 'syslog-relay'], connect: 'Firewall or web-filter traffic logs to the SIEM' },
@@ -55,6 +56,11 @@ const METHOD = { single: ['Signature', 'One event that matches a known-bad patte
   distinct: ['Distinct count', 'One source touching many different accounts / hosts (spraying, scanning)'], sequence: ['Sequence correlation', 'Several steps in order - e.g. failures then a success'],
   new_value: ['First-seen (behavioural)', 'Something this entity has never done before'], scheduled: ['Scheduled analytics', 'A periodic query over the stored events'] };
 
+// the log types a rule reads, from its src_type conditions (empty: any source of its family)
+function srcTypesOf(r) {
+  const out = new Set(), walk = (m) => { for (const k of ['all', 'any']) for (const c of (m && m[k]) || []) { if (c && c.field === 'src_type' && (c.op === 'eq' || c.op === 'in')) [].concat(c.value).forEach((v) => out.add(String(v))); if (c && (c.all || c.any)) walk(c); } };
+  walk(r.match || {}); return [...out];
+}
 function familyOf(id) { return FAMILIES.find((f) => f.re.test(String(id || ''))) || null; }
 function familyState(f, sources) {
   if (!f || f.always) return { state: 'active', receiving: 0, configured: 0 };
@@ -84,7 +90,7 @@ function buildUseCases({ rules = [], alerts = [], sources = [], playbooks = null
       if (p) pb = { id: p.id, name: p.name, automatable: p.tasks.filter((t) => t.kind === 'automatable').map((t) => ({ action: t.action_id, title: (playbooks.ACTIONS[t.action_id] || {}).title || t.title })), manual: p.tasks.filter((t) => t.kind !== 'automatable').length }; }
     const tac = TACTICS[r.tactic] || [r.tactic || 'other', ''], m = METHOD[r.type] || [r.type || 'rule', ''];
     return { id: r.id, name: r.name, what: r.description || '', severity: r.severity, tactic: r.tactic || '', tactic_label: tac[0], why: tac[1], mitre: r.mitre || [], nca: r.nca || [], sama: r.sama || [],
-      method: m[0], method_how: m[1], source: f ? f.id : null, source_label: f ? f.label : 'not mapped', source_state: fs.state, connect: f ? f.connect : '', status,
+      method: m[0], method_how: m[1], src_types: srcTypesOf(r), source: f ? f.id : null, source_label: f ? f.label : 'not mapped', source_state: fs.state, connect: f ? f.connect : '', status,
       stats: s ? { fired_30d: s.fired, open: s.open, true_positive: s.tp, false_positive: s.fp, benign: s.benign, false_positive_pct: fpRate, mean_close_min: s.closed ? Math.round(s.close_ms / s.closed / 60000) : null, last_fired: new Date(s.last).toISOString() } : { fired_30d: 0, open: 0, true_positive: 0, false_positive: 0, benign: 0, false_positive_pct: null, mean_close_min: null, last_fired: null },
       tuning: fpRate != null && closures >= 5 && fpRate >= 50 ? 'noisy: ' + fpRate + ' % of ' + closures + ' closures were false positives - tune its threshold or add an exception' : null,
       response: pb };
@@ -129,4 +135,4 @@ function register(api, deps) {
   api.route('GET', `${P}/soc/usecases`, wrap(deps, null, () => view()));
 }
 
-module.exports = { register, buildUseCases, familyOf, familyState, FAMILIES, TACTICS, METHOD };
+module.exports = { srcTypesOf, register, buildUseCases, familyOf, familyState, FAMILIES, TACTICS, METHOD };
