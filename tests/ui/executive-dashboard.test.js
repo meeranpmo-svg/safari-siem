@@ -42,6 +42,8 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
   const day = (d) => new Date(Date.now() + 3 * 3600000 - d * 86400000).toISOString().slice(0, 10);
   for (let d = 10; d >= 1; d--) e.app.store.collection('exec_hist').put({ id: day(d), day: day(d), at: Date.now() - d * 86400000, index: 70 + (10 - d) * 0.6, pillars: { cyber: 70, compliance: 70 + (10 - d), resilience: 82, operations: 86, risk: null } });
   let WHO = { user: 'syed', role: 'admin' };
+  // Dynamics 365 (ERP) through the real Dynamics 365 Performance engine over SYNTHETIC telemetry; off (404) by default
+  const { dynPerf } = require('./dynperf-stub'); const DPS = { forms: dynPerf(), everything: dynPerf({ everything: true }), none: dynPerf({ configured: false }) }; let DPM = null;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -50,6 +52,7 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
       req.pipe(up); return;
     }
+    if (u.pathname === '/api/soc/netops/dynamics/perf') return DPM ? DPS[DPM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'application/javascript' : f.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -86,8 +89,18 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
     const nav = fs.readFileSync(path.join(DASH, 'vendor', 'zyb-nav.js'), 'utf8');
     ok(/"h": "executive-dashboard.html"/.test(nav) && /executive-dashboard\.html/.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(/ciso: 'executive-dashboard\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-menu.js'), 'utf8')) && /ciso: 'executive-dashboard\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-early.js'), 'utf8')), 'the portal\'s Executive Dashboard opens this page');
+    // Dynamics 365 (ERP) experience: no engine - no card; not connected - not measured; everything slower - seconds, x normal,
+    // who acts, the findings; one form - the Dynamics partner; counts only, markup as text
+    ok(!(await q.isVisible('#dpcard')), 'no Dynamics 365 Performance: no card'); await q.close();
+    const dpPage = async (m, re) => { DPM = m; const r = await ctx.newPage(); r.on('pageerror', (x) => errs.push(x.message)); await r.goto(url); const okk = await wait(r, (x) => new RegExp(x).test((document.getElementById('dp') || {}).textContent || ''), re); return [r, okk]; };
+    WHO = { user: 'syed', role: 'admin' };
+    let [r, okk] = await dpPage('none', 'Not measured yet: Dynamics 365 telemetry is not connected'); ok(okk, 'not connected: not measured, nothing invented'); await r.close();
+    [r, okk] = await dpPage('everything', 'Who acts: IT network team with Microsoft'); const dtx = await r.textContent('#dp');
+    ok(okk && /slowest screens \(p95\) · normally 1\.5 s/.test(dtx) && /against the normal/.test(dtx) && /screens opened in 24 h/.test(dtx) && /Everything is slower than its own normal at once/.test(dtx), 'everything slower: seconds, x normal, where, who acts: ' + dtx.slice(0, 220));
+    ok(!/nora\.syn|omar\.syn|sara\.syn/.test(dtx) && !(await r.evaluate(() => window.__xss)) && (await r.$$('#dp .att a')).length >= 1, 'findings to act on; no person, no markup'); await r.close();
+    [r, okk] = await dpPage('forms', 'Who acts: the Dynamics partner'); ok(okk && /One form is slow for everyone/.test(await r.textContent('#dp')), 'one form: the Dynamics partner acts'); await r.close(); DPM = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); await e.close(); }
+  } finally { await browser.close(); srv.close(); await e.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n);
   process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });
