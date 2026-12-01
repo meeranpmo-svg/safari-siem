@@ -27,7 +27,11 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   // Microsoft Dynamics 365 seen from here (synthetic): the front door slower on the service side - for the card and the copilot's dynamics_status tool
   const SYNV = { checks: [{ id: 'dyn365-syn', name: 'Dynamics 365 - syn-live.operations.dynamics.com', app: 'Microsoft Dynamics 365', url: 'https://syn-live.operations.dynamics.com/', status: 'degraded', d1: { uptime_pct: 99.9 }, d7: { uptime_pct: 99.8 }, last: { at: NOW, ok: true, status: 302 },
     where: { verdict: 'service', text: 'The service is slower: wait 2400 ms (normally 300 ms)', rtt_now: 92, rtt_base: 90, wait_now: 2400, wait_base: 300 }, recent: [] }] };
-  const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV } });
+  // the FortiGate fleet (synthetic): HQ standalone with high CPU and a tunnel down, a failed poll - for the card and the copilot's fortigate_status tool
+  const FLEET = { status: { last_poll_at: new Date(NOW - 5 * 60000).toISOString(), last_error: 'FGT-SYN-JED: refused the API key (HTTP 401) <img src=x onerror="window.__xss=1">', standalone: 1 }, kpis: { devices: 2, ok: 1, attention: 1, down: 0, tunnels: { up: 3, down: 1 } },
+    devices: [{ name: 'FGT-SYN-HQ', via: 'direct', health: 'attention', conn: 'up', metrics: { cpu: 91, mem: 64 }, tunnels: [{ name: 'to-jed', up: false }], links: [], findings: [{ severity: 'high', code: 'cpu', title: 'CPU 91 %', fix: 'Check top sessions' }] },
+      { name: 'FGT-SYN-BR', health: 'ok', conn: 'up', metrics: { cpu: 5, mem: 20 }, tunnels: [], links: [], findings: [] }] };
+  const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -36,6 +40,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
+    if (u.pathname === '/api/soc/fortimanager/fleet') return json(200, FLEET);
     if (u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await api.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
@@ -70,6 +75,14 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('y1', 'dynamics_status', {})]), say('Dynamics 365 is slower on Microsoft\'s side: the service waits 2400 ms against 300 ms normally; the network round trip is normal (92 ms).')];
     await p.click('#dynask');
     ok(await wait(p, () => /slower on Microsoft's side/.test(document.getElementById('chat').textContent) && /read: dynamics_status/.test(document.getElementById('chat').textContent)), 'asked: answered from the Dynamics checks');
+    // FortiGate firewalls: the card (1 of 2 healthy, the poll error as text, the firewall that needs a look) and "Ask the AI about them"
+    ok(await wait(p, () => !document.getElementById('fgc').hidden && /1 of 2 healthy/.test(document.getElementById('fgb').textContent)), 'the FortiGate card');
+    const fgt = await p.textContent('#fgb');
+    ok(/tunnels 3 up, 1 down/.test(fgt) && /Last poll had errors: FGT-SYN-JED: refused the API key/.test(fgt) && /FGT-SYN-HQ · CPU 91% · memory 64% - CPU 91 %/.test(fgt) && !/FGT-SYN-BR/.test(fgt) && !(await p.evaluate(() => window.__xss)), 'the poll, the firewall that needs a look (not the healthy one), text only');
+    ok(await p.$eval('#fgb a[href^="fortigate-admin.html#"]', (a) => a.getAttribute('href')) === 'fortigate-admin.html#FGT-SYN-HQ', 'it opens that firewall');
+    script = [turn([use('z1', 'fortigate_status', {})]), say('FGT-SYN-HQ needs attention: CPU 91 % and the tunnel to-jed is down; the last poll could not read FGT-SYN-JED (API key refused).')];
+    await p.click('#fgask');
+    ok(await wait(p, () => /FGT-SYN-HQ needs attention/.test(document.getElementById('chat').textContent) && /read: fortigate_status/.test(document.getElementById('chat').textContent)), 'asked: answered from the FortiGate status');
     // a draft
     script = [turn([use('d1', 'get_alert', { id: a1.id })]), say('AI DRAFT - review before use\nINCIDENT REPORT\nSummary: brute force then success for dave (' + a1.id + ').\nRoot cause: not yet established.')];
     await p.selectOption('#dk', 'incident_report'); await p.click('#draft');

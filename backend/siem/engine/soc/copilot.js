@@ -40,6 +40,7 @@ const SYSTEM = `You are the SOC Copilot for ${ZYB_ORG.name}'s Security Operation
 - Cite record ids (ALR-…, CASE-…, user:…, host:…, XDR-…) inline so the analyst can open them.
 - When a step is worth doing (open a case, add a note, close or assign an alert, add alerts to a case, save a hunt), call the matching propose_* tool. It is only RECORDED for the analyst to accept or reject; say so. You cannot contain, block, isolate or disable anything - those are playbook approval requests a named approver decides.
 - Microsoft Dynamics 365 slow or down (e.g. payroll reports, sign-in): call dynamics_status and say from its figures whether it is the network path (round trip) or the provider (service wait), against their own normal. It measures the path and the front door only - a report built inside Dynamics adds its own time.
+- The firewalls (FortiGate health, CPU / memory, tunnels, SD-WAN links, SSL VPN without FortiToken, firmware, whether the platform can read them): call fortigate_status. It is read only - a firewall change is a FortiGate Administration plan a second person approves; say so, never claim a change was made.
 - User behaviour is an indicator, never proof; do not judge people (Saudi PDPL).
 - Be concise: lead with the answer, then the evidence, then the proposed next step. Reply in the language of the question (Arabic or English).`;
 
@@ -61,6 +62,7 @@ function createCopilot(deps = {}) {
     { name: 'get_case', description: 'One case workspace: alerts, merged timeline, scope, tasks, evidence, approvals, suggested alerts, AI brief.', input_schema: S({ properties: { id: STR(40) }, required: ['id'] }) },
     { name: 'entity_profile', description: 'UEBA behaviour profile of user:<name> or host:<name>: risk, contributions, findings.', role: 'operator', input_schema: S({ properties: { entity: STR(200) }, required: ['entity'] }) },
     { name: 'intel_lookup', description: 'Which threat-intel lists contain an IP, domain or hash.', input_schema: S({ properties: { value: STR(300) }, required: ['value'] }) },
+    { name: 'fortigate_status', description: 'The FortiGate firewalls as the platform last read them (read only): the poll (when, errors, stale), and per FortiGate its health, how it is reached (FortiManager / standalone), CPU / memory / sessions, IPsec tunnels up / down, SD-WAN members down or out of SLA, SSL VPN sessions and how many without FortiToken (counts, no names), firmware against the target, and its most serious findings. Optional name narrows to one FortiGate.', input_schema: S({ properties: { name: { type: 'string', maxLength: 63, pattern: '^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$' } } }) },
     { name: 'dynamics_status', description: 'Microsoft Dynamics 365 as seen from this site (read only, Synthetic Monitoring checks of the Dynamics front door and the Microsoft sign-in): up / down, availability 24 h / 7 d, the network round trip and the service wait now against their own normal (last 2 hours vs 7 days), and whether a slowdown is the network or the provider.', input_schema: S({ properties: {} }) },
     { name: 'intel_sightings', description: 'Indicators from threat lists seen in alerts in the last 30 days.', input_schema: S({ properties: {} }) },
     { name: 'xdr_incident', description: 'The correlated XDR incident an alert belongs to (domains, ATT&CK chain, score).', input_schema: S({ properties: { alert_id: STR(40) }, required: ['alert_id'] }) },
@@ -102,6 +104,22 @@ function createCopilot(deps = {}) {
     if (name === 'get_case') { if (!deps.investigate) { const c = cases.get(i.id); if (!c) throw new Error('no case ' + i.id); return c; } const w = deps.investigate.workspace(i.id); return { case: { id: w.case.id, title: w.case.title, status: w.case.status, owner: w.case.owner, severity: w.case.severity, sla: w.case.sla_state, tasks: w.case.tasks, evidence: w.case.evidence, approvals: w.case.recommended_actions }, alerts: w.alerts, scope: w.scope, timeline: w.timeline.slice(-40), suggested: w.suggested.slice(0, 10), brief: w.brief && w.brief.draft }; }
     if (name === 'entity_profile') { if (!deps.ueba) return { note: 'UEBA is not running' }; const e = deps.ueba.entity(String(i.entity)); if (!e) return { note: 'no UEBA profile for ' + i.entity }; return { entity: e.entity, risk: { score: e.risk.score, tier: e.risk.tier, contributions: (e.risk.contributions || []).slice(0, 8) }, findings: (e.findings || []).slice().sort((x, y) => (y.severity || 0) - (x.severity || 0)).slice(0, 10).map((f) => ({ id: f.id, detector: f.detector, severity: f.severity, status: f.status, explanation: f.explanation })) }; }
     if (name === 'intel_lookup') { if (!deps.intel) return { note: 'threat intelligence is not loaded' }; return { value: i.value, lists: deps.intel.lookup(String(i.value).trim()) }; }
+    if (name === 'fortigate_status') {
+      const F = deps.fmgApi; if (!F || !F.fleet) return { note: 'No FortiGate is connected to this SIEM - an administrator adds FortiManager or a standalone FortiGate in the Integration Hub' };
+      let fl; try { fl = F.fleet(); } catch (e) { return { note: 'the FortiGate fleet could not be read: ' + String(e.message).slice(0, 200) }; }
+      const st = fl.status || {}, at = st.last_poll_at ? Date.parse(st.last_poll_at) : 0;
+      let D = fl.devices || []; if (i.name) { D = D.filter((d) => String(d.name).toLowerCase() === String(i.name).toLowerCase()); if (!D.length) return { note: 'no FortiGate named ' + i.name, names: (fl.devices || []).map((d) => d.name).slice(0, 50) }; }
+      const SEVR = { critical: 4, high: 3, medium: 2, low: 1 };
+      return { poll: { at: st.last_poll_at || null, error: st.last_error || '', stale: !!(at && now() - at > 30 * 60000), via_fortimanager: !!st.fortimanager, standalone: st.standalone || 0 }, kpis: fl.kpis || {},
+        devices: D.slice(0, 40).map((d) => { const m = d.metrics || {}, tun = d.tunnels || [], lk = d.links || [], v = d.sslvpn || null;
+          return { name: d.name, site: d.site || '', model: d.model || '', reached: d.via === 'direct' ? 'standalone' : 'FortiManager', health: d.health, connected: d.conn === 'up', last_seen: d.last_seen || null,
+            cpu_pct: m.cpu == null ? null : m.cpu, mem_pct: m.mem == null ? null : m.mem, sessions: m.sessions == null ? null : m.sessions,
+            tunnels: { up: tun.filter((x) => x.up).length, down: tun.filter((x) => !x.up).map((x) => x.name).slice(0, 10) }, sdwan: { down: lk.filter((l) => l.state === 'down').map((l) => l.member).slice(0, 10), out_of_sla: lk.filter((l) => l.state === 'up' && l.sla_ok === false).map((l) => l.member).slice(0, 10) },
+            sslvpn: v ? { sessions: v.sessions, users: v.users, without_fortitoken: v.without_mfa, local_users_without_2fa: v.local_no_2fa } : null,
+            firmware: d.firmware || '', firmware_offered_on_branch: d.fw ? d.fw.latest_branch || null : null,
+            findings: (d.findings || []).slice().sort((a, b) => (SEVR[b.severity] || 0) - (SEVR[a.severity] || 0)).slice(0, 6).map((f) => ({ severity: f.severity, code: f.code, title: f.title, fix: f.fix })) }; }),
+        note: 'Read from the platform\'s last FortiGate poll (every 10 minutes). SSL VPN user names are not given here (personal data): operators read them on FortiGate Administration.' };
+    }
     if (name === 'dynamics_status') {
       const SY = deps.syntheticInstance; if (!SY || !SY.view) return { note: 'Synthetic Monitoring is not running on this SIEM' };
       const host = (u) => { try { return new URL(u).hostname; } catch (e) { return ''; /* not a URL: no host */ } };

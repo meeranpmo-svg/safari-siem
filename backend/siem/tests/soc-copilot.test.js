@@ -145,3 +145,30 @@ test('Dynamics 365 status: the copilot reads the Dynamics checks (network round 
     assert.match(w3.calls[1].messages.at(-1).content[0].content, /Synthetic Monitoring is not running/);
   } finally { w3.cleanup(); }
 });
+
+test('FortiGate status: the copilot reads the fleet (poll, health, CPU / memory, tunnels, SD-WAN, SSL VPN counts without names, findings), one FortiGate by name; read only', async () => {
+  let reads = 0, writes = 0;
+  const fmgApi = { fleet: () => { reads++; return { status: { last_poll_at: new Date(NOW - 50 * 60000).toISOString(), last_error: 'FGT-SYN-HQ: refused the API key (HTTP 401)', fortimanager: false, standalone: 1 }, kpis: { devices: 2, ok: 1, down: 0 },
+    devices: [{ name: 'FGT-SYN-HQ', site: 'Riyadh HQ', model: 'FortiGate-200F', via: 'direct', health: 'attention', conn: 'up', metrics: { cpu: 91, mem: 64, sessions: 42000 }, tunnels: [{ name: 'to-jed', up: false }, { name: 'to-dmm', up: true }],
+      links: [{ member: 'wan1', state: 'up', sla_ok: false }], sslvpn: { sessions: 30, users: 28, without_mfa: 2, local_no_2fa: 1 }, firmware: '7.2.8', fw: { latest_branch: '7.2.10' },
+      findings: [{ severity: 'low', code: 'firmware-patch', title: 'FortiOS 7.2.10 offered', fix: 'x' }, { severity: 'high', code: 'cpu', title: 'CPU 91 %', fix: 'Check top sessions' }] },
+      { name: 'FGT-SYN-BR', via: 'fmg', health: 'ok', conn: 'up', metrics: { cpu: 5, mem: 20 }, tunnels: [], links: [], findings: [] }] }; }, propose: () => { writes++; }, run: () => { writes++; } };
+  const w = world({ fmgApi }); try {
+    w.set([turn([use('f1', 'fortigate_status', { name: 'fgt-syn-hq' })]), say('FGT-SYN-HQ: CPU 91 %, tunnel to-jed down, 2 SSL VPN users without FortiToken; the last poll failed (API key refused).')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'How is the HQ firewall?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'fortigate_status'));
+    const out = JSON.parse(w.calls[1].messages.at(-1).content[0].content.replace(/^[\s\S]*?(\{[\s\S]*\})[\s\S]*$/, '$1'));
+    assert.equal(out.devices.length, 1, 'one FortiGate by name (any case)'); const d = out.devices[0];
+    assert.deepEqual([d.reached, d.cpu_pct, d.tunnels.up, d.tunnels.down[0], d.sdwan.out_of_sla[0], d.sslvpn.without_fortitoken, d.firmware_offered_on_branch], ['standalone', 91, 1, 'to-jed', 'wan1', 2, '7.2.10']);
+    assert.equal(d.findings[0].code, 'cpu', 'the most serious finding first'); assert.ok(out.poll.stale && /refused the API key/.test(out.poll.error));
+    assert.ok(!/sara|omar|user_name/.test(JSON.stringify(out)), 'no SSL VPN user names'); assert.equal(writes, 0, 'nothing proposed or run on a firewall');
+    w.set([turn([use('f2', 'fortigate_status', { name: 'FGT-NOPE' })]), say('No such FortiGate.')]);
+    await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'And FGT-NOPE?' } });
+    assert.match(w.calls[3].messages.at(-1).content[0].content, /no FortiGate named FGT-NOPE/);
+  } finally { w.cleanup(); }
+  const w2 = world(); try {
+    w2.set([turn([use('f3', 'fortigate_status', {})]), say('None connected.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Firewalls?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /No FortiGate is connected to this SIEM/);
+  } finally { w2.cleanup(); }
+});

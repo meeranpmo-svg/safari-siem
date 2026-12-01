@@ -30,6 +30,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
  <span id="st"></span><a class="btn" href="soc-alerts.html"><i class="ti ti-bell"></i>Alert queue</a></div>
 <div id="err" class="card" hidden style="margin-bottom:14px"></div>
 <section class="card" id="auto" style="margin-bottom:14px"><h2><i class="ti ti-robot"></i>Works on its own <span class="c">automatic triage of new alerts - drafts a person accepts or rejects in the alert queue; it never closes, assigns or contains</span></h2><div id="autob"><div class="sm mute">Loading…</div></div></section>
+<section class="card" id="fgc" hidden style="margin-bottom:14px"><h2><i class="ti ti-wall"></i>FortiGate firewalls <span class="c">as the platform last read them - read only; a change is a plan a second person approves on FortiGate Administration</span></h2><div id="fgb"></div></section>
 <section class="card" id="dync" hidden style="margin-bottom:14px"><h2><i class="ti ti-building-store"></i>Microsoft Dynamics 365 <span class="c">the path from here to Dynamics and the Microsoft sign-in - read only (Synthetic Monitoring)</span></h2><div id="dynb"></div></section>
 <div class="cols" id="main" hidden>
  <section class="card"><h2><i class="ti ti-messages"></i>Conversations</h2><button class="btn sm" type="button" id="new" style="margin-bottom:8px"><i class="ti ti-plus"></i>New conversation</button><div id="convs"></div><div class="sm mute" style="margin-top:8px">Your conversations are private to you.</div></section>
@@ -120,7 +121,21 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
       +'<span style="flex:1"></span>'+(ROLE!=='viewer'?'<button type="button" class="btn ai sm" id="dynask"><i class="ti ti-sparkles"></i>Ask the AI about it</button>':'')+'<a class="sm" href="synthetic.html">Synthetic Monitoring →</a></div>'
       +(u.findings.length?'<ul class="sm" style="margin:8px 0 0">'+u.findings.map(function(f){return '<li><b>'+esc(f.t)+'</b> - '+esc(f.fix)+'</li>';}).join('')+'</ul>':'');});}
   document.addEventListener('click',function(e){if(e.target&&e.target.closest&&e.target.closest('#dynask')){$('q').value=DYNQ;ask(DYNQ);}});
-  function start(){loadAuto();loadDyn();req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
+  // FortiGate firewalls: the poll and the firewalls that need a look (GET /fortimanager/fleet), and a question for the AI - answered from
+  // the read-only fortigate_status tool
+  var FGQ='How are our FortiGate firewalls right now - which need attention and why? Use the FortiGate status.';
+  function loadFg(){var x=new XMLHttpRequest();x.open('GET','/api/soc/fortimanager/fleet');x.withCredentials=true;x.timeout=30000;x.zybQuiet=true;
+    x.onload=function(){var v=null;try{v=JSON.parse(x.responseText);}catch(e){v=null;/* not readable: no card */}if(!(x.status===200&&v&&v.kpis&&v.kpis.devices)){$('fgc').hidden=true;return;}$('fgc').hidden=false;
+      var K=v.kpis,st=v.status||{},at=st.last_poll_at?Date.parse(st.last_poll_at):0,old=at&&Date.now()-at>30*60000,HS={ok:'ok',watch:'',attention:'warn',down:'bad'};
+      var L=(v.devices||[]).filter(function(d){return d.health!=='ok';}).slice(0,5);
+      $('fgb').innerHTML='<div class="row" style="align-items:center;flex-wrap:wrap;gap:10px"><span class="pill '+(K.down?'bad':K.attention?'warn':'ok')+'">'+esc(K.ok+' of '+K.devices+' healthy')+'</span>'
+        +'<span class="sm mute">'+(at?'polled '+esc(new Date(at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})):'not polled yet')+(K.tunnels?' · tunnels '+esc(K.tunnels.up)+' up'+(K.tunnels.down?', '+esc(K.tunnels.down)+' down':''):'')+'</span>'
+        +(old?'<span class="pill warn">poll is old</span>':'')+'<span style="flex:1"></span>'+(ROLE!=='viewer'?'<button type="button" class="btn ai sm" id="fgask"><i class="ti ti-sparkles"></i>Ask the AI about them</button>':'')+'<a class="sm" href="fortigate-admin.html">FortiGate Administration →</a></div>'
+        +(st.last_error?'<div class="sm" style="color:#ff7b72;margin-top:6px">Last poll had errors: '+esc(st.last_error)+'</div>':'')
+        +(L.length?'<ul class="sm" style="margin:8px 0 0">'+L.map(function(d){var m=d.metrics||{},f=(d.findings||[])[0];return '<li><span class="pill '+(HS[d.health]||'')+'">'+esc(d.health)+'</span> <a href="fortigate-admin.html#'+encodeURIComponent(d.name)+'"><b>'+esc(d.name)+'</b></a>'+(m.cpu!=null?' · CPU '+esc(m.cpu)+'% · memory '+esc(m.mem)+'%':'')+(f?' - '+esc(f.title):'')+'</li>';}).join('')+'</ul>':'');};
+    x.onerror=x.ontimeout=function(){$('fgc').hidden=true;/* the engine did not answer: the rest of the page works */};x.send();}
+  document.addEventListener('click',function(e){if(e.target&&e.target.closest&&e.target.closest('#fgask')){$('q').value=FGQ;ask(FGQ);}});
+  function start(){loadAuto();loadDyn();loadFg();req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
       $('main').hidden=false;drawChat();
       if(ROLE==='viewer'){$('err').hidden=false;$('err').innerHTML=note('The AI analyst reads alerts and events, which hold personal data (PDPL), so it is for analysts and above. Ask an administrator for the analyst role.');$('main').hidden=true;return;}
       if(!on){$('err').hidden=false;$('err').innerHTML=note('The AI analyst is off: '+((s&&s.reason)||'not configured')+'. The alert queue, cases and hunting work without it.');}
