@@ -557,7 +557,7 @@ test('adding a standalone FortiGate: a failed certificate read says what to chec
   assert.match(TP.why('10.0.100.2', 80, { code: 'EPROTO', message: 'wrong version number' }), /not with HTTPS/);
   // a port that never answers (packets dropped): the timeout names what drops them
   const hang = net.createServer(() => { /* accept and say nothing: no TLS handshake */ }); await new Promise((ok) => hang.listen(0, '127.0.0.1', ok));
-  const t0 = Date.now(); await assert.rejects(TP.peek('127.0.0.1', hang.address().port), (e) => e.status === 504 && /dropped, not refused.*faces the SIEM.*4443 \/ 8443 \/ 10443.*trusted hosts/.test(e.message)); hang.close();
+  const t0 = Date.now(); await assert.rejects(TP.peek('127.0.0.1', hang.address().port), (e) => e.status === 504 && e.code === 'TLS_SILENT' && /accepted the connection but sent no HTTPS \(TLS\) handshake.*virtual IP \/ port forward.*trusted hosts/.test(e.message)); hang.close();
   assert.ok(Date.now() - t0 < 9000, 'gives up after about 6 s');
   // a real refused port and a real reset, from this machine
   const free = await new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });

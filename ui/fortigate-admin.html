@@ -81,7 +81,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
     x.send(JSON.stringify({ servers: L2.map(function (d) { return { name: String(d.name || '').slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(d.ip || '') ? d.ip : '' }; }) }));
   }
   function drawFleet() {
-    var K = V.kpis;
+    V.devices = V.devices || []; V.insights = V.insights || []; V.status = V.status || {}; var K = V.kpis || {};   // an answer without figures (an older or partial engine) shows dashes, not a blank page
     var VP = (V.devices || []).reduce(function (o, d) { var x = d.sslvpn; if (x) { o.read++; o.s += x.sessions || 0; o.u += x.users || 0; o.n += x.without_mfa || 0; } return o; }, { read: 0, s: 0, u: 0, n: 0 });
     $('kp').innerHTML = (VP.read ? tile('SSL VPN users now', VP.u, VP.s + ' session(s)' + (VP.n ? ' · ' + VP.n + ' without FortiToken' : ' · all with MFA'), VP.n ? 'bad' : 'ok', '') : '') + tile('FortiGates', K.devices, K.ok + ' healthy', '', '') + tile('Need attention', K.attention, '', K.attention ? 'warn' : 'ok', 'attention') + tile('Not connected', K.down, 'to FortiManager', K.down ? 'bad' : 'ok', 'down')
       + tile('Changed outside FortiManager', K.out_of_sync, '', K.out_of_sync ? 'warn' : 'ok', 'sync') + tile('Audit score', K.audit_score == null ? '–' : K.audit_score + '%', V.audit_at ? 'audit ' + String(V.audit_at).slice(0, 10) : 'not audited yet', K.audit_score != null && K.audit_score < 70 ? 'warn' : '', '')

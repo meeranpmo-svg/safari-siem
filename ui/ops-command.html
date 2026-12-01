@@ -105,6 +105,17 @@
       // SSL VPN and FortiToken (the counts on each FortiGate of the fleet; names stay on FortiGate Administration for operators)
       var VP = (r.v.devices || []).reduce(function (o, d) { var x = d.sslvpn; if (x) { o.read++; o.s += x.sessions || 0; o.u += x.users || 0; o.n += x.without_mfa || 0; } return o; }, { read: 0, s: 0, u: 0, n: 0 });
       if (VP.read) { k.vpn = String(VP.u); k.vpns = VP.s + ' session(s)' + (VP.n ? ' · ' + VP.n + ' without FortiToken' : ' · all with FortiToken'); k.vpnc = VP.n ? 'bad' : 'ok'; }
+      // each FortiGate's own load (CPU / memory now, from the poll) - one bar pair per firewall, the busiest first; and the poll itself:
+      // when it last ran, whether it failed, which FortiGates are standalone (read directly) - a failed poll was silent before
+      var FD = (r.v.devices || []).filter(function (d) { return d.metrics && (d.metrics.cpu != null || d.metrics.mem != null); }).sort(function (a, b) { return Math.max(b.metrics.cpu || 0, b.metrics.mem || 0) - Math.max(a.metrics.cpu || 0, a.metrics.mem || 0); }).slice(0, 10);
+      var ST2 = r.v.status || {}, pollAt = ST2.last_poll_at ? Date.parse(ST2.last_poll_at) : 0, stale = pollAt && Date.now() - pollAt > 30 * 60000, nStand = (r.v.devices || []).filter(function (d) { return d.via === 'direct'; }).length, TU = f.tunnels || {};
+      var fgTone = ST2.last_error ? 'warn' : FD.some(function (d) { return (d.metrics.cpu || 0) >= 90 || (d.metrics.mem || 0) >= 88; }) ? 'warn' : 'ok';
+      g.push(panel('fgr', 'FortiGates - CPU and memory now', fgTone, (pollAt ? 'polled ' + new Date(pollAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'not polled yet') + (nStand ? ' · ' + nStand + ' standalone' : '') + ' · tunnels ' + (TU.up || 0) + ' up' + (TU.down ? ', ' + TU.down + ' down' : '') + (ST2.last_error ? ' · last poll had errors' : ''), 'fortigate-admin.html'));
+      later.push(function () { if (!FD.length) return C.empty($('c-fgr'), 'No CPU / memory reading yet - the next poll reads it');
+        C.bars($('c-fgr'), FD.map(function (d) { return d.name; }), [{ label: 'CPU %', data: FD.map(function (d) { return d.metrics.cpu; }), color: C.color('acc') }, { label: 'Memory %', data: FD.map(function (d) { return d.metrics.mem; }), color: C.color('purple') }],
+          { horizontal: true, onClick: function (i) { go('fortigate-admin.html#' + encodeURIComponent(FD[i].name)); } }); });
+      if (ST2.last_error) att.push({ sev: 'high', src: 'Firewall', t: 'The last FortiGate poll had errors: ' + String(ST2.last_error).slice(0, 300), fix: 'Integration Hub → FortiGate: check the address, the HTTPS admin port, the API key and its trusted hosts (Test there says which)', page: 'connections.html' });
+      if (stale) att.push({ sev: 'medium', src: 'Firewall', t: 'The FortiGates were last polled ' + Math.round((Date.now() - pollAt) / 60000) + ' minutes ago', fix: 'The poll runs every 10 minutes: check the SIEM engine is running (sudo systemctl status sentra-siem) and press Poll now on FortiGate Fleet', page: 'fortigate-fleet.html' });
       var VPC = /^(vpn-no-mfa|local-no-2fa|token-locked|token-expiring)$/;
       (r.v.findings || []).slice(0, 40).forEach(function (x) { var v = VPC.test(x.code || ''); att.push({ sev: x.severity, src: v ? 'SSL VPN' : 'Firewall', t: x.device + ': ' + x.title, fix: x.fix, page: v ? 'fortigate-admin.html' : src.page }); }); }
     r = R.nac; src = SRC[1];
