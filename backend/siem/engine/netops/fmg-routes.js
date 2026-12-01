@@ -75,6 +75,21 @@ function register(api, deps) {
   const DHOST = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
   const dview = () => ((cfg.fortimanager || {}).direct || []).map((d) => Object.assign({}, d, { api_key_set: !!((sec().direct || {})[d.name]), write_key_set: !!((sec().direct_write || {})[d.name]) }));
   // the lists the platform may change (allow / block a website, an IP or an LDAP group): named by an administrator, one per object
+  // remove the FortiManager connection itself (not only stop it): its address, ADOMs, pinned certificate, write switch and BOTH keys.
+  // The standalone FortiGates, the allow / block lists and the change history stay. Administrator only, audited.
+  api.route('POST', `${P}/fortimanager/remove`, wrap(deps, 'admin', async (ctx) => {
+    body(ctx.body).done();
+    const paths = cfg._paths || {}; if (!paths.config || !paths.secrets) throw new HttpError(409, 'config / secrets files not available');
+    const was = (cfg.fortimanager || {}).base_url || '';
+    const file = read(paths.config), fm = Object.assign({}, file.fortimanager || {});
+    for (const k of ['base_url', 'adoms', 'tls_fingerprint', 'ca_pem', 'firmware_targets']) delete fm[k];
+    fm.enabled = false; fm.write_enabled = false; file.fortimanager = fm; writeJson(paths.config, file);
+    const live = cfg.fortimanager || (cfg.fortimanager = {}); for (const k of ['base_url', 'adoms', 'tls_fingerprint', 'ca_pem', 'firmware_targets']) delete live[k]; live.enabled = false; live.write_enabled = false;
+    const s2 = read(paths.secrets), m = Object.assign({}, s2.fortimanager || {}); delete m.api_key; delete m.write_key; s2.fortimanager = m; writeJson(paths.secrets, s2);
+    const so = secretsObj(); if (so.fortimanager) { delete so.fortimanager.api_key; delete so.fortimanager.write_key; }
+    audit(ctx, 'netops.fortimanager.remove', was ? (() => { try { return new URL(was).hostname; } catch (e) { return ''; } })() : '', { standalone_kept: (fm.direct || []).length });
+    return { removed: true, standalone_kept: (fm.direct || []).length };
+  }));
   api.route('GET', `${P}/fortimanager/access-lists`, wrap(deps, null, () => ({ lists: (cfg.fortimanager || {}).access_lists || [], kinds: LIST_KINDS, url_actions: URL_ACTIONS })));
   api.route('PUT', `${P}/fortimanager/access-lists`, wrap(deps, 'admin', async (ctx) => {
     const b = body(ctx.body).list('lists', { required: false, max: 40, def: [] }).done(), out = [], ids = new Set();
