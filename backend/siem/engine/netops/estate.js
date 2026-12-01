@@ -72,8 +72,9 @@ function createEstate(deps) {
       const z = d.z || {}; if (Math.abs(z.cpu || 0) >= 3) add(10, 'CPU unusual for this firewall (z ' + Math.round(z.cpu * 10) / 10 + ')'); if (Math.abs(z.mem || 0) >= 3) add(10, 'memory unusual for this firewall (z ' + Math.round(z.mem * 10) / 10 + ')');
       const risk = Math.min(100, why.reduce((a, w) => a + w.points, 0));
       R.push({ kind: 'firewall', name: d.name, site: d.site || '', model: d.model || '', risk, why });
-      return { name: d.name, serial: d.serial, site: d.site || '', model: d.model || '', firmware: d.firmware || '', health: d.health, conn: d.conn, conf: d.conf, ha: d.ha_mode,
-        cpu: d.res ? d.res.cpu : null, mem: d.res ? d.res.mem : null, z: { cpu: z.cpu == null ? null : z.cpu, mem: z.mem == null ? null : z.mem }, risk, licences: lic };
+      return { name: d.name, serial: d.serial, site: d.site || '', model: d.model || '', firmware: d.firmware || '', health: d.health, conn: d.conn, conf: d.conf, ha: d.ha_mode, via: d.via === 'direct' ? 'standalone' : 'fortimanager', last_seen: d.last_seen || null,
+        // the fleet keeps the reading as metrics (fmg.js); res is the older name
+        cpu: (d.metrics || d.res) ? (d.metrics || d.res).cpu : null, mem: (d.metrics || d.res) ? (d.metrics || d.res).mem : null, z: { cpu: z.cpu == null ? null : z.cpu, mem: z.mem == null ? null : z.mem }, risk, licences: lic };
     });
     // ---- switches (the netops poller): reachability, load, ports
     const sw = []; const extraLic = [];
@@ -124,6 +125,10 @@ function createEstate(deps) {
     if (FW.h3c && FW.h3c.no_target) N2.push({ tone: 'info', text: FW.h3c.no_target + ' H3C switches have no target release - an administrator sets one per model (H3C Switch Manager → Firmware).' });
     if (FW.fortigate && FW.fortigate.patch) N2.push({ tone: 'info', text: 'FortiGuard offers a newer patch on their branch to ' + FW.fortigate.patch + ' FortiGate(s) - read its release notes, then set it as the model\'s target.' });
     if (FW.failed) N2.push({ tone: 'bad', text: FW.failed + ' firmware upgrade plan(s) failed the version check after the upgrade.' });
+    // the FortiGate poll itself: a failed or stale poll means every figure above is old
+    const PS = FL && FL.status ? FL.status : null, pollAt = PS && PS.last_poll_at ? Date.parse(PS.last_poll_at) : 0;
+    if (PS && PS.last_error) N2.push({ tone: 'bad', text: 'The last FortiGate poll had errors: ' + String(PS.last_error).slice(0, 300) + ' - Integration Hub → FortiGate (address, HTTPS admin port, API key, trusted hosts).' });
+    if (pollAt && t - pollAt > 30 * 60000) N2.push({ tone: 'warn', text: 'The FortiGates were last polled ' + Math.round((t - pollAt) / 60000) + ' minutes ago (every 10 minutes normally) - the figures here are old.' });
     const unusual = fw.filter((d) => Math.abs(d.z.cpu || 0) >= 3 || Math.abs(d.z.mem || 0) >= 3); if (unusual.length) N2.push({ tone: 'warn', text: unusual.length + ' FortiGates show CPU or memory unusual for their own baseline: ' + unusual.slice(0, 4).map((d) => d.name).join(', ') + '.' });
     const errSw = sw.filter((s) => s.err_ports), hotSw = sw.filter((s) => s.hot_ports);
     if (errSw.length) N2.push({ tone: 'warn', text: errSw.reduce((a, s) => a + s.err_ports, 0) + ' switch ports are logging errors on ' + errSw.length + ' switches - check cables and duplex.' });
@@ -137,6 +142,8 @@ function createEstate(deps) {
     if (lic.expired + lic.due30) sug.push({ kind: 'renewal', title: 'Renew ' + (lic.expired + lic.due30) + ' FortiCare / FortiGuard licences', where: 'support-contracts.html', note: 'Support Contracts: record the renewal with its reference; the dates refresh from the devices after the renewal is applied.' });
     if (errSw.length) sug.push({ kind: 'switch', title: 'Check ' + errSw.length + ' switches with port errors', where: 'switch-port-map.html', note: 'Switch Port Map shows the port and what is connected.' });
     return { at: new Date(t).toISOString(), fortimanager: { connected: !!FL, status: FL ? FL.status : null },
+      poll: PS ? { at: PS.last_poll_at || null, error: PS.last_error || '', stale: !!(pollAt && t - pollAt > 30 * 60000), fortimanager: !!PS.fortimanager, standalone: PS.standalone || 0, devices: fw.length,
+        via_fmg: fw.filter((d) => d.via === 'fortimanager').length, via_direct: fw.filter((d) => d.via === 'standalone').length } : null,
       kpis: { firewalls: fw.length, fw_ok: fw.filter((d) => d.health === 'ok').length, fw_down: down, out_of_sync: fw.filter((d) => d.conf === 'modified').length, switches: sw.length, sw_up: sw.filter((s) => s.up).length, sw_down: swDown,
         licences: L.length, expired: lic.expired, due30: lic.due30, fw_on_target: FW.on_target, fw_known: FW.known, fw_behind: FW.behind, fw_plans_open: FW.open, changes_open: FL ? FL.changes_open || 0 : 0, tunnels: FL ? FL.kpis.tunnels : null },
       firewalls: fw.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name)), switches: sw.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name)), licences: lic, models, firmware: FW, risk, noticed: N2, suggestions: sug,

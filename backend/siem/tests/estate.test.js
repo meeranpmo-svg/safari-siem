@@ -81,3 +81,16 @@ test('estate: firmware status - FortiGates (on target, patch offered, behind), H
   const warned = []; const w = E.createEstate({ fmgApi: fakeFmg(devs), h3cInstance: { firmware: () => { throw new Error('boom'); } }, netopsInstance: fakeNet([]), log: { warn: (m) => warned.push(m) }, now: () => T0 }).build();
   assert.equal(w.firmware.h3c, null); assert.equal(w.firmware.fortigate.devices, 4); assert.ok(warned.some((m) => /H3C firmware/.test(m)));
 });
+
+test('estate: FortiGate poll status (when, errors, stale, standalone / FortiManager) and the CPU / memory the fleet reports as metrics', () => {
+  const T = Date.parse('2026-12-01T09:00:00Z');
+  const fmg = { status: () => ({ configured: true }), fleet: () => ({ status: { last_poll_at: new Date(T - 45 * 60000).toISOString(), last_error: 'FGT-SYN-HQ: the FortiGate refused the API key (HTTP 401)', fortimanager: false, standalone: 1 }, kpis: { tunnels: { up: 1, down: 0 } }, changes_open: 0,
+    models: [], devices: [FW('FGT-SYN-HQ', { via: 'direct', metrics: { cpu: 41, mem: 63, sessions: 1200 }, last_seen: new Date(T - 45 * 60000).toISOString() }), FW('FGT-SYN-BR', { metrics: { cpu: 7, mem: 30 } })] }) };
+  const v = E.createEstate({ fmgApi: fmg, netopsInstance: fakeNet([]), now: () => T }).build();
+  const hq = v.firewalls.find((d) => d.name === 'FGT-SYN-HQ');
+  assert.deepEqual([hq.cpu, hq.mem, hq.via], [41, 63, 'standalone'], 'CPU / memory from metrics (the column was empty before)');
+  assert.equal(v.firewalls.find((d) => d.name === 'FGT-SYN-BR').via, 'fortimanager');
+  assert.deepEqual([v.poll.error.length > 0, v.poll.stale, v.poll.via_direct, v.poll.via_fmg, v.poll.standalone], [true, true, 1, 1, 1]);
+  const said = v.noticed.map((x) => x.text).join(' | ');
+  assert.match(said, /The last FortiGate poll had errors: FGT-SYN-HQ: the FortiGate refused the API key/); assert.match(said, /last polled 45 minutes ago/);
+});
