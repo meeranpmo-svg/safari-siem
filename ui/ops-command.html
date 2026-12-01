@@ -59,6 +59,8 @@
     // Microsoft Dynamics 365: its synthetic checks (Synthetic Monitoring - the front door and the Microsoft sign-in, where the time goes)
     { id: 'syn', name: 'Microsoft Dynamics 365', page: 'synthetic.html', get: function () { return S.req('GET', '/netops/synthetic'); } },
     // the Use Case Library: which detections have the data they need, by attack stage; what to connect or tune next
+    // web browsing from the web-filter / application-control logs (counts for everyone; names stay on Browsing Traffic for operators)
+    { id: 'web', name: 'Browsing traffic', page: 'browsing-monitor.html', get: function () { return S.req('GET', '/web/browsing?hours=24'); } },
     { id: 'ucl', name: 'Detection coverage', page: 'usecase-library.html', get: function () { return S.req('GET', '/soc/usecases'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
@@ -97,7 +99,7 @@
   document.addEventListener('click', goFrom);
   document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-go]')) goFrom(e); });
   function draw(R) {
-    var g = [], att = [], k = { ucl: '', uclc: '', ucls: '', dyn: '', dync: '', dyns: '', sso: '', ssoc: '', ssos: '', fwu: '', fwuc: '', fwus: '', fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '', vpn: '', vpnc: '', vpns: '' }, later = [];
+    var g = [], att = [], k = { web: '', webc: '', webs: '', ucl: '', uclc: '', ucls: '', dyn: '', dync: '', dyns: '', sso: '', ssoc: '', ssos: '', fwu: '', fwuc: '', fwus: '', fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '', vpn: '', vpnc: '', vpns: '' }, later = [];
     var r = R.fw, src = SRC[0], src8 = SRC[8], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
     if (!on(src)) { /* not used by this organisation: no panel */ } else if (!r.ok) g.push(note('fw', src.name, why(r.e), src.page));
     else if (!r.v.kpis || !r.v.kpis.devices) g.push(note('fw', src.name, 'No FortiGate polled yet - connect FortiManager or a standalone FortiGate in the Integration Hub.', src.page));
@@ -239,7 +241,7 @@
     // DETECTION COVERAGE (Use Case Library): the share of switched-on use cases whose log source is receiving, by ATT&CK tactic;
     // the log source that unlocks most and the noisy rules go on the attention list
     var ru = R.ucl;
-    if (on(SRC[15]) && ru) {
+    if (on(SRC[16]) && ru) {
       if (!ru.ok) { if (ru.e && ru.e.status !== -1) g.push(note('ucl', 'Detection coverage', why(ru.e), 'usecase-library.html')); }
       else { var UK = ru.v.kpis || {}, UT = (ru.v.coverage && ru.v.coverage.by_tactic) || [];
         k.ucl = UK.coverage_pct == null ? '–' : UK.coverage_pct + '%'; k.uclc = UK.coverage_pct == null ? '' : UK.coverage_pct >= 80 ? 'ok' : UK.coverage_pct >= 50 ? 'warn' : 'bad'; k.ucls = UK.active + ' of ' + UK.enabled + ' use cases have data';
@@ -251,6 +253,24 @@
         if (UK.noisy) att.push({ sev: 'low', src: 'Detection', t: UK.noisy + ' noisy rule(s): most of their alerts were false positives', fix: 'Use Case Library → Noisy: tune the threshold or add an exception', page: 'usecase-library.html' }); }
     }
 
+    // BROWSING TRAFFIC (24 h): requests and blocked, the top sites and applications, risky categories ALLOWED (policy gaps),
+    // unusual volume against a person's own average (an indicator, not proof - names only for operators, on Browsing Traffic)
+    var rw = R.web;
+    if (on(SRC[15]) && rw) {
+      if (!rw.ok) { if (rw.e && rw.e.status !== -1) g.push(note('web', 'Browsing traffic', why(rw.e), 'browsing-monitor.html')); }
+      else if (!rw.v.configured) g.push(note('web', 'Browsing traffic', rw.v.note || 'No web-filter log yet.', 'browsing-monitor.html'));
+      else { var WT = rw.v.totals || {}, WS = (rw.v.sites || []).slice(0, 8), WA = (rw.v.apps || []).slice(0, 3), WK = rw.v.risky || {};
+        k.web = WT.requests != null ? WT.requests.toLocaleString('en-US') : '–'; k.webc = WK.allowed ? 'bad' : 'ok'; k.webs = (WT.blocked_pct != null ? WT.blocked_pct + '% blocked' : '') + ' · ' + (WT.users || 0) + ' users' + (WK.allowed ? ' · ' + WK.allowed + ' risky allowed' : '');
+        g.push(panel('web', 'Browsing traffic (24 h)', k.webc, (WT.sites || 0) + ' sites · ' + (WT.users || 0) + ' users' + (WA.length ? ' · top apps: ' + WA.map(function (a) { return a.app; }).join(', ') : '') + (WK.allowed ? ' · ' + WK.allowed + ' risky allowed' : ''), 'browsing-monitor.html'));
+        later.push(function () { if (!WS.length) return C.empty($('c-web'), 'No browsing in the last 24 hours');
+          C.bars($('c-web'), WS.map(function (x) { return x.site; }), [{ label: 'Allowed', data: WS.map(function (x) { return x.requests - x.blocked; }), color: C.color('acc') }, { label: 'Blocked', data: WS.map(function (x) { return x.blocked; }), color: C.color('crit') }],
+            { stacked: true, horizontal: true, onClick: function () { go('browsing-monitor.html'); } }); });
+        (WK.gaps || []).slice(0, 3).forEach(function (x) { att.push({ sev: 'high', src: 'Web', t: x.allowed + ' request(s) ALLOWED to a risky category: ' + x.category + ' (' + x.site + ')', fix: 'A web-filter policy gap: block the category on the FortiGate web filter profile (or add the site to the block list)', page: 'browsing-monitor.html' }); });
+        var RA = (rw.v.apps || []).filter(function (a) { return a.risky && a.sessions > a.blocked; });
+        if (RA.length) att.push({ sev: 'medium', src: 'Web', t: 'Risky application(s) allowed: ' + RA.slice(0, 3).map(function (a) { return a.app; }).join(', '), fix: 'Block them in the FortiGate application control profile, or confirm they are sanctioned', page: 'browsing-monitor.html' });
+        if (Array.isArray(rw.v.unusual) && rw.v.unusual.length) att.push({ sev: 'low', src: 'Web', t: rw.v.unusual.length + ' person(s) browsing far above their own usual hourly volume', fix: 'An indicator to look at with the manager / HR process, never proof by itself (Browsing Traffic → Unusual volume)', page: 'browsing-monitor.html' }); }
+    }
+
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -260,8 +280,8 @@
       later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
-      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '');
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []);
+      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '');
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });

@@ -43,6 +43,11 @@ const API = {
   '/api/soc/soc/usecases': { kpis: { total: 12, enabled: 10, active: 6, coverage_pct: 60, no_data: 4, fired_30d: 37, noisy: 1 },
     coverage: { by_tactic: [{ tactic: 'initial-access', label: 'Initial access', active: 2, no_data: 1 }, { tactic: 'impact', label: 'Impact', active: 1, no_data: 3 }] },
     next_steps: [{ kind: 'connect', text: 'Connect Endpoint protection (EDR) - unlocks 3 use case(s) <img src=x onerror=alert(13)>', how: 'Integration Hub → CrowdStrike Falcon SIEM Connector' }, { kind: 'tune', text: 'Brute force is noisy', how: 'Alarm Rules' }] },
+  // browsing (synthetic): a risky category allowed, a risky application allowed, one unusual person
+  '/api/soc/web/browsing': { configured: true, totals: { requests: 12000, blocked: 600, blocked_pct: 5, users: 140, sites: 900 },
+    sites: [{ site: 'outlook.office365.com', requests: 3000, blocked: 0 }, { site: 'free-proxy.example', requests: 40, blocked: 10 }],
+    apps: [{ app: 'YouTube', sessions: 900, blocked: 0, risky: false }, { app: 'Tor', sessions: 12, blocked: 2, risky: true }],
+    risky: { allowed: 30, blocked: 22, gaps: [{ category: 'Proxy Avoidance', site: 'free-proxy.example <img src=x onerror=alert(14)>', allowed: 30, blocked: 10 }] }, unusual: [{ who: 'nora.syn' }] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
@@ -93,7 +98,12 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html,usecase-library.html', 'every tile names its module');
+  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html,usecase-library.html,browsing-monitor.html', 'every tile names its module');
+  // browsing traffic: the tile, the top sites allowed / blocked, the policy gaps and risky applications on the attention list
+  ok(/Web requests 24 h 12,000 5% blocked · 140 users · 30 risky allowed/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the browsing tile');
+  ok(await p.$eval('#p-web', (e) => /900 sites · 140 users · top apps: YouTube, Tor · 30 risky allowed/.test(e.textContent)) && JSON.stringify(await p.evaluate(() => Chart.getChart(document.getElementById('c-web')).data.datasets.map((d) => d.data))) === '[[3000,30],[0,10]]', 'the browsing panel: top sites allowed / blocked');
+  const aw = await p.$eval('#att', (e) => e.innerText);
+  ok(/Web · 30 request\(s\) ALLOWED to a risky category: Proxy Avoidance \(free-proxy\.example <img src=x onerror=alert\(14\)>\)/.test(aw) && /Risky application\(s\) allowed: Tor/.test(aw) && !/nora\.syn/.test(aw), 'policy gaps and risky apps (the unusual-volume indicator is low priority: below the 25 most serious here) - no name on Operations Command');
   // detection coverage: the tile, the panel by tactic, the source to connect and the noisy rules on the attention list
   ok(/Detection coverage 60% 6 of 10 use cases have data/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the detection coverage tile');
   ok(await p.$eval('#p-ucl', (e) => /6 of 10 use cases working · 4 blind spot\(s\) · 1 noisy · 37 alerts in 30 d/.test(e.textContent) && e.getAttribute('data-go') === 'usecase-library.html')
