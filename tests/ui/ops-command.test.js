@@ -54,6 +54,16 @@ const API = {
 const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
 // H3C Wireless through the real engine over the simulated WX controller (synthetic); null = not installed (404) until set below
 const { wlan } = require('./wlan-stub'); let WLX = null;
+// DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404) until set below
+let DLPV = null;
+const dlpView = (o) => Object.assign({ at: NOW, window_h: 24, role: 'operator', named: true,
+  kpis: { open: 5, high: 2, medium: 2, people: 3, outbound_mail: 412, exposed_files: 2, files_with_data: 37, proposals_waiting: 1 },
+  channels: [['email', 'Outbound email', 'ok', 2, 1], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 2, 1], ['web', 'Web uploads (FortiGate)', 'ok', 1, 0],
+    ['usb', 'USB / removable media', 'no data', 0, 0], ['print', 'Printing', 'error', 0, 0], ['at_rest', 'Files at rest', 'not connected', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
+    .map(([channel, name, state, findings, high]) => ({ channel, name, state, findings, high, error: state === 'error' ? 'synthetic read failure' : null, connect: state === 'ok' ? null : 'Forward the synthetic ' + channel + ' logs <img src=x onerror=window.__xss=1>' })),
+  types: [{ type: 'saudi_id', name: 'Saudi National ID', findings: 2, items: 52 }], trend: [], errors: {},
+  top_users: [{ user: 'omar.syn@safari.syn', max_risk: 82 }], proposals: [{ id: 'DLPA-00001', label: 'Customers.xlsx', proposed_by: 'nora.syn', status: 'proposed' }],
+  note: 'Indicators for a person to review, not proof.' }, o || {});
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -65,6 +75,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'Start with FGT-SYN-01 <img src=x onerror=alert(5)>', proposed: ['FGCH-000005', 'NAC-00002', 'SUP-00003'] }); }); return; }
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
+    if (u === '/api/soc/dlp') return DLPV ? json(200, DLPV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     if (API[u]) return json(200, API[u]);
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
@@ -212,6 +223,26 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   WLX.cleanup(); WLX = await wlan({ configured: false }); await back();
   ok(/No H3C wireless controller yet/.test(await p.textContent('#p-wlan')) && !/Wi-Fi APs up/.test(await p.$eval('#kp', (e) => e.innerText)), 'wireless not connected: what to connect, no tile');
   WLX.cleanup();
+  // DLP: the tile (5 open, red - high-risk findings), the panel with counts per risk / channels reading / proposals waiting, the
+  // high-risk channels and the waiting approval on the attention list - counts only, no account, file or matched value
+  DLPV = dlpView(); await back();
+  ok(/DLP open findings 5 2 high risk/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && await p.$eval('#kp .t[data-go="dlp-center.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'the DLP tile (red: high-risk findings), opens DLP Detection & Response');
+  const dlp = await p.textContent('#p-dlp');
+  ok(/5 open finding\(s\) · 2 high risk · 2 medium · 3 account\(s\) to review · 1 proposal\(s\) waiting for approval · 3 of 6 channel\(s\) reading/.test(dlp) && await p.$eval('#p-dlp', (e) => e.getAttribute('data-go')) === 'dlp-center.html', 'the DLP panel: counts by risk, channels reading (photos not counted), approvals waiting');
+  ok(await p.$eval('#c-dlp', (c) => !!(window.Chart && window.Chart.getChart(c))), 'findings per channel drawn');
+  const dla = await p.$$eval('#att .act', (L) => L.filter((a) => /DLP · /.test(a.textContent)).map((a) => a.textContent).join('\n'));
+  ok(/2 high-risk DLP finding\(s\) - Outbound email 1, OneDrive \/ SharePoint sharing 1/.test(dla) && /1 DLP containment proposal\(s\) waiting for approval/.test(dla) && /DLP could not read Printing/.test(dla), 'DLP on the attention list: high-risk channels, approvals waiting, a channel that failed');
+  ok(!/omar\.syn|Customers\.xlsx|10xxxxxx/.test(dlp + dla + await p.$eval('#kp', (e) => e.innerText)) && !(await p.evaluate(() => window.__xss)), 'counts only - no account, file or matched value; no markup');
+  // nothing open and every channel quiet: green, "no open DLP finding"
+  DLPV = dlpView({ kpis: { open: 0, high: 0, medium: 0, people: 0, proposals_waiting: 0 }, channels: dlpView().channels.map((c) => Object.assign({}, c, { findings: 0, high: 0, state: c.channel === 'camera' ? 'off' : 'ok', error: null, connect: null })) }); await back();
+  ok(await p.$eval('#kp .t[data-go="dlp-center.html"]', (t) => /ok/.test(t.className)).catch(() => false) && /No open DLP finding/.test(await p.textContent('#p-dlp')), 'nothing open: a green tile, the panel says so');
+  // installed, never read: what to connect first, no tile, no alarm
+  DLPV = dlpView({ at: null, kpis: {}, channels: dlpView().channels.map((c) => Object.assign({}, c, { state: c.channel === 'camera' ? 'off' : 'not read', findings: 0, high: 0, error: null, connect: c.channel === 'camera' ? null : 'Forward the synthetic ' + c.channel + ' logs' })) }); await back();
+  ok(/DLP is installed but has not read any source yet - first: Outbound email/.test(await p.textContent('#p-dlp')) && !/DLP open findings/.test(await p.$eval('#kp', (e) => e.innerText)) && !(await p.evaluate(() => window.__xss)), 'DLP not read yet: what to connect, no tile');
+  // a viewer: the same counts (the overview carries no names for them)
+  DLPV = dlpView({ role: 'viewer', named: false, top_users: { hidden: true }, proposals: 1 }); WHOROLE = 'viewer'; await back();
+  ok(/5 open finding\(s\)/.test(await p.textContent('#p-dlp')), 'a viewer sees the DLP counts');
+  WHOROLE = 'operator'; DLPV = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
