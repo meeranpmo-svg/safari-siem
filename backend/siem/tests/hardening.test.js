@@ -70,3 +70,15 @@ test('route: analyst reads (audited), viewer refused, unknown host 404, bad quer
   const bad = await call(h, ctxOf('a.syn', 'analyst', { host: 'x'.repeat(300) })); assert.equal(bad.out.status, 400); assert.match(bad.out.body.error, /host/);
   const none = await call(routeOf(null), ctxOf('a.syn', 'analyst')); assert.equal(none.out.body.available, false);
 });
+
+test('route: dc=1 returns only the domain controllers (ITAM no longer downloads every host to keep two); bad dc 400', async () => {
+  const S = createHardeningStore({});
+  S.put('dc-syn-1', { settings: { os: { domain_role: 5 } } }); S.put('dc-syn-2', { settings: { os: { domain_role: 4 } } }); S.put('app-syn-1', { settings: { os: { domain_role: 3 } } });
+  const h = routeOf(S);
+  const all = await call(h, ctxOf('a.syn', 'analyst')); assert.equal(all.out.body.hosts.length, 3);
+  const dc = await call(h, ctxOf('a.syn', 'analyst', { dc: '1' }));
+  assert.deepEqual(dc.out.body.hosts.map((x) => x.host).sort(), ['dc-syn-1', 'dc-syn-2']);
+  assert.deepEqual(dc.audits[0], { action: 'hardening.snapshots.read', target: 'domain controllers', detail: { hosts: 2 } });
+  const bad = await call(h, ctxOf('a.syn', 'analyst', { dc: 'yes' })); assert.equal(bad.out.status, 400); assert.match(bad.out.body.error, /dc/);
+  assert.equal((await call(h, ctxOf('v.syn', 'viewer', { dc: '1' }))).out.status, 403);
+});

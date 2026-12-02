@@ -32,17 +32,24 @@ function createAdDirectory(app, opts = {}) {
   }
   // the domain controllers the SIEM Windows agent reports from (its daily read-only snapshot: os.domain_role 4/5 = backup / primary
   // DC, and the domain it serves) - so the directory shows as connected through the agent even before the LDAP read is set. Settings
-  // only: no account names leave this function. Cached a minute; a SIEM that does not answer is said, never an error.
+  // only: no account names leave this function. A SIEM that does not answer is said, never an error.
+  // From the field (slow pages): every load downloaded every host's hardening snapshot (up to 512 KB each) to keep two DCs, and
+  // callers at the same moment each did so. Now: ?dc=1 (the SIEM filters; an older SIEM ignores it and the filter below still
+  // applies), kept dcTtlMs (10 min - DCs rarely change), callers on a miss share one SIEM call.
   const SIEM_AS = { user: 'system:itam-ad-directory', role: 'analyst' };
-  let dcCache = null;
-  async function domainControllers() {
-    if (opts.dcs) return opts.dcs();
-    if (dcCache && now() - dcCache.t < 60000) return dcCache.v;
+  let dcCache = null, dcFlight = null;
+  function domainControllers() {
+    if (opts.dcs) return Promise.resolve(opts.dcs());
+    if (dcCache && now() - dcCache.t < (opts.dcTtlMs || 600000)) return Promise.resolve(dcCache.v);
+    if (!dcFlight) dcFlight = readDcs().finally(() => { dcFlight = null; });
+    return dcFlight;
+  }
+  async function readDcs() {
     const L = app.discovery && app.discovery.siem; let v;
     if (!L || typeof L.call !== 'function') v = { dcs: [], why: 'the SIEM link is not configured' };
     else {
       let r = null;
-      try { r = await L.call('GET', '/hardening/snapshots', SIEM_AS); }
+      try { r = await L.call('GET', '/hardening/snapshots?dc=1', SIEM_AS); }
       catch (e) { if (app.log && app.log.every) app.log.every('ad-directory:dcs', 600000, 'warn', 'domain controller snapshots could not be read from the SIEM', { err: String(e.message).slice(0, 200) }); }
       if (!r || r.status !== 200) v = { dcs: [], why: r ? 'SIEM hardening snapshots: HTTP ' + r.status : 'the SIEM did not answer' };
       else {
@@ -54,14 +61,17 @@ function createAdDirectory(app, opts = {}) {
         v = { dcs, why: null };
       }
     }
-    dcCache = { t: now(), v }; return v;
+    // a SIEM that did not answer is kept a minute only, so a recovered SIEM shows soon
+    dcCache = { t: v.why && L && typeof L.call === 'function' ? now() - (opts.dcTtlMs || 600000) + 60000 : now(), v }; return v;
   }
   // the page's view: the directory read plus the domain controllers reporting through the agent
-  async function fullView() { const dc = await domainControllers(); return Object.assign(view(), { domain_controllers: dc.dcs, domain_controllers_why: dc.why }); }
-  function view() {
+  async function fullView(page) { const dc = await domainControllers(); return Object.assign(view(page), { domain_controllers: dc.dcs, domain_controllers_why: dc.why }); }
+  // page {offset, limit}: optional - without it every user is returned as before (the pages read the whole list); with it, one
+  // page plus users_total / offset / limit
+  function view(page) {
     const cn = connection(), last = C().get('last') || null;
     return { connection: cn.ok ? { ok: true, servers: cn.servers, base_dn: cn.base_dn } : cn, settings: settings(), last: last ? { at: last.at, by: last.by, count: last.users.length, truncated: last.truncated, group: last.group } : null,
-      users: last ? last.users : [], note: 'Read only. A platform account is created by an administrator in Identity & Sign-in -> Users (two-factor enrolment applies); being in the directory does not give access.' };
+      users: last ? (page && page.limit ? last.users.slice(page.offset || 0, (page.offset || 0) + page.limit) : last.users) : [], ...(page && page.limit ? { users_total: last ? last.users.length : 0, offset: page.offset || 0, limit: page.limit } : {}), note: 'Read only. A platform account is created by an administrator in Identity & Sign-in -> Users (two-factor enrolment applies); being in the directory does not give access.' };
   }
   const SYSTEM = { user: 'system:ad-directory', role: 'system', ip: '' };
   async function refresh(who, scheduled) {
@@ -98,7 +108,11 @@ function createAdDirectory(app, opts = {}) {
   return { view, refresh, saveSettings, connection, tick, domainControllers, fullView };
 }
 function registerAdDirectory(srv, app, X) {
-  srv.route('GET', '/ad-directory', (ctx) => { ctx.need('operator'); return X.fullView ? X.fullView() : X.view(); });
+  srv.route('GET', '/ad-directory', (ctx) => { ctx.need('operator');
+    const q = ctx.query || {}, int = (k, min, max) => { if (q[k] === undefined || q[k] === '') return undefined; const n = Number(q[k]);
+      if (!Number.isInteger(n) || n < min || n > max) throw Object.assign(new Error(k + ': a whole number ' + min + '-' + max), { status: 400 }); return n; };
+    const offset = int('offset', 0, 1e6), limit = int('limit', 1, 1000), page = limit ? { offset: offset || 0, limit } : undefined;
+    return X.fullView ? X.fullView(page) : X.view(page); });
   srv.route('POST', '/ad-directory/refresh', (ctx) => { ctx.need('operator'); body(ctx.body).done(); return X.refresh(ctx.who); });
   srv.route('POST', '/ad-directory/settings', (ctx) => { ctx.need('admin'); return X.saveSettings(ctx.body, ctx.who); }, { maxBody: 2048 });
 }

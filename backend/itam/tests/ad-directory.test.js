@@ -62,6 +62,11 @@ test('a person reads the directory: every field, enabled, privileged, last sign-
   assert.equal(by('coral.syn').enabled, false, 'disabled in AD'); assert.equal(by('badr.syn').admin_count, true, 'privileged account');
   assert.ok(ldap.requests.slice(before).every((q) => /^(bind|search|unbind|extended|abandon)/i.test(String(q.op || q.type || q))), 'only binds and searches: ' + JSON.stringify(ldap.requests.slice(before).map((q) => q.op || q.type)));
   const v = (await call('GET', '/ad-directory', undefined, OP)).json; assert.equal(v.last.count, 3); assert.equal(v.last.by, OP.user); assert.match(v.note, /does not give access/);
+  assert.equal(v.users.length, 3, 'no paging asked: every user, as the pages read it'); assert.equal(v.users_total, undefined);
+  const pg = (await call('GET', '/ad-directory?offset=1&limit=1', undefined, OP)).json;
+  assert.deepEqual(pg.users.map((u) => u.sam), ['badr.syn']); assert.equal(pg.users_total, 3); assert.equal(pg.offset, 1); assert.equal(pg.limit, 1);
+  const bad = await call('GET', '/ad-directory?limit=0', undefined, OP); assert.equal(bad.status, 400); assert.match(bad.json.error, /limit/);
+  assert.equal((await call('GET', '/ad-directory?offset=x&limit=5', undefined, OP)).status, 400);
   const a = e.app.store.auditTail(50).find((x) => x.action === 'ad_directory.refresh'); assert.ok(a && a.by === OP.user && a.detail.users === 3 && a.detail.enabled === 2);
 });
 
