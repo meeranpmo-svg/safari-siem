@@ -951,13 +951,13 @@
      sync:function(id){return this.read(id);},
      del:function(id){return req(this.api,'DELETE','/netops/devices/'+encodeURIComponent(id)).then(function(){return 'Removed';});} },
 
-   { id:'net', icon:'shield-lock',tone:'red', name:'Firewalls & network devices', group:'Network & firewalls', api:'/api/soc', detail:'ai-security-engineer.html', svc:'sentra-siem', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
+   { id:'net', icon:'shield-lock',tone:'red', name:'Other firewalls & network devices (Palo Alto, Cisco …)', group:'Network & firewalls', api:'/api/soc', detail:'ai-security-engineer.html', svc:'sentra-siem', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
      extras:[{act:'apikey',label:'Add API key',icon:'key',role:'admin',when:function(r){return r.vendor==='fortigate'&&!r.api;}},{act:'syslog',label:'Syslog',icon:'file-text',role:'admin',when:function(r){return r.vendor==='fortigate';}},{act:'flows',label:'Flows',icon:'chart-dots-3',role:'admin',when:function(r){return r.vendor==='fortigate';}}],
      extra:function(act,id){return req(this.api,'GET','/netops/devices').then(function(d){var x=(d.items||[]).filter(function(y){return y.id===id;})[0];if(!x)throw new Error('device not found');if(act==='apikey')return fgtApiLogin({id:x.id,name:x.name||x.id,ip:x.ip,snmp:!!(x.credentials&&x.credentials.snmp)});return fgtDialog(act==='flows'?'flows':'syslog',[{name:x.name||x.id,ip:x.ip,site:x.site}],false,x.name||x.id);});},
      load:function(){return Promise.all([req(this.api,'GET','/netops/devices'),sideState()]).then(function(R){var d=R[0],S=R[1];return (d.items||[]).filter(function(x){return x.vendor!=='h3c-comware';}).map(function(x){   /* H3C switches: their own card */return {id:x.id,name:x.name,vendor:x.vendor,api:!!(x.credentials&&x.credentials.api),info:(x.vendor||'')+' · '+(x.ip||'')+(x.credentials&&x.credentials.ssh?' · SSH '+(x.ssh_hostkey?'host key trusted':'host key not trusted yet'):'')+(x.vendor==='fortigate'&&x.ip?' · '+logState(S,x.ip).text+' · '+flowState(S,x.ip).text:''),cred:!!(x.credentials&&(x.credentials.api||x.credentials.snmp||x.credentials.ssh)),last:x.last?{at:x.last.at,errors:x.last.errors||[]}:null};});});},
-     add:function(){var self=this;openForm('Add a firewall / network device','Read-only. H3C switches have their own card (H3C switches). FortiGate / Palo Alto: SNMP or the vendor API (firewalls appear on the AI Security Engineer). Cisco switches: a read-only SSH login is enough on its own - ports, VLANs, MAC tables, neighbours, CPU and memory (H3C Switch Manager); SNMP is optional and adds per-minute port use and errors. The switch\'s SSH host key is shown to you to confirm before anything is sent.',[
+     add:function(vend){var self=this;openForm(vend==='fortigate'?'Add a FortiGate on the LAN':'Add a firewall / network device','Read-only. H3C switches have their own card (H3C switches). FortiGate / Palo Alto: SNMP or the vendor API (firewalls appear on the AI Security Engineer). Cisco switches: a read-only SSH login is enough on its own - ports, VLANs, MAC tables, neighbours, CPU and memory (H3C Switch Manager); SNMP is optional and adds per-minute port use and errors. The switch\'s SSH host key is shown to you to confirm before anything is sent.',[
        {k:'id',label:'Device id',placeholder:'sw-hq-core-01',required:true,hint:'letters, digits and - (stays the same)'},{k:'name',label:'Name',placeholder:'HQ core switch 1'},
-       {k:'vendor',label:'Vendor',type:'select',value:'fortigate',options:[{v:'fortigate',l:'FortiGate'},{v:'paloalto',l:'Palo Alto'},{v:'cisco-asa',l:'Cisco ASA'},{v:'cisco-ios',l:'Cisco IOS switch or router'},{v:'other',l:'Other'}]},
+       {k:'vendor',label:'Vendor',type:'select',value:vend||'paloalto',options:[{v:'fortigate',l:'FortiGate'},{v:'paloalto',l:'Palo Alto'},{v:'cisco-asa',l:'Cisco ASA'},{v:'cisco-ios',l:'Cisco IOS switch or router'},{v:'other',l:'Other'}]},
        {k:'ip',label:'Management IP',placeholder:'10.0.1.1',required:true},
        {k:'role',label:'Role',type:'select',value:'firewall',options:[{v:'firewall',l:'Firewall'},{v:'core',l:'Core switch'},{v:'distribution',l:'Distribution switch'},{v:'access',l:'Access switch'},{v:'router',l:'Router'},{v:'branch-router',l:'Branch router'},{v:'wan-edge',l:'WAN edge'},{v:'other',l:'Other'}]},
        {k:'token',label:'API token / key (FortiGate / PAN-OS)',type:'password',hint:'leave blank for switches, or to use SNMP only'},{k:'fingerprint256',label:'API certificate SHA-256 to pin (optional)'},
@@ -1020,6 +1020,45 @@
    { id:'storage', icon:'server-cog',tone:'teal', name:'Storage arrays (NetApp, HPE MSA, Synology …)', group:'Storage & backup', api:'/api/itam', detail:'storage.html', svc:'sentra-itam', setup:'storage.html', setupLabel:'Set up on Storage',
      load:function(){return req(this.api,'GET','/storage').then(function(d){return (d.platforms||[]).map(platRow);});} }
   ];
+  // ---- one FortiGate card: FortiManager (the fleet it manages), standalone FortiGates read by their DDNS name and FortiGates added by
+  // management IP on the LAN - one list, one Add. Each row keeps the actions of the way it is connected; the three keep their own
+  // settings and API calls. It keeps the id 'fmg' (links to connections.html#cn-fmg, brand connections_off). The other vendors stay
+  // on 'Other firewalls & network devices'. connections_off 'fgdirect' leaves the standalone part out.
+  (function(){var P={};CONN.forEach(function(c){if(c.id==='fmg'||c.id==='fgdirect'||c.id==='net')P[c.id]=c;});if(!P.fmg||!P.net)return;
+    var fmg=P.fmg,dir=P.fgdirect,net=P.net,SRC={},cx=(window.ZYB_ORG||{}).connections_off||[];if(cx.indexOf('fgdirect')>=0)dir=null;
+    var netLoad=net.load,lanFgt=function(){return netLoad.call(net).then(function(L){return L.filter(function(r){return r.vendor==='fortigate';});});};
+    net.load=function(){return netLoad.call(net).then(function(L){return L.filter(function(r){return r.vendor!=='fortigate'; /* FortiGates: the FortiGate card */});});};
+    var WAY={fmg:'FortiManager',dir:'Standalone (DDNS)',net:'LAN (management IP)'};
+    // the next form opens once the chooser has closed (as askAfter does)
+    function afterClose(fn){var t0=Date.now();(function w(){if($('ov').style.display==='block'&&Date.now()-t0<120000){setTimeout(w,150);return;}Promise.resolve().then(fn).catch(function(er){toast(er.message);});})();}
+    var FG={ id:'fmg', icon:'shield-lock',tone:'red', name:'Fortinet FortiGate (FortiManager, standalone and LAN FortiGates)', group:'Network & firewalls', api:'/api/soc', detail:'fortigate-fleet.html', svc:'sentra-siem', fix:fmg.fix,
+      addLabel:'Add FortiGate', addIcon:'plus',
+      extras:[{act:'check',label:'Check connection',icon:'stethoscope',role:'admin',when:function(r){return r.src==='fmg';}},
+        {act:'apikey',label:'Add API key',icon:'key',role:'admin',when:function(r){return (r.src==='dir'||r.src==='net')&&!r.api;}},
+        {act:'rekey',label:'Replace API key',icon:'key',role:'admin',when:function(r){return r.src==='dir'&&r.api;}},
+        {act:'syslog',label:'Syslog',icon:'file-text',role:'admin'},{act:'flows',label:'Flows',icon:'chart-dots-3',role:'admin'}],
+      part:function(id){var s=SRC[id];if(!s)throw new Error('FortiGate '+id+' not found - reload the page');return s==='fmg'?fmg:s==='net'?net:dir;},
+      // the three read side by side: one that does not answer shows as a row with the reason, the others still list
+      load:function(){var parts=[['fmg',fmg.load()],['net',lanFgt()]];if(dir)parts.splice(1,0,['dir',dir.load()]);
+        return Promise.all(parts.map(function(p){return p[1].then(function(L){return {src:p[0],L:L||[]};},function(e){return {src:p[0],e:e};});})).then(function(R){
+          var ok=R.filter(function(x){return !x.e;});if(!ok.length)throw R[0].e;
+          var rows=[];SRC={};R.forEach(function(x){
+            if(x.e){rows.push({id:'('+WAY[x.src]+')',name:WAY[x.src],src:'err',info:'could not be read',cred:false,last:{at:Date.now(),errors:[x.e.message]},test:false,edit:false,del:false,extras:false});return;}
+            x.L.forEach(function(r){if(SRC[r.id]){rows.push(Object.assign({},r,{src:'err',info:WAY[x.src]+' · '+(r.info||''),last:{at:Date.now(),errors:['the same name is also a '+WAY[SRC[r.id]]+' connection - rename one of them']},test:false,edit:false,del:false,extras:false}));return;}
+              SRC[r.id]=x.src;r.src=x.src;r.info=WAY[x.src]+' · '+(r.info||'');if(x.src==='net')r.edit=false; /* a LAN FortiGate: delete and add again to change it */rows.push(r);});});
+          return rows;});},
+      add:function(){var opts=[{v:'fmg',l:'Through FortiManager - every FortiGate it manages, one read-only API admin'}];
+        if(dir)opts.push({v:'dir',l:'Standalone - not in FortiManager, read by its DDNS name or public address'});
+        opts.push({v:'net',l:'On the LAN - by its management IP (SNMP or the FortiOS API)'});
+        openForm('Add a FortiGate','How does the SIEM reach it? Every FortiGate lands in this one list and on the FortiGate Fleet page, whichever way it is connected.',[{k:'how',label:'Connection',type:'select',value:'fmg',options:opts}],function(v){
+          afterClose(function(){return v.how==='fmg'?fmg.add():v.how==='dir'?dir.add():net.add('fortigate');});return 'Next: the '+WAY[v.how]+' details';},null,'Next');},
+      edit:function(id){var p=this.part(id);if(p===net)throw new Error('A LAN FortiGate: delete it and add it again to change it');return p===fmg?fmg.edit():p.edit(id);},
+      test:function(id){var p=this.part(id);return p===fmg?fmg.test():p.test(id);},
+      sync:function(id){var p=this.part(id);return p===fmg?fmg.sync():p.sync(id);},
+      extra:function(act,id){return this.part(id).extra(act,id);},
+      del:function(id){return this.part(id).del(id);} };
+    CONN=CONN.filter(function(c){return c.id!=='fgdirect';}).map(function(c){return c.id==='fmg'?FG:c;});
+  })();
   // a connection whose page the organisation's sector switches off (brand setting: pages_off) is not offered here either
   // ... and a connection the organisation does not use at all (brand setting: connections_off, e.g. a product it does not own)
   // ... and VMware / Nutanix when the organisation runs neither (both their pages switched off, e.g. a Hyper-V-only estate)
@@ -1057,7 +1096,7 @@
     else if(!count){body='<div class="card-body"><div class="empty py-4"><div class="empty-icon"><i class="ti ti-'+esc(c.icon)+'"></i></div><p class="empty-title">No connection yet</p><p class="empty-subtitle text-secondary">'+(can('admin')?'Click <b>Add connection</b> to read this system.':'An administrator can add one.')+'</p></div></div>';}
     else{body='<div class="table-responsive"><table class="table card-table table-vcenter"><thead><tr><th>Name</th><th>Details</th><th>Credentials</th><th>Last read</th><th class="w-1"></th></tr></thead><tbody>'+rows.map(function(r){
       return '<tr><td><div class="fw-semibold">'+esc(r.name)+'</div><div class="text-secondary small font-monospace">'+esc(r.id)+'</div></td><td class="text-secondary">'+esc(r.info||'')+'</td><td>'+(r.cred==='n/a'?'<span class="text-secondary">not needed (syslog)</span>':r.cred?pill('set','ok'):'<span class="text-secondary">not set</span>')+'</td><td>'+lastCell(r.last,r.stale,r.staleWhy,r.state)+'</td>'
-        +'<td class="text-nowrap"><div class="btn-list flex-nowrap">'+(r.manage?'<a class="btn btn-sm" href="'+esc(r.manage)+'"><i class="ti ti-external-link me-1"></i>Open</a>':''+(can('operator')&&c.test?'<button type="button" class="btn btn-sm" data-act="test" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-player-play me-1"></i>Test</button>':'')+(c.extras||[]).filter(function(x){return can(x.role||'admin')&&(!x.when||x.when(r));}).map(function(x){return '<button type="button" class="btn btn-sm" data-act="x-'+esc(x.act)+'" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-'+esc(x.icon)+' me-1"></i>'+esc(x.label)+'</button>';}).join('')+(can('admin')&&c.edit?'<button type="button" class="btn btn-sm" data-act="edit" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-edit me-1"></i>Edit</button>':'')+(can('admin')&&c.del?'<button type="button" class="btn btn-sm btn-ghost-danger" data-act="del" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-trash me-1"></i>Delete</button>':''))+'</div></td></tr>';}).join('')+'</tbody></table></div>';}
+        +'<td class="text-nowrap"><div class="btn-list flex-nowrap">'+(r.manage?'<a class="btn btn-sm" href="'+esc(r.manage)+'"><i class="ti ti-external-link me-1"></i>Open</a>':''+(can('operator')&&c.test&&r.test!==false?'<button type="button" class="btn btn-sm" data-act="test" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-player-play me-1"></i>Test</button>':'')+(r.extras===false?[]:c.extras||[]).filter(function(x){return can(x.role||'admin')&&(!x.when||x.when(r));}).map(function(x){return '<button type="button" class="btn btn-sm" data-act="x-'+esc(x.act)+'" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-'+esc(x.icon)+' me-1"></i>'+esc(x.label)+'</button>';}).join('')+(can('admin')&&c.edit&&r.edit!==false?'<button type="button" class="btn btn-sm" data-act="edit" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-edit me-1"></i>Edit</button>':'')+(can('admin')&&c.del&&r.del!==false?'<button type="button" class="btn btn-sm btn-ghost-danger" data-act="del" data-c="'+esc(c.id)+'" data-id="'+esc(r.id)+'"><i class="ti ti-trash me-1"></i>Delete</button>':''))+'</div></td></tr>';}).join('')+'</tbody></table></div>';}
     var feeds=FEEDS[c.id]?'<div class="card-footer small text-secondary"><i class="ti ti-arrow-big-right-lines me-1"></i>Feeds: '+FEEDS[c.id].map(function(f){return '<a href="'+esc(f[0])+'" class="me-2">'+esc(f[1])+'</a>';}).join('')+'</div>':'';
     return '<section class="card mb-3" id="cn-'+c.id+'"><div class="card-header"><span class="avatar bg-'+(c.tone||'secondary')+'-lt me-3"><i class="ti ti-'+esc(c.icon)+' cn-ic"></i></span><div><h3 class="card-title">'+esc(c.name)+'</h3><div class="card-subtitle m-0">'+esc(c.group)+'</div></div><div class="card-actions">'+stat+'</div></div>'
       +body

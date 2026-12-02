@@ -407,7 +407,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     await page.click('#cn-fmg [data-act="x-flows"]'); await page.waitForSelector('#mf select[name=allow]'); mt = await page.textContent('#modal');
     ok(/NetFlow v9 \(recommended/.test(mt) && /set netflow-sampler both/.test(mt) && /Older FortiOS/.test(mt) && /sFlow instead/.test(mt), 'flows: NetFlow v9 in both forms, the interfaces, sFlow as the alternative');
     await page.click('#msave'); await page.waitForTimeout(500); ok(calls.filter((c) => c[1] === '/api/soc/netflow/exporters' && /^10\.(20|30)\.0\.1$/.test(c[2].ip)).length === 2, 'both allowed as flow exporters');
-    await page.click('#cn-fgdirect [data-act="x-syslog"]'); await page.waitForSelector('#mf [name=ip]');
+    await page.click('#cn-fmg [data-act="x-syslog"][data-id="FGT-BR-SYN"]'); await page.waitForSelector('#mf [name=ip]');
     ok(/br\.fortiddns\.example is a name/.test(await page.textContent('#modal')), 'a standalone FortiGate by DDNS name: its IP is asked');
     await page.selectOption('#mf [name=site]', 'dc'); await page.click('#msave'); ok(await wait(() => /IP address: like/.test(document.body.innerText)), 'no IP: refused');
     await page.fill('#mf [name=ip]', '10.40.0.1'); await page.click('#msave'); await page.waitForTimeout(400);
@@ -444,36 +444,36 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     ok(await wait(() => /Falcon API \(US-2\) - Safari <b>x<\/b>/.test(document.getElementById('cn-edr').innerText) && /412 sensor\(s\) · 91\.5% of computers covered · 3 open alert/.test(document.getElementById('cn-edr').innerText)), 'the Falcon API connection on the CrowdStrike card, escaped');
     ok(!!(await page.$('#cn-edr a[href="crowdstrike.html"]')) && !(await page.$('#cn-edr [data-id="falcon-api"][data-act="del"]')) && !(await page.$('#cn-edr [data-id="falcon-api"][data-act="test"]')), 'managed on the CrowdStrike page: Open, no Test / Delete here');
     // standalone FortiGates: Add API key / Replace API key - the key, the certificate read and confirmed (a changed one said loudly), saved, polled
-    ok(await wait(() => !!document.querySelector('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]')) && !!(await page.$('#cn-fgdirect [data-act="x-rekey"][data-id="FGT-BR-SYN"]')) && !(await page.$('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-BR-SYN"]')), 'Add API key without a key, Replace API key with one');
-    await page.click('#cn-fgdirect [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]'); await page.waitForSelector('#mf [name=token]'); ok(/execute api-user generate-key zyb-ro/.test(await page.textContent('#modal')), 'the read-only API admin lines');
+    ok(await wait(() => !!document.querySelector('#cn-fmg [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]')) && !!(await page.$('#cn-fmg [data-act="x-rekey"][data-id="FGT-BR-SYN"]')) && !(await page.$('#cn-fmg [data-act="x-apikey"][data-id="FGT-BR-SYN"]')), 'Add API key without a key, Replace API key with one');
+    await page.click('#cn-fmg [data-act="x-apikey"][data-id="FGT-NOKEY-SYN"]'); await page.waitForSelector('#mf [name=token]'); ok(/execute api-user generate-key zyb-ro/.test(await page.textContent('#modal')), 'the read-only API admin lines');
     await page.fill('#mf [name=token]', 'SyntheticFortiKey0123456789cd'); await page.click('#msave');
     ok(await wait(() => /Pin the FortiGate's certificate\?/.test((document.getElementById('modal') || {}).innerText || '')), 'the certificate shown to confirm');
     ok(!calls.some((c) => c[0] === 'PUT' && /direct\/FGT-NOKEY-SYN$/.test(c[1])), 'nothing saved before the confirmation');
     await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
     for (let i = 0; i < 50 && !calls.some((c) => c[0] === 'PUT' && /direct\/FGT-NOKEY-SYN$/.test(c[1])); i++) await page.waitForTimeout(100);
     const kp = calls.find((c) => c[0] === 'PUT' && /direct\/FGT-NOKEY-SYN$/.test(c[1])); ok(kp && kp[2].api_key === 'SyntheticFortiKey0123456789cd' && kp[2].tls_fingerprint === 'AB:'.repeat(31) + 'AB' && kp[2].host === 'nokey.fortiddns.example' && kp[2].port === 8443, 'the key saved with the certificate and the stored address');
-    await page.waitForTimeout(300); await page.click('#cn-fgdirect [data-act="x-rekey"][data-id="FGT-BR-SYN"]'); await page.waitForSelector('#mf [name=token]'); await page.fill('#mf [name=token]', 'SyntheticFortiKey0123456789ef'); await page.click('#msave');
+    await page.waitForTimeout(300); await page.click('#cn-fmg [data-act="x-rekey"][data-id="FGT-BR-SYN"]'); await page.waitForSelector('#mf [name=token]'); await page.fill('#mf [name=token]', 'SyntheticFortiKey0123456789ef'); await page.click('#msave');
     ok(await wait(() => /certificate CHANGED/.test((document.getElementById('modal') || {}).innerText || '') && /DIFFERENT from the pinned certificate/.test(document.getElementById('modal').innerText)), 'a certificate that changed since it was pinned: said loudly');
     await page.selectOption('#mf [name=ok]', 'no'); await page.click('#msave'); await page.waitForTimeout(300); ok(!calls.some((c) => c[0] === 'PUT' && /direct\/FGT-BR-SYN$/.test(c[1])), 'not confirmed: nothing saved, the old pin stays');
     // the Add form: the fingerprint left empty is read from the FortiGate and confirmed
-    await page.click('#cn-fgdirect [data-act=add]'); await page.waitForSelector('#mf [name=host]');
+    await page.click('#cn-fmg [data-act=add]'); await page.waitForSelector('#mf select[name=how]'); await page.selectOption('#mf [name=how]', 'dir'); await page.click('#msave'); await page.waitForSelector('#mf [name=host]');
     await page.fill('#mf [name=name]', 'FGT-NEW-SYN'); await page.fill('#mf [name=host]', 'new.fortiddns.example'); await page.fill('#mf [name=port]', '10443'); await page.fill('#mf [name=api_key]', 'SyntheticFortiKey0123456789gh'); await page.click('#msave');
     ok(await wait(() => /Pin the FortiGate's certificate\?/.test((document.getElementById('modal') || {}).innerText || '')) && calls.some((c) => c[1] === '/api/soc/fortimanager/direct/peek' && c[2].host === 'new.fortiddns.example' && c[2].port === 10443), 'Add without a fingerprint: read from the FortiGate, shown to confirm');
     await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
     for (let i = 0; i < 50 && !calls.some((c) => c[0] === 'PUT' && /direct\/FGT-NEW-SYN$/.test(c[1])); i++) await page.waitForTimeout(100);
     const np = calls.find((c) => c[0] === 'PUT' && /direct\/FGT-NEW-SYN$/.test(c[1])); ok(np && np[2].tls_fingerprint === 'AB:'.repeat(31) + 'AB' && np[2].api_key === 'SyntheticFortiKey0123456789gh', 'saved with the confirmed certificate');
     // the web server answers 502 itself (the SIEM engine restarting or down): said in words, with what to run - not "HTTP 502"
-    await page.waitForTimeout(300); await page.click('#cn-fgdirect [data-act=add]'); await page.waitForSelector('#mf [name=host]');
+    await page.waitForTimeout(300); await page.click('#cn-fmg [data-act=add]'); await page.waitForSelector('#mf select[name=how]'); await page.selectOption('#mf [name=how]', 'dir'); await page.click('#msave'); await page.waitForSelector('#mf [name=host]');
     await page.fill('#mf [name=name]', 'FGT-DOWN-SYN'); await page.fill('#mf [name=host]', 'down.fortiddns.example'); await page.fill('#mf [name=api_key]', 'SyntheticFortiKey0123456789ij'); await page.click('#msave');
     ok(await wait(() => /The SIEM engine did not answer \(HTTP 502\)/.test((document.getElementById('modal') || {}).innerText || '') && /journalctl -u sentra-siem/.test(document.getElementById('modal').innerText)), 'a 502 from the web server: what it means and what to run');
     await page.keyboard.press('Escape');
     NET.push({ id: 'fw-syn', name: 'FW-SYN', vendor: 'fortigate', ip: '10.50.0.1', credentials: {} }, { id: 'pa-syn', name: 'PA-SYN', vendor: 'paloalto', ip: '10.50.0.2', credentials: {} });
     await page.reload(); await page.waitForSelector('#cn-net');
-    ok(await wait(() => !!document.querySelector('#cn-net [data-act="x-flows"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-flows"][data-id="pa-syn"]')), 'network devices: Syslog / Flows on FortiGate rows only');
-    ok(/syslog: registered|syslog: not set up/.test(await txt('#cn-net')), 'a FortiGate row shows its syslog state');
+    ok(await wait(() => !!document.querySelector('#cn-fmg [data-act="x-flows"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-flows"][data-id="pa-syn"]')) && !(await page.$('#cn-net [data-id="fw-syn"]')) && !(await page.$('#cn-fmg [data-id="pa-syn"]')), 'a LAN FortiGate on the FortiGate card with Syslog / Flows; Palo Alto on the other card without');
+    ok(/syslog: registered|syslog: not set up/.test(await txt('#cn-fmg')), 'a FortiGate row shows its syslog state');
     // a FortiGate without an API key: Add API key - the read-only API admin lines, the key, its certificate confirmed and pinned with it, a poll
-    ok(!!(await page.$('#cn-net [data-act="x-apikey"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-apikey"][data-id="pa-syn"]')), 'Add API key on a FortiGate without one');
-    await page.click('#cn-net [data-act="x-apikey"][data-id="fw-syn"]'); await page.waitForSelector('#mf [name=token]');
+    ok(!!(await page.$('#cn-fmg [data-act="x-apikey"][data-id="fw-syn"]')) && !(await page.$('#cn-net [data-act="x-apikey"][data-id="pa-syn"]')), 'Add API key on a FortiGate without one');
+    await page.click('#cn-fmg [data-act="x-apikey"][data-id="fw-syn"]'); await page.waitForSelector('#mf [name=token]');
     ok(/config system api-user/.test(await page.textContent('#modal')) && /set ipv4-trusthost 10\.0\.0\.50 255\.255\.255\.255/.test(await page.textContent('#modal')) && /execute api-user generate-key zyb-ro/.test(await page.textContent('#modal')), 'the read-only API admin, trusted from the SIEM only');
     await page.fill('#mf [name=token]', 'short'); await page.click('#msave'); ok(await wait(() => /API key: the 20-64/.test(document.body.innerText)) && !calls.some((c) => /fw-syn\/tls\/peek$/.test(c[1])), 'a bad key: refused, nothing sent');
     await page.fill('#mf [name=token]', 'SyntheticFortiKey0123456789ab'); await page.click('#msave');
@@ -483,7 +483,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     for (let i = 0; i < 50 && !calls.some((c) => /fw-syn\/poll$/.test(c[1])); i++) await page.waitForTimeout(100);
     const ak = calls.find((c) => /fw-syn\/credentials$/.test(c[1])); ok(ak && ak[2].api.token === 'SyntheticFortiKey0123456789ab' && ak[2].api.fingerprint256 === 'EF:'.repeat(31) + 'EF' && !ak[2].ssh, 'the key saved with the certificate pinned');
     ok(calls.some((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'fw-syn' && c[2].poll.api === true) && calls.some((c) => /fw-syn\/poll$/.test(c[1])), 'API polling on, polled');
-    await page.click('#cn-net [data-act="x-flows"][data-id="fw-syn"]'); await page.waitForSelector('#mf select[name=allow]');
+    await page.click('#cn-fmg [data-act="x-flows"][data-id="fw-syn"]'); await page.waitForSelector('#mf select[name=allow]');
     ok(calls.some((c) => c[1] === '/api/soc/fortimanager/setup' && c[2].ip === '10.50.0.1' && !c[2].fleet), 'one FortiGate: its own source-ip'); await page.click('#mcancel');
     ok(!dialogs, 'still no browser pop-ups');
     // SSH only: no SNMP poll, no SNMP credentials; an id already used by another IP is refused
