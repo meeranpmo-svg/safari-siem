@@ -468,3 +468,27 @@ test('capacity: a platform added after the hourly run is collected at once; a fa
   clock += 60000; await C.tick(); assert.equal(calls.length, n2, 'failed one minute ago: waits');
   clock += 10 * 60000; await C.tick(); assert.ok(calls.length > n2, 'retried after 10 minutes');
 });
+
+// from the performance audit: every 60 s each platform's WHOLE record (all hosts and VMs) was patched into the store - a full
+// serialisation and journal copy per platform per minute on the one event loop every page shares. Now the live counters are
+// kept in memory (this module's report reads them at once) and written to the store at most every 10 min per platform.
+test('capacity live: counters in memory between writes - the store gets them at most every 10 min, the report at once', async (t) => {
+  const e = await startApp({ noAi: true }); t.after(() => e.close());
+  const dc = e.app.config.discovery, sealer = createSealer({ keyFile: dc.vault_key_file, createKey: true, purpose: 'sentra-itam-virt-platforms' });
+  e.app.store.collection('virt_platforms').put({ id: 'vp_1', kind: 'vcenter', label: 'VC-RUH', base_url: 'https://vc1.corp.local', enc: sealer.seal('vp_1', JSON.stringify({ username: 'svc@vsphere.local', password: 'Vc-pass-1' })) });
+  let clock = Date.parse('2026-10-20T08:00:00Z');
+  let writes = 0, counting = false; const coll0 = e.app.store.collection.bind(e.app.store);
+  e.app.store.collection = (n) => { const c = coll0(n); if (n === 'virt_capacity') { const p0 = c.patch.bind(c), u0 = c.put.bind(c); c.patch = (...a) => { if (counting) writes++; return p0(...a); }; c.put = (...a) => { if (counting) writes++; return u0(...a); }; } return c; };
+  const C = createVirtCapacity(e.app, { request: fakeVc([]), now: () => clock, sealer });
+  await C.run(); counting = true;
+  const latest = coll0('virt_capacity');
+  clock += 60000; await C.live(); assert.equal(writes, 1, 'the first live read after a full collection is written');
+  latest.patch('vp_1', (x) => { x.hosts[0].cpu_used_mhz = 1; return x; });   // the store now holds an older value (not through the module)
+  for (let i = 0; i < 8; i++) { clock += 60000; await C.live(); }
+  assert.equal(writes, 1, 'eight more live reads within 10 min: nothing written');
+  const R = C.report(); assert.equal(R.platforms[0].live_at, new Date(clock).toISOString(), 'the report shows the newest live read at once');
+  assert.ok(R.hosts[0].cpu_used_pct > 1, 'from the live counters, not the older stored value');
+  assert.equal(latest.get('vp_1').hosts[0].cpu_used_mhz, 1, 'the store still holds the older value');
+  clock += 2 * 60000; await C.live(); assert.equal(writes, 2, 'after 10 min: written');
+  assert.equal(latest.get('vp_1').hosts[0].cpu_used_mhz, 40320, 'the store has the live counters again');
+});

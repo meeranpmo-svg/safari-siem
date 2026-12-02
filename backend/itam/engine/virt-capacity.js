@@ -589,7 +589,27 @@ function createVirtCapacity(app, opts = {}) {
     const secret = JSON.parse(sealer.unseal(p.id, p.enc));
     try { return await fn({ base_url: p.base_url, ca_file: p.ca_file || undefined, tls_fingerprint: p.tls_fingerprint || undefined }, secret); } finally { secret.password = null; }
   }
-  // live: the light read for every platform that has a full read to patch (Node.js reader, read-only calls only)
+  // live: the light read for every platform that has a full read to patch (Node.js reader, read-only calls only).
+  // From the audit (slow pages): every 60 s each platform's WHOLE record (all hosts and VMs, megabytes) was patched into the
+  // store - a full serialisation and a full journal copy per platform per minute, on the one event loop every page shares. The
+  // live counters are now kept in memory (liveOv) - this module's views read them at once - and written to the store at most
+  // every LIVE_PERSIST_MS per platform (and replaced by each full collection), so the other modules that read virt_capacity
+  // (Hyper-V, power, the AI, duty) see them at most that old.
+  const LIVE_PERSIST_MS = 10 * 60000;
+  const liveOv = new Map(), livePersisted = new Map();
+  const cleanLive = (o) => Object.fromEntries(Object.entries(o).filter(([k, v]) => k !== 'id' && v !== undefined));
+  function mergeLive(x, ov) {
+    if (ov.hm) { x.hosts = (x.hosts || []).map((h) => (ov.hm.has(h.id) ? Object.assign({}, h, cleanLive(ov.hm.get(h.id))) : h)); x.vms = (x.vms || []).map((v) => (ov.vm.has(v.id) ? Object.assign({}, v, cleanLive(ov.vm.get(v.id))) : v)); if (ov.dr) x.dr = ov.dr; x.live_at = ov.at; delete x.live_error; }
+    if (ov.error) { x.live_error = ov.error; x.live_error_at = ov.error_at; }
+    return x;
+  }
+  // a platform's record with its newest live counters (only when they are newer than its full collection)
+  function withLive(m) { if (!m) return m; const ov = liveOv.get(m.id); return ov && (!m.at || ov.stamp > Date.parse(m.at) || ov.after_at === m.at) ? mergeLive(Object.assign({}, m), ov) : m; }
+  function persistLive(pid, force) {
+    const ov = liveOv.get(pid), last = livePersisted.get(pid) || 0; if (!ov || !latest.get(pid)) return;
+    if (!force && now() - last < LIVE_PERSIST_MS) return;
+    latest.patch(pid, (x) => mergeLive(x, ov)); livePersisted.set(pid, now());
+  }
   let living = null;
   async function live(who = SYS) {
     if (running) return { skipped: 'a full collection is running' };
@@ -602,10 +622,11 @@ function createVirtCapacity(app, opts = {}) {
         try {
           const vc = p.kind === 'vcenter' || p.kind === 'esxi';
           const L = await withCred(p, (target, secret) => (vc ? vcSoap(target, secret, { request: opts.request }).live() : ntxClient(target, secret, { request: opts.request }).live(prev.vms)));
-          const hm = new Map(L.hosts.map((h) => [h.id, h])), vm = new Map(L.vms.map((v) => [v.id, v])), clean = (o) => Object.fromEntries(Object.entries(o).filter(([k, v]) => k !== 'id' && v !== undefined));
-          latest.patch(p.id, (x) => { x.hosts = (x.hosts || []).map((h) => (hm.has(h.id) ? Object.assign({}, h, clean(hm.get(h.id))) : h)); x.vms = (x.vms || []).map((v) => (vm.has(v.id) ? Object.assign({}, v, clean(vm.get(v.id))) : v)); if (L.dr) x.dr = L.dr; x.live_at = at; delete x.live_error; return x; });
+          const hm = new Map(L.hosts.map((h) => [h.id, h])), vm = new Map(L.vms.map((v) => [v.id, v]));
+          liveOv.set(p.id, { hm, vm, dr: L.dr || null, at, stamp: now(), after_at: prev.at });
+          persistLive(p.id);
           Object.assign(out, { hosts: L.hosts.length, vms: L.vms.length });
-        } catch (e) { out.ok = false; out.error = String(e.message || e).slice(0, 300); latest.patch(p.id, (x) => { x.live_error = out.error; x.live_error_at = at; return x; }); }
+        } catch (e) { out.ok = false; out.error = String(e.message || e).slice(0, 300); const o = liveOv.get(p.id) || { after_at: prev.at, stamp: now() }; liveOv.set(p.id, Object.assign({}, o, { error: out.error, error_at: at, stamp: now() })); persistLive(p.id); }
         res.push(out);
       }
       cfgCol.put({ id: 'last_live', value: { at: new Date(now()).toISOString(), results: res } });
@@ -636,7 +657,7 @@ function createVirtCapacity(app, opts = {}) {
         try {
           const m = await collectOne(p);
           Object.assign(out, { hosts: m.hosts.length, vms: m.vms.length, clusters: m.clusters.length, datastores: m.datastores.length, engine: m.engine });
-          latest.put(Object.assign({ id: p.id, label: p.label, kind: p.kind, site: p.site || '', at: out.at }, m));
+          latest.put(Object.assign({ id: p.id, label: p.label, kind: p.kind, site: p.site || '', at: out.at }, m)); liveOv.delete(p.id); livePersisted.delete(p.id);   // the first live read after it is written at once
           sample(p, m);
           sampleVms(p, m);
           enrich(p, m, out);
@@ -740,7 +761,7 @@ function createVirtCapacity(app, opts = {}) {
   function drView(st) {
     const t = now(), sites = [], byName = new Map();
     for (const p of sources().filter((x) => x.kind === 'nutanix')) {
-      const m = latest.get(p.id); if (!m) continue;
+      const m = withLive(latest.get(p.id)); if (!m) continue;
       const d = m.dr || null, rules = (d && d.leap && d.leap.rules) || [];
       const pds = ((d && d.protection_domains) || []).map((x) => {
         const expected = x.schedule_min || st.dr_rpo_min, basis = x.last_replicated_at ? 'replicated' : x.last_snapshot_at ? 'snapshot' : null, last = x.last_replicated_at || x.last_snapshot_at;
@@ -803,7 +824,7 @@ function createVirtCapacity(app, opts = {}) {
     const st = settings(), out = { settings: st, last_run: (cfgCol.get('last_run') || {}).value || null, last_live: (cfgCol.get('last_live') || {}).value || null, platforms: [], clusters: [], hosts: [], datastores: [], vms_off: [], top_vms: [], vms: [], totals: {} };
     const since = now() - 90 * DAY, AX = addrIndex();
     for (const p of sources()) {
-      const m = latest.get(p.id);
+      const m = withLive(latest.get(p.id));
       out.platforms.push({ id: p.id, label: p.label, kind: p.kind, site: p.site || '', origin: p.origin, at: m ? m.at : null, live_at: m && m.live_at ? m.live_at : null, live_error: m && m.live_error && (!m.live_at || m.live_error_at >= m.live_at) ? m.live_error : null, usage: m ? m.usage : null, vm_usage: m ? !!m.vm_usage : null, error: m && m.last_error && (!m.at || m.last_error_at > m.at) ? m.last_error : null, collected: !!m, credentials_set: !!p.enc });
       if (!m) continue;
       const H = hist.all((x) => x.pid === p.id && x.at >= since).sort((a, b) => a.at - b.at);
