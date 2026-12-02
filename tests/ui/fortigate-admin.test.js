@@ -23,6 +23,11 @@ const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/z
 const LANX = require(path.resolve(__dirname, '../../backend/siem/engine/netops/fgt-admin')).createFgtAdmin({ fmg: () => null, fwAudit: () => null, config: {},
   netops: () => ({ inventory: { list: () => [{ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2', site: 'HQ <b>x</b>' }] },
     poller: { snapshot: () => ({ at: Date.now() - 60000, ok: true, sources: ['ping', 'api'], errors: [], system: { model: 'FortiGate 601E', version: 'v7.2.10', cpu_pct: 34, mem_pct: 41, sessions: 1200 }, tunnels: [{ name: 'to-jed', status: 'up' }], paths: [], interfaces: [{}] }) } }) });
+// Policy & Objects through the REAL engine (engine/netops/fgt-manage.js) over a SYNTHETIC FortiOS for the LAN FortiGate
+const SIEMD = path.resolve(__dirname, '../../backend/siem'), FOS = require(path.join(SIEMD, 'tests/fgt-manage-fixtures')).fortios();
+const MDIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'fgtm-ui-')), MAPI = fakeApi({ realRanks: true });
+require(path.join(SIEMD, 'engine/netops/fgt-manage')).register(MAPI, { state: require(path.join(SIEMD, 'engine/soc/state')).createState({ dir: MDIR }), config: { _paths: { secrets: require('path').join(MDIR, 'secrets.json') }, secrets: { netops: {} } }, log: { info() {}, warn() {}, error() {} },
+  fgtHttp: { getRaw: FOS.getRaw }, netopsInstance: { inventory: { list: () => [{ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2' }], get: () => ({ id: 'fortigate601', ip: '10.0.100.2' }), credentials: () => ({ api: { token: 'ReadKeySynthetic0123456789', port: 8443 } }) }, poller: { snapshot: () => ({ at: Date.now(), ok: true, sources: ['api'], errors: [], system: {} }) } } });
 const FLEET = win.ZYB_POC[0].data(), DEVV = (n0) => JSON.parse(JSON.stringify(win.ZYB_POC[1].data({ pathname: '/x/' + encodeURIComponent(n0) })));
 let ACLS = [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web <b>exceptions</b>', default_action: 'block' }, { id: 'netusers', kind: 'usergroup', adom: 'Sites', target: 'INTERNET-USERS', ldap_server: 'AD-SYN', label: 'Internet users' }, { id: 'other', kind: 'address', adom: 'root', target: 'X', label: 'Other ADOM list' }]; const putAcl = [], vpnReads = [];
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [], SIEMUP = true; const siemQ = [];
@@ -37,6 +42,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     // MODE 'lan': no FortiManager, one FortiGate added on the LAN by its management IP - through the REAL engine (fgt-admin.js) over a
     // synthetic inventory + poller snapshot (from the field: a LAN FortiGate did not appear here)
+    if (MODE === 'lan' && u.pathname.startsWith('/api/soc/netops/fortigate-admin/manage')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await MAPI.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
     if (MODE === 'lan' && u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return json(200, Object.assign(LANX.view(), { role: WHO.role }));
     if (MODE === 'lan' && /^\/api\/soc\/netops\/fortigate-admin\/devices\//.test(u.pathname)) { try { return json(200, LANX.device(decodeURIComponent(u.pathname.split('/').pop()), WHO.role)); } catch (e) { return json(e.code || 500, { error: e.message }); } }
     if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }, AION ? {} : { ai: { enabled: false, reason: 'AI switched off in config' } }));
@@ -155,8 +161,33 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     const lc = await p.textContent('#cards'); ok(/primaryfirewall/.test(lc) && /via LAN/.test(lc) && /HQ <b>x<\/b>/.test(lc) && /FortiOS v7\.2\.10/.test(lc), 'the LAN FortiGate is listed (via LAN), markup as text: ' + lc.slice(0, 160));
     ok(/FortiGates 1/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'counted in the tiles');
     await p.click('#cards .fg[data-dev="primaryfirewall"]'); await p.waitForSelector('#dev:not([hidden])');
-    ok(/through FortiManager or as a standalone FortiGate/.test(await p.textContent('#tab')), 'its detail says what needs FortiManager / standalone'); await p.close(); MODE = 'ok';
+    ok(/through FortiManager or as a standalone FortiGate/.test(await p.textContent('#tab')), 'its detail says what needs FortiManager / standalone');
+    // Policy & Objects: read, the lint, where used (a hostile comment stays text), a plan proposed - the proposer cannot approve it
+    await p.click('#tabs [data-tab="pobj"]'); await p.waitForSelector('#oread'); await p.click('#oread');
+    ok(await p.waitForFunction(() => /Policies \(3\)/.test(document.getElementById('tab').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'read: three policies');
+    ok(/any-any\s*1/.test((await p.$eval('#tab', (e) => e.innerText)).replace(/\s+/g, ' ')) && /writing off \(read only\)/.test(await p.textContent('#tab')), 'the lint counts; writing off by default');
+    await p.click('#tab [data-ofl="any-any"]'); ok((await p.$$('#tab table tbody tr')).length === 1, 'a lint tile filters the policies');
+    await p.click('#osub [data-osub="addr"]'); const at = await p.textContent('#tab');
+    ok(/OLD-HOST/.test(at) && /unused/.test(at) && /<img src=x onerror=alert\(1\)>/.test(at) && !(await p.evaluate(() => window.__xss)), 'addresses with where used; a hostile comment stays text');
+    ok(await p.$eval('#tab [data-np="address-delete"][data-k="WEB-SRV"]', (b) => b.disabled && /in use/.test(b.title)), 'an address in use cannot be deleted (safe delete)');
+    await p.click('#osub [data-osub="pol"]'); await p.click('#tab [data-np="policy-status"][data-k="1"]'); await p.waitForSelector('#ngo');
+    ok(await p.$eval('#tab [data-nf="status"]', (s) => s.value) === 'disable', 'Disable opens the plan form, filled in');
+    await p.fill('#nr', 'any-any rule found in the review'); await p.click('#ngo');
+    ok(await p.waitForFunction(() => /FGPL-000001/.test(document.getElementById('tab').textContent) && /waiting for another person/.test(document.getElementById('tab').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'proposed; the proposer cannot approve');
+    ok(/PUT \/api\/v2\/cmdb\/firewall\/policy\/1 \{"status":"disable"\}/.test(await p.textContent('#tab')) && /\{"status":"enable"\}/.test(await p.textContent('#tab')), 'the exact call and its rollback are shown');
+    await p.close();
+    // another person (an administrator) approves; the run needs writing on and a write key; then it is done on the FortiGate
+    WHO = { user: 'syed.syn', role: 'admin' }; p = await open('?standalone=1#primaryfirewall', '#dev:not([hidden])'); await p.click('#tabs [data-tab="pobj"]'); await p.waitForSelector('#osub');
+    await p.click('#osub [data-osub="plans"]'); await p.click('#tab [data-pdec="approved"]');
+    await p.waitForSelector('#tab [data-prun]', { timeout: 10000 }); await p.click('#tab [data-prun]');
+    ok(await p.waitForFunction(() => /writing is switched off/.test(document.getElementById('err').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'run refused while writing is off');
+    await p.click('#owr'); await p.waitForFunction(() => /writing on - no write key/.test(document.getElementById('tab').textContent), null, { timeout: 10000 });
+    await p.fill('#owk', 'WriteKeySynthetic0123456789'); await p.click('#owks'); await p.waitForFunction(() => /writing on(?! -)/.test(document.getElementById('tab').textContent), null, { timeout: 10000 });
+    ok(!(await p.content()).includes('WriteKeySynthetic'), 'the write key is not on the page');
+    await p.click('#osub [data-osub="plans"]'); await p.waitForSelector('#tab [data-prun]'); await p.click('#tab [data-prun]');
+    ok(await p.waitForFunction(() => /FGPL-000001: done/.test(document.getElementById('err').textContent), null, { timeout: 10000 }).then(() => true, () => false) && FOS.db['firewall/policy'][0].status === 'disable', 'run by the approver: done on the FortiGate');
+    await p.close(); MODE = 'ok';
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); }
+  } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); fs.rmSync(MDIR, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' fortigate-admin checks'); process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });

@@ -821,7 +821,35 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     return out;
   }
   const changes = () => chg.all().sort((a, b) => String(b.id).localeCompare(String(a.id)));
-  return { verifyFirmware, sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
+  // ---- for FortiGate Administration's Policy & Objects (fgt-manage.js): narrow, allow-listed access - never the raw clients.
+  // read one FortiOS cmdb / monitor path of a FortiGate: through FortiManager's proxy (the device's live configuration), or a
+  // standalone FortiGate with its READ key
+  const FOS_READ = /^\/api\/v2\/(cmdb|monitor)\/[a-z0-9._\/-]+(\?[A-Za-z0-9=&_.-]*)?$/;
+  async function deviceGet(name, resource) {
+    if (!FOS_READ.test(String(resource))) throw new FmgError(400, 'not an allowed FortiOS read path');
+    const d = devs.all((x) => !x.removed_at).find((x) => x.name === name); if (!d) throw new FmgError(404, 'FortiGate ' + name + ' is not in the FortiManager / standalone list');
+    if (d.via === 'direct') { const cfg = (C().direct || []).find((x) => x && x.name === name); if (!cfg) throw new FmgError(409, 'standalone FortiGate ' + name + ' is not configured'); return dget(cfg, resource); }
+    if (!NAME.test(String(d.adom || '')) || !NAME.test(String(d.name || ''))) throw new FmgError(409, 'FortiGate name or ADOM not usable');
+    const t = `adom/${d.adom}/device/${d.name}`, r = (await proxy(resource, [t])).get(t);
+    if (!r || r.error) throw new FmgError(502, 'FortiManager proxy to ' + name + ': ' + ((r && r.error) || 'no answer')); return r.response;
+  }
+  // write on a STANDALONE FortiGate through FortiOS REST with that device's WRITE key - firewall objects and policies only
+  const FOS_WRITE = /^\/api\/v2\/cmdb\/firewall(\.service)?\/(address|addrgrp|custom|group|policy)(\/[^?#]*)?(\?[A-Za-z0-9=&_.%-]*)?$/;
+  async function directWrite(name, method, p, b) {
+    if (!['GET', 'POST', 'PUT', 'DELETE'].includes(method) || !FOS_WRITE.test(String(p))) throw new FmgError(400, 'not an allowed FortiOS write');
+    const cfg = (C().direct || []).find((x) => x && x.name === name); if (!cfg) throw new FmgError(404, 'standalone FortiGate ' + name + ' not found');
+    return dreq(cfg, method, p, b);
+  }
+  // FortiManager: ADOM firewall objects and policy-package policies only; a write uses the WRITE key and needs writes switched on
+  const FMG_W = /^\/pm\/config\/adom\/[A-Za-z0-9_-]{1,64}\/(obj\/firewall\/(address|addrgrp|service\/custom|service\/group)|pkg\/[A-Za-z0-9 ._()\/-]{1,127}\/firewall\/policy)(\/[^?#]*)?$/;
+  async function fmgObjects(method, url, extra) {
+    if (!['get', 'add', 'set', 'update', 'delete', 'move'].includes(method) || !FMG_W.test(String(url))) throw new FmgError(400, 'not an allowed FortiManager object call');
+    if (method !== 'get' && !(C().write_enabled && S().write_key)) throw new FmgError(409, 'FortiManager writes are switched off - an administrator stores a FortiManager write key and switches it on (Integration Hub → FortiManager)');
+    return rpc(method, url, extra, { write: method !== 'get' });
+  }
+  const directHasWriteKey = (name) => !!((S().direct_write || {})[name]);
+  const fmgWriteOn = () => !!(C().write_enabled && S().write_key);
+  return { deviceGet, directWrite, fmgObjects, directHasWriteKey, fmgWriteOn, verifyFirmware, sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
 }
 
 module.exports = { normFirmware, upgradePath, normSsl, normTokens, normUsers, vpnPicture, listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
