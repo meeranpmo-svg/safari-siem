@@ -266,7 +266,9 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     runs.put(entry);
     const all = runs.all(); if (all.length > 600) all.sort((a, b) => a.at - b.at).slice(0, all.length - 500).forEach((x) => runs.remove(x.id));
   }
-  async function run(id, commands, { by, via, textfsm } = {}) {
+  // session_s: a caller that runs many long reads in one session (the wireless controller: 8 'display wlan' tables) may ask for
+  // more than the default session limit - at most 600 s
+  async function run(id, commands, { by, via, textfsm, session_s } = {}) {
     const d = device(id);
     const list = (Array.isArray(commands) ? commands : [commands]).filter((c) => String(c || '').trim());
     if (!list.length) throw new CliError(400, 'no command');
@@ -282,7 +284,8 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     let r;
     try {
       r = await exec({ op: 'run', host: d.ip, port: s.port || 22, device_type: DEVICE_TYPE[d.vendor], username: s.username, password: s.password, secret: s.secret || '',
-        known_host: { type: k.type, key: k.key }, commands: cmds, textfsm: !!textfsm, timeout: 20, read_timeout: cfg().read_timeout_s || 60 }, (cfg().session_timeout_s || 150) * 1000);
+        known_host: { type: k.type, key: k.key }, commands: cmds, textfsm: !!textfsm, timeout: 20, read_timeout: cfg().read_timeout_s || 60 },
+        Math.min(600, Math.max(cfg().session_timeout_s || 150, Number(session_s) || 0)) * 1000);
     } finally { busy.delete(d.id); active--; }
     const ms = Date.now() - t0;
     const entry = { id: 'cl-' + t0.toString(36) + Math.random().toString(36).slice(2, 6), at: t0, device: d.id, name: d.name, by: by || '', via: via || 'portal', commands: cmds, ok: !!r.ok, ms, error: r.ok ? '' : String(r.error || '').slice(0, 300) };

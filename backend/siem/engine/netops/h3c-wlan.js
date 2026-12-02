@@ -242,9 +242,18 @@ function createH3cWlan(deps) {
   const pskAll = () => { if (!secPath) return {}; try { const s = SF.read(secPath) || {}; return (s.h3c_wlan && s.h3c_wlan.psk) || {}; } catch (e) { if (e.code !== 'ENOENT') L.warn('h3c-wlan: secrets not read', { err: String(e.message).slice(0, 120) }); return {}; } };
   if (tasks && tasks.setSecret) tasks.setSecret((name) => { const m = /^wlan_psk:(.+)$/.exec(name); const x = m ? pskAll()[m[1]] : null; return x && x.key ? x.key : null; });
 
-  async function read(id, by) {
-    const d = ctl(id), t = now(), outputs = {}, raw = {};
-    const r = await cli.run(d.id, READS.map((x) => x[1]), { by: by || 'system:h3c-wlan', via: 'h3c-wlan' });
+  // reads of one controller share ONE SSH session: a read asked for while another is running (the first read after trusting the
+  // host key, the 10-minute poll, Test / Read now) waits for that one and gets its result, instead of being refused with
+  // "another SSH session is running" (from the field - and the poll then stored that refusal as the controller's error)
+  const reading = new Map();
+  function read(id, by) {
+    const d = ctl(id), cur = reading.get(d.id); if (cur) return cur;
+    const p = readOnce(d, by).finally(() => { if (reading.get(d.id) === p) reading.delete(d.id); });
+    reading.set(d.id, p); return p;
+  }
+  async function readOnce(d, by) {
+    const t = now(), outputs = {}, raw = {};
+    const r = await cli.run(d.id, READS.map((x) => x[1]), { by: by || 'system:h3c-wlan', via: 'h3c-wlan', session_s: 300 });
     READS.forEach(([k, cmd], i) => { const x = r.results[i] || {}; outputs[k] = x.error ? '% Error: ' + x.error : String(x.output || ''); raw[cmd] = outputs[k].slice(0, RAW_MAX); });
     const s = snapshot(outputs, t);
     SN.put(Object.assign({ id: d.id, error: '', raw }, s));
@@ -257,7 +266,7 @@ function createH3cWlan(deps) {
     for (const d of controllers()) {
       if (!inventory.credentialSummary(d.id).ssh || !cli.hostKey(d.id)) continue;
       const s = SN.get(d.id); if (s && now() - s.at < POLL_MS - 30000) continue;
-      try { await read(d.id); } catch (e) { const p = SN.get(d.id) || { id: d.id }; SN.put(Object.assign({}, p, { id: d.id, error: String(e.message).slice(0, 300), error_at: now() })); if (L.every) L.every('h3cwlan.poll.' + d.id, 3600000, 'warn', 'h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); else L.warn('h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
+      try { await read(d.id); } catch (e) { if (e && (e.status === 429 || e.code === 429)) continue; /* a person's session to it is running: not an error of the controller - the next poll reads it */ const p = SN.get(d.id) || { id: d.id }; SN.put(Object.assign({}, p, { id: d.id, error: String(e.message).slice(0, 300), error_at: now() })); if (L.every) L.every('h3cwlan.poll.' + d.id, 3600000, 'warn', 'h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); else L.warn('h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
     }
   }
 

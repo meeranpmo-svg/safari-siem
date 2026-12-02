@@ -29,7 +29,7 @@ async function setup(o = {}) {
   Object.assign(config, { ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 } });
   const wx = fakeWx(o), logs = [], log = { info: (m, x) => logs.push(JSON.stringify([m, x])), warn: (m, x) => logs.push(JSON.stringify([m, x])), error() {}, every: (k, ms, lvl, m, x) => logs.push(JSON.stringify([m, x])) };
   const poller = { snapshot: () => null, snapshots: () => ({}), stats: () => ({}), forget() {}, start() {}, pollDevice: async (id) => ({ device_id: id, ok: true }) };
-  const N = routes.createNetops({ state, config, log, poller, cliRunner: wx.fn });
+  const N = routes.createNetops({ state, config, log, poller, cliRunner: o.wrap ? o.wrap(wx.fn) : wx.fn });
   const api = fakeApi({ realRanks: true }), deps = { state, config, log, netops: N, noTimers: true, sdk: o.sdk };
   routes.register(api, deps); W.register(api, deps);
   N.inventory.put({ id: 'wx-syn', name: 'WX2880X-SYN', vendor: 'h3c-comware', ip: '10.20.30.2', site: 'HQ (synthetic)', role: 'wlc' }, 'admin');
@@ -232,4 +232,25 @@ test('cw-wlan templates: parameters validated, rollback from the precheck, the k
   assert.deepEqual(tp.commands, ['wlan service-template guest', ' undo service-template enable', ' vlan 41', ' service-template enable', 'quit'], 'an enabled template is disabled for the change and enabled again');
   assert.throws(() => T['cw-wlan-template-psk'].plan({ template: 'staff' }, [wx.out('display wlan service-template verbose')], { secret: () => null }), /no new key is stored/);
   assert.ok(String(XSS).length > 0);
+});
+
+
+// from the field: "another SSH session to WX-riyadh-ho is running" - the first read after trusting the host key, the 10-minute
+// poll and Read now each opened their own session; the second was refused and the poll stored that refusal as the controller's
+// error. Reads of one controller now share one session, the read asks for a 300 s session, and a busy device is not an error.
+test('reads of one controller share one SSH session; a poll during a read stores no error; the read asks for 300 s', async () => {
+  const runs = [], timeouts = [];
+  const e = await setup({ wrap: (fn) => async (req, timeoutMs) => { if (req.op === 'run') { runs.push(req.commands.length); timeouts.push(timeoutMs); await new Promise((r) => setTimeout(r, 60)); } return fn(req, timeoutMs); } });
+  try {
+    const call = () => e.api.call('POST', U + '/controllers/wx-syn/read', { role: 'operator', user: 'omar.syn' });
+    const [a, b] = await Promise.all([call(), call()]);
+    assert.equal(a.status, 200, JSON.stringify(a.body)); assert.equal(b.status, 200, 'the second read waits for the first: ' + JSON.stringify(b.body));
+    assert.equal(runs.length, 1, 'one SSH session for both'); assert.deepEqual(a.body, b.body, 'both get the same result');
+    assert.equal(timeouts[0], 300000, 'the controller read asks for a 300 s session');
+    // a poll while a read runs: no "another SSH session" stored as the controller's error
+    const W2 = e.deps.h3cWlan; const r1 = call(); await new Promise((r) => setTimeout(r, 5)); await Promise.all([r1, W2.pollAll()]);
+    const v = (await e.api.call('GET', U, { role: 'operator', user: 'omar.syn' })).body;
+    assert.equal(v.controllers[0].error, '', 'no error stored: ' + v.controllers[0].error);
+    assert.ok(runs.length <= 3, 'reads did not pile up: ' + runs.length);
+  } finally { e.done(); }
 });
