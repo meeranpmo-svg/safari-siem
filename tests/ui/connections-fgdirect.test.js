@@ -32,7 +32,7 @@ let DEV = []; const posts = [];
   const FPX = Array.from({ length: 32 }, () => 'AB').join(':');
   await page.fill('#mf input[name=name]', 'FGT-SITE-12'); await page.fill('#mf input[name=host]', 'site12.ddns.example'); await page.fill('#mf input[name=port]', '10443');
   await page.fill('#mf input[name=tls_fingerprint]', FPX); await page.fill('#mf input[name=api_key]', 'fg-key-syn'); await page.click('#msave');
-  ok(/Saved - polled 1/.test(await toast()), 'saved and polled');
+  ok(await page.waitForFunction(() => [...document.querySelectorAll('.toast-zyb')].some((t) => /Saved - polled 1/.test(t.textContent)), null, { timeout: 8000 }).then(() => true, () => false), 'saved and polled');
   const put = posts.find((x) => x[0] === 'PUT'); ok(put && put[1].endsWith('/FGT-SITE-12') && put[2].host === 'site12.ddns.example' && put[2].port === 10443 && put[2].tls_fingerprint === FPX && put[2].api_key === 'fg-key-syn', 'body: ' + JSON.stringify(put && Object.assign({}, put[2], { api_key: '***' })));
   await page.waitForFunction(() => /site12\.ddns\.example:10443/.test(document.querySelector('#cn-fmg').innerText), null, { timeout: 8000 }).catch(async () => console.log('CARD', (await page.textContent('#cn-fmg')).replace(/\s+/g, ' ').slice(0, 400)));
   ok(/certificate pinned/.test(await page.textContent('#cn-fmg')), 'row says pinned');
