@@ -143,12 +143,22 @@ const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: fal
   const wait = (fn, a) => page.waitForFunction(fn, a, { timeout: 15000 }).then(() => true, () => false);
   const txt = (sel) => page.$eval(sel, (x) => x.innerText.replace(/\s+/g, ' '));
   try {
+    // every request the cards make is marked quiet: each card shows its own error, so the generic message on top would be a duplicate
+    await page.addInitScript(() => { window.__loud = []; const o = XMLHttpRequest.prototype.open, sd = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (m, u) { this.__u = u; return o.apply(this, arguments); };
+      XMLHttpRequest.prototype.send = function () { if (/^\/api\//.test(this.__u || '') && !this.zybQuiet && !/\/api\/soc\/ai\//.test(this.__u)) window.__loud.push(this.__u); return sd.apply(this, arguments); }; });
     await page.goto('http://127.0.0.1:' + srv.address().port + '/connections.html?standalone=1');
     // one load asks for each shared list once (from the field: ~40 calls with onboard/sources 9 times and netflow/status 5 times
     // queued behind the browser's connection limit and timed out together)
     await page.waitForTimeout(2500);
     { const g = Object.assign({}, GETS); ok(g['/api/soc/onboard/sources'] === 1 && g['/api/soc/netflow/status'] === 1 && (g['/api/soc/netops/devices'] || 0) <= 1, 'one load: each shared list fetched once: ' + JSON.stringify({ sources: g['/api/soc/onboard/sources'], netflow: g['/api/soc/netflow/status'], devices: g['/api/soc/netops/devices'] })); }
     ok(await wait(() => document.getElementById('cn-virt') && /VC-HQ/.test(document.getElementById('cn-virt').innerText)), 'virtualization card with its connections');
+    { const loud = await page.evaluate(() => window.__loud); ok(loud.length === 0, 'the cards\' reads are quiet (the card shows the error): ' + JSON.stringify(loud.slice(0, 5))); }
+    // Refresh pressed twice quickly: one round only (the second press finds a round running), each shared list read once more
+    { const n0 = GETS['/api/soc/onboard/sources'], f0 = GETS['/api/soc/netflow/status'];
+      await page.evaluate(() => { document.getElementById('refresh').click(); document.getElementById('refresh').click(); });
+      await page.waitForTimeout(2000);
+      ok(GETS['/api/soc/onboard/sources'] - n0 === 1 && GETS['/api/soc/netflow/status'] - f0 === 1, 'no overlapping rounds: two quick Refresh presses read each shared list once: ' + (GETS['/api/soc/onboard/sources'] - n0) + '/' + (GETS['/api/soc/netflow/status'] - f0)); }
     ok(/Integration Hub/.test(await page.title()) && /Integration Hub/.test(await txt('.page-title')), 'the page is the Integration Hub');
     const att = await txt('#needs');
     ok(/Needs attention \(\d+\)/.test(att) && att.indexOf('ESXi-LAB') < att.indexOf('Prism-DR'), 'needs attention: a failing connection before a stale one');

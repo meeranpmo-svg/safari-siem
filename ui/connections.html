@@ -35,10 +35,12 @@
   // the lists several cards read (log sources, flow exporters, network devices, FortiGates) are fetched ONCE and shared for 15 s:
   // the hub fired ~40 calls on load with the same list up to 9 times, which queued behind the browser's connection limit and timed
   // out. Any write (POST / PUT / DELETE) clears the shared answers, so a card always reads its own change back; a failure is not kept.
-  var SHARED=/^\/(onboard\/sources|netflow\/status|netops\/devices|netops\/h3c|fortimanager\/direct|fortimanager\/settings|fortimanager\/status)$/,SH={};
+  // shared for as long as a refresh round (REFRESH_MS): the hub refreshes every 4 minutes, so a list read in one round is not read
+  // again by the next card or the next round's first cards; a write, Refresh and a failure drop it
+  var REFRESH_MS=240000,SHARED=/^\/(onboard\/sources|netflow\/status|netops\/devices|netops\/h3c|fortimanager\/direct|fortimanager\/settings|fortimanager\/status|ad-directory)$/,SH={};
   function req(api,m,p,b){if(m!=='GET'){SH={};return reqRaw(api,m,p,b);}if(!SHARED.test(p))return reqRaw(api,m,p,b);
-    var k=api+p,c=SH[k];if(c&&Date.now()-c.at<15000)return c.p;var pr=reqRaw(api,m,p,b);SH[k]={at:Date.now(),p:pr};pr.catch(function(){if(SH[k]&&SH[k].p===pr)delete SH[k]; /* a failure is not shared: the next card asks again */});return pr;}
-  function reqRaw(api,m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,api+p);x.withCredentials=true;x.timeout=120000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');   /* every write is JSON, also one without a body ({}): the SIEM refuses anything else */
+    var k=api+p,c=SH[k];if(c&&Date.now()-c.at<REFRESH_MS-5000)return c.p;var pr=reqRaw(api,m,p,b);SH[k]={at:Date.now(),p:pr};pr.catch(function(){if(SH[k]&&SH[k].p===pr)delete SH[k]; /* a failure is not shared: the next card asks again */});return pr;}
+  function reqRaw(api,m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,api+p);x.withCredentials=true;x.zybQuiet=true;x.timeout=m==='GET'?45000:120000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');   /* every write is JSON, also one without a body ({}): the SIEM refuses anything else */
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)return ok(j||{});bad(Object.assign(new Error((j&&((j.errors&&j.errors.join('; '))||j.error))||(x.status>=502&&x.status<=504?'The SIEM engine did not answer (HTTP '+x.status+')'+(x.status===504?' in time':'')+': it may be restarting after an update - wait a minute and try again. If it repeats, on the server: sudo journalctl -u sentra-siem -n 50':'HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(new Error('not reachable'));};x.send(b?JSON.stringify(b):(m!=='GET'?'{}':null));});}
   var TONE={ok:'green',warn:'yellow',bad:'red',info:'azure',mut:'secondary'};
@@ -1206,12 +1208,14 @@
       return '<div class="col-12 col-sm-6 col-lg-4 col-xl-3 cn-sum"><a class="card card-sm card-link h-100" href="#cn-'+c.id+'"><div class="card-body d-flex align-items-center gap-3"><span class="avatar bg-'+(c.tone||'secondary')+'-lt"><i class="ti ti-'+esc(c.icon)+' cn-ic"></i></span><div style="min-width:0"><div class="fw-semibold text-truncate">'+esc(c.name.replace(/ \(.*\)$/,''))+'</div><div class="small text-truncate"><span class="status-dot status-'+tone+' me-1"></span><span class="text-secondary">'+esc(line)+'</span></div></div></div></a></div>';}).join('');
   }
 
+  var BUSY=false;
   function load(){
-    Promise.all(CONN.map(function(c){return c.load().then(function(rows){return {c:c,rows:rows};}).catch(function(e){
+    if(BUSY)return Promise.resolve();BUSY=true;
+    return Promise.all(CONN.map(function(c){return c.load().then(function(rows){return {c:c,rows:rows};}).catch(function(e){
       var down=/not reachable/.test(e.message)||e.status===502||e.status===503||e.status===504;
       if(e.status===403||e.status===401)return {c:c,why:'forbidden',err:'Shown to administrators only - this connection holds tenant or sign-in settings.'};
       return {c:c,why:e.status===404?'missing':down?'down':'error',err:e.status===404?'This module is not installed on the server yet, so connections cannot be added here.':down?'The '+(c.svc||'engine')+' service is not answering ('+e.message+'), so connections cannot be added or read right now.':e.message};});}))
-     .then(function(res){$('summary').innerHTML=drawSummary(res);$('attention').innerHTML=drawAttention(res);$('cards').innerHTML=res.map(function(r){return drawCard(r.c,r.rows,r.err,r.why);}).join('');$('up').textContent='updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});});
+     .then(function(res){$('summary').innerHTML=drawSummary(res);$('attention').innerHTML=drawAttention(res);$('cards').innerHTML=res.map(function(r){return drawCard(r.c,r.rows,r.err,r.why);}).join('');$('up').textContent='updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});}).then(function(){BUSY=false;},function(){BUSY=false; /* a card already shows its own error */});
   }
   function connById(id){for(var i=0;i<CONN.length;i++)if(CONN[i].id===id)return CONN[i];return null;}
   document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-act]');if(!b)return;var c=connById(b.getAttribute('data-c'));if(!c)return;var act=b.getAttribute('data-act'),id=b.getAttribute('data-id');
@@ -1268,8 +1272,9 @@
       function(e){$('aians').innerHTML='<div class="text-red small">'+esc(e.message)+'</div>';}).then(function(){$('aib').disabled=false;});
   }
   document.addEventListener('click',function(ev){var t=ev.target,c=t.closest&&t.closest('[data-aiq]');if(c){$('aiq').value=c.getAttribute('data-aiq');$('aiq').focus();return;}if(t.id==='aib')aiAsk();});
-  $('refresh').onclick=load;
-  var w=new XMLHttpRequest();w.open('GET','/dashboards/whoami.json');w.onload=function(){try{var j=JSON.parse(w.responseText);ROLE_RAW=String(j.role||'');var rl=ROLE_RAW.toLowerCase();if(RANK[rl]!=null)ROLE=rl;}catch(e){ /* not JSON: treated as no data */ }roleBanner();load();aiLoad();siemCov();};w.onerror=function(){roleBanner();load();aiLoad();siemCov();};w.send();
-  setInterval(function(){if(!document.hidden&&$('ov').style.display!=='block')load();},60000);
+  $('refresh').onclick=function(){SH={};load();};
+  var w=new XMLHttpRequest();w.open('GET','/dashboards/whoami.json');w.timeout=10000;w.onerror=w.ontimeout=function(){roleBanner();load();aiLoad();siemCov(); /* the role was not read: the page carries on as a viewer */};w.onload=function(){try{var j=JSON.parse(w.responseText);ROLE_RAW=String(j.role||'');var rl=ROLE_RAW.toLowerCase();if(RANK[rl]!=null)ROLE=rl;}catch(e){ /* not JSON: treated as no data */ }roleBanner();load();aiLoad();siemCov();};w.onerror=function(){roleBanner();load();aiLoad();siemCov();};w.send();
+  // the next round starts REFRESH_MS after the previous one finished - never two at once, nothing while the tab is hidden or a form is open
+  (function tick(){setTimeout(function(){(document.hidden||$('ov').style.display==='block'?Promise.resolve():load()).then(tick,tick);},REFRESH_MS);})();
 })();
 </script></body></html>
