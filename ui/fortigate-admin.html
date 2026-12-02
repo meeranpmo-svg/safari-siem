@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FortiGate Administration</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FortiGate Administration</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- FortiGate Administration over /api/soc/netops/fortigate-admin (engine/netops/fgt-admin.js) and the FortiManager change plans
      (/api/soc/fortimanager/changes, engine/netops/fmg.js): every FortiGate with health, audit score, rule base and next steps; one
@@ -31,6 +31,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
 <div id="err"></div>
 <div id="fleet" hidden>
  <div class="g2"><section class="card"><div class="k" id="kp" style="margin:0"></div></section><section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section></div>
+ <section class="card" id="wlc" hidden><h2>Wi-Fi behind the FortiGates <span class="c">the H3C wireless controller: access points, staff and guest devices, open SSIDs and foreign radios - client counts only; read only</span></h2><div id="wl"></div></section>
  <section class="card" id="dpc" hidden><h2>Dynamics 365 through the FortiGates <span class="c">Dynamics 365 form-load speed against its own 7-day normal - and, when everything is slower at once, the FortiGate-side suspects to rule in or out; read only</span></h2><div id="dp"></div></section>
  <section class="card"><h2>FortiGates <span class="c" id="cnt"></span></h2><div class="flt"><input id="fx" placeholder="Search name, site, model, firmware" aria-label="Search"><span id="chip"></span></div><div class="cards" id="cards"></div></section>
 </div>
@@ -338,9 +339,24 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
     $('dp').innerHTML = h + links;
   }
   document.addEventListener('click', function (e) { var a = e.target && e.target.closest && e.target.closest('[data-dpdev]'); if (a) { e.preventDefault(); openDev(a.getAttribute('data-dpdev')); } });
+  // Wi-Fi behind the FortiGates (zybWlan: GET /netops/h3c-wlan, counts only): what the firewalls carry from the wireless side -
+  // staff vs guest devices per SSID, open (no password) SSIDs, foreign / rogue radios, APs down - and where to act
+  function loadWl() { if (!window.zybWlan) return; window.zybWlan.load().then(function (v) { var S = v ? window.zybWlan.summary(v) : null;
+    if (!S) { $('wlc').hidden = true; return; } $('wlc').hidden = false;
+    var links = '<div class="sm"><a href="h3c-wireless.html">H3C Wireless →</a></div>';
+    if (!S.configured || !S.kpis) { $('wl').innerHTML = '<p class="sm mut">' + esc(S.configured ? 'The wireless controller has not been read yet - read it on H3C Wireless.' : S.note) + '</p>' + links; return; }
+    var K = S.kpis, T = { bad: 'bad', warn: 'warn', ok: 'ok' };
+    $('wl').innerHTML = '<div class="k" style="margin:0 0 10px">' + tile('Access points up', K.aps_up + ' / ' + K.aps, K.aps_down ? K.aps_down + ' down' : 'all up', K.aps_down ? 'bad' : 'ok', '')
+      + tile('Devices on Wi-Fi', K.clients, 'staff ' + K.staff + ' · guest ' + K.guest + (K.other ? ' · other ' + K.other : ''), '', '')
+      + tile('Open SSIDs', K.open_ssids, K.open_ssids ? 'no password - check its FortiGate rule' : 'every SSID has a key', K.open_ssids ? 'warn' : 'ok', '')
+      + tile('Foreign radios', K.rogues, 'other access points heard nearby', K.rogues ? 'warn' : 'ok', '') + '</div>'
+      + (S.ssids.length ? '<p class="sm">' + S.ssids.slice(0, 8).map(function (x) { return '<b>' + esc(x.ssid) + '</b> ' + esc(x.clients) + (x.kind === 'guest' ? ' <span class="pill low">guest</span>' : '') + (S.open_ssids.indexOf(x.ssid) >= 0 ? ' <span class="pill medium">open</span>' : ''); }).join(' · ') + '</p>' : '')
+      + (S.open_ssids.length ? '<p class="sm">An open SSID should reach only the internet: check the FortiGate rule for its VLAN (Policy &amp; Objects) allows no internal destination.</p>' : '')
+      + (S.findings.length ? '<ul class="sm">' + S.findings.slice(0, 4).map(function (f) { return '<li><span class="pill ' + esc(f.sev === 'high' ? 'high' : f.sev === 'medium' ? 'medium' : 'low') + '">' + esc(f.sev) + '</span> ' + esc(f.t) + (f.todo ? ' <span class="mut">- ' + esc(f.todo) + '</span>' : '') + '</li>'; }).join('') + '</ul>' : '')
+      + links; }); }
   function loadFleet() { if (!ACL) loadAcl(); return req('GET', '/netops/fortigate-admin').then(function (j) { V = j; ME.role = j.role || ME.role; $('fleet').hidden = false; $('dev').hidden = true; $('back').hidden = true; $('h1').textContent = 'FortiGate Administration'; $('sub').textContent = 'Every FortiGate through FortiManager: health, rule base, audit and what to do next - each change approved by a second person';
     $('pollb').hidden = $('auditb').hidden = !can('operator'); $('askc').hidden = !can('operator'); $('aiview').hidden = can('operator'); $('aist').textContent = j.ai && j.ai.enabled ? 'Reads FortiManager and the audit; a change is only ever a plan a second person approves.' : 'AI not available: ' + ((j.ai && j.ai.reason) || '');
-    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawFleet(); aiWork(); loadDp(); },
+    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawFleet(); aiWork(); loadDp(); loadWl(); },
     function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'FortiGate Administration is not on this server yet - run the platform update.' : e.status === 503 ? e.message : e.message) + '</div></div>'; }); }
   function openDev(name, keep) { return req('GET', '/netops/fortigate-admin/devices/' + encodeURIComponent(name)).then(function (j) { D = j; if (!keep) { TAB = 'rules'; RF = ''; RQ = ''; } $('fleet').hidden = true; $('dev').hidden = false; $('back').hidden = false; if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name); drawDev(); aiDraw(); }, say); }
   // the AI Security Administrator's open work (the AI Firewall Engineer's patrol): the whole fleet, or the FortiGate that is open

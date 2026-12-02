@@ -33,6 +33,8 @@ require(path.join(SIEMD, 'engine/netops/fgt-manage')).register(MAPI, MDEPS); req
 const FLEET = win.ZYB_POC[0].data(), DEVV = (n0) => JSON.parse(JSON.stringify(win.ZYB_POC[1].data({ pathname: '/x/' + encodeURIComponent(n0) })));
 let ACLS = [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web <b>exceptions</b>', default_action: 'block' }, { id: 'netusers', kind: 'usergroup', adom: 'Sites', target: 'INTERNET-USERS', ldap_server: 'AD-SYN', label: 'Internet users' }, { id: 'other', kind: 'address', adom: 'root', target: 'X', label: 'Other ADOM list' }]; const putAcl = [], vpnReads = [];
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [], SIEMUP = true; const siemQ = [];
+// H3C Wireless through the real engine over the simulated WX controller (tests/ui/wlan-stub.js); WLM null = not installed (404)
+const { wlan } = require('./wlan-stub'); let WLM = null, WLS = null;
 function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3].name = XSS; if (WHO.role === 'viewer') { delete d.rules; delete d.tests; d.rules_note = 'The rule base is shown to analysts and above.'; }
   d.changes = [{ id: 'FGCH-000001', type: 'policy-edit', title: 'Disable the rule 4 on ' + name, devices: [name], reason: 'unused (synthetic)', status: 'proposed', proposed_by: 'ai:security-admin', requested_by: 'nora.syn', executed_here: true, history: [] },
     { id: 'FGCH-000002', type: 'policy-edit', title: 'Log all traffic of the rule 3', devices: [name], reason: 'no logging (synthetic)', status: 'proposed', proposed_by: 'omar.syn', executed_here: true, history: [] },
@@ -61,6 +63,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/api/soc/duty/items') { duty.push({ engineer: u.searchParams.get('engineer'), status: u.searchParams.get('status') });
       return json(200, { total: 2, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-JED-01-POC changed outside FortiManager ' + XSS, target: 'FGT-JED-01-POC', status: 'investigating' },
         { id: 'DI-2', engineer: 'fortigate', severity: 'medium', title: 'FortiOS behind on FGT-HQ-01-POC', target: 'FGT-HQ-01-POC', status: 'open' }] }); }
+    if (u.pathname === '/api/soc/netops/h3c-wlan') return WLM && WLS ? WLS[WLM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPAPI[DPM].call('GET', u.pathname, { role: WHO.role, user: WHO.user }).then((x) => json(x.status, x.body));
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
@@ -198,6 +201,17 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     ok(await p.waitForFunction(() => /\+    edit "ADDED-ON-THE-BOX"/.test(document.getElementById('tab').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'the difference shows the added object');
     ok(!!(await p.$('#tab [data-cdl]')) && !(await p.content()).includes('SyntheticAdminSecret'), 'the download is offered to the administrator; the password is nowhere on the page');
     await p.close(); MODE = 'ok';
+    // Wi-Fi behind the FortiGates: no module → no card; not connected → what to connect; read → APs, staff / guest, open SSIDs,
+    // foreign radios, findings - counts only, a hostile SSID stays text
+    WLS = { none: await wlan({ configured: false }), read: await wlan() };
+    WHO = { user: 'nora.syn', role: 'operator' }; p = await open(); await p.waitForTimeout(800); ok(await p.$eval('#wlc', (e) => e.hidden), 'no wireless module: no card'); await p.close();
+    WLM = 'none'; p = await open(); ok(await p.waitForFunction(() => /Integration Hub → H3C wireless controllers/.test(document.getElementById('wl').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'wireless not connected: what to connect'); await p.close();
+    WLM = 'read'; p = await open(); ok(await p.waitForFunction(() => /Access points up/.test(document.getElementById('wl').textContent), null, { timeout: 15000 }).then(() => true, () => false), 'the Wi-Fi card');
+    const wt = await p.textContent('#wl'), wv = (await WLS.read.get('operator')).body;
+    ok(/Access points up\s*5 \/ 6\s*1 down/.test(wt) && /Devices on Wi-Fi/.test(wt) && /staff \d+ · guest \d+/.test(wt) && /Foreign radios\s*[1-9]/.test(wt), 'APs up / down, staff and guest, foreign radios: ' + wt.replace(/\s+/g, ' ').slice(0, 260));
+    ok(!(await p.evaluate(() => window.__xss)) && !/([0-9a-f]{2}[:-]){5}[0-9a-f]{2}/i.test(wt) && !!(await p.$('#wl a[href="h3c-wireless.html"]')), 'no client identity (no MAC), no markup, a link to H3C Wireless');
+    ok(wv && wv.configured, 'the stub read the simulated controller'); await p.close(); WLM = null;
+    Object.values(WLS).forEach((w) => w.cleanup());
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); fs.rmSync(MDIR, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' fortigate-admin checks'); process.exit(bad ? 1 : 0);
