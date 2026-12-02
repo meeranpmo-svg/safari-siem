@@ -51,12 +51,15 @@ const XSS = '<img src=x onerror="window.__xss=1">';
   }
   // Dynamics 365 performance through the real engine (synthetic telemetry)
   const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
+  // H3C Wireless through the real engine over the simulated WX controller (synthetic); null = not installed (404) until set below
+  const { wlan } = require('./wlan-stub'); let WLX = null;
   let WHO = { user: 'nora.syn', role: 'operator' };
   const UCM = require(path.join(SIEM, 'engine/soc/usecases'));
   const SOURCES = [{ id: 'fw-syn-src', label: 'FW-SYN syslog', kind: 'palo-alto', type: 'syslog', match_ip: '10.0.0.1', state: 'receiving' }, { id: 'core-src', label: 'Core switches', kind: 'cisco', type: 'cisco', match_ip: '10.0.0.0/30', state: 'silent' }];
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (u.pathname === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await dispatch(req.method, u.pathname, Object.fromEntries(u.searchParams), b ? JSON.parse(b) : {}, WHO.role, WHO.user); json(r.c, r.b); }); return; }
     // the log sources (FW-SYN sends its logs; CORE-SYN's source is silent) and the Use Case Library through the real engine
@@ -176,6 +179,21 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     await p.click('#map .node[data-node="core-syn"]'); await wait(p, () => /CORE-SYN/.test(document.getElementById('side').textContent));
     ok(!/10\.0\.0\.2/.test(await p.textContent('#side')) && !(await p.$('#impact')) && !(await p.$('#pgo')), 'viewer: no IP, no impact, no path');
     ok(!(await p.$('#savelay')), 'viewer: cannot arrange the layout');
+    // Wireless: the controller on the map (by its inventory id / IP) with an APs-up / clients badge coloured by health, its detail, the
+    // Wireless tab - AP-05 on ACC-B's port (CDP / LLDP, exact name) with a button to that switch, the others grouped by AP group; KPI
+    WLX = await wlan(); put({ id: 'wx-syn', name: 'WX2880X-SYN', vendor: 'h3c-comware', ip: '10.20.30.2', site: 'Riyadh HQ', role: 'wlc' });
+    reads.put(Object.assign({}, reads.get('core-syn'), { neighbours: reads.get('core-syn').neighbours.concat([nb('Gi1/0/20', 'WX2880X-SYN', '10.20.30.2', ['Router'], 'GE1/0/1')]) }));
+    reads.put(Object.assign({}, reads.get('acc-b'), { neighbours: (reads.get('acc-b').neighbours || []).concat([nb('Gi1/0/5', 'AP-05', '10.20.30.15', ['WLAN'], 'GE1/0/1')]) }));
+    WHO = { user: 'nora.syn', role: 'operator' }; await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
+    ok(/5 \/ 6\s*Wi-Fi APs up/i.test(await p.textContent('#kpis')), 'KPI: Wi-Fi APs up');
+    ok(await wait(p, () => !!document.querySelector('#map .node[data-node="wx-syn"] .wlbadge')) && await p.$eval('#map .node[data-node="wx-syn"] .wlbadge', (g) => g.getAttribute('data-wl') === 'bad' && /Wi-Fi 5\/6 · 16/.test(g.textContent)), 'the controller node: a red APs-up / clients badge');
+    await p.click('#map .node[data-node="wx-syn"]');
+    ok(await wait(p, () => /Wireless controller/.test(document.getElementById('side').textContent) && /5 of 6 up/.test(document.getElementById('side').textContent) && /AP-05 5 GHz 82%/.test(document.getElementById('side').textContent)), 'the controller detail: APs, busiest radios, overlaps, rogue');
+    await p.click('[data-tab="wifi"]'); const wfv = await p.textContent('#view');
+    ok(/On a switch port/.test(wfv) && /AP-05[\s\S]*ACC-B-SYN Gi1\/0\/5/.test(wfv) && /AP group office/.test(wfv) && /AP-03[\s\S]*down/.test(wfv) && !/0a1b-2c3d|user\d+\.syn/.test(wfv) && !(await p.evaluate(() => window.__xss)), 'the Wireless tab: AP-05 on its switch port, the others by AP group; no client identity: ' + wfv.slice(0, 500));
+    await p.click('#view [data-fgtnode="acc-b"]'); ok(await wait(p, () => !!document.querySelector('#map .node.sel[data-node="acc-b"]')), 'Show the switch selects it on the map');
+    WLX.cleanup(); WLX = await wlan({ configured: false }); await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
+    await p.click('[data-tab="wifi"]'); ok(/No H3C wireless controller yet/.test(await p.textContent('#view')) && !/Wi-Fi APs up/.test(await p.textContent('#kpis')), 'wireless not connected: what to connect, no KPI'); WLX.cleanup(); WLX = null;
     // narrow screen does not break
     const ph = await browser.newPage({ viewport: { width: 390, height: 900 } }); await ph.goto(url); await wait(ph, () => document.querySelector('#map .node'));
     ok(await ph.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width: no sideways scroll (the map pans in its box)'); await ph.close();

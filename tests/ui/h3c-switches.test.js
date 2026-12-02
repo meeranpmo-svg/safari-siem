@@ -15,6 +15,13 @@ const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/z
 const FLEET = win.ZYB_POC[0].data(), VIEW = (id) => win.ZYB_POC[1].data({ pathname: '/api/soc/netops/h3c/switches/' + id });
 // Dynamics 365 performance through the real engine (synthetic telemetry)
 const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
+// Wireless: the REAL engine's apLinks (h3c.js) over the REAL H3C Wireless view (simulated WX controller, synthetic) - AP-03 (down)
+// on HQ-CORE-01 GE1/0/10 whose port is down, AP-05 on HQ-FL1-ACC GE1/0/5 (up); WIRE null until set (= no wireless view)
+const { wlan } = require('./wlan-stub'); let WIRE = null, WLNONE = null;
+async function wireOf() { const W = await wlan(), v = (await W.get('viewer')).body; W.cleanup();
+  return require(path.resolve(__dirname, '../../backend/siem/engine/netops/h3c.js')).apLinks(
+    [{ id: 'hq-core-01', ports: [{ name: 'GigabitEthernet1/0/10', state: 'down' }] }, { id: 'hq-fl1-acc', ports: [{ name: 'GigabitEthernet1/0/5', state: 'up' }] }],
+    [{ id: 'hq-core-01', name: 'HQ-CORE-01', lldp: [{ port: 'GigabitEthernet1/0/10', system: 'AP-03' }] }, { id: 'hq-fl1-acc', name: 'HQ-FL1-ACC', lldp: [{ port: 'GigabitEthernet1/0/5', system: 'ap-05.wlan.example' }] }], v); }
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false, SIEMUP = true; const siemQ = [];
 function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], sites: [], insights: [], kpis: Object.assign({}, FLEET.kpis, { switches: 0, score: null }) });
   const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS;
@@ -24,12 +31,14 @@ function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], si
     items: [{ name: 'FGT-SYN-HQ', site: 'Riyadh HQ', health: 'attention', reached: 'standalone', cpu: 91, mem: 64, tunnels_down: 1, sdwan_down: 0, finding: 'CPU 91 %', links: [{ switch: 'hq-core-01', switch_name: 'HQ-CORE-01', port: 'GigabitEthernet1/0/48', short: 'GE1/0/48' }] },
       { name: 'FGT-SYN-JED', site: 'Jeddah', health: 'ok', reached: 'FortiManager', cpu: 5, mem: 20, tunnels_down: 0, sdwan_down: 0, finding: null, links: [] }] };
   f.insights.push({ severity: 'medium', text: '1 FortiGate(s) these switches connect to need attention: FGT-SYN-HQ (attention - CPU 91 %)', filter: 'fortigate' });
+  if (WIRE) { f.wireless = { at: WIRE.at, items: WIRE.items, summary: WIRE.summary }; for (const sw of f.switches) sw.aps = WIRE.by_switch[sw.id] || []; }
   return f; }
-function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
+function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || []; if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, fleet());
+    if (u.pathname === '/api/soc/netops/h3c-wlan') return WLNONE ? WLNONE.get(WHO.role).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     // the Use Case Library through the real engine and the real rule pack: no switch sends its logs yet (synthetic)
     if (u.pathname === '/api/soc/soc/usecases') { const UCM = require(path.resolve(__dirname, '../../backend/siem/engine/soc/usecases')), RS = require(path.resolve(__dirname, '../../backend/siem/engine/detect/ruleset'));
       return json(200, UCM.buildUseCases({ rules: RS.loadBuiltinRules(), alerts: [{ rule_id: 'SENTRA-SW-002', created: Date.now() - 3600e3, status: 'new' }], sources: [] })); }
@@ -154,6 +163,16 @@ function view(id) { const v = VIEW(id); if (id === 'hq-fl1-acc') v.ports[0].desc
     EMPTY = true; p = await open(); ok(/Integration Hub → H3C switches/.test(await p.textContent('#cards')) && /SNMPv3 is optional/.test(await p.textContent('#cards')), 'no switch yet: how to add one (in the Integration Hub)'); await p.close(); EMPTY = false;
     p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .swc')).length === 6, 'POC: illustrative switches, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "h3c-switches.html"') && / h3c-switches\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
+    // Wireless access points on these switches: no wireless view → no card; with it → each AP, its state, clients, the switch port
+    // (a button to that switch) with the port's state and what to check; the switch detail lists the APs on its ports
+    p = await open(); await p.waitForTimeout(500); ok(await p.$eval('#wls', (x) => x.hidden), 'no wireless controller module: no card'); await p.close();
+    WIRE = await wireOf(); p = await open(); await p.waitForSelector('#wls:not([hidden])'); const wlt = await p.textContent('#wls');
+    ok(/5 of 6 AP\(s\) up · 2 seen on a switch port · 16 client\(s\)/.test(wlt) && /AP-03[\s\S]*down[\s\S]*HQ-CORE-01 GE1\/0\/10[\s\S]*Its switch port HQ-CORE-01 GE1\/0\/10 is down - check the cable \/ patch and the port \(and PoE power\)/.test(wlt), 'AP-03 down on a port that is down: check the cable / port: ' + wlt.slice(0, 300));
+    ok(/AP-05[\s\S]*HQ-FL1-ACC GE1\/0\/5/.test(wlt) && /AP-01[\s\S]*not seen on a switch port/.test(wlt) && !/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wlt) && !(await p.evaluate(() => window.__xss)), 'AP-05 on its port (LLDP name with a domain), the others not seen; no client identity');
+    await p.click('#wls [data-sw="hq-core-01"]'); await p.waitForSelector('#sw:not([hidden])');
+    ok(await p.waitForFunction(() => /📶 AP-03 on GE1\/0\/10 - down/.test(document.getElementById('sfind').textContent)).then(() => true, () => false) && /check the cable/.test(await p.textContent('#sfind')), 'the switch detail: the AP on its port, down, what to check'); await p.close();
+    WIRE = null; WLNONE = await wlan({ configured: false }); p = await open(); await p.waitForSelector('#wls:not([hidden])');
+    ok(/No H3C wireless controller yet/.test(await p.textContent('#wls')), 'wireless not connected: what to connect'); await p.close(); WLNONE.cleanup(); WLNONE = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' h3c checks'); process.exit(bad ? 1 : 0);

@@ -75,6 +75,34 @@ function fortigateLinks(reads, fleet, now = Date.now()) {
   return { poll: { at: st.last_poll_at || null, error: st.last_error || '', stale: !!(at && now - at > 30 * 60000) }, items: items.sort((a, b) => ({ down: 0, attention: 1, watch: 2, ok: 3 }[a.health] ?? 4) - ({ down: 0, attention: 1, watch: 2, ok: 3 }[b.health] ?? 4) || a.name.localeCompare(b.name)),
     by_switch: bySwitch, summary: { devices: items.length, ok: by('ok'), attention: by('attention'), down: by('down'), linked: items.filter((x) => x.links.length).length } };
 }
+// the wireless access points on the switches' ports: an AP's LLDP system name is its name on the wireless controller (H3C
+// Wireless, h3c-wlan.js - read at request time); exact name match only (domain removed), never a similar name. With each AP its
+// state and clients from the controller, and the switch port it hangs off with its state - so an AP that is down next to a port
+// that is down, taking errors or flapping points at the port / cable; a down AP on a healthy port points at the AP or the controller.
+// rows = the fleet rows with their ports; reads = [{ id, name, lldp }]; wlan = the H3C Wireless view (counts only - no client identity)
+function apLinks(rows, reads, wlan) {
+  if (!wlan || !wlan.configured || !Array.isArray(wlan.aps) || !wlan.aps.length) return null;
+  const cl = {}, util = {}; for (const r of wlan.radios || []) { cl[r.ap] = (cl[r.ap] || 0) + (r.clients || 0); if (r.util_pct != null) util[r.ap] = Math.max(util[r.ap] || 0, r.util_pct); }
+  const keys = new Map(), items = wlan.aps.map((a) => { const o = { name: a.name, state: a.state || 'unknown', group: a.group || '', model: a.model || '', clients: cl[a.name] || 0, util_max: util[a.name] == null ? null : util[a.name], links: [], advice: '' }; if (!keys.has(hostOf(a.name))) keys.set(hostOf(a.name), o); return o; });
+  const ports = new Map(); for (const r of rows || []) ports.set(r.id, new Map((r.ports || []).map((x) => [x.name, x])));
+  const bySwitch = {};
+  for (const r of reads || []) for (const nb of r.lldp || []) {
+    const o = keys.get(hostOf(nb.system)); if (!o) continue;
+    const pt = (ports.get(r.id) || new Map()).get(nb.port) || null;
+    const l = { switch: r.id, switch_name: r.name, port: nb.port, short: shortName(nb.port), port_state: pt ? pt.state : 'unknown', err_per_min: pt && pt.err_per_min != null ? pt.err_per_min : null, flaps: pt ? pt.tc || 0 : 0 };
+    o.links.push(l); (bySwitch[r.id] = bySwitch[r.id] || []).push({ name: o.name, state: o.state, clients: o.clients, util_max: o.util_max, port: l.port, short: l.short, port_state: l.port_state });
+  }
+  for (const o of items) {
+    if (o.state === 'up') continue;
+    const l = o.links[0];
+    o.advice = !l ? 'Not seen on any switch port over LLDP - check where it is plugged in, then the AP and the controller'
+      : l.port_state === 'down' || l.port_state === 'adm' ? 'Its switch port ' + l.switch_name + ' ' + l.short + ' is ' + (l.port_state === 'adm' ? 'shut down' : 'down') + ' - check the cable / patch and the port (and PoE power)'
+        : l.port_state === 'err' || (l.err_per_min || 0) > 0 || l.flaps > 0 ? 'Its switch port ' + l.switch_name + ' ' + l.short + ' is taking errors or flapping - check the cable and the port'
+          : 'Its switch port ' + l.switch_name + ' ' + l.short + ' is up and clean - the AP or the controller (power, firmware, its join to the controller)';
+    for (const b of bySwitch[l ? l.switch : ''] || []) if (b.name === o.name) b.advice = o.advice;
+  }
+  return { at: wlan.at || null, items, by_switch: bySwitch, summary: { aps: items.length, up: items.filter((x) => x.state === 'up').length, on_ports: items.filter((x) => x.links.length).length, clients: wlan.kpis && wlan.kpis.clients != null ? wlan.kpis.clients : items.reduce((n, x) => n + x.clients, 0) } };   // the controller's client count; per AP, its radios' own counters
+}
 const WINDOW = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,118}\.(ipe|bin)$/i;
 const TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{1,39})=(R?\d{3,5}(?:P\d{1,3})?)$/i;
@@ -434,7 +462,7 @@ function setupCommands({ comware, release, chassis, platformIp, acl = 2090, siem
   return { comware: v, acl: aclLine, platform_ip: ip, siem_ip: siem, syslog_port: sp, sflow_port: fp, uplinks: ups, before, snmp, ssh, syslog, sflow, check, rollback, rollback_syslog, rollback_sflow, notes, syslog_notes, sflow_notes, hub };
 }
 
-function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cfg, fleet: fgtFleet }) {   // fgtFleet: () => the FortiGate fleet (fmg.js) or null
+function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cfg, fleet: fgtFleet, wlan: wlanView }) {   // wlanView: () => the H3C Wireless view or null   // fgtFleet: () => the FortiGate fleet (fmg.js) or null
   const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads'), errs = state.collection('h3c_read_errors');
   const { inventory, poller, cli, tasks, changes } = N;
   // H3C wireless controllers (role wlc) are Comware too, but they are managed on H3C Wireless (h3c-wlan.js), not as switches
@@ -520,10 +548,13 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     // the FortiGates each switch connects to (LLDP), with their health - read from the fleet as it is (nothing polled for it)
     let FG = null; if (fgtFleet) { try { const fl = fgtFleet(); FG = fl ? fortigateLinks(list.map((d) => ({ id: d.id, name: d.name, lldp: (col.get(d.id) || {}).lldp || [] })), fl, t) : null; } catch (e) { L.warn('h3c: FortiGate status not read', { err: String(e.message).slice(0, 200) }); } }
     if (FG) for (const r of rows) r.fortigates = FG.by_switch[r.id] || [];
-    return { rows, byModel, FG };
+    // the wireless access points on each switch's ports (LLDP) - read from the H3C Wireless view as it is
+    let WL = null; if (wlanView) { try { const v = wlanView(); WL = v ? apLinks(rows, list.map((d) => ({ id: d.id, name: d.name, lldp: (col.get(d.id) || {}).lldp || [] })), v) : null; } catch (e) { L.warn('h3c: wireless status not read', { err: String(e.message).slice(0, 200) }); } }
+    if (WL) for (const r of rows) r.aps = WL.by_switch[r.id] || [];
+    return { rows, byModel, FG, WL };
   }
   function fleet() {
-    const { rows, byModel, FG } = fleetRows(), t = clock();
+    const { rows, byModel, FG, WL } = fleetRows(), t = clock();
     const sites = {}; for (const r of rows) { const s = sites[r.site] || (sites[r.site] = { site: r.site, switches: 0, down: 0, issues: 0, score: 0 }); s.switches++; if (r.reach === 'down') s.down++; s.issues += r.findings.filter((f) => f.severity !== 'low').length; s.score += r.score; }
     const siteList = Object.values(sites).map((s) => Object.assign(s, { score: Math.round(s.score / s.switches) })).sort((a, b) => a.score - b.score || a.site.localeCompare(b.site));
     const sum = (k) => rows.reduce((s, r) => s + (r.counts[k] || 0), 0);
@@ -540,7 +571,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     const free = sum('down'); if (rows.length) insights.push({ severity: 'info', text: `${free} free (down) port(s) across the fleet - spare capacity before buying a switch`, filter: '' });
     return { generated_at: new Date(t).toISOString(), kpis: { switches: rows.length, up: rows.filter((r) => r.reach === 'up').length, down: down.length, ports: sum('ports'), ports_up: sum('up'), ports_down: sum('down'), ports_err: sum('err'),
       findings: rows.reduce((s, r) => s + r.findings.filter((f) => f.severity !== 'low').length, 0), score: rows.length ? Math.round(rows.reduce((s, r) => s + r.score, 0) / rows.length) : null, sites: siteList.length },
-      sites: siteList, switches: rows.map((r) => Object.assign({}, r, { ports: undefined })), insights, firmware: byModel, fortigates: FG ? { poll: FG.poll, items: FG.items, summary: FG.summary } : null, kinds: KINDS, actions: Object.keys(ACTIONS),
+      sites: siteList, switches: rows.map((r) => Object.assign({}, r, { ports: undefined })), insights, firmware: byModel, fortigates: FG ? { poll: FG.poll, items: FG.items, summary: FG.summary } : null, wireless: WL ? { at: WL.at, items: WL.items, summary: WL.summary } : null, kinds: KINDS, actions: Object.keys(ACTIONS),
       note: 'Read only: SNMP polls and fixed "display" commands over the read-only SSH login. Port changes are change plans a second person approves; uplinks are refused.' };
   }
   function find(q) {
@@ -683,7 +714,9 @@ function register(api, deps) {
   if (!N || !deps.state) return;
   // the FortiGate fleet (fmg-routes registers later: read at request time)
   const H = deps.h3c || createH3c({ N, state: deps.state, log: deps.log, now: deps.now, localIp: deps.h3cLocalIp, platformIp: ((deps.config || {}).netops || {}).platform_ip, siemIp: ((deps.config || {}).onboard || {}).siem_ip, config: deps.config,
-    fleet: () => { const F = deps.fmgApi; return F && F.status && F.status().configured ? F.fleet() : null; } });
+    fleet: () => { const F = deps.fmgApi; return F && F.status && F.status().configured ? F.fleet() : null; },
+    // H3C Wireless (h3c-wlan.js registers later: read at request time) - counts only
+    wlan: () => (deps.h3cWlan && deps.h3cWlan.view ? deps.h3cWlan.view('viewer') : null) });
   deps.h3cInstance = H;
   if (deps.config && deps.config.netops && deps.config.netops.enabled !== false && !deps.netops && !deps.h3c) {
     const run = guard('netops.h3c.autoRead', () => H.autoRead());
@@ -755,4 +788,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { fortigateLinks, cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { apLinks, fortigateLinks, cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };

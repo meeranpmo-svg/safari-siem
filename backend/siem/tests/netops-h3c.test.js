@@ -474,3 +474,21 @@ test('h3c FortiGates: the fleet joined to the switches by LLDP (exact name, doma
   deps.fmgApi = { status: () => ({ configured: true }), fleet: () => { throw new Error('boom'); } };
   assert.equal((await api.call('GET', '/api/soc/netops/h3c', { role: 'viewer', user: 'vera.syn' })).status, 200, 'a fleet that cannot be read leaves the switches working');
 });
+
+test('h3c wireless APs on switch ports (apLinks): exact LLDP name match, the port state says what to check, counts only; no view → null', () => {
+  const H = require('../engine/netops/h3c');
+  assert.equal(H.apLinks([], [], null), null); assert.equal(H.apLinks([], [], { configured: false }), null, 'no controller: nothing');
+  const wl = { configured: true, at: 1, kpis: { clients: 16 },
+    aps: [{ name: 'AP-01', state: 'up', group: 'lobby' }, { name: 'AP-02', state: 'down', group: 'lobby' }, { name: 'AP-03', state: 'down', group: 'office' }, { name: 'AP-04', state: 'down', group: 'office' }, { name: 'AP-1', state: 'up' }],
+    radios: [{ ap: 'AP-01', clients: 8, util_pct: 40 }, { ap: 'AP-01', clients: 4, util_pct: 75 }] };
+  const rows = [{ id: 'sw1', ports: [{ name: 'GigabitEthernet1/0/1', state: 'up' }, { name: 'GigabitEthernet1/0/2', state: 'down' }, { name: 'GigabitEthernet1/0/3', state: 'up', tc: 4 }] }];
+  const reads = [{ id: 'sw1', name: 'SW-1', lldp: [{ port: 'GigabitEthernet1/0/1', system: 'ap-01.wlan.example' }, { port: 'GigabitEthernet1/0/2', system: 'AP-02' }, { port: 'GigabitEthernet1/0/3', system: 'AP-03' }, { port: 'GigabitEthernet1/0/9', system: 'AP-0' }] }];
+  const r = H.apLinks(rows, reads, wl), by = (n) => r.items.find((x) => x.name === n);
+  assert.deepEqual(by('AP-01').links.map((l) => l.short), ['GE1/0/1'], 'name with a domain matches'); assert.equal(by('AP-01').clients, 12); assert.equal(by('AP-01').util_max, 75);
+  assert.equal(by('AP-1').links.length, 0, 'never a similar name (AP-0 is not AP-01 / AP-1)');
+  assert.match(by('AP-02').advice, /SW-1 GE1\/0\/2 is down - check the cable/); assert.match(by('AP-03').advice, /taking errors or flapping/); assert.match(by('AP-04').advice, /Not seen on any switch port/);
+  assert.equal(by('AP-01').advice, '', 'an AP that is up: nothing to check');
+  assert.deepEqual(r.by_switch.sw1.map((x) => x.name), ['AP-01', 'AP-02', 'AP-03']); assert.match(r.by_switch.sw1[1].advice, /check the cable/);
+  assert.deepEqual(r.summary, { aps: 5, up: 2, on_ports: 3, clients: 16 }, 'the controller\'s client count');
+  assert.ok(!/mac|user|ip"/i.test(JSON.stringify(r)), 'no client identity field');
+});

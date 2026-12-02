@@ -52,6 +52,8 @@ const API = {
 };
 // Dynamics 365 performance through the real engine (synthetic telemetry): a form slow for everyone, one person slower
 const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
+// H3C Wireless through the real engine over the simulated WX controller (synthetic); null = not installed (404) until set below
+const { wlan } = require('./wlan-stub'); let WLX = null;
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -63,6 +65,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'Start with FGT-SYN-01 <img src=x onerror=alert(5)>', proposed: ['FGCH-000005', 'NAC-00002', 'SUP-00003'] }); }); return; }
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
+    if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     if (API[u]) return json(200, API[u]);
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -194,6 +197,18 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   DPX.cleanup(); DPX = dynPerf({ configured: false }); await back();
   ok(/Not connected yet/.test(await p.textContent('#p-dperf')) && /Monitoring and telemetry parameters/.test(await p.textContent('#p-dperf')) && !/Dynamics 365 p95/.test(await p.$eval('#kp', (e) => e.innerText)), 'Dynamics performance not connected: what to connect');
   DPX.cleanup();
+  // Wireless (H3C): the Wi-Fi tile (5 of 6 up, 16 clients - red: an AP is down), the panel with busy radios / overlaps / weak share,
+  // the findings on the attention list with what to do - no client identity; not connected → a quiet note, no tile
+  WLX = await wlan(); await back();
+  ok(/Wi-Fi APs up 5 \/ 6 16 client\(s\) now/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && await p.$eval('#kp .t[data-go="h3c-wireless.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'the Wi-Fi tile (red: an AP is down)');
+  const wlp = await p.textContent('#p-wlan');
+  ok(/5 of 6 AP\(s\) up · 16 client\(s\) · 1 busy radio\(s\) \(busiest AP-05 5 GHz 82%\) · 2 co-channel overlap\(s\) · 25% of clients on a weak signal/.test(wlp) && await p.$eval('#p-wlan', (e) => e.getAttribute('data-go')) === 'h3c-wireless.html', 'the wireless panel: ' + wlp.slice(0, 200));
+  const wla = await p.$$eval('#att .act', (L) => L.filter((a) => /Wireless · /.test(a.textContent)).map((a) => a.textContent).join('\n'));
+  ok(/AP-03 is not running on the controller/.test(wla) && /Check its PoE switch port and cabling/.test(wla), 'wireless findings with what to do on the attention list');
+  ok(!/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wlp + wla + await p.content()) && !(await p.evaluate(() => window.__xss)), 'no client identity, no markup');
+  WLX.cleanup(); WLX = await wlan({ configured: false }); await back();
+  ok(/No H3C wireless controller yet/.test(await p.textContent('#p-wlan')) && !/Wi-Fi APs up/.test(await p.$eval('#kp', (e) => e.innerText)), 'wireless not connected: what to connect, no tile');
+  WLX.cleanup();
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

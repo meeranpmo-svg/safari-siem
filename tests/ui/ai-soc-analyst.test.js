@@ -42,8 +42,10 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   const BWQ = []; const ch = { query: async (sql) => { const t = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; BWQ.push(t); return (BWR[t] || []).map((x) => Object.assign({}, x)); } };
   // Dynamics 365 performance through the real engine (synthetic telemetry), for the card and the copilot's dynamics_performance tool
   const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
+  // H3C Wireless through the real engine over the simulated WX controller (synthetic) - for the card and the copilot's wireless_status tool
+  const { wlan } = require('./wlan-stub'); let WLX = await wlan(), WLOFF = null;
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -52,6 +54,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
+    if (u.pathname === '/api/soc/netops/h3c-wlan') return (WLOFF || WLX).get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/soc/usecases') return json(200, UCV());
     if (u.pathname === '/api/soc/fortimanager/fleet') return json(200, FLEET);
@@ -119,6 +122,15 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('dp1', 'dynamics_performance', {})]), say('PayrollReport is slow for everyone (p95 9,000 ms against 2,000 ms) - its query costs most; ask the partner to trace it.')];
     await p.click('[data-dpq="why"]');
     ok(await wait(p, () => /PayrollReport is slow for everyone/.test(document.getElementById('chat').textContent) && /read: dynamics_performance/.test(document.getElementById('chat').textContent)), 'Why is Dynamics slow? answered from dynamics_performance');
+    // Wireless: the card (status, the security side: rogue radios, open SSIDs, the AP that dropped off; findings with what to do - client
+    // counts only, no markup) and a one-click question answered from the copilot's read-only wireless_status tool
+    ok(await wait(p, () => !document.getElementById('wlc').hidden && /AP\(s\) up/.test(document.getElementById('wlb').textContent)), 'the wireless card');
+    const wlb = await p.textContent('#wlb');
+    ok(/5 of 6 AP\(s\) up · 16 client\(s\) · 2 co-channel overlap\(s\) · 25% on a weak signal/.test(wlb) && /1 rogue \/ foreign radio\(s\) seen near our APs · 0 open SSID\(s\) · 1 AP\(s\) dropped off: AP-03/.test(wlb) && /AP-03 is not running/.test(wlb), 'status and security: ' + wlb.slice(0, 260));
+    ok(!/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wlb) && !(await p.evaluate(() => window.__xss)) && (await p.$$('[data-wlq]')).length === 4, 'no client identity, no markup; four questions');
+    script = [turn([use('wl1', 'wireless_status', {})]), say('One rogue radio is near AP-04 on channel 11; no SSID is open. AP-03 has dropped off - check its PoE port.')];
+    await p.click('[data-wlq="rogue"]');
+    ok(await wait(p, () => /One rogue radio is near AP-04/.test(document.getElementById('chat').textContent) && /read: wireless_status/.test(document.getElementById('chat').textContent)), 'Are there rogue access points? answered from wireless_status');
     // a draft
     script = [turn([use('d1', 'get_alert', { id: a1.id })]), say('AI DRAFT - review before use\nINCIDENT REPORT\nSummary: brute force then success for dave (' + a1.id + ').\nRoot cause: not yet established.')];
     await p.selectOption('#dk', 'incident_report'); await p.click('#draft');
@@ -144,6 +156,9 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     DPX.cleanup(); DPX = dynPerf({ configured: false }); await p.goto(url);
     ok(await wait(p, () => !document.getElementById('dpc').hidden && /Not connected yet/.test(document.getElementById('dpb').textContent)) && !(await p.$('[data-dpq]')), 'Dynamics performance not connected: what to connect');
     DPX.cleanup();
+    // wireless not connected: what to connect, no questions
+    WLOFF = await wlan({ configured: false }); await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('wlc').hidden && /No H3C wireless controller yet/.test(document.getElementById('wlb').textContent)) && !(await p.$('[data-wlq]')), 'wireless not connected: what to connect'); WLOFF.cleanup(); WLOFF = null;
     // viewer
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url);
     ok(await wait(p, () => /for analysts and above/.test(document.getElementById('err').textContent)), 'a viewer is refused with the reason (PDPL)');
@@ -151,7 +166,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     ok(/"h": "ai-soc-analyst.html"/.test(nav) && / ai-soc-analyst\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(/aisoc: 'ai-soc-analyst\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-menu.js'), 'utf8')) && /aisoc: 'ai-soc-analyst\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-early.js'), 'utf8')), 'the old portal\'s "AI SOC Analyst" opens this page');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
-  } finally { await browser.close(); srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await browser.close(); srv.close(); fs.rmSync(dir, { recursive: true, force: true }); WLX.cleanup(); }
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n);
   process.exit(bad ? 1 : 0);
 })().catch((x) => { console.error(x); process.exit(1); });

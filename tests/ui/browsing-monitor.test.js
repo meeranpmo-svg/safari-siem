@@ -41,6 +41,8 @@ const mkDp = (W) => { const a = fakeApi({ realRanks: true }), d = path.join(dpDi
 const dpApi = mkDp(dpW), dpApiAll = mkDp(dpAll), dpNone = mkDp(dpW);
 const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
 
+// H3C Wireless through the real engine over the simulated WX controller (synthetic: AP-05 5 GHz busy at 82 %, 25 % of clients weak)
+const { wlan } = require('./wlan-stub'); let WLX = null;
 (async () => {
   const srv = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x'), u = url.pathname, json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -50,6 +52,7 @@ const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
       const ctx = { query: Object.fromEntries(url.searchParams), body: b ? JSON.parse(b) : {}, role: ROLE, user: ROLE + '.syn', path: u, ok: (x) => { out = [200, x]; return out; }, fail: (s, m) => { out = [s, { error: m }]; return out; },
         need: (r) => { if ((RANK[ROLE] || 0) < RANK[r]) { out = [403, { error: 'requires role ' + r }]; return false; } return true; }, audit() {} };
       await routes[key](ctx); json(out[0], out[1]); }); return; }
+    if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(ROLE).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/dynamics/perf') return (DPCONF ? (DPALL ? dpApiAll : dpApi) : dpNone).call('GET', u, { role: ROLE, user: ROLE + '.syn' }).then((x) => json(x.status, x.body));
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     const f = path.join(DASH, u.replace(/^\/dashboards\//, '')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
@@ -93,6 +96,19 @@ const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
     const d2 = await p2.textContent('#dp'); ok(/YouTube\s*5\.0 GB/.test(d2) && /SD-WAN rule or traffic shaping/.test(d2) && /a second person approves/.test(d2) && !(await p2.evaluate(() => window.__xss)), 'data moved, the fix as a plan; no markup');
     await p2.click('#dp tr[data-app="YouTube"]'); ok(await wait(p2, () => /app: YouTube/.test(document.getElementById('flt').textContent)), 'an application row filters the page'); await p2.close(); DPALL = false;
     DPCONF = false; const p3 = await p.context().newPage(); await p3.goto(p.url()); ok(await wait(p3, () => /Monitoring and telemetry parameters/.test(document.getElementById('dp').textContent)), 'not connected: what to connect'); await p3.close(); DPCONF = true;
+    // Wi-Fi and the internet line: no module → no card; a busy radio → the Wi-Fi is the bottleneck; radios fine (busy threshold raised
+    // to 90 %) and two applications move all the data → the internet line, those applications listed; not connected → what to connect
+    { const q0 = await p.context().newPage(); await q0.goto(p.url()); await q0.waitForTimeout(800); ok(await q0.$eval('#wlcard', (x) => x.hidden), 'no wireless module: no card'); await q0.close(); }
+    WLX = await wlan(); let wq = await p.context().newPage(); wq.on('pageerror', (x) => errs.push(x.message)); await wq.goto(p.url());
+    ok(await wait(wq, () => /The Wi-Fi is the bottleneck/.test(document.getElementById('wlb').textContent)), 'a busy radio: the Wi-Fi is the bottleneck');
+    const w1 = await wq.textContent('#wlb');
+    ok(/16 Wi-Fi client\(s\) now/.test(w1) && /Safari-Staff 10 \(staff\) · Safari-Guest 6 \(guest\)/.test(w1) && /1 radio\(s\) busy above 70% \(busiest AP-05 5 GHz 82%\)/.test(w1) && /channel \/ power advice on H3C Wireless/.test(w1) && !/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(w1), 'clients per SSID, the busy radio, the fix: ' + w1.slice(0, 260)); await wq.close();
+    await WLX.api.call('PUT', '/api/soc/netops/h3c-wlan/settings', { role: 'admin', user: 'ada.syn', body: { busy_util_pct: 90 } });
+    wq = await p.context().newPage(); wq.on('pageerror', (x) => errs.push(x.message)); await wq.goto(p.url());
+    ok(await wait(wq, () => /the internet line is the likely bottleneck/.test(document.getElementById('wlb').textContent)), 'radios fine: the internet line');
+    const w2 = await wq.textContent('#wlb'); ok(/100% of the data in this period is from 2 application\(s\)/.test(w2) && /YouTube\s*5\.0 GB/.test(w2) && /a second person approves/.test(w2) && !(await wq.evaluate(() => window.__xss)), 'the applications that fill the line; no markup'); await wq.close();
+    WLX.cleanup(); WLX = await wlan({ configured: false }); wq = await p.context().newPage(); await wq.goto(p.url());
+    ok(await wait(wq, () => /No H3C wireless controller yet/.test(document.getElementById('wlb').textContent)), 'wireless not connected: what to connect'); await wq.close(); WLX.cleanup(); WLX = null;
     // live refresh and pause
     const before = CALLS.filter((c) => c.tag === 'bw_tot').length;
     ok(await wait(p, (b) => true, before, 100), 'tick');

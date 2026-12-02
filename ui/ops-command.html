@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -63,6 +63,8 @@
     { id: 'web', name: 'Browsing traffic', page: 'browsing-monitor.html', get: function () { return S.req('GET', '/web/browsing?hours=24'); } },
     { id: 'ucl', name: 'Detection coverage', page: 'usecase-library.html', get: function () { return S.req('GET', '/soc/usecases'); } },
     { id: 'dperf', name: 'Dynamics 365 performance', page: 'dynamics-performance.html', get: function () { return S.req('GET', '/netops/dynamics/perf'); } },
+    // the H3C wireless controller and its access points (counts only - no client identity)
+    { id: 'wlan', name: 'Wireless (H3C)', page: 'h3c-wireless.html', get: function () { return S.req('GET', '/netops/h3c-wlan'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   function on(s) { return OFF.indexOf(s.page.replace(/\.html$/, '')) < 0; }
@@ -287,6 +289,20 @@
           DP.findings.filter(function (f) { return f.sev === 'high' || f.sev === 'medium'; }).slice(0, 2).forEach(function (f) { att.push({ sev: f.sev, src: 'Dynamics 365', t: f.t, fix: f.todo, page: f.link }); }); } }
     }
 
+    // Wireless (SRC[18]): access points up, clients now, busy radios, co-channel overlaps, weak-signal share, changes waiting
+    var rw2 = R.wlan;
+    if (on(SRC[18]) && rw2 && window.zybWlan) {
+      if (!rw2.ok) { if (rw2.e && rw2.e.status !== -1) g.push(note('wlan', 'Wireless (H3C)', why(rw2.e), 'h3c-wireless.html')); }
+      else { var WS = window.zybWlan.summary(rw2.v);
+        if (!WS.configured) g.push(note('wlan', 'Wireless (H3C)', WS.note, 'h3c-wireless.html'));
+        else if (!WS.read) g.push(note('wlan', 'Wireless (H3C)', 'The controller is added but not read yet - read it on H3C Wireless.', 'h3c-wireless.html'));
+        else { var WK = WS.kpis; k.wlan = WS.tile.v; k.wlanc = WS.tile.tone; k.wlans = WS.tile.sub;
+          g.push(panel('wlan', 'Wireless (H3C)', k.wlanc, WK.aps_up + ' of ' + WK.aps + ' AP(s) up · ' + WK.clients + ' client(s)' + (WK.busy_radios ? ' · ' + WK.busy_radios + ' busy radio(s)' + (WK.busiest ? ' (busiest ' + WK.busiest.ap + ' ' + WK.busiest.band + ' ' + WK.busiest.util_pct + '%)' : '') : '') + (WK.cochannel ? ' · ' + WK.cochannel + ' co-channel overlap(s)' : '') + (WK.weak_pct != null ? ' · ' + WK.weak_pct + '% of clients on a weak signal' : '') + (WK.changes_waiting ? ' · ' + WK.changes_waiting + ' change(s) waiting' : ''), 'h3c-wireless.html'));
+          later.push(function () { var AP = WS.aps.slice().sort(function (a, b) { return b.clients - a.clients; }).slice(0, 12); if (!AP.length) return C.empty($('c-wlan'), 'No access point read');
+            C.bars($('c-wlan'), AP.map(function (a) { return a.name; }), [{ label: 'Clients', data: AP.map(function (a) { return a.state === 'up' ? a.clients : 0; }), color: C.color(WS.tone === 'bad' ? 'crit' : WS.tone === 'warn' ? 'warn' : 'acc') }], { onClick: function () { go('h3c-wireless.html'); } }); });
+          WS.findings.filter(function (f) { return f.sev === 'high' || f.sev === 'medium'; }).slice(0, 3).forEach(function (f) { att.push({ sev: f.sev, src: 'Wireless', t: f.t, fix: f.todo, page: 'h3c-wireless.html' }); }); } }
+    }
+
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -296,8 +312,8 @@
       later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
-      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '') + (k.dperf ? S.tile('Dynamics 365 p95', k.dperf, k.dperfs, k.dperfc) : '');
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []);
+      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '') + (k.dperf ? S.tile('Dynamics 365 p95', k.dperf, k.dperfs, k.dperfc) : '') + (k.wlan ? S.tile('Wi-Fi APs up', k.wlan, k.wlans, k.wlanc) : '');
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []).concat(k.wlan ? ['h3c-wireless.html'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });

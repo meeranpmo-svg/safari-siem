@@ -25,6 +25,8 @@ let DYNV = { checks: [
 let SSOCFG = { enabled: true, provider: 'ADFS', issuer: 'https://sts.synthetic.test/adfs', clientId: 'syn', hasSecret: true, requireMfa: true, defaultRole: 'viewer', roleMap: { 'SENTRA-Net': 'operator', 'SENTRA-NetAdm': 'admin', 'SENTRA-View': 'viewer' } };
 // Dynamics 365 performance through the real engine (synthetic telemetry): a form slow for everyone, one person slower
 const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf(), DPOFF = false;
+// H3C Wireless through the real engine over the simulated WX controller (synthetic); null = not installed (404)
+const { wlan } = require('./wlan-stub'); let WLX = null;
 let CONNECTED = true, WHO = { user: 'op.syn', role: 'operator' }; const POSTS = []; let FCH = [];
 const H3CFW = { kpis: { switches: 4, behind: 1, no_target: 1, open_plans: 1 }, models: [{ model: 'S5130S-28S-EI', switches: 3, releases: { R6616P01: 1, R6728: 2 }, target: 'R6728', behind: 1 }, { model: 'S6520X-30QC-EI', switches: 1, releases: { R6635: 1 }, target: null, behind: 0 }],
   plans: [{ id: 'H3FW-000001', status: 'failed', target: 'R6728', model: 'S5130S-28S-EI', names: ['SYN-ACC-A'], window: '2026-11-20T01:00', error: 'not on R6728 48 h after the upgrade: SYN-ACC-A ' + XSS }] };
@@ -46,6 +48,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/soc/usecases') return j(200, UCV());
     // browsing per firewall (synthetic): the Riyadh FortiGate lets a risky category through; Jeddah sends no web-filter log
     if (u === '/api/soc/web/browsing') return j(200, { configured: true, totals: { requests: 12000, blocked_pct: 5 }, devices: [{ device: 'fw-syn-ruh', requests: 9000, blocked: 450, risky_allowed: 30, users: 120 }, { device: 'FGT-OTHER-SYN ' + XSS, requests: 10, blocked: 0, risky_allowed: 0, users: 1 }], apps: [{ app: 'YouTube' }, { app: 'Teams' }] });
+    if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/dynamics/perf') return DPOFF ? j(404, { error: 'not here' }) : DPX.get(WHO.role).then((r) => j(r.status, r.body));
     if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
     if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
@@ -132,6 +135,16 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     DPX.cleanup(); DPX = dynPerf({ configured: false }); p = await open(); await p.waitForSelector('#dpc:not([hidden])');
     ok(/Not connected yet/.test(await p.textContent('#dpc')) && /Monitoring and telemetry parameters/.test(await p.textContent('#dpc')) && !/Dynamics 365 p95/.test(await p.$eval('#kp', (e) => e.innerText)), 'Dynamics performance not connected: what to connect'); await p.close();
     DPOFF = true; DPX.cleanup();
+    // Wireless (H3C): no engine → no card; connected and read → the tile, the controller, APs up per AP group, busiest radio, overlaps,
+    // weak share, rogue count, findings - client counts only; not connected → what to connect, no tile
+    p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#wlc', (x) => x.hidden) && !/Wi-Fi APs up/.test(await p.$eval('#kp', (e) => e.innerText)), 'no wireless engine: no card, no tile'); await p.close();
+    WLX = await wlan(); p = await open(); await p.waitForSelector('#wlc:not([hidden])'); await p.waitForFunction(() => /AP group/.test(document.getElementById('wl').textContent));
+    const wlt = await p.textContent('#wl');
+    ok(/Wi-Fi APs up 5 \/ 6 16 client\(s\) now/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the Wi-Fi tile');
+    ok(/WX2880X-SYN/.test(wlt) && /5 of 6 AP\(s\) up · 16 client\(s\) \(10 staff, 6 guest\)/.test(wlt) && /2 co-channel overlap\(s\)/.test(wlt) && /25% of clients on a weak signal/.test(wlt) && /1 foreign \/ rogue radio\(s\)/.test(wlt) && /AP-05 5 GHz ch 149 · 82%/.test(wlt) && /AP-03 is not running/.test(wlt), 'the wireless card: ' + wlt.slice(0, 260));
+    ok(/office\s*2 \/ 3/.test(wlt) && !/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wlt) && !(await p.evaluate(() => window.__xss)), 'APs up per AP group; no client identity, no markup'); await p.close();
+    WLX.cleanup(); WLX = await wlan({ configured: false }); p = await open(); await p.waitForSelector('#wlc:not([hidden])');
+    ok(/No H3C wireless controller yet/.test(await p.textContent('#wl')) && !/Wi-Fi APs up/.test(await p.$eval('#kp', (e) => e.innerText)), 'wireless not connected: what to connect, no tile'); await p.close(); WLX.cleanup(); WLX = null;
     const keepDyn = DYNV; DYNV = null; p = await open(); await p.waitForTimeout(800); ok(await p.$eval('#dync', (x) => x.hidden) && !/Dynamics 365/.test(await p.$eval('#kp', (e) => e.innerText)), 'no Dynamics check: no card, no tile'); await p.close(); DYNV = keepDyn;
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.waitForTimeout(600); ok(await p.$eval('#ssoc', (x) => x.hidden), 'a viewer: no sign-in card (neither is readable)'); await p.close();
     CONNECTED = false; p = await open(); ok(/Nothing connected yet/.test(await p.textContent('#none')) && /connect FortiManager/.test(await p.textContent('#none')), 'nothing connected: where to connect'); await p.close();

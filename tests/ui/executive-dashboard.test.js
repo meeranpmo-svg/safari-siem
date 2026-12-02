@@ -44,6 +44,8 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
   let WHO = { user: 'syed', role: 'admin' };
   // Dynamics 365 (ERP) through the real Dynamics 365 Performance engine over SYNTHETIC telemetry; off (404) by default
   const { dynPerf } = require('./dynperf-stub'); const DPS = { forms: dynPerf(), everything: dynPerf({ everything: true }), none: dynPerf({ configured: false }) }; let DPM = null;
+  // H3C Wireless through the real engine over the simulated WX controller (synthetic); WLX null = not installed (404)
+  const { wlan } = require('./wlan-stub'); let WLX = null;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -52,6 +54,7 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
       req.pipe(up); return;
     }
+    if (u.pathname === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPM ? DPS[DPM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
@@ -99,6 +102,14 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
     ok(okk && /slowest screens \(p95\) · normally 1\.5 s/.test(dtx) && /against the normal/.test(dtx) && /screens opened in 24 h/.test(dtx) && /Everything is slower than its own normal at once/.test(dtx), 'everything slower: seconds, x normal, where, who acts: ' + dtx.slice(0, 220));
     ok(!/nora\.syn|omar\.syn|sara\.syn/.test(dtx) && !(await r.evaluate(() => window.__xss)) && (await r.$$('#dp .att a')).length >= 1, 'findings to act on; no person, no markup'); await r.close();
     [r, okk] = await dpPage('forms', 'Who acts: the Dynamics partner'); ok(okk && /One form is slow for everyone/.test(await r.textContent('#dp')), 'one form: the Dynamics partner acts'); await r.close(); DPM = null;
+    // Wi-Fi experience: no module → no card; not connected → not measured; read → availability, staff / guest devices, good-signal share,
+    // who acts, the top issues - counts only, no markup
+    const wlPage = async (re) => { const w = await ctx.newPage(); w.on('pageerror', (x) => errs.push(x.message)); await w.goto(url); const okw = await wait(w, (x) => new RegExp(x).test((document.getElementById('wl') || {}).textContent || ''), re); return [w, okw]; };
+    { const w0 = await ctx.newPage(); await w0.goto(url); await w0.waitForTimeout(800); ok(!(await w0.isVisible('#wlcard')), 'no wireless module: no card'); await w0.close(); }
+    WLX = await wlan({ configured: false }); let [w, okw] = await wlPage('Not measured yet'); ok(okw && /No H3C wireless controller yet/.test(await w.textContent('#wl')), 'not connected: not measured, nothing invented'); await w.close(); WLX.cleanup();
+    WLX = await wlan(); [w, okw] = await wlPage('access points available'); const wx = await w.textContent('#wl');
+    ok(okw && /5 of 6 · 83%\s*access points available/.test(wx) && /10\s*staff devices now/.test(wx) && /6\s*guest devices now/.test(wx) && /75%\s*devices with a good signal/.test(wx) && /Who acts: the IT network team/.test(wx) && /AP-03 is not running/.test(wx), 'availability, staff / guest, good signal, who acts, issues: ' + wx.slice(0, 260));
+    ok(!/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wx) && !(await w.evaluate(() => window.__xss)) && /not measured yet - today's share only/.test(wx), 'no client identity, no markup; no invented baseline'); await w.close(); WLX.cleanup(); WLX = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); await e.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n);

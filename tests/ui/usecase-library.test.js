@@ -29,9 +29,12 @@ const BWM = require(path.join(SIEM, 'engine/soc/browsing'));
 const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1500, blk: 75, users: 40, devices: 44, sites: 300, last5: 9 }],
   bw_risky: [{ cat: 'Phishing ' + XSS, site: 'login-syn.example', blk: 12, ok: 3, u: 2 }], bw_new: [{ site: 'new-saas.example', first: '2026-10-31 14:00:00', n: 60, u: 9, cat: 'Business' }], bw_users: [{ who: 'nora.syn', n: 1 }] };
 const bwCh = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]] || []).map((x) => Object.assign({}, x)) };
+// H3C Wireless through the real engine over the simulated WX controller (synthetic); WLX null = not installed (404)
+const { wlan } = require('./wlan-stub'); let WLX = null;
 (async () => {
   const srv = http.createServer((q, r) => { const u = q.url.split('?')[0], j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
     if (u === '/dashboards/whoami.json') return j(200, { user: 'vera.syn', role: 'viewer' });
+    if (u === '/api/soc/netops/h3c-wlan') return MISSING || !WLX ? j(404, { error: 'not found' }) : WLX.get('viewer').then((x) => j(x.status, x.body));
     if (u === '/api/soc/netops/dynamics/perf') return MISSING ? j(404, { error: 'not found' }) : dpApi.call('GET', '/api/soc/netops/dynamics/perf', { role: 'viewer', user: 'vera.syn' }).then((x) => j(x.status, x.body));
     if (u === '/api/soc/web/browsing') return MISSING ? j(404, { error: 'not found' }) : BWM.model(bwCh, 'siem', BWM.options({ hours: 24 }, NOW, false), false).then((m) => j(200, m));
     if (u === '/api/soc/soc/usecases') return MISSING ? j(404, { error: 'not found' }) : j(200, U.buildUseCases({ rules: WF ? rules.concat(WFR) : rules, alerts, sources, playbooks: PB, analytics, now: NOW }));
@@ -72,6 +75,14 @@ const bwCh = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]
     const dp = (await p.$eval('#dp', (e) => e.innerText)).replace(/\s+/g, ' ');
     ok(/People slower than usual 1/.test(dp) && /Slow queries 2/.test(dp) && /Particular forms are slow for everyone|Everything is slower/.test(dp) && /A form is slower than its own normal[^:]*: PayrollReport/.test(dp) && /A heavy batch job runs during business hours: Payroll calculation/.test(dp) && !/nora\.syn|omar\.syn|sara\.syn/.test(dp) && !(await p.evaluate(() => window.__xss)), 'where it sits, the findings, counts; no person, no markup: ' + dp.slice(0, 300));
     ok(!!(await p.$('#dp a[href="dynamics-performance.html"]')) && !!(await p.$('#dp a[href="dynamics-diagnosis.html"]')), 'links to both Dynamics pages');
+    // Wireless: no module → no card; read → APs up, clients (staff / guest), rogue radios, open SSIDs, findings, and the honest line that
+    // no use case reads the wireless controller's logs yet; not connected → what to connect
+    await p.waitForTimeout(300); ok(await p.$eval('#wlc', (x) => x.hidden), 'no wireless module: no card');
+    WLX = await wlan(); await p.goto(url); ok(await wait(p, () => /APs up/.test(document.getElementById('wl').textContent)), 'the wireless card');
+    const wlx = (await p.$eval('#wl', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/APs up 5 \/ 6 1 down/.test(wlx) && /Clients 16 10 staff · 6 guest/.test(wlx) && /Rogue \/ foreign radios 1/.test(wlx) && /Open SSIDs 0/.test(wlx) && /AP-03 is not running/.test(wlx) && /no use case yet/.test(wlx) && /rogue AP, client authentication failures/.test(wlx), 'APs, clients, rogue, open SSIDs, findings, no use case yet said: ' + wlx.slice(0, 300));
+    ok(!/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wlx) && !(await p.evaluate(() => window.__xss)), 'no client identity, no markup');
+    WLX.cleanup(); WLX = await wlan({ configured: false }); await p.goto(url); ok(await wait(p, () => /No H3C wireless controller yet/.test(document.getElementById('wl').textContent)), 'wireless not connected: what to connect'); WLX.cleanup(); WLX = null;
     MISSING = true; await p.goto(url); ok(await wait(p, () => /run the platform update/.test(document.getElementById('err').textContent)), 'an engine without the module says to update'); MISSING = false;
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "usecase-library.html"') && / usecase-library\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
