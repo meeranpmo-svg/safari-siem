@@ -35,7 +35,9 @@ function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], si
   return f; }
 function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || []; if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
 (async () => {
+  const SIDEN = {};
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (req.method === 'GET' && /^\/api\/soc\/(soc\/usecases|web\/browsing)$/.test(u.pathname)) SIDEN[u.pathname] = (SIDEN[u.pathname] || 0) + 1;
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, fleet());
     if (u.pathname === '/api/soc/netops/h3c-wlan') return WLNONE ? WLNONE.get(WHO.role).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
@@ -111,7 +113,10 @@ function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || 
     await p.click('#fr button[data-sw]'); await p.waitForSelector('#sw:not([hidden])'); await p.waitForSelector('#drawer:not([hidden])');
     ok(/GE1\/0\/1/.test(await p.textContent('#drawer h2')), 'Open goes to the switch and the port');
     ok(!(await p.evaluate(() => window.PWN)), 'a hostile port description stays text'); await p.click('#dx');
+    const side0 = JSON.stringify(SIDEN);
     const V2 = VIEW('hq-fl2-acc'); await p.click('#back'); await p.waitForSelector('#fleet:not([hidden])');
+    // performance: Back to the fleet redraws the side cards from what was read (kept 5 minutes), it does not read them again
+    await p.waitForTimeout(600); ok(JSON.stringify(SIDEN) === side0 && Object.keys(SIDEN).length === 2, 'Back: use cases and browsing not read again (kept 5 minutes): ' + side0 + ' → ' + JSON.stringify(SIDEN));
     await p.click('.swc[data-sw="hq-fl2-acc"]'); await p.waitForSelector('#sw:not([hidden])');
     ok((await p.$$('#panel .pt')).length === V2.ports.length && (await p.$$('#panel .pt.adm')).length >= 1 && (await p.$$('#panel .pt.ul')).length >= 2, 'front panel: every port, shut down and uplinks marked');
     ok(/HQ-FL2-ACC/.test(await p.textContent('#h1')) && /CPU 87%/.test(await p.textContent('#sfind')), 'switch header and findings');

@@ -93,7 +93,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   var $ = function (i) { return document.getElementById(i); }, F = null, S = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
   var can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; }, FILTER = { site: '', kind: '' }, TAB = 'ports', PORT = null, C = function () { return window.zybCharts; };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = m === 'GET' ? 45000 : 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says what happened */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
     x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
   function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + (f && FILTER.kind === f ? ' on' : '') + '"' + (f != null ? ' data-f="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
@@ -121,7 +121,11 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   // browsing per FortiGate (GET /web/browsing?hours=24 → devices): requests, blocked, risky let through (a web-filter policy gap),
   // the switch ports each FortiGate hangs off (LLDP, from the fleet), and the applications that use the uplinks most - counts only
   var BW = null;
-  function loadBw() { req('GET', '/web/browsing?hours=24').then(function (j) { BW = j; drawBw(); }, function () { BW = null; $('bws').hidden = true; /* not on this SIEM yet: no card */ }); }
+  // the side cards (browsing, Dynamics 365, use cases, wireless, firmware) are kept for 5 minutes: opening a switch and coming
+  // Back to the fleet redraws them from what was read instead of reading every heavy aggregate again; a firmware write re-reads
+  var SIDE_MS = 300000, SIDEAT = {};
+  function fresh(k) { return SIDEAT[k] && Date.now() - SIDEAT[k] < SIDE_MS; }
+  function loadBw() { if (fresh('bw') && BW) return drawBw(); req('GET', '/web/browsing?hours=24').then(function (j) { BW = j; SIDEAT.bw = Date.now(); drawBw(); }, function () { BW = null; $('bws').hidden = true; /* not on this SIEM yet: no card */ }); }
   function gb(b) { b = Number(b || 0); return b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB'; }
   function drawBw() {
     if (!BW) { $('bws').hidden = true; return; } $('bws').hidden = false;
@@ -140,7 +144,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   // once: the switch findings that could slow a path (errors, flaps, full uplinks, CPU, unreachable) to rule in or out; one person:
   // their PC and the access port they use (who: Dynamics 365 Performance, operators); one form: not the network
   var DPS = null, SUSPECT = /error|flap|uplink|utili|topology change|moving between ports|not reachable|linked at|crc|discard|cpu|\d+%/i;
-  function loadDp() { if (!window.zybDynPerf) { $('dps').hidden = true; return; } window.zybDynPerf.load().then(function (v) { DPS = window.zybDynPerf.summary(v); drawDp(); }); }
+  function loadDp() { if (!window.zybDynPerf) { $('dps').hidden = true; return; } if (fresh('dp')) return drawDp(); window.zybDynPerf.load().then(function (v) { DPS = window.zybDynPerf.summary(v); if (DPS) SIDEAT.dp = Date.now(); drawDp(); }); }
   function drawDp() {
     var u = DPS; if (!u) { $('dps').hidden = true; return; } $('dps').hidden = false;
     var links = '<p class="sm"><a href="dynamics-performance.html">Dynamics 365 Performance →</a> · <a href="dynamics-diagnosis.html">Dynamics 365 Slowness - Fix →</a></p>';
@@ -155,7 +159,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
     $('dp').innerHTML = '<p class="sm"><span class="pill ' + esc(u.tone === 'bad' ? 'high' : u.tone === 'warn' ? 'medium' : u.tone === 'ok' ? 'ok' : '') + '">' + esc(u.state) + '</span> ' + esc(u.sentence) + '</p>'
       + '<p class="sm mut">' + esc('p95 form load ' + (K.p95_ms != null ? n(K.p95_ms) + ' ms' : '–') + (K.p95_normal != null ? ' (normally ' + n(K.p95_normal) + ' ms)' : '') + ' · ' + K.slow_forms + ' slow form(s) · ' + K.users_slower + ' person(s) slower than usual') + '</p>' + local + links;
   }
-  function loadUc() { req('GET', '/soc/usecases').then(function (j) { UC = j; drawUc(); }, function () { UC = null; $('ucs').hidden = true; /* not on this SIEM yet: no card */ }); }
+  function loadUc() { if (fresh('uc') && UC) return drawUc(); req('GET', '/soc/usecases').then(function (j) { UC = j; SIDEAT.uc = Date.now(); drawUc(); }, function () { UC = null; $('ucs').hidden = true; /* not on this SIEM yet: no card */ }); }
   function drawUc() {
     var L = UC ? (UC.usecases || []).filter(function (u) { return u.status !== 'disabled' && (u.source === 'switch' || (u.src_types || []).indexOf('h3c') >= 0); }) : [];
     if (!L.length) { $('ucs').hidden = true; return; } $('ucs').hidden = false;
@@ -168,9 +172,10 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   }
   // the wireless access points on the switches' ports (engine: h3c.js apLinks over the H3C Wireless view): an AP down next to a port
   // that is down / taking errors / flapping → check the port and cable (PoE); a down AP on a clean port → the AP or the controller
+  var WLV = null;
   function drawWl() {
     var W = F && F.wireless, link = ' <a class="sm" href="h3c-wireless.html">H3C Wireless →</a>';
-    if (!W) { if (!window.zybWlan) { $('wls').hidden = true; return; } window.zybWlan.load().then(function (v) { var u = window.zybWlan.summary(v); if (!u || u.configured) { $('wls').hidden = true; return; } $('wls').hidden = false; $('wl').innerHTML = '<div class="empty">' + esc(u.note) + '</div>' + link; }); return; }
+    if (!W) { if (!window.zybWlan) { $('wls').hidden = true; return; } (fresh('wl') ? Promise.resolve(WLV) : window.zybWlan.load().then(function (v) { WLV = v; if (v) SIDEAT.wl = Date.now(); return v; })).then(function (v) { var u = window.zybWlan.summary(v); if (!u || u.configured) { $('wls').hidden = true; return; } $('wls').hidden = false; $('wl').innerHTML = '<div class="empty">' + esc(u.note) + '</div>' + link; }); return; }
     $('wls').hidden = false; var Sm = W.summary || {};
     var rows = W.items.slice().sort(function (a, b) { return (a.state === 'up') - (b.state === 'up') || a.name.localeCompare(b.name); });
     $('wl').innerHTML = '<p class="sm">' + esc(Sm.up + ' of ' + Sm.aps + ' AP(s) up · ' + Sm.on_ports + ' seen on a switch port · ' + Sm.clients + ' client(s)') + link + '</p>'
@@ -384,7 +389,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
     fwSel();
   }
   function fwSel() { var n = Object.keys(FSEL).length, b = $('fwplan'), c = $('fwselc'); if (b) b.disabled = !n; if (c) c.textContent = n ? n + ' selected' : 'tick switches of one model'; }
-  function loadFw() { return req('GET', '/netops/h3c/firmware').then(function (j) { FW = j; drawFw(); }, function (e) { $('fw').innerHTML = '<div class="empty">' + esc(e.status === 404 ? 'Firmware plans are not on this server yet - run the platform update.' : e.message) + '</div>'; }); }
+  function loadFw() { return req('GET', '/netops/h3c/firmware').then(function (j) { FW = j; SIDEAT.fw = Date.now(); drawFw(); }, function (e) { $('fw').innerHTML = '<div class="empty">' + esc(e.status === 404 ? 'Firmware plans are not on this server yet - run the platform update.' : e.message) + '</div>'; }); }
   function fwForm() {
     var ids = Object.keys(FSEL), first = FW.switches.filter(function (x) { return x.id === ids[0]; })[0] || {};
     $('fwform').innerHTML = '<div class="card" style="margin:10px 0"><h3>Plan an upgrade <span class="c">' + esc(ids.length) + ' switch(es)' + (first.model ? ', ' + esc(first.model) : '') + '</span></h3><div class="flt">'
@@ -409,7 +414,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
       req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwdone')) + '/done', { note: nt }).then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); return; }
     if (t.hasAttribute('data-fwchk')) { t.disabled = true; req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwchk')) + '/verify').then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); }
   });
-  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); drawFgt(); drawWl(); loadFw(); loadUc(); loadBw(); loadDp(); }, function (e) {
+  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); drawFgt(); drawWl(); if (fresh('fw') && FW) drawFw(); else loadFw(); loadUc(); loadBw(); loadDp(); }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The H3C Switch Manager is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function openSwitch(id, keep) { return req('GET', '/netops/h3c/switches/' + encodeURIComponent(id)).then(function (j) { S = j; if (!keep) { TAB = 'ports'; PORT = null; $('drawer').hidden = true; $('tsr').innerHTML = 'Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.'; $('ans').innerHTML = ''; }
     $('fleet').hidden = true; $('sw').hidden = false; $('back').hidden = false; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); drawSwitch(); if (keep && PORT && !$('drawer').hidden) drawer(PORT); }, say); }
