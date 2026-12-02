@@ -148,3 +148,15 @@ test('AI M365 Administrator: tools by role, injected rule names stay data, a pro
   assert.equal((await call(api, 'POST', '/ask', AN, { question: 'anything?' })).status, 403, 'asking needs operator');
   assert.ok(api.audits.some((x) => x.action === 'm365.mailadmin.ask'));
 });
+
+test('the first automatic read after a start: soon when the last read is old or missing, else when the interval is up', () => {
+  // from the field: the first read waited a full hour after every engine start, so an engine restarted by each update never read
+  const H = 3600000, N = Date.parse('2026-12-02T10:00:00Z');
+  assert.equal(MA.firstDelay(null, N, H), 90000, 'never read: in 90 s');
+  assert.equal(MA.firstDelay(N - 2 * H, N, H), 90000, 'older than the interval: in 90 s');
+  assert.equal(MA.firstDelay(N - H, N, H), 90000, 'exactly one interval old: in 90 s');
+  assert.equal(MA.firstDelay(N - 20 * 60000, N, H), 40 * 60000, 'read 20 min ago: in the 40 min left');
+  assert.equal(MA.firstDelay(N - H + 30000, N, H), 90000, 'never sooner than 90 s');
+  assert.equal(MA.firstDelay(N + 5 * 60000, N, H), 90000, 'a read time in the future (clock moved back): read soon');
+  assert.equal(MA.firstDelay(NaN, N, H), 90000);
+});

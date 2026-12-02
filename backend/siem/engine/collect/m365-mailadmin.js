@@ -314,7 +314,17 @@ function createMailAdmin({ config, state, log, now, fetchImpl, sdk, search } = {
     return { answer: final || 'Stopped after 7 steps; ask a narrower question.', proposed, injection_signals: [...new Set(flags)] };
   }
   const tick = guard('m365.mailadmin.read', async () => { try { readCred(); } catch (e) { return; /* Microsoft 365 not connected: nothing to read */ } await read(null); });
-  return { view, read, propose, decide, done, ask, aiStatus, tick, toolsFor, actions: () => actC.all(), get: (id) => actC.get(id) };
+  const lastAt = () => { const x = snapC.get('snap'); const t = x && Date.parse(x.at || ''); return Number.isFinite(t) ? t : null; };
+  return { view, read, propose, decide, done, ask, aiStatus, tick, toolsFor, lastAt, actions: () => actC.all(), get: (id) => actC.get(id) };
+}
+
+// when the first automatic read runs after the engine starts. From the field: it waited a full interval (60 min) after every
+// start, and an engine restarted by each update never read at all - "M365 email administration has to be synced". Now: 90 s
+// after the start when the last read is older than the interval (or there is none), else when the interval since it is up.
+const FIRST_MIN_MS = 90000;
+function firstDelay(lastAt, now, everyMs) {
+  if (!Number.isFinite(lastAt) || now - lastAt >= everyMs || lastAt > now) return FIRST_MIN_MS;
+  return Math.max(FIRST_MIN_MS, everyMs - (now - lastAt));
 }
 
 function register(api, deps) {
@@ -346,9 +356,12 @@ function register(api, deps) {
   api.route('POST', `${P}/m365/mailadmin/actions/:id/done`, wrap(deps, 'operator', (ctx) => { const a = X.done(id(ctx), ctx.body, who(ctx)); audit(ctx, 'm365.mailadmin.action.done', a.id, { action: a.action }); return a; }));
   api.route('POST', `${P}/m365/mailadmin/ask`, wrap(deps, 'operator', async (ctx) => { const r = await X.ask(ctx.body, who(ctx)); audit(ctx, 'm365.mailadmin.ask', 'ai-m365-admin', { proposed: r.proposed, injection_signals: r.injection_signals.length }); return r; }));
   if (cfg.m365 && cfg.m365.mailadmin !== false && !deps.noTimers && !deps.m365MailAdmin) {
-    const loop = () => { const t = setTimeout(async () => { try { await X.tick(); } finally { loop(); } }, Math.max(15, Number(cfg.m365.mailadmin_poll_min) || 60) * 60000); if (t.unref) t.unref(); };
-    loop();
+    const every = Math.max(15, Number(cfg.m365.mailadmin_poll_min) || 60) * 60000;
+    const loop = (ms) => { const t = setTimeout(async () => { try { await X.tick(); } finally { loop(every); } }, ms); if (t.unref) t.unref(); };
+    let first = FIRST_MIN_MS;
+    try { first = firstDelay(X.lastAt(), Date.now(), every); } catch (e) { (log.warn || (() => {}))('m365 mail admin: last read time not readable - reading in 90 s', { err: e.message }); }   // once per start
+    loop(first);
   }
 }
 
-module.exports = { register, createMailAdmin, analyse, ruleFlags, readMail, READ, ACT, ACTIONS };
+module.exports = { register, createMailAdmin, analyse, ruleFlags, readMail, firstDelay, READ, ACT, ACTIONS };
