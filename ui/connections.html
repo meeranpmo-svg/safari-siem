@@ -973,7 +973,8 @@
      // an H3C wireless controller (EWP-WX2880X and the WX family, Comware 7 WLAN): a read-only SSH login is enough - APs, radios,
      // channels, power, utilisation, clients (counted, never kept), SSIDs, neighbour signal for the heat map; its SSH host key is
      // confirmed here before anything is read. The change account (approved changes only) is set on H3C Wireless → Settings.
-     extras:[{act:'sshlogin',label:'Add SSH login',icon:'key',role:'admin',when:function(r){return !r.ssh;}},{act:'hostkey',label:'Confirm host key',icon:'fingerprint',role:'admin',when:function(r){return r.ssh&&!r.hostkey;}}],
+     extras:[{act:'sshlogin',label:'Add SSH login',icon:'key',role:'admin',when:function(r){return !r.ssh;}},{act:'hostkey',label:'Confirm host key',icon:'fingerprint',role:'admin',when:function(r){return r.ssh&&!r.hostkey;}},
+       {act:'syncnow',label:'Sync now',icon:'refresh',role:'operator',when:function(r){return r.ssh&&r.hostkey;}}],
      load:function(){return req(this.api,'GET','/netops/h3c-wlan').then(function(v){if(!v||!v.configured)return [];return (v.controllers||[]).map(function(c){
        var errs=c.error?[c.error]:!c.ssh?['no SSH login - press Add SSH login']:!c.hostkey?['SSH host key not trusted yet - press Confirm host key']:[];
        return {id:c.id,name:c.name,ssh:!!c.ssh,hostkey:!!c.hostkey,ip:c.ip,info:'Comware WLAN · '+(c.ip||'')+(c.site?' · '+c.site:'')+' · '+(c.ssh?'SSH read-only'+(c.hostkey?' (host key trusted)':' (host key NOT trusted)'):'no SSH')+(c.write_login?' · change account set':'')+(c.at?' · '+((v.kpis||{}).aps||0)+' APs, '+((v.kpis||{}).clients||0)+' clients':''),cred:!!c.ssh,last:c.at||errs.length?{at:c.at||Date.now(),errors:errs}:null};});});},
@@ -1006,6 +1007,8 @@
      cur:function(id){return this.load().then(function(L){return L.filter(function(x){return x.id===id;})[0]||null;});},
      extra:function(act,id){var self=this;return self.cur(id).then(function(c){if(!c)throw new Error('controller not found');
        if(act==='hostkey')return self.trust(id,c.ip).then(toast);
+       // a full sync: every 'display wlan' table read again now (it also runs by itself every 10 minutes)
+       if(act==='syncnow'){toast('Syncing '+c.name+' - reading every AP, radio, SSID and client count (up to a few minutes)');return self.read(id).then(toast,function(e){toast('Sync failed: '+e.message);});}
        openForm('Add the SSH login - '+c.name,'A read-only local user on the controller (Comware 7: local-user zyb-ro class manage · service-type ssh · authorization-attribute user-role network-operator). Only "display wlan ..." commands from a fixed list are ever sent. Stored on the SIEM, encrypted, never shown again. Next, the controller\'s SSH host key is shown to you to confirm.',
          [{k:'ssh_user',label:'SSH read-only user',placeholder:'zyb-ro',required:true},{k:'ssh_password',label:'SSH password',type:'password',required:true}],function(v){
            if(!/^[A-Za-z0-9._@\\-]{1,64}$/.test(v.ssh_user||''))throw new Error('SSH user: letters, digits . _ @ -');if(!v.ssh_password)throw new Error('SSH password: needed');
