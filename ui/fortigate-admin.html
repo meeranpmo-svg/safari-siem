@@ -51,7 +51,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
   var $ = function (i) { return document.getElementById(i); }, V = null, D = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
   var FILTER = '', TAB = 'rules', RF = '', RQ = '';
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = m === 'GET' ? 45000 : 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
     x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
   function tile(l, v, s, c, f) { return '<div class="t ' + (c || '') + (f && FILTER === f ? ' on' : '') + '"' + (f ? ' data-f="' + esc(f) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
@@ -319,7 +319,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
   // (the Microsoft service or the network path), each FortiGate's CPU / memory and SD-WAN members down or out of SLA from the
   // fleet already on the page, and SSL deep inspection (checked on Dynamics 365 Slowness - Fix, which proposes the exemption)
   var DP = null;
-  function loadDp() { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/dynamics/perf'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+  function loadDp() { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/dynamics/perf'); x.withCredentials = true; x.timeout = 45000; x.zybQuiet = true;
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not readable: no card */ } DP = x.status === 200 && j ? j : null; drawDp(); };
     x.onerror = x.ontimeout = function () { DP = null; drawDp(); /* the engine did not answer: the fleet still works */ }; x.send(); }
   function drawDp() {
@@ -361,7 +361,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
   // API certificate, so a renewed certificate shows as a certificate error in the FortiGate's own read until it is re-pinned
   // (Integration Hub → Re-pin certificate). A FortiGate no scan covers can be added to the scans (operator).
   var CERTS = null, CST = { valid: ['valid', 'ok'], 'renew-due': ['renew due', 'medium'], expiring: ['expiring', 'high'], expired: ['expired', 'high'], unreachable: ['not reachable', 'low'], 'not-scanned': ['not scanned yet', 'low'] };
-  function loadCerts() { var x = new XMLHttpRequest(); x.open('GET', '/api/itam/certs'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+  function loadCerts() { var x = new XMLHttpRequest(); x.open('GET', '/api/itam/certs'); x.withCredentials = true; x.timeout = 45000; x.zybQuiet = true;
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not readable: no card */ } CERTS = x.status === 200 && j ? j : (x.status === 403 ? { refused: true } : null); drawCerts(); if (D && !$('dev').hidden) drawDevCert(); };
     x.onerror = x.ontimeout = function () { CERTS = null; drawCerts(); /* the certificate module did not answer: the fleet still works */ }; x.send(); }
   function certOf(d) { if (!CERTS || !CERTS.endpoints) return null; var keys = [d.ip, d.host, d.name].filter(Boolean).map(function (k) { return String(k).toLowerCase(); });

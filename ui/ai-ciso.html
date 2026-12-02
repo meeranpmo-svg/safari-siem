@@ -107,7 +107,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
   function ago(t){if(!t)return 'never';var s=Math.max(0,(Date.now()-t)/1000);return s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' d ago';}
   function hours(h){return h==null?'—':h<48?h+' h':Math.round(h/24)+' d';}
   function toast(t){var d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},4500);}
-  function req(m,p){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,API+p);x.withCredentials=true;x.timeout=400000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');
+  function req(m,p){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,API+p);x.withCredentials=true;x.timeout=m==='GET'?45000:400000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)return ok(j);bad(Object.assign(new Error((j&&j.error)||('HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(new Error('not reachable'));};x.send(m!=='GET'?'{}':null);});}
   function refLink(r){var pg=r.indexOf('duty:')===0?'ai-team.html':r.indexOf('sama:')===0||r==='domain:compliance'?'sama-compliance.html':r.indexOf('drill')===0||r==='domain:resilience'?'dr-drills.html':r.indexOf('case:')===0||r==='domain:detection'?'soc-tickets.html':r.indexOf('approval:')===0?'soc-response.html':r.indexOf('grc')===0||r==='domain:governance'?'grc-policies.html':r==='domain:exposure'?'pentest.html':'ai-team.html';

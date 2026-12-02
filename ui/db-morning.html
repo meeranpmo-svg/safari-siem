@@ -26,7 +26,7 @@
   var S=window.zybSoc,Z=window.zybDetail,esc=S.esc,$=function(i){return document.getElementById(i);};
   var ST=null,REP=null,ROLE='viewer',ME='';
   var LBL={fail:'FAIL',warn:'WARN',nc:'NOT CHECKED',ok:'PASS',na:'n/a'},DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-  function itam(m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/itam'+p);x.withCredentials=true;x.timeout=m==='GET'?60000:900000;if(b)x.setRequestHeader('Content-Type','application/json');
+  function itam(m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/itam'+p);x.withCredentials=true;x.timeout=m==='GET'?45000:900000;if(b)x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300&&j)ok(j);else bad(Object.assign(new Error((j&&j.error)||('HTTP '+x.status)),{status:x.status}));};x.onerror=x.ontimeout=function(){bad(new Error('IT Asset Management could not be reached'));};x.send(b?JSON.stringify(b):null);});}
   var can=function(r){var k={viewer:0,operator:1,admin:2};return (k[ROLE]||0)>=k[r];};
   var st=function(s){return '<span class="st '+esc(s)+'">'+(LBL[s]||esc(s))+'</span>';};
@@ -58,6 +58,10 @@
   function openCheck(kind,i,j){var x=(kind==='db'?REP.databases:REP.servers)[i],c=x.checks[j];
     Z.open((x.label||x.host)+(x.instance?' · '+x.instance:''),c.check,Z.kv([['Result',st(c.status)],['Area',esc(c.area)],['Value',esc(c.value||'—')]])+(c.detail?Z.sec('Evidence','<pre style="white-space:pre-wrap;font:12px Consolas,monospace;margin:0">'+esc(c.detail)+'</pre>'):'')+(c.fix?Z.sec('What to do',esc(c.fix)):'')
       +'<p class="zd-dim">Read-only check by the platform at '+esc(new Date(REP.at).toLocaleString('en-GB'))+'. '+(kind==='db'?'<a href="db-dashboard.html">Database Dashboard</a> · <a href="db-performance.html">Performance</a> · <a href="db-sessions.html">Long-Running Queries</a>':'<a href="db-servers.html">Database Servers</a>')+'</p>');}
+  // a manual run still going on the server: read its state every 15 s (at most 15 minutes), then show the new result
+  function follow(n){return new Promise(function(done){setTimeout(done,15000);}).then(function(){return itam('GET','/db-morning');}).then(function(s){
+      if(s&&s.running&&n<60)return follow(n+1);S.toast(s&&s.running?'The check is still running - refresh later':'Health check done');return load();},
+    function(){return n<60?follow(n+1):null; /* not answering right now: try again on the next turn */});}
   function load(id){return itam('GET','/db-morning').then(function(s){ST=s;REP=id?null:s.latest;return id?itam('GET','/db-morning/reports/'+encodeURIComponent(id)).then(function(r){REP=r;}):null;}).then(function(){tiles();draw();hist();setDraw();$('run').hidden=!can('operator');})
     .catch(function(e){$('kp').innerHTML='<div class="card" style="grid-column:1/-1"><p class="err">'+esc(e.status===404?'The Morning Health Check needs the server update (IT Asset Management).':e.status===403?'Operators and administrators see the health check.':e.message)+'</p></div>';});}
   function csv(){if(!REP)return;var q=function(v){v=v==null?'':String(v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';};
@@ -68,7 +72,10 @@
   document.addEventListener('click',function(ev){var t=ev.target,x;
     if((x=t.closest('tr[data-k]'))){openCheck(x.getAttribute('data-k'),+x.getAttribute('data-i'),+x.getAttribute('data-j'));return;}
     if((x=t.closest('tr[data-rep]'))){load(x.getAttribute('data-rep'));window.scrollTo(0,0);return;}
-    if(t.id==='run'){t.disabled=true;t.textContent='Checking every database…';itam('POST','/db-morning/run',{}).then(function(){S.toast('Health check done');return load();}).catch(function(e){S.toast(e.message);}).then(function(){t.disabled=false;t.textContent='▶ Run now';});return;}
+    if(t.id==='run'){t.disabled=true;t.textContent='Checking every database…';itam('POST','/db-morning/run',{}).then(function(){S.toast('Health check done');return load();}).catch(function(e){
+        // the run is a job the server finishes even when the proxy stops waiting (504 after 120 s): follow it until it is done
+        if(e.status===504||e.status===502){S.toast('Still checking - the server finishes the run; the result shows here when it is done');return follow(0);}
+        S.toast(e.message);}).then(function(){t.disabled=false;t.textContent='▶ Run now';});return;}
     if(t.id==='rvok'){itam('POST','/db-morning/reports/'+encodeURIComponent(REP.id)+'/review',{note:$('rvn').value.trim()}).then(function(r){REP=r;S.toast('Signed off');return itam('GET','/db-morning').then(function(s){ST=s;tiles();draw();hist();});}).catch(function(e){S.toast(e.message);});return;}
     if(t.id==='s-save'){var tt={};[].forEach.call(document.querySelectorAll('[data-t]'),function(i){tt[i.getAttribute('data-t')]=+i.value;});var days=[].filter.call(document.querySelectorAll('[data-day]'),function(i){return i.checked;}).map(function(i){return +i.getAttribute('data-day');});
       itam('POST','/db-morning/settings',{enabled:$('s-en').checked,at:$('s-at').value.trim(),days:days,mail:$('s-mail').checked,t:tt}).then(function(){S.toast('Saved');load();}).catch(function(e){S.toast(e.message);});return;}

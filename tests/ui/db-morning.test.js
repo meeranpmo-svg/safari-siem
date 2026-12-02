@@ -20,10 +20,13 @@ let WHO = { user: 'ahmed', role: 'operator' };
       { kind: 'alertlog_24h', lines: 0, codes: [] }, { kind: 'sessions', total: 10, max_sessions: 100, blocked: 0 }, { kind: 'invalid_objects', count: 0 }] }) };
   const fakeSV = { pass: async () => ({}), view: () => ({ servers: [{ ip: '10.0.0.5', host: 'ess-db1', databases: ['ESS'], server: { filesystems: [{ mount: '/u01', used_pct: 50 }], mem_total_mb: 1000, mem_avail_mb: 500, load5: 1, ncpu: 4, oracle: { pmon: ['ESS'], listeners: ['L'] }, ntp_synced: true } }], findings: [] }) };
   require(path.join(ITAM, 'engine/db-morning')).registerDbMorning(e.app.srv, e.app, { dbHealth: fakeH, dbServers: fakeSV, noTimer: true, discovery: { siem: { call: async (m, p, who, body) => { mails.push(body); return { status: 200, json: { ok: true, recipients: 1 } }; } } } });
+  let CUT = false;
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0], json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u === '/dashboards/whoami.json') return json(200, WHO);
     if (u.startsWith('/api/itam/')) { const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
+      // CUT: the proxy stops waiting (nginx's 504 after 120 s) while the engine goes on with the run
+      if (CUT && req.method === 'POST' && u === '/api/itam/db-morning/run') { const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { r.resume(); }); req.pipe(up); return json(504, { error: 'gateway timeout (synthetic)' }); }
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); }); req.pipe(up); return; }
     if (u.startsWith('/api/')) return json(404, {});
     fs.readFile(path.join(DASH, u), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -55,6 +58,13 @@ let WHO = { user: 'ahmed', role: 'operator' };
   const st = (await e.req('GET', '/db-morning', { user: 'syed', role: 'admin' })).json;
   ok(st.settings.at === '06:45' && st.settings.by === 'syed', 'admin changes the schedule');
   const nav = fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8'); ok(/"h": "db-morning\.html"/.test(nav) && /db-morning\.html/.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu + installer');
+  // Run now cut by the proxy (504): the page says the server goes on, follows the run and shows the result when it is done
+  { CUT = true; const pc = await browser.newPage({ viewport: { width: 1400, height: 950 } }); pc.on('pageerror', (x) => errs.push(x.message)); await pc.clock.install();
+    await pc.goto(base + 'db-morning.html'); await pc.waitForSelector('#dbs .box', { timeout: 15000 });
+    await pc.click('#run'); ok(await pc.waitForFunction(() => /Still checking - the server finishes the run/.test(document.body.textContent), null, { timeout: 10000 }).then(() => true, () => false), '504: the page says the server finishes the run');
+    await pc.waitForTimeout(300); await pc.clock.runFor(16000);
+    ok(await pc.waitForFunction(() => /Health check done/.test(document.body.textContent) && !document.getElementById('run').disabled, null, { timeout: 10000 }).then(() => true, () => false), '504: followed until done, the button back');
+    await pc.close(); CUT = false; }
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close(); await e.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
