@@ -39,7 +39,7 @@ function createApp(opts = {}) {
   // every failure in one register: background jobs, 5xx answers, page errors (engine/errors.js, Platform Health shows it)
   const errors = createErrors({ log });
   const dataDir = config.data_dir;
-  const store = createStore({ dir: path.join(dataDir, 'state'), log, fsync: !!opts.fsync });
+  const store = createStore({ dir: path.join(dataDir, 'state'), log, fsync: !!opts.fsync, errors });   // a failed snapshot is shown on Platform Health
   const audit = (e) => store.audit(Object.assign({ by: 'system', role: '', ip: '' }, e, { detail: e.detail === undefined ? null : e.detail }));
 
   const settings = createSettings({ store, audit, config, log });

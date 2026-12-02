@@ -17,7 +17,8 @@ function configure(o = {}) {
   if (o.engine) st.engine = o.engine === 'node' ? 'node' : 'python';
   st.py = o.py || null;
 }
-const engine = () => st.py || (st.py = createPyEngine({ python: st.python, exact: true, timeoutMs: 15 * 60000 }));
+// the background pool: a device read can take minutes, and must never make a page read that needs Python wait (pyengine.js)
+const engine = () => st.py || (st.py = createPyEngine({ python: st.python, exact: true, timeoutMs: 15 * 60000, pool: 'background' }));
 const plainCred = (c) => Object.assign({ target: (c && c.target) || {}, secret: (c && c.secret) || {} }, c && c.kind ? { kind: c.kind } : {});
 
 function wrap(name, node) {

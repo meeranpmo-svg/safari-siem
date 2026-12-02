@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE.
 'use strict';
 // Small HTTP(S) client for the passive discovery connectors (vCenter, CUCM AXL/RIS, Azure, AWS).
-//   request(url, {method, headers, body, timeoutMs, caFile, pin, captureUntrusted, maxBytes, servername}) → {status, headers, text, json}
+//   request(url, {method, headers, body, timeoutMs, deadlineMs, caFile, pin, captureUntrusted, maxBytes, servername}) → {status, headers, text, json}
+//   - timeoutMs: the longest SILENCE on the socket; deadlineMs: the longest the WHOLE call may take (default 4 x timeoutMs, at
+//     least 60 s) - a server that trickles a byte now and then never trips an idle timeout, and held a request open for ever
 //   - servername: the TLS name (SNI / certificate check) when the URL holds an IP address but the appliance answers to a host name
 //   - https only; plain http is accepted ONLY for loopback hosts (127.0.0.1 / localhost / ::1 — in-process test fakes).
 //   - TLS verification is never switched off: either the system CAs, a CA PEM file (caFile), or an admin-approved
@@ -67,16 +69,23 @@ function request(url, o = {}) {
     }
     const max = o.maxBytes || 16 * 1024 * 1024;
     const mod = isHttps ? https : http;
+    const deadline = Number(o.deadlineMs) > 0 ? Number(o.deadlineMs) : Math.max(60000, 4 * (o.timeoutMs || 30000));
+    let dl = null;
+    const settle = (fn) => (v) => { if (dl) { clearTimeout(dl); dl = null; } fn(v); };
+    resolve = settle(resolve); reject = settle(reject);
     const req = mod.request(opts, (res) => {
       const chunks = []; let size = 0;
-      res.on('data', (c) => { size += c.length; if (size > max) { req.destroy(fail('protocol', 'response too large')); return; } chunks.push(c); });
+      // over maxBytes: refused (it used to resolve with an empty text - the destroy ended the response before the error was seen)
+      res.on('data', (c) => { size += c.length; if (size > max) { const e = fail('protocol', 'response too large'); reject(e); req.destroy(e); return; } chunks.push(c); });
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
         let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
         resolve({ status: res.statusCode, headers: res.headers, text, json });
       });
-      res.on('error', (e) => reject(fail('unreachable', e.message)));
+      res.on('error', (e) => reject(e && e.code === 'timeout' ? e : fail('unreachable', e.message)));
     });
+    dl = setTimeout(() => { dl = null; req.destroy(fail('timeout', 'no complete answer within ' + Math.round(deadline / 1000) + ' s')); }, deadline);
+    if (dl.unref) dl.unref();
     req.on('timeout', () => req.destroy(fail('timeout', 'request timed out')));
     req.on('error', (e) => {
       if (e.code === 'timeout' || e.code === 'tls' || e.code === 'protocol' || e.code === 'config') return reject(e);

@@ -33,7 +33,12 @@ const mediaType = (v) => String(v == null ? '' : v).split(';')[0].trim().toLower
 const PROTO_KEY = /"(__proto__|constructor|prototype)"\s*:|\\u/;   // \\u: an escaped key ("\\u005f_proto__") parses to the same key
 function noProtoKeys(k, v) { if (k === '__proto__' || k === 'constructor' || k === 'prototype') throw Object.assign(new Error('proto key'), { protoKey: k }); return v; }
 
-function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', agentPrefix = '/agent', proxySecret, log, maxBody = 1024 * 1024, onError }) {
+// handlerTimeoutMs (from the field: a page waited until nginx cut it off at 120 s with a bare 504, while the engine kept working):
+// a portal handler that has not answered within it gets 503 with a reason the person can act on; the work itself carries on.
+// A route sets its own with opts.timeoutMs (0 = none). The clock starts after the body has been read, so a large upload is
+// not counted; an answer that has started streaming (ctx.raw / ctx.file - exports) is never cut. Agent routes and WebSockets
+// have no deadline unless they set one.
+function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', agentPrefix = '/agent', proxySecret, log, maxBody = 1024 * 1024, onError, handlerTimeoutMs = 100000 }) {
   const secretDigest = typeof proxySecret === 'string' && proxySecret.length >= 16 ? digest(proxySecret) : null;
   if (!secretDigest && log) log.error('http: no usable proxy_secret (>= 16 chars) in secrets.json — every request will be refused');
   const routes = [], upgrades = [];
@@ -163,6 +168,7 @@ function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', a
     if (!hit) { req.resume(); return send(res, pathMatched ? 405 : 404, { error: pathMatched ? 'method not allowed' : 'not found' }); }
     const xr = req.headers['x-real-ip'];
     const ip = xr ? String(xr).slice(0, 64) : String(req.socket.remoteAddress || '');
+    let late = false;   // the deadline answered 503: whatever the handler does after that is not sent
     const ctx = {
       method, path: p, params: hit.params, query: Object.fromEntries(url.searchParams), user, role,
       ip, body: {}, req, res, sent: false, headers: req.headers,
@@ -173,11 +179,17 @@ function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', a
       raw(code, headers, body) { ctx.sent = true; res.writeHead(code, Object.assign({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }, headers)); res.end(body); },
       file(filePath, headers) {
         ctx.sent = true;
-        const st = fs.statSync(filePath);
+        if (late) return;
+        // a file that is not there (deleted, never written) is 404 with a reason, not 500 (nothing has been sent yet)
+        let st;
+        try { st = fs.statSync(filePath); } catch (e) { ctx.sent = false; if (e.code === 'ENOENT' || e.code === 'ENOTDIR') throw Object.assign(new Error('the file is no longer there - create it again'), { status: 404 }); throw e; }
+        if (!st.isFile()) { ctx.sent = false; throw Object.assign(new Error('the file is no longer there - create it again'), { status: 404 }); }
         res.writeHead(200, Object.assign({ 'Content-Length': st.size, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }, headers));
-        fs.createReadStream(filePath).pipe(res);
+        fs.createReadStream(filePath).on('error', (e) => { if (log) log.error('http: file read failed while sending', { path: p, err: e.message }); res.destroy(); }).pipe(res);
       },
     };
+    let deadline = null;
+    { const raw0 = ctx.raw; ctx.raw = (code, headers, body) => { if (late) { ctx.sent = true; return; } raw0(code, headers, body); }; }   // after a 503 at the deadline nothing more is sent
     try {
       if (!hit.r.opts.agent && !isHealth) runGates(ctx);
       const ctype = req.headers['content-type'];
@@ -192,6 +204,17 @@ function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', a
           if (!ctx.body || typeof ctx.body !== 'object' || Array.isArray(ctx.body)) throw Object.assign(new Error('JSON body must be an object'), { status: 400 });
         }
       } else req.resume();
+      const tms = hit.r.opts.timeoutMs !== undefined ? Number(hit.r.opts.timeoutMs) || 0 : (hit.r.opts.agent ? 0 : handlerTimeoutMs);
+      if (tms > 0) {
+        deadline = setTimeout(() => {
+          deadline = null;
+          if (ctx.sent || res.headersSent) return;   // already answering (a stream): never cut
+          late = true; ctx.sent = true;
+          const msg = 'the server is still working on this after ' + Math.round(tms / 1000) + ' s - try again in a few minutes; if it keeps happening, check Platform Health';
+          if (log) { if (typeof log.every === 'function') log.every('http-deadline ' + method + ' ' + hit.r.path, 600000, 'warn', 'http: a handler passed its deadline (answered 503, the work carries on)', { method, path: hit.r.path, ms: tms }); else log.warn('http: a handler passed its deadline (answered 503, the work carries on)', { method, path: hit.r.path, ms: tms }); }
+          send(res, 503, { error: msg, code: 'deadline' }, { 'Retry-After': '60' });
+        }, tms);
+      }
       // duplicate submissions: an identical request (same person, route and body) that arrives while the first is still
       // running gets the first one's answer instead of running twice (a double click); with an Idempotency-Key header a
       // retry within 10 minutes gets the first answer again. A failed request is never replayed. A repeat AFTER the first
@@ -209,7 +232,7 @@ function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', a
           // one key = one request: the same key with a different body is the client's mistake, never a silent replay
           if (ik && prev.bodyHash !== bodyHash) throw Object.assign(new Error('this Idempotency-Key was already used for a different request'), { status: 422 });
           const r = prev.pending ? await prev.pending : prev.result;
-          if (r && r.ok) { send(res, 200, r.value, { 'Idempotent-Replay': 'true' }); return; }
+          if (r && r.ok) { if (!ctx.sent) send(res, 200, r.value, { 'Idempotent-Replay': 'true' }); return; }
           if (r && r.err) throw r.err;
         }
         let done; entry = { at: now0, bodyHash, pending: new Promise((resolve) => { done = resolve; }) }; entry.done = done;
@@ -218,7 +241,7 @@ function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', a
       let rv;
       try { rv = await hit.r.handler(ctx); } catch (e) { if (entry) { entry.done({ err: e }); entry.pending = null; inflight.delete(dk); } throw e; }
       if (entry) {
-        const v = rv === undefined ? { ok: true } : rv; entry.result = ctx.sent ? null : { ok: true, value: v }; entry.done(entry.result); entry.pending = null;
+        const v = rv === undefined ? { ok: true } : rv; entry.result = ctx.sent && !late ? null : { ok: true, value: v }; entry.done(entry.result); entry.pending = null;
         // only an Idempotency-Key answer is kept (10 minutes), and only if it is small: a big one is answered again by running
         if (!ik || ctx.sent || JSON.stringify(v).length > IDEM_MAX_BYTES) inflight.delete(dk); else entry.at = Date.now();
       }
@@ -228,7 +251,7 @@ function createServer({ host = '127.0.0.1', port = 9150, prefix = '/api/itam', a
       if (status >= 500 && log) log.error('http: handler error', { method, path: p, err: e && e.message, stack: e && e.stack ? String(e.stack).split('\n').slice(0, 6).join('\n') : undefined });
       if (status >= 500 && onError) { try { onError({ method, path: p, status, err: e }); } catch { /* the answer below still goes out */ } }
       if (!ctx.sent) send(res, status, Object.assign({ error: status >= 500 ? 'internal error' : e.message }, e.code2 ? { code: e.code2 } : {}));
-    }
+    } finally { if (deadline) clearTimeout(deadline); }
   }
 
   return {

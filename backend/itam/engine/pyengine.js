@@ -74,19 +74,25 @@ function resident(python) {
 // python3 run.py at once (20-30 together), each paying start-up plus a full store read, which pinned the service's CPU
 // quota and made calls time out. SENTRA_ITAM_PY_MAX_PROCS (in /etc/default/sentra-itam) overrides the default of 4.
 const ONCE_MAX = Math.max(1, parseInt(process.env.SENTRA_ITAM_PY_MAX_PROCS, 10) || 4);
-let onceActive = 0;
-const onceWaiting = [];
-function onceAcquire() {
-  if (onceActive < ONCE_MAX) { onceActive++; return Promise.resolve(); }
-  return new Promise((resolve) => onceWaiting.push(resolve));
+// two pools (from the field: Asset Discovery's device reads - up to 15 minutes each - filled all 4 places and the page reads that
+// need Python waited behind them, so pages hung): "default" for the page reads and the short jobs, "background" for discovery's
+// long device reads (createPyEngine({pool: 'background'}), SENTRA_ITAM_PY_BG_PROCS, default 2). A page read never waits for a
+// discovery read.
+const BG_MAX = Math.max(1, parseInt(process.env.SENTRA_ITAM_PY_BG_PROCS, 10) || 2);
+const POOLS = { default: { max: ONCE_MAX, active: 0, waiting: [] }, background: { max: BG_MAX, active: 0, waiting: [] } };
+function onceAcquire(pool) {
+  const P = POOLS[pool] || POOLS.default;
+  if (P.active < P.max) { P.active++; return Promise.resolve(); }
+  return new Promise((resolve) => P.waiting.push(resolve));
 }
-function onceRelease() {
-  const next = onceWaiting.shift();
-  if (next) next(); else onceActive--;
+function onceRelease(pool) {
+  const P = POOLS[pool] || POOLS.default, next = P.waiting.shift();
+  if (next) next(); else P.active--;
 }
 
 function createPyEngine(o = {}) {
   const python = o.exact ? (o.python || VENV) : pick(o.python), timeoutMs = o.timeoutMs || 120000;   // exact: network discovery keeps its own choice (venv, else Node.js)
+  const pool = o.pool === 'background' ? 'background' : 'default';
   // o.resident = false keeps one process per call for this caller (the device readers never use the resident service)
   async function call(op, body) {
     if (o.resident !== false && RESIDENT_OPS.has(op)) {
@@ -98,7 +104,7 @@ function createPyEngine(o = {}) {
   // one-process-per-call runs are capped engine-wide (ONCE_MAX at a time, the rest wait in order); the time limit starts
   // when a run starts, not while it waits
   function callOnce(op, body) {
-    return onceAcquire().then(() => callOnceRun(op, body)).finally(onceRelease);
+    return onceAcquire(pool).then(() => callOnceRun(op, body)).finally(() => onceRelease(pool));
   }
   function callOnceRun(op, body) {
     return new Promise((resolve) => {
@@ -130,4 +136,4 @@ function why(r) {
   if (c === 'missing_python') return ' (' + (e || 'Python is not installed') + ') - install python3 (sudo apt-get install -y python3) and run the update so pyengine is installed';
   return e ? ' (' + e + ') - run the update; if it stays, send this message to the platform team' : ' - run the update so pyengine is installed';
 }
-module.exports = { createPyEngine, RUN, SERVE, residentFor: (python) => resident(pick(python)), pick, why };
+module.exports = { createPyEngine, RUN, SERVE, residentFor: (python) => resident(pick(python)), pick, why, _pools: POOLS };
