@@ -136,6 +136,22 @@ else die "the asset engine did not install - fix what it reports above and run t
 bash "$TREE/backend/siem/install/link-itam.sh" || { FAILED="$FAILED link-itam"; note "the SIEM could not be linked to the asset inventory: sudo bash /opt/sentra-siem/install/link-itam.sh"; }
 bash "$TREE/backend/itam/install/link-siem.sh" || { FAILED="$FAILED link-siem"; note "IT Asset Management could not be linked to the SIEM: sudo bash /opt/sentra-itam/install/link-siem.sh"; }
 
+# the AI engineers' tools, from the bundled, checksum-verified packages in the tree (no internet needed); safe to re-run; installed
+# only when missing (from the field: neither was ever set up by this installer, so every SSH read - H3C switches, the wireless
+# controller - answered "not installed" and the AI engineers said "Anthropic SDK not installed"). A failure is reported in the
+# summary; the rest of the update carries on.
+#   SSH tools   Python venv /opt/sentra-siem/pyenv with Netmiko / paramiko (backend/siem/install/netops-cli-setup.sh)
+#   AI SDK      the Anthropic SDK in /opt/sentra-siem/vendor (backend/siem/install/netops-setup.sh)
+PYV=/opt/sentra-siem/pyenv/bin/python3
+if [ -x "$PYV" ] && "$PYV" -c 'import netmiko, paramiko' >/dev/null 2>&1; then ok "SSH tools (Netmiko) already installed"
+elif bash "$TREE/backend/siem/install/netops-cli-setup.sh" >/tmp/sentra-cli-setup.$$ 2>&1; then ok "SSH tools (Netmiko) installed - switches and the wireless controller can be read over SSH"
+else tail -n 5 /tmp/sentra-cli-setup.$$ >&2; FAILED="$FAILED ssh-tools"; note "the SSH tools (Netmiko) were not installed - H3C switches and the wireless controller cannot be read: sudo bash $TREE/backend/siem/install/netops-cli-setup.sh"; fi
+rm -f /tmp/sentra-cli-setup.$$
+if [ -f /opt/sentra-siem/vendor/node_modules/@anthropic-ai/sdk/package.json ]; then ok "Anthropic SDK already installed"
+elif PATH="$(dirname "$NODE_BIN"):$PATH" bash "$TREE/backend/siem/install/netops-setup.sh" >/tmp/sentra-sdk-setup.$$ 2>&1; then ok "Anthropic SDK installed - the AI engineers work once an API key is set"
+else tail -n 5 /tmp/sentra-sdk-setup.$$ >&2; FAILED="$FAILED ai-sdk"; note "the Anthropic SDK was not installed - the AI engineers stay off: sudo bash $TREE/backend/siem/install/netops-setup.sh"; fi
+rm -f /tmp/sentra-sdk-setup.$$
+
 # ------------------------------------------------------------------------------------------------ 4 sign-in service
 say "4/7 sign-in service"
 if [ -n "$AUTH_JS" ]; then
