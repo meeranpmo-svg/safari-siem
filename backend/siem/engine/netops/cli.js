@@ -214,7 +214,11 @@ function realRunner(config) {
     child.stdout.on('data', (d) => { if (out.length < 8e6) out += d; });
     child.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
     child.on('error', (e) => fin({ ok: false, kind: 'missing', error: e.code === 'ENOENT' ? 'Python 3 is not installed on the SIEM server' : e.message }));
-    child.on('close', () => { try { fin(JSON.parse(out)); } catch (e) { fin({ ok: false, kind: 'error', error: 'helper failed: ' + (err.trim().split('\n').pop() || 'no answer').slice(0, 300) }); } });
+    // from the field: "helper failed: no answer" - the helper ended without a word. Say HOW it ended: a signal (SIGSYS = a system
+    // call the service's sandbox refuses, SIGKILL = memory / the time limit), or its exit code - and how much it printed
+    child.on('close', (code, signal) => { try { fin(JSON.parse(out)); } catch (e) {
+      const last = err.trim().split('\n').pop(), how = signal ? 'killed by ' + signal + (signal === 'SIGSYS' ? ' (a system call the sentra-siem service sandbox refuses - SystemCallFilter)' : '') : 'exit code ' + code;
+      fin({ ok: false, kind: 'error', error: 'helper failed: ' + (last ? last.slice(0, 240) + ' (' + how + ')' : 'no answer - ' + how + (out ? ', ' + out.length + ' bytes that are not the expected JSON' : '')) }); } });
     child.stdin.end(JSON.stringify(req));
   });
 }

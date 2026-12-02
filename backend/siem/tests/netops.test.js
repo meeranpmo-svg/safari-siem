@@ -734,3 +734,15 @@ test('availability reads: side by side, shared, a recent answer served while it 
   assert.equal(q.filter((k) => k === 'boot').length, q.slice(0, n2).filter((k) => k === 'boot').length, 'a failed 400-day read is not run again on the next loads');
   t += 61000; await A.view(); await new Promise((r) => setTimeout(r, 300)); assert.ok(q.slice(n2).includes('boot'), 'tried again after a minute');
 });
+
+// from the field: "helper failed: no answer" - the SSH helper ended without a word. The error now says how it ended: the
+// signal (SIGSYS: a system call the service sandbox refuses) or the exit code
+test('SSH helper that ends without an answer: the error says how (signal / exit code)', async () => {
+  const { realRunner } = require('../engine/netops/cli');
+  const dir = tmp(), quiet = path.join(dir, 'quiet.sh'), sys = path.join(dir, 'sys.sh'), talk = path.join(dir, 'talk.sh');
+  fs.writeFileSync(quiet, 'cat >/dev/null; exit 3\n'); fs.writeFileSync(sys, 'cat >/dev/null; kill -SYS $$\n'); fs.writeFileSync(talk, 'cat >/dev/null; echo "ImportError: synthetic" >&2; exit 1\n');
+  const run = (helper) => realRunner({ netops: { cli: { python: '/bin/sh', helper } } })({ op: 'version' }, 10000);
+  const a = await run(quiet); assert.equal(a.ok, false); assert.match(a.error, /no answer - exit code 3/);
+  const b = await run(sys); assert.match(b.error, /killed by SIGSYS \(a system call the sentra-siem service sandbox refuses/);
+  const c = await run(talk); assert.match(c.error, /ImportError: synthetic \(exit code 1\)/);
+});
