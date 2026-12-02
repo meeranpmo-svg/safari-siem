@@ -50,7 +50,7 @@
   'use strict';
   var $ = function (i) { return document.getElementById(i); }, V = null, LF = 'due', ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, FC = null, NC = null, CAT = null;
   function can(r) { return RANK[ME.role] >= RANK[r]; }
-  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, '/api/soc' + u); x.withCredentials = true; x.timeout = 120000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, '/api/soc' + u); x.withCredentials = true; x.timeout = m === 'GET' ? 45000 : 120000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300) ok(j || {}); else bad(Object.assign(new Error((j && (j.error || (j.errors && j.errors.join('; ')))) || ('HTTP ' + x.status)), { status: x.status })); };
     x.onerror = x.ontimeout = function () { bad(new Error('the SIEM is not reachable')); }; x.send(b ? JSON.stringify(b) : null); }); }
   function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 5000); }
@@ -136,7 +136,10 @@
   }
   // Microsoft Dynamics 365: its synthetic checks summarised (zyb-dyn-status.js, shared with Operations Command)
   var DYN = null, DYNAT = 0;
-  function loadDyn() { if (!window.zybDyn) return; if (DYN !== null && Date.now() - DYNAT < 60000) return drawDyn(); window.zybDyn.load().then(function (v) { DYN = window.zybDyn.summary(v) || false; DYNAT = Date.now(); drawDyn(); }); }
+  // the side panels (Dynamics 365, wireless, Dynamics performance, use cases, browsing) are kept for 5 minutes - longer than the
+  // 2-minute refresh round, so a round re-reads only the estate and the changes, not every heavy aggregate
+  var SIDE_MS = 300000;
+  function loadDyn() { if (!window.zybDyn) return; if (DYN !== null && Date.now() - DYNAT < SIDE_MS) return drawDyn(); window.zybDyn.load().then(function (v) { DYN = window.zybDyn.summary(v) || false; DYNAT = Date.now(); drawDyn(); }); }
   function drawDyn() {
     var u = DYN, el = $('dyn'); if (!u) { $('dync').hidden = true; return; } $('dync').hidden = false;
     var kp = $('kp'); if (kp && !kp.querySelector('[data-dyn]')) { kp.insertAdjacentHTML('beforeend', tile('Dynamics 365', u.tile.v, u.tile.sub, u.tile.tone)); var t = kp.lastElementChild; if (t) t.setAttribute('data-dyn', '1'); }
@@ -151,7 +154,7 @@
   // Wireless (zyb-wlan.js, shared with Operations Command): the controller's health and last read, APs up per AP group, the busiest
   // radios, co-channel overlaps, the weak-signal share, rogue / foreign radios and the changes waiting - counts only
   var WL = null, WLAT = 0;
-  function loadWl() { if (!window.zybWlan) return; if (WL !== null && Date.now() - WLAT < 60000) return drawWl(); window.zybWlan.load().then(function (v) { WL = window.zybWlan.summary(v) || false; WLAT = Date.now(); drawWl(); }); }
+  function loadWl() { if (!window.zybWlan) return; if (WL !== null && Date.now() - WLAT < SIDE_MS) return drawWl(); window.zybWlan.load().then(function (v) { WL = window.zybWlan.summary(v) || false; WLAT = Date.now(); drawWl(); }); }
   function drawWl() {
     var u = WL, el = $('wl'); if (!u) { $('wlc').hidden = true; return; } $('wlc').hidden = false;
     var link = ' <a class="sm" href="h3c-wireless.html">H3C Wireless →</a>';
@@ -171,7 +174,7 @@
   // Dynamics 365 performance (zyb-dyn-perf.js, shared with Operations Command): where a slowdown sits - the service / the network
   // path (this page's business), one form (the Dynamics partner) or one person's PC - with the counts; never a person's name
   var DP = null, DPAT = 0;
-  function loadDp() { if (!window.zybDynPerf) return; if (DP !== null && Date.now() - DPAT < 60000) return drawDp(); window.zybDynPerf.load().then(function (v) { DP = window.zybDynPerf.summary(v) || false; DPAT = Date.now(); drawDp(); }); }
+  function loadDp() { if (!window.zybDynPerf) return; if (DP !== null && Date.now() - DPAT < SIDE_MS) return drawDp(); window.zybDynPerf.load().then(function (v) { DP = window.zybDynPerf.summary(v) || false; DPAT = Date.now(); drawDp(); }); }
   function drawDp() {
     var u = DP, el = $('dp'); if (!u) { $('dpc').hidden = true; return; } $('dpc').hidden = false;
     if (!u.configured) { el.innerHTML = '<p class="sm mut">' + esc(u.note) + '</p><a class="sm" href="dynamics-performance.html">Dynamics 365 Performance →</a>'; return; }
@@ -187,7 +190,7 @@
   }
   // the network part of the Use Case Library (GET /soc/usecases): use cases fed by the network log sources, which have data, what to connect
   var NETSRC = { firewall: 1, switch: 1, 'threat-intel': 1, vpn: 1, dns: 1, web: 1, zscaler: 1, wan: 1 }, UC = null, UCAT = 0;
-  function loadUc() { if (UC !== null && Date.now() - UCAT < 60000) return drawUc(); req('GET', '/soc/usecases').then(function (j) { UC = j; UCAT = Date.now(); drawUc(); }, function () { UC = false; drawUc(); /* not on this SIEM yet: no card */ }); }
+  function loadUc() { if (UC !== null && Date.now() - UCAT < SIDE_MS) return drawUc(); req('GET', '/soc/usecases').then(function (j) { UC = j; UCAT = Date.now(); drawUc(); }, function () { UC = false; drawUc(); /* not on this SIEM yet: no card */ }); }
   function drawUc() {
     if (!UC) { $('ucc').hidden = true; return; }
     var L = (UC.usecases || []).filter(function (u) { return NETSRC[u.source] && u.status !== 'disabled'; }); if (!L.length) { $('ucc').hidden = true; return; } $('ucc').hidden = false;
@@ -203,7 +206,7 @@
   // web filtering per FortiGate (GET /web/browsing?hours=24 → devices): each FortiGate of the estate with its browsing counts, or
   // "no web-filter log" - counts only, no person (names stay on Browsing Traffic for operators, PDPL)
   var WEB = null, WEBAT = 0;
-  function loadWeb() { if (WEB !== null && Date.now() - WEBAT < 60000) return drawWeb(); req('GET', '/web/browsing?hours=24').then(function (j) { WEB = j; WEBAT = Date.now(); drawWeb(); }, function () { WEB = false; drawWeb(); /* not on this SIEM: no card */ }); }
+  function loadWeb() { if (WEB !== null && Date.now() - WEBAT < SIDE_MS) return drawWeb(); req('GET', '/web/browsing?hours=24').then(function (j) { WEB = j; WEBAT = Date.now(); drawWeb(); }, function () { WEB = false; drawWeb(); /* not on this SIEM: no card */ }); }
   function drawWeb() {
     if (!WEB || !V || !(V.firewalls || []).length) { $('webc').hidden = true; return; } $('webc').hidden = false;
     if (!WEB.configured) { $('web').innerHTML = '<p class="sm">' + esc(WEB.note || 'No web-filter log yet.') + '</p>'; return; }
@@ -217,9 +220,14 @@
       + '<p class="sm mut">' + (none ? esc(none + ' FortiGate(s) send no web-filter log. ') : '') + 'Top applications: ' + esc((WEB.apps || []).slice(0, 5).map(function (a) { return a.app; }).join(', ') || 'none seen') + ' · <a href="browsing-monitor.html">Browsing Traffic →</a></p>';
   }
   function v_models() { return (V && V.models) || []; }
-  function load() { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/estate'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+  function load() { return new Promise(function (done) { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/estate'); x.withCredentials = true; x.timeout = 45000; x.zybQuiet = true;
+    x.onloadend = function () { done(); };
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status === 200 && j) { V = j; $('err').innerHTML = ''; draw(); } else $('err').innerHTML = '<div class="card"><div class="err">' + esc(x.status === 404 ? 'Network Estate is not installed in the SIEM yet - run the update.' : (j && j.error) || ('HTTP ' + x.status)) + '</div></div>'; };
-    x.onerror = x.ontimeout = function () { $('err').innerHTML = '<div class="card"><div class="err">The SIEM is not reachable.</div></div>'; }; x.send(); }
+    x.onerror = x.ontimeout = function () { $('err').innerHTML = '<div class="card"><div class="err">The SIEM is not reachable.</div></div>'; }; x.send(); }); }
+  // one round at a time: the next one is scheduled 2 minutes after this one finished, never on top of a slow one
+  var BUSY = false;
+  function round() { if (BUSY) return Promise.resolve(); BUSY = true; return Promise.all([load(), loadChg()]).then(function () { BUSY = false; }, function () { BUSY = false; /* each panel shows its own error */ }); }
+  function tick() { setTimeout(function () { (document.hidden ? Promise.resolve() : round()).then(tick, tick); }, 120000); }
   /* ---- changes & approvals: FortiGate (FortiManager) and switch (AI Network Engineer) plans, four-eyes on the server ---- */
   var ST = { verifying: 'warn', proposed: 'warn', approved: 'info', rejected: '', running: 'warn', done: 'ok', failed: 'bad', executing: 'warn', 'execution-failed': 'bad', applied: 'ok', validated: 'ok', 'failed-validation': 'bad' };
   function chgRow(kind, c, devs) { var act = '';
@@ -256,8 +264,8 @@
       req('POST', (r[0] === 'fw' ? '/fortimanager/changes/' : '/netops/changes/') + encodeURIComponent(r[1]) + (r[0] === 'fw' ? '/run' : '/execute'), {}).then(function (c) { toast(r[1] + ': ' + (c.status || 'sent')); loadChg(); }, function (er) { toast(er.message); t.disabled = false; }); return; }
     if (t.id === 'bkall') { t.disabled = true; req('POST', '/netops/ncm/backup', {}).then(function () { toast('Configuration backup started for every device - see Network Config Manager'); }, function (er) { toast(er.message); }).then(function () { t.disabled = false; }); }
   });
-  $('rf').addEventListener('click', function () { load(); loadChg(); });
-  var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.onload = function () { try { var j = JSON.parse(w.responseText); ME = { user: String(j.user || ''), role: String(j.role || 'viewer').toLowerCase() }; } catch (e) { /* not JSON: viewer */ } load(); loadChg(); }; w.onerror = function () { load(); loadChg(); }; w.send();
-  setInterval(function () { if (!document.hidden) { load(); loadChg(); } }, 120000);
+  $('rf').addEventListener('click', function () { round(); });
+  var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.onload = function () { try { var j = JSON.parse(w.responseText); ME = { user: String(j.user || ''), role: String(j.role || 'viewer').toLowerCase() }; } catch (e) { /* not JSON: viewer */ } round(); }; w.onerror = function () { round(); }; w.send();
+  tick();
 })();
 </script></body></html>

@@ -34,6 +34,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
   devices: [FW('FW-SYN-RUH', { conn: 'down', health: 'down', licences: [{ name: 'forticare', expires: day(-3) }] }), FW(XSS, { conf: 'modified' }), FW('FW-SYN-JED', { via: 'direct', metrics: { cpu: 44, mem: 71 }, firmware: '7.0.12', findings: [{ code: 'firmware', severity: 'medium' }] })] }) } : null,
   netopsInstance: CONNECTED ? { inventory: { list: () => [{ id: 's2', name: 'SW-SYN-CISCO', vendor: 'cisco-ios', role: 'access', site: 'Jeddah', ip: '10.1.0.9' }, { id: 's1', name: 'SW-SYN-01', vendor: 'h3c-comware', role: 'access', site: 'Riyadh', ip: '10.0.0.9' }] }, poller: { snapshot: () => ({ ok: true, at: 'x', system: { cpu_pct: 10, mem_pct: 20 }, interfaces: [{ name: 'GE1/0/1', oper: 'up', err_per_min: 2 }] }) } } : null });
 (async () => {
+  const NREAD = { estate: 0, uc: 0 }; let ESLOW = 0;
   const srv = http.createServer((q, r) => { const u = decodeURIComponent(q.url.split('?')[0]), j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
     if (u.endsWith('whoami.json')) return j(200, WHO);
     const body = (fn) => { let b = ''; q.on('data', (d) => { b += d; }); q.on('end', () => { const x = b ? JSON.parse(b) : {}; POSTS.push([q.method, u, x, WHO.user]); fn(x); }); };
@@ -45,7 +46,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/netops/tasks') return body((x) => j(200, { id: 'NCH-1', status: 'proposed', device: x.device }));
     if (u === '/api/soc/netops/ncm/backup') return body(() => j(200, { started: true }));
     // single sign-on (synthetic): administrators read the sign-in configuration, operators the AD group mapping
-    if (u === '/api/soc/soc/usecases') return j(200, UCV());
+    if (u === '/api/soc/soc/usecases') { NREAD.uc++; return j(200, UCV()); }
     // browsing per firewall (synthetic): the Riyadh FortiGate lets a risky category through; Jeddah sends no web-filter log
     if (u === '/api/soc/web/browsing') return j(200, { configured: true, totals: { requests: 12000, blocked_pct: 5 }, devices: [{ device: 'fw-syn-ruh', requests: 9000, blocked: 450, risky_allowed: 30, users: 120 }, { device: 'FGT-OTHER-SYN ' + XSS, requests: 10, blocked: 0, risky_allowed: 0, users: 1 }], apps: [{ app: 'YouTube' }, { app: 'Teams' }] });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
@@ -53,7 +54,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
     if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
     if (u === '/api/itam/sso-groups') return WHO.role === 'viewer' ? j(403, { error: 'requires operator' }) : j(200, { open: { id: 'SSG-000003', status: 'proposed', by: 'omar.syn' }, applied: { mappings: [{ group: 'SENTRA-Net', role: 'operator' }, { group: 'SENTRA-NetAdm', role: 'admin' }] } });
-    if (u === '/api/soc/netops/estate') return j(200, E.createEstate(deps()).build());
+    if (u === '/api/soc/netops/estate') { NREAD.estate++; return ESLOW ? setTimeout(() => j(200, E.createEstate(deps()).build()), ESLOW) : j(200, E.createEstate(deps()).build()); }
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (e, d) => { if (e) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); r.end(d); }); });
   await new Promise((res) => srv.listen(0, '127.0.0.1', res));
@@ -62,6 +63,13 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
   const open = async () => { const p = await browser.newPage({ viewport: { width: 1400, height: 1000 } }); p.on('pageerror', (x) => errs.push(x.message)); await p.goto(url); await p.waitForSelector('#main:not([hidden]), #none:not([hidden])', { timeout: 15000 }); return p; };
   try {
     let p = await open();
+    // performance: one refresh round at a time - Refresh pressed twice while the estate read is slow reads it once more, and the
+    // side panels (use cases here) are kept for 5 minutes instead of being re-read every round
+    { await p.waitForTimeout(800); const e0 = NREAD.estate, u0 = NREAD.uc; ESLOW = 1500;
+      await p.evaluate(() => { document.getElementById('rf').click(); document.getElementById('rf').click(); });
+      await p.waitForTimeout(2500); ESLOW = 0;
+      ok(NREAD.estate - e0 === 1, 'no overlapping rounds: two quick Refresh presses read the estate once (' + (NREAD.estate - e0) + ')');
+      ok(NREAD.uc - u0 === 0, 'the use cases are not re-read by the next round (' + (NREAD.uc - u0) + ')'); }
     const kp = (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ');
     ok(/FortiGates 3 1 not connected/.test(kp) && /Out of sync 1/.test(kp) && /Switches 2 \/ 2/.test(kp) && /Expired 1/.test(kp) && /Tunnels 40 up 2 down/.test(kp) && /Changes waiting 1/.test(kp), 'tiles: ' + kp);
     const lab = await p.$$eval('canvas', (x) => x.map((c) => c.getAttribute('aria-label') || ''));
