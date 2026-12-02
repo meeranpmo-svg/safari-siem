@@ -12,6 +12,8 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}[data-
 .hb{display:flex;align-items:center;gap:8px;margin-bottom:4px}.hb span{flex:0 0 46%;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hb .bar{flex:1}
 .spark{display:flex;align-items:flex-end;gap:2px;height:46px}.spark i{flex:1;background:#4299e1;border-radius:2px 2px 0 0;min-height:2px}
 .chip{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:rgba(66,153,225,.15);margin:1px}
+.ctl{border:1px solid rgba(255,255,255,.08);border-left:4px solid #6b7280;border-radius:6px;padding:7px 9px;margin-bottom:7px;background:rgba(255,255,255,.02)}.ctl.c-safe{border-left-color:#2fb344}.ctl.c-pilot{border-left-color:#f59f00}.ctl.c-plan{border-left-color:#d63939}.ctl.flash{box-shadow:0 0 0 2px #4299e1}
+.colh{font-weight:700;font-size:13px;margin-bottom:6px}.colh .mut{font-weight:400}.curve{width:100%;height:120px;display:block}.why{margin:2px 0 0 0;padding-left:16px;font-size:11.5px;color:var(--tblr-secondary)}
 </style></head><body data-zyb-tabler><main data-zyb-fluid><div class="container-xl">
 <div class="page-header d-print-none mb-3"><div class="row align-items-center g-2">
  <div class="col"><div class="page-pretitle">Identity &amp; Microsoft 365</div><h2 class="page-title">Microsoft 365 Security</h2></div>
@@ -25,6 +27,8 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}[data-
  <div class="col-lg-7"><section class="card h-100"><div class="card-header"><h3 class="card-title"><i class="ti ti-list-check me-1"></i>What to do first</h3></div><div class="card-body" id="acts"></div></section></div>
  <div class="col-lg-5"><section class="card h-100"><div class="card-header"><h3 class="card-title"><i class="ti ti-shield-check me-1"></i>Secure Score</h3></div><div class="card-body" id="score"></div></section></div>
 </div>
+<section class="card mb-3" id="plan"><div class="card-header"><h3 class="card-title"><i class="ti ti-trending-up me-1"></i>Raise the score safely <span class="card-subtitle ms-2" id="plan-sub"></span></h3><div class="card-actions"><a class="small" href="https://security.microsoft.com/securescore" target="_blank" rel="noopener noreferrer">Secure Score in Microsoft →</a></div></div><div class="card-body" id="plan-b"><div class="mut">Loading…</div></div>
+ <div class="card-body border-top" id="adv" hidden><div class="au-lbl mb-1"><i class="ti ti-message-chatbot me-1"></i>Secure Score advisor (AI) <span class="mut">- read-only: it can record a proposal on your behalf; someone else approves</span></div><form id="adv-f"><textarea class="form-control" id="adv-q" rows="2" maxlength="2000" placeholder="What can we raise safely this week?"></textarea><button type="submit" class="btn btn-primary mt-2">Ask the advisor</button></form><div class="mt-3" id="adv-a"></div></div></section>
 <ul class="nav nav-tabs mb-3" role="tablist" id="tabs"></ul>
 <section class="card mb-3" id="hyb"><div class="card-header"><h3 class="card-title"><i class="ti ti-building-bridge me-1"></i>Hybrid identity in the SIEM <span class="card-subtitle ms-2" id="hyb-sub">checking…</span></h3><div class="card-actions"><a href="server-availability.html" class="small">Server Availability →</a></div></div><div class="card-body" id="hyb-b"><div class="mut">Loading…</div></div></section>
 <section class="card mb-3"><div class="card-header" id="th"></div><div id="tb"></div></section>

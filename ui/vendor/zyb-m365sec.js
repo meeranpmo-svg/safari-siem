@@ -2,13 +2,22 @@
 /* Microsoft 365 Security page (m365-security.html) over the SIEM's GET /api/soc/m365/security: KPI tiles that open their tab, ranked
  * actions with the Microsoft page that does each (fixed entra / security.microsoft.com links only), Secure Score ring with the weakest
  * controls and the daily trend, and tabs - people at risk (every point in the drawer), detection + alert chains, Defender alerts,
- * risk detections, Conditional Access, MFA, coverage. Names are for analysts and above. Delegated listeners; every value escaped. */
+ * risk detections, Conditional Access, MFA, coverage. Names are for analysts and above. Delegated listeners; every value escaped.
+ * "Raise the score safely" (GET /api/soc/m365/scoreplan): the Secure Score improvement plan in three columns (safe now / pilot first /
+ * plan with the business) with who each control affects, its steps and its Microsoft page (allow-listed admin hosts only), the projected
+ * score curve, plan items (propose -> a different person approves -> a person marks done -> verified by the score), tracked changes with
+ * the sign-in failure rate before / after, regressions, third party / risk accepted, and the AI Secure Score advisor. */
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var Z = window.zybDetail;
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
-  var V = null, TAB = 'people', Q = '', SEV = '', OPENONLY = true;
+  var V = null, PL = null, TAB = 'people', Q = '', SEV = '', OPENONLY = true;
+  // the Microsoft admin hosts a control's own page may be on (the engine keeps the same list); anything else is not rendered as a link
+  var MSH = ['security.microsoft.com', 'entra.microsoft.com', 'admin.microsoft.com', 'compliance.microsoft.com', 'purview.microsoft.com', 'intune.microsoft.com', 'endpoint.microsoft.com', 'admin.teams.microsoft.com', 'admin.exchange.microsoft.com', 'portal.azure.com', 'aad.portal.azure.com', 'admin.powerplatform.microsoft.com', 'admin.cloud.microsoft'];
+  var msUrl = function (u) { try { var x = new URL(String(u)); return x.protocol === 'https:' && !x.username && !x.password && !x.port && MSH.indexOf(x.hostname.toLowerCase()) >= 0; } catch (e) { return false; /* not a URL: no link */ } };
+  var mslink = function (u, t) { return u && msUrl(u) ? '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm"><i class="ti ti-external-link me-1"></i>' + esc(t || 'Open in Microsoft') + '</a>' : ''; };
+  var IMP = { Low: 'green', Moderate: 'orange', High: 'red' };
   var MS = /^https:\/\/(entra|security)\.microsoft\.com\//;
   function req(m, url, b) {
     return new Promise(function (ok, bad) {
@@ -32,9 +41,10 @@
   var hidden = function (x, what) { return x && x.hidden ? '<div class="card-body text-secondary">' + esc(x.count) + ' ' + esc(what) + ' - names are shown to analysts and above (PDPL).</div>' : null; };
   var notRead = function (key) { var c = (V.coverage || []).filter(function (x) { return x.key === key; })[0]; return '<div class="card-body"><div class="alert alert-warning mb-0">Not read from Microsoft Graph' + (c && c.perm ? ' - grant <span class="mono">' + esc(c.perm) + '</span> to the SIEM\'s Entra ID app and give admin consent' : '') + '. This is not zero: nothing was read.</div></div>'; };
   var TABS = [['people', 'People at risk'], ['chains', 'Attack chains'], ['alerts', 'Defender alerts'], ['detections', 'Risk detections'], ['access', 'Conditional Access'], ['mfa', 'MFA'], ['coverage', 'Coverage']];
-  var GO = { admins: 'mfa', mfa: 'mfa', chains: 'chains', risky: 'people', alerts: 'alerts', access: 'access', people: 'people', coverage: 'coverage', score: null, trend: null };
+  var GO = { admins: 'mfa', mfa: 'mfa', chains: 'chains', risky: 'people', alerts: 'alerts', access: 'access', people: 'people', coverage: 'coverage', score: null, trend: null, plan: null };
 
   function load() {
+    loadPlan();
     return req('GET', '/api/soc/m365/security').then(function (v) { V = v; $('err').innerHTML = ''; $('main').hidden = false; draw(); })
       .catch(function (e) { $('main').hidden = true; $('err').innerHTML = '<div class="alert alert-warning">' + esc(e.status === 404 ? 'This SIEM does not have the Microsoft 365 Security analysis yet - update the SIEM.' : e.message) + '</div>'; $('up').textContent = 'not loaded'; });
   }
@@ -47,13 +57,18 @@
       + tile(nr(k.alerts_open_high), 'Open high alerts', k.alerts_open_high ? 'text-red' : '', 'alerts') + tile(k.chains, 'Detection + alert chains', k.chains ? 'text-red' : '', 'chains')
       + tile(nr(k.ca_enabled), 'CA policies enforced', k.ca_enabled === 0 ? 'text-red' : '', 'access') + tile(k.not_read, 'Datasets not read', k.not_read ? 'text-orange' : 'text-green', 'coverage');
     var pr = function (p) { return p >= 80 ? 'p-hi' : p >= 50 ? 'p-md' : 'p-lo'; };
-    $('acts').innerHTML = V.actions.length ? V.actions.map(function (a) { return '<div class="act ' + pr(a.priority) + '"><b>' + esc(a.title) + '</b><div class="mut">' + esc(a.detail) + '</div>' + (GO[a.filter] ? '<button type="button" class="btn btn-sm mt-1 me-1" data-go="' + esc(GO[a.filter]) + '">Show</button>' : '') + link(a.link) + '</div>'; }).join('') : '<span class="text-green">Nothing needs action in what Graph returned.</span>';
+    $('acts').innerHTML = V.actions.length ? V.actions.map(function (a) { return '<div class="act ' + pr(a.priority) + '"><b>' + esc(a.title) + '</b><div class="mut">' + esc(a.detail) + '</div>' + (GO[a.filter] ? '<button type="button" class="btn btn-sm mt-1 me-1" data-go="' + esc(GO[a.filter]) + '">Show</button>' : '') + (a.plan ? '<button type="button" class="btn btn-sm mt-1 me-1" data-plan="' + esc(a.plan) + '"><i class="ti ti-trending-up me-1"></i>In the plan</button>' : '') + link(a.link) + '</div>'; }).join('') : '<span class="text-green">Nothing needs action in what Graph returned.</span>';
     var s = V.score;
     if (s) { var c = s.pct >= 70 ? '#2fb344' : s.pct >= 45 ? '#f59f00' : '#d63939', H = (V.history || []).filter(function (h) { return h.score_pct != null; }), mx = Math.max.apply(null, H.map(function (h) { return h.score_pct; }).concat([1]));
       $('score').innerHTML = '<div class="row g-2 align-items-center"><div class="col-auto"><div class="ring" style="background:conic-gradient(' + c + ' ' + (s.pct * 3.6) + 'deg,rgba(255,255,255,.08) 0)"><div><div><div class="au-num">' + esc(s.pct) + '%</div><div class="mut">' + esc(s.current) + ' / ' + esc(s.max) + '</div></div></div></div></div>'
-        + '<div class="col"><div class="au-lbl mb-1">Weakest controls - where the points are</div>' + (s.weakest.length ? s.weakest.slice(0, 6).map(function (w) { return '<div class="small"><span class="chip">' + esc(w.category || '—') + '</span> ' + esc(w.control) + ' <span class="mut">' + esc(w.score == null ? '' : w.score + ' pts') + '</span></div>'; }).join('') : '<span class="mut">Graph listed no control scores.</span>') + '</div></div>'
-        + (H.length ? '<div class="au-lbl mt-3">Daily trend</div><div class="spark" aria-label="Secure Score history">' + H.slice(-60).map(function (h) { return '<i title="' + esc(h.day + ': ' + h.score_pct + '%') + '" style="height:' + Math.max(4, h.score_pct / mx * 100) + '%"></i>'; }).join('') + '</div>' : '')
-        + '<div class="mut mt-1">' + esc(s.trend.why || ((s.trend.per_week > 0 ? '+' : '') + s.trend.per_week + ' points a week over ' + s.trend.samples + ' samples' + (s.trend.z != null ? ' · today vs the last 30 days: z ' + s.trend.z : ''))) + '</div>' + link(V.links.score, 'Open Secure Score'); }
+        + '<div class="col"><div class="au-lbl mb-1">Weakest controls - where the points are</div>' + (s.weakest.length ? '<div id="weak">' + s.weakest.slice(0, 6).map(function (w) { return '<div class="small mb-1"><span class="chip">' + esc(w.category || '—') + '</span> ' + (w.title ? '<b>' + esc(w.title) + '</b>' : '<span class="mono">' + esc(w.control) + '</span>')
+          + (w.available != null ? ' <span class="badge bg-green-lt">+' + esc(w.available) + ' pts available</span> <span class="mut">of ' + esc(w.max) + '</span>' : '') + (w.user_impact ? ' ' + badge('impact ' + w.user_impact, IMP[w.user_impact]) : '')
+          + (w.title ? ' <span class="mut mono">' + esc(w.control) + '</span>' : '') + '</div>'; }).join('') + '</div>' : '<span class="mut">Graph listed no control scores.</span>')
+        + (s.profiles && !s.profiles.ok ? '<div class="alert alert-warning small mt-2 mb-0" id="weak-perm">Titles, points available and user impact not read - grant <span class="mono">' + esc(s.profiles.perm) + '</span> (Application) to the SIEM\'s Entra ID app and give admin consent.' + (s.profiles.error ? ' <span class="mut">(' + esc(s.profiles.error) + ')</span>' : '') + '</div>' : '') + '</div></div>'
+        // fewer than 3 daily samples: the value and when the trend starts - one sample is not a trend (it drew one full-width bar)
+        + ((s.trend.enough != null ? s.trend.enough : H.length >= 3) && H.length >= 3 ? '<div class="au-lbl mt-3">Daily trend</div><div class="spark" id="spark" aria-label="Secure Score history">' + H.slice(-60).map(function (h) { return '<i title="' + esc(h.day + ': ' + h.score_pct + '%') + '" style="height:' + Math.max(4, h.score_pct / mx * 100) + '%"></i>'; }).join('') + '</div>'
+          + '<div class="mut mt-1">' + esc((s.trend.per_week > 0 ? '+' : '') + s.trend.per_week + ' points a week over ' + s.trend.samples + ' samples' + (s.trend.z != null ? ' · today vs the last 30 days: z ' + s.trend.z : '')) + '</div>'
+          : '<div class="au-lbl mt-3">Daily trend</div><div class="small" id="trend-wait"><b>' + esc(s.pct) + '%</b> today · <span class="mut">' + esc(s.trend.why || 'trend after 3 days') + '</span></div>') + link(V.links.score, 'Open Secure Score'); }
     else $('score').innerHTML = notRead('secureScore');
     $('tabs').innerHTML = TABS.map(function (t) { return '<li class="nav-item"><a class="nav-link' + (t[0] === TAB ? ' active' : '') + '" href="#' + t[0] + '" data-tab="' + t[0] + '" role="tab">' + esc(t[1]) + '</a></li>'; }).join('');
     drawTab(); $('askc').hidden = !V.named; $('note').textContent = V.note;
@@ -109,6 +124,110 @@
     }
     $('th').innerHTML = th; $('tb').innerHTML = tb;
   }
+  // ---------------------------------------------------------------- Raise the score safely (the improvement plan)
+  var COLS = [['safe', 'Safe now', 'Low user impact and nobody measured as affected'], ['pilot', 'Pilot first', 'someone is affected, or Microsoft rates it Moderate - stage it'], ['plan', 'Plan with the business', 'High impact or many affected - agree timing and communication']];
+  var CC = { now: '#94a3b8', safe: '#2fb344', pilot: '#f59f00', plan: '#d63939' };
+  function loadPlan() {
+    return req('GET', '/api/soc/m365/scoreplan').then(function (p) { PL = p; drawPlan(); })
+      .catch(function (e) { PL = null; $('plan-sub').textContent = ''; $('adv').hidden = true; $('plan-b').innerHTML = '<div class="alert alert-warning mb-0">' + esc(e.status === 404 ? 'This SIEM does not have the Secure Score improvement planner yet - update the SIEM.' : 'The improvement plan was not loaded: ' + e.message) + '</div>'; });
+  }
+  var allCtl = function () { return PL && PL.columns ? [].concat(PL.columns.safe, PL.columns.pilot, PL.columns.plan, PL.handled || []) : []; };
+  var findCtl = function (id) { return allCtl().filter(function (c) { return c.id === id; })[0] || null; };
+  var openItem = function (id) { return ((PL && PL.items) || []).filter(function (x) { return x.control === id && (x.status === 'proposed' || x.status === 'approved'); })[0] || null; };
+  function affects(a) {
+    if (!a) return '<span class="mut">—</span>';
+    return a.measured ? '<b>' + esc(a.count) + '</b> <span class="mut">' + esc(a.basis) + '</span>' : '<span class="mut">' + esc(a.basis) + '</span>';
+  }
+  function curve(P) {
+    var C = P.projection.curve, w = 600, h = 120, n = Math.max(1, C.length - 1), X = function (i) { return 12 + i * (w - 24) / n; }, Y = function (v) { return h - 10 - (v || 0) * (h - 20) / 100; };
+    return '<svg class="curve" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" role="img" aria-label="Projected Secure Score"><line x1="0" x2="' + w + '" y1="' + Y(100) + '" y2="' + Y(100) + '" stroke="rgba(255,255,255,.12)" stroke-dasharray="4 4"></line>'
+      + '<polyline fill="none" stroke="rgba(148,163,184,.6)" stroke-width="2" points="' + C.map(function (p, i) { return X(i).toFixed(1) + ',' + Y(p.pct).toFixed(1); }).join(' ') + '"></polyline>'
+      + C.map(function (p, i) { return '<circle cx="' + X(i).toFixed(1) + '" cy="' + Y(p.pct).toFixed(1) + '" r="4" fill="' + (CC[p.cls] || '#94a3b8') + '"><title>' + esc((p.label || '') + ': ' + p.score + ' (' + p.pct + '%)') + '</title></circle>'; }).join('') + '</svg>';
+  }
+  function card(c) {
+    var it = openItem(c.id);
+    return '<div class="ctl c-' + esc(c.cls) + '" id="ctl-' + esc(c.id) + '" data-cid="' + esc(c.id) + '"><div class="d-flex justify-content-between gap-2"><b class="small">' + esc(c.title || c.id) + '</b><span class="badge bg-green-lt text-nowrap">+' + esc(c.available) + ' pts</span></div>'
+      + '<div class="mut"><span class="mono">' + esc(c.id) + '</span> · ' + esc(c.category || '—') + ' · ' + badge('impact ' + (c.user_impact || 'not rated'), IMP[c.user_impact]) + ' · cost ' + esc(c.cost || '—') + '</div>'
+      + '<div class="small mt-1">Affects: ' + affects(c.affected) + '</div><ul class="why">' + (c.reasons || []).map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>'
+      + (c.regression ? '<div class="small text-orange">Regression: ' + esc(c.regression.peak) + ' pts on ' + esc(c.regression.peak_day) + ', back to ' + esc(c.regression.now) + ' since ' + esc(c.regression.dropped_on) + '</div>' : '')
+      + '<div class="mt-1 d-flex gap-1 flex-wrap"><button type="button" class="btn btn-sm" data-ctl="' + esc(c.id) + '">Steps</button>' + mslink(c.link, 'Open in Microsoft')
+      + (it ? badge(it.id + ' ' + it.status, it.status === 'approved' ? 'green' : 'blue') : PL.can_propose ? '<button type="button" class="btn btn-sm btn-outline-primary" data-propose="' + esc(c.id) + '">Propose</button>' : '') + '</div></div>';
+  }
+  function drawPlan() {
+    var P = PL, b = $('plan-b'); if (!P) return;
+    $('adv').hidden = !(P.named && P.configured && P.profiles && P.profiles.ok);
+    if (!P.configured) { $('plan-sub').textContent = ''; b.innerHTML = '<span class="text-secondary">' + esc(P.note || 'Microsoft 365 is not connected.') + '</span>'; return; }
+    if (!P.score) { $('plan-sub').textContent = 'Secure Score not read'; b.innerHTML = '<div class="alert alert-warning mb-0">' + esc(P.note) + '</div>'; return; }
+    if (!P.profiles || !P.profiles.ok) { $('plan-sub').textContent = 'improvement actions not read'; b.innerHTML = '<div class="alert alert-warning mb-0" id="plan-perm"><b>The improvement actions were not read, so there is no plan yet.</b> ' + esc(P.profiles && P.profiles.what) + '<div class="mt-1">Permission to grant: <span class="mono">' + esc(P.profiles && P.profiles.perm) + '</span> (Application) + admin consent' + (P.profiles && P.profiles.error ? ' · Microsoft answered: ' + esc(P.profiles.error) : '') + '</div></div>'; return; }
+    var k = P.kpis, pr = P.projection;
+    $('plan-sub').textContent = k.safe + ' safe now · ' + k.pilot + ' pilot first · ' + k.plan + ' with the business' + (k.handled ? ' · ' + k.handled + ' handled' : '');
+    var h = '<div class="row g-3 align-items-center"><div class="col-lg-5" id="proj"><div class="au-lbl mb-1">Projected score</div>'
+      + '<div class="small"><b>' + esc(pr.current) + '</b> today (' + esc(pr.pct) + '%)</div>'
+      + '<div class="small"><span class="text-green">●</span> <b>' + esc(pr.after_safe.score) + '</b> (' + esc(pr.after_safe.pct) + '%) after the safe-now set · ' + esc(pr.after_safe.controls) + ' control(s)</div>'
+      + '<div class="small"><span class="text-orange">●</span> <b>' + esc(pr.after_pilot.score) + '</b> (' + esc(pr.after_pilot.pct) + '%) after the pilot set · ' + esc(pr.after_pilot.controls) + '</div>'
+      + '<div class="small"><span class="text-red">●</span> <b>' + esc(pr.after_plan.score) + '</b> (' + esc(pr.after_plan.pct) + '%) with the business · ' + esc(pr.after_plan.controls) + '</div><div class="mut mt-1">' + esc(pr.note) + '</div></div>'
+      + '<div class="col-lg-7">' + curve(P) + '</div></div>';
+    h += '<div class="row g-3 mt-1" id="cols">' + COLS.map(function (c) { var L = P.columns[c[0]] || [], pts = Math.round(L.reduce(function (s2, x) { return s2 + (x.available || 0); }, 0) * 10) / 10;
+      return '<div class="col-lg-4" data-col="' + c[0] + '"><div class="colh">' + esc(c[1]) + ' <span class="mut">' + L.length + ' · +' + pts + ' pts</span></div><div class="mut mb-2">' + esc(c[2]) + '</div>' + (L.length ? L.map(card).join('') : '<div class="mut">None.</div>') + '</div>'; }).join('') + '</div>';
+    // plan items
+    var I = P.items || [];
+    h += '<div class="au-lbl mt-3 mb-1">Plan items <span class="mut">proposed → approved by a different person (to do in the admin centre) → done by a person → verified by the score</span></div>'
+      + (I.length ? table([['Item', function (x) { return '<b>' + esc(x.id) + '</b> ' + esc(x.title) + '<div class="mut">+' + esc(x.points) + ' pts · ' + esc(x.reason) + '</div>'; }],
+        ['Status', function (x) { return badge(x.status, { proposed: 'blue', approved: 'green', rejected: 'secondary', done: 'orange', verified: 'green' }[x.status]); }],
+        ['People', function (x) { return '<span class="small">proposed by ' + esc(x.proposed_by) + (x.on_behalf_of ? ' for ' + esc(x.on_behalf_of) : '') + (x.decided_by ? '<br>' + esc(x.status === 'rejected' ? 'rejected' : 'approved') + ' by ' + esc(x.decided_by) : '') + (x.done_by ? '<br>done by ' + esc(x.done_by) : '') + '</span>'; }],
+        ['Verified', function (x) { return x.status === 'verified' ? '<span class="small">points ' + esc(x.before && x.before.control_score) + ' → ' + esc(x.after && x.after.control_score) + (x.tracking ? '<br>' + esc(x.tracking.verdict) : '') + '</span>' : x.status === 'done' ? '<span class="mut small">waiting for the points to rise</span>' : ''; }],
+        ['', function (x) { return (x.status === 'proposed' && PL.can_propose ? '<button type="button" class="btn btn-sm" data-decide="' + esc(x.id) + '">Decide</button>' : '') + (x.status === 'approved' && PL.can_propose ? '<button type="button" class="btn btn-sm" data-done="' + esc(x.id) + '">Mark done</button>' : '') + mslink(x.link, 'Open'); }]], I, null, '')
+        : '<div class="mut">No plan item yet - "Propose" on a control records one for a different person to approve.</div>');
+    // tracked changes, regressions
+    var CH = P.changes || [], RG = P.regressions || [], vb = function (c) { return c.impact ? badge(c.verdict, 'red') : c.verified ? badge(c.verdict, 'green') : badge(c.verdict, 'secondary'); };
+    h += '<div class="au-lbl mt-3 mb-1">Changes tracked <span class="mut">a control whose points rose, with the sign-in failure rate before / after (robust z against the 14 days before)</span></div>'
+      + (CH.length ? '<div id="changes">' + table([['Control', function (c) { return esc(c.title || c.id) + '<div class="mut mono">' + esc(c.id) + '</div>'; }], ['Day', function (c) { return esc(c.day); }], ['Points', function (c) { return esc(c.points_before) + ' → ' + esc(c.points_after); }],
+        ['Score', function (c) { return c.score_before == null ? '—' : esc(c.score_before) + ' → ' + esc(c.score_after == null ? '…' : c.score_after); }], ['Sign-in failures', function (c) { return c.fail_rate_before == null ? '<span class="mut">no samples</span>' : esc(c.fail_rate_before) + '% → ' + (c.fail_rate_after == null ? '…' : esc(c.fail_rate_after) + '%') + (c.z != null ? ' <span class="mut">z ' + esc(c.z) + '</span>' : ''); }], ['Impact', vb]], CH, null, '') + '</div>'
+        : '<div class="mut">No control\'s points rose in the last 30 days of history (' + esc(k.history_days) + ' day(s) held).</div>')
+      + (RG.length ? '<div class="au-lbl mt-3 mb-1 text-orange">Regressions - points that dropped back after being raised</div><div id="regs">' + RG.map(function (r) { return '<div class="small">' + esc(r.title || r.id) + ' <span class="mut">' + esc(r.peak) + ' pts on ' + esc(r.peak_day) + ' → ' + esc(r.now) + ' since ' + esc(r.dropped_on) + ' (−' + esc(r.lost) + ')</span></div>'; }).join('') + '</div>' : '');
+    // handled
+    var HD = P.handled || [];
+    h += '<div class="au-lbl mt-3 mb-1">Risk accepted / third party <span class="mut">not in the plan; changing the state in Microsoft is done there</span></div>'
+      + (HD.length ? '<div id="handled">' + HD.map(function (c) { var x = c.handled; return '<div class="small mb-1">' + badge(x.label, x.state === 'third-party' ? 'blue' : 'orange') + ' <b>' + esc(c.title || c.id) + '</b> <span class="mut">+' + esc(c.available) + ' pts not taken' + (x.vendor ? ' · ' + esc(x.vendor) : '') + ' · ' + esc(x.reason) + (x.by ? ' · ' + esc(x.by) + ' ' + esc(when(x.at)) : '') + (x.source === 'microsoft' ? ' · set in Microsoft' : '') + '</span> <button type="button" class="btn btn-sm" data-ctl="' + esc(c.id) + '">Details</button></div>'; }).join('') + '</div>' + mslink(P.link, 'Change the state in Microsoft Secure Score')
+        : '<div class="mut">None.</div>');
+    h += '<p class="mut mt-3 mb-0">' + esc(P.note) + '</p>';
+    b.innerHTML = h;
+    if (P.ai && !P.ai.enabled) $('adv-a').innerHTML = '<div class="mut">' + esc('The advisor is off: ' + P.ai.reason) + '</div>';
+  }
+  function control(id, focus) {
+    var c = findCtl(id); if (!c) return toast('That control is not in the plan (it may be done or handled)');
+    var a = c.affected || {}, names = a.names && a.names.length ? '<div class="small mono mt-1">' + a.names.slice(0, 60).map(esc).join('<br>') + (a.names.length > 60 ? '<br>… ' + (a.names.length - 60) + ' more' : '') + '</div>' : a.names_hidden ? '<div class="mut">' + esc(a.names_hidden) + ' account(s) - names are shown to analysts and above (PDPL).</div>' : '';
+    var it = openItem(c.id), can = PL.can_propose;
+    Z.open('Secure Score control', c.title || c.id, Z.kv([['Control', '<span class="mono">' + esc(c.id) + '</span>'], ['Points', '+' + esc(c.available) + ' available of ' + esc(c.max) + ' (now ' + esc(c.score) + ')'], ['Column', esc(c.cls_label || (c.handled && c.handled.label) || '')], ['User impact', esc(c.user_impact || 'not rated by Microsoft')], ['Cost', esc(c.cost || '—')], ['Tier', esc(c.tier || '—')], ['Threats', esc((c.threats || []).join(', ') || '—')]])
+      + Z.sec('Who it affects', affects(a) + names) + (c.reasons ? Z.sec('Why this column', '<ul class="why">' + c.reasons.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>') : '')
+      + Z.sec('Steps', '<ol class="small mb-0">' + (c.steps || []).map(function (s2) { return '<li>' + esc(s2) + '</li>'; }).join('') + '</ol>')
+      + (c.remediation ? Z.sec('How to (Microsoft)', '<div class="small" style="white-space:pre-wrap">' + esc(c.remediation) + '</div>') : '') + (c.remediation_impact ? Z.sec('User impact (Microsoft)', '<div class="small" style="white-space:pre-wrap">' + esc(c.remediation_impact) + '</div>') : '')
+      + '<div class="mt-2">' + mslink(c.link, 'Open in Microsoft') + (c.link_kind === 'secure-score' ? '<div class="mut">Microsoft gave no admin page on an allowed host for this control - this opens Secure Score.</div>' : '') + '</div>'
+      + (can && !c.handled ? Z.sec('Propose', it ? '<div class="small">' + esc(it.id + ' is ' + it.status) + '</div>' : '<form data-form="propose" data-id="' + esc(c.id) + '"><textarea class="form-control form-control-sm" name="reason" rows="2" minlength="10" maxlength="500" placeholder="Why now (10 characters or more)"></textarea><button type="submit" class="btn btn-sm btn-primary mt-1">Propose for approval</button><div class="mut">A different person approves it - to do in the Microsoft admin centre. Nothing is changed from here.</div></form>') : '')
+      + (can ? Z.sec('Third party / risk accepted', '<form data-form="state" data-id="' + esc(c.id) + '"><select class="form-select form-select-sm" name="state"><option value="third-party">Handled by a third party</option><option value="risk-accepted">Risk accepted</option>' + (c.handled && c.handled.source !== 'microsoft' ? '<option value="none">Clear - back into the plan</option>' : '') + '</select><input class="form-control form-control-sm mt-1" name="vendor" maxlength="80" placeholder="Product that covers it (e.g. CrowdStrike, Mimecast)"><textarea class="form-control form-control-sm mt-1" name="reason" rows="2" maxlength="400" placeholder="Reason (10 characters or more)"></textarea><button type="submit" class="btn btn-sm mt-1">Save</button><div class="mut">Recorded and audited here; Microsoft\'s own state is changed in Secure Score.</div></form>') : ''));
+    if (focus) { var t = document.querySelector('form[data-form="propose"] textarea'); if (t) t.focus(); }
+  }
+  function itemForm(id, kind) {
+    var x = ((PL && PL.items) || []).filter(function (i) { return i.id === id; })[0]; if (!x) return;
+    Z.open(kind === 'decide' ? 'Decide on a plan item' : 'Mark a plan item done', x.id + ' - ' + x.title, Z.kv([['Points', '+' + esc(x.points)], ['Proposed by', esc(x.proposed_by + (x.on_behalf_of ? ' for ' + x.on_behalf_of : ''))], ['Reason', esc(x.reason)]])
+      + Z.sec('Steps', '<ol class="small mb-0">' + (x.steps || []).map(function (s2) { return '<li>' + esc(s2) + '</li>'; }).join('') + '</ol>') + mslink(x.link, 'Open in Microsoft')
+      + (kind === 'decide' ? '<form data-form="decide" data-id="' + esc(x.id) + '" class="mt-2"><textarea class="form-control form-control-sm" name="comment" rows="2" maxlength="400" placeholder="Comment (needed to reject)"></textarea><button type="submit" class="btn btn-sm btn-success mt-1" name="decision" value="approved">Approve - to do in the admin centre</button> <button type="submit" class="btn btn-sm btn-outline-danger mt-1" name="decision" value="rejected">Reject</button><div class="mut">Four-eyes: who proposed it (or asked the advisor for it) cannot approve it.</div></form>'
+        : '<form data-form="done" data-id="' + esc(x.id) + '" class="mt-2"><textarea class="form-control form-control-sm" name="note" rows="2" maxlength="400" placeholder="What was done in the admin centre"></textarea><button type="submit" class="btn btn-sm btn-primary mt-1">Mark done</button><div class="mut">The tracker then checks the control\'s points and the sign-in failure rate.</div></form>'));
+  }
+  function toPlan(id) {
+    $('plan').scrollIntoView({ behavior: 'smooth' });
+    if (id && id !== 'plan') { var el = $('ctl-' + id); if (el) { el.classList.add('flash'); setTimeout(function () { el.classList.remove('flash'); }, 2500); } control(id); }
+  }
+  function submitForm(f, submitter) {
+    var id = f.getAttribute('data-id'), kind = f.getAttribute('data-form'), v = function (n) { var e = f.elements[n]; return e ? e.value : ''; }, url, b;
+    if (kind === 'propose') { url = '/api/soc/m365/scoreplan/items'; b = { control: id, reason: v('reason') }; }
+    else if (kind === 'state') { url = '/api/soc/m365/scoreplan/controls/' + encodeURIComponent(id) + '/state'; b = { state: v('state'), reason: v('reason') || undefined, vendor: v('vendor') || undefined }; }
+    else if (kind === 'decide') { url = '/api/soc/m365/scoreplan/items/' + encodeURIComponent(id) + '/decide'; b = { decision: submitter && submitter.value === 'rejected' ? 'rejected' : 'approved', comment: v('comment') || undefined }; }
+    else if (kind === 'done') { url = '/api/soc/m365/scoreplan/items/' + encodeURIComponent(id) + '/done'; b = { note: v('note') }; }
+    else return;
+    req('POST', url, b).then(function (r) { toast(kind === 'propose' ? 'Proposed as ' + r.id + ' - a different person approves it' : kind === 'state' ? 'Saved: ' + (r.state === 'none' ? 'back in the plan' : r.state) : kind === 'decide' ? r.id + ' ' + r.status : r.id + ' marked done - the tracker verifies it'); Z.close(); loadPlan(); })
+      .catch(function (e) { toast(e.message); });
+  }
   function person(upn) {
     var p = (Array.isArray(V.people) ? V.people : []).filter(function (x) { return x.upn === upn; })[0]; if (!p) return;
     var al = V.alerts && Array.isArray(V.alerts.list) ? V.alerts.list.filter(function (a) { return String(a.user).toLowerCase() === upn.toLowerCase(); }) : [], de = V.detections && Array.isArray(V.detections.recent) ? V.detections.recent.filter(function (x) { return String(x.upn).toLowerCase() === upn.toLowerCase(); }) : [];
@@ -129,12 +248,29 @@
     if ((b = ev.target.closest('[data-go]'))) { TAB = b.getAttribute('data-go'); draw(); return $('tabs').scrollIntoView({ behavior: 'smooth' }); }
     if ((b = ev.target.closest('[data-sev]'))) { SEV = b.getAttribute('data-sev'); return drawTab(); }
     if ((b = ev.target.closest('[data-person]'))) return person(b.getAttribute('data-person'));
+    if ((b = ev.target.closest('[data-plan]'))) return toPlan(b.getAttribute('data-plan'));
+    if ((b = ev.target.closest('[data-ctl]'))) return control(b.getAttribute('data-ctl'));
+    if ((b = ev.target.closest('[data-propose]'))) return control(b.getAttribute('data-propose'), true);
+    if ((b = ev.target.closest('[data-decide]'))) return itemForm(b.getAttribute('data-decide'), 'decide');
+    if ((b = ev.target.closest('[data-done]'))) return itemForm(b.getAttribute('data-done'), 'done');
   });
+  document.addEventListener('submit', function (ev) { var f = ev.target; if (f && f.matches && f.matches('form[data-form]')) { ev.preventDefault(); submitForm(f, ev.submitter); } });
   document.addEventListener('change', function (ev) { if (ev.target.id === 'openonly') { OPENONLY = ev.target.checked; drawTab(); } });
   document.addEventListener('input', function (ev) { if (ev.target.id === 'q') { Q = ev.target.value.toLowerCase(); var pos = ev.target.selectionStart; drawTab(); var q = $('q'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } } });
   document.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && ev.target.matches && ev.target.matches('[data-go]')) ev.target.click(); });
   $('refresh').addEventListener('click', load); $('csv').addEventListener('click', csv);
   $('af').addEventListener('submit', function (ev) { ev.preventDefault(); $('aa').innerHTML = '<span class="mut">Thinking…</span>'; req('POST', '/api/soc/m365/insights/ask', { question: $('af-q').value }).then(function (r) { $('aa').innerHTML = '<div style="white-space:pre-wrap">' + esc(r.answer) + '</div>'; }).catch(function (e) { $('aa').innerHTML = '<div class="alert alert-warning mb-0">' + esc(e.message) + '</div>'; }); });
+  $('adv-f').addEventListener('submit', function (ev) {
+    ev.preventDefault(); $('adv-a').innerHTML = '<span class="mut">Thinking…</span>';
+    req('POST', '/api/soc/m365/scoreplan/ask', { question: $('adv-q').value }).then(function (r) {
+      $('adv-a').innerHTML = '<div style="white-space:pre-wrap">' + esc(r.answer) + '</div>'
+        + ((r.picks || []).length ? '<div class="au-lbl mt-2">Recommended</div>' + r.picks.map(function (p) { var c = findCtl(p.control); return '<div class="small mb-1">' + (p.verified && c ? '<button type="button" class="btn btn-sm" data-ctl="' + esc(p.control) + '">' + esc(c.title || p.control) + '</button>' : '<span class="mono">' + esc(p.control) + '</span> ' + badge('not from the data - check it', 'orange')) + ' <span class="mut">' + esc(p.why) + '</span></div>'; }).join('') : '')
+        + ((r.cautions || []).length ? '<div class="au-lbl mt-2">Cautions</div>' + r.cautions.map(function (c) { return '<div class="small">' + esc(c) + '</div>'; }).join('') : '')
+        + ((r.proposed || []).length ? '<div class="small mt-2">' + badge('proposed ' + r.proposed.join(', '), 'blue') + ' <span class="mut">a different person approves</span></div>' : '')
+        + ((r.injection_signals || []).length ? '<div class="small text-orange mt-1">Some data looked like instructions to the AI - it was treated as data. Check the control texts.</div>' : '');
+      if ((r.proposed || []).length) loadPlan();
+    }).catch(function (e) { $('adv-a').innerHTML = '<div class="alert alert-warning mb-0">' + esc(e.message) + '</div>'; });
+  });
   var h = (location.hash || '').slice(1); if (TABS.some(function (t) { return t[0] === h; })) TAB = h;
   load();
 })();
