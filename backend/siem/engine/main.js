@@ -306,6 +306,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('sysadmin/routes.js'); // AI Windows Server + Exchange Server Administrators (read-only WinRM checks, health, AI, change plans)
   if (state) routeModules.push('sysadmin/ad-dns-health.js');   // AD & DNS Health: architecture, per-DC health, explainable ML on each DC's history, AI AD & DNS Engineer (read-only; after sysadmin)
   if (state) routeModules.push('soc/exchange-reports.js'); // Exchange Reports: read-only mailbox inventory, permissions, lists, OWA / ActiveSync, Exchange Online (after sysadmin: uses deps.sysadminInstance, deps.m365Graph)
+  if (state) routeModules.push('soc/m365-audit.js'); // Microsoft 365 & AD Audit: mailbox audit from the unified audit log (non-owner access + MAD baseline, permissions, forwarding, rules, audit off, purges, eDiscovery), email use per mailbox (Graph reports), licence / AD cross-checks, read-only AI
   if (state) routeModules.push('soc/adchanges-routes.js'); // AD change auditing: AD changes (old -> new), lockout analyzer, policy changes, GPO report snapshots (after sysadmin: read-only gpo_report check)
   if (state) routeModules.push('zscaler/routes.js'); // AI Security Engineer — Zscaler (ZIA + ZPA read-only posture, change plans) — before duty (sets deps.zscalerInstance)
   if (state) routeModules.push('ksc/routes.js');     // AI Endpoint Protection Engineer — Kaspersky Security Center (read-only posture) — before duty (sets deps.kscInstance)
