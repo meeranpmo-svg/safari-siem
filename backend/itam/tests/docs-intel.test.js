@@ -13,6 +13,9 @@ const VIEW = { user: 'vera.syn', role: 'viewer' }, OP = { user: 'nora.syn', role
 const T0 = Date.parse('2026-11-02T08:00:00Z'), d = (n) => new Date(T0 + n * 86400000).toISOString().slice(0, 10);
 async function setup(t) {
   const e = await startApp({ noAi: true }); t.after(() => e.close());
+  // the evidence register's freshness reads app.now (else the real date): one clock for the whole test, or the item 'due in 15 days'
+  // turned stale once the real date passed 2026-11-17
+  e.app.now = () => T0;
   registerDuty(e.app.srv, e.app, { noTimer: true, now: () => T0, python: process.env.PYTHON || 'python3' });
   const ev = e.app.store.collection('grc_evidence');
   const put = (id, o) => ev.put(Object.assign({ id, framework: 'SAMA CSF', control: '3.3.5', title: 'Synthetic evidence ' + id, kind: 'document', owner: 'nora.syn', valid_days: 365, status: 'active', file: { filename: id + '.pdf', sha256: 'a'.repeat(64) + id }, created_by: 'seed', created_at: d(-400) }, o));

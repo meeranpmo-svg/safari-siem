@@ -48,6 +48,9 @@ test('grc consultant: gaps become work items with advice and frameworks; fixing 
 
 test('grc consultant: ask - answers from the records, invented refs stripped; no AI = labelled rule-based answer; roles', async (t) => {
   const e = await startApp({}); t.after(() => e.close());
+  // the GRC records (policy reviews) read app.now, else the real date: one clock for the test, or the policies' reviews fell due
+  // in November 2026 by the real date and filled the capped rule-based list ahead of the ERP drill
+  e.app.now = now;
   registerDuty(e.app.srv, e.app, { noTimer: true, now });
   e.app.addons.grc.drillPut({ title: 'ERP DR', system: 'ERP', type: 'restore', scheduled: '2025-02-01', frequency_months: 6 }, ADM);
   assert.equal((await e.req('POST', '/grc/consult', { role: 'viewer', body: { question: 'x' } })).status, 403, 'viewers read, operators ask');

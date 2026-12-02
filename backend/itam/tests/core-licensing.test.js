@@ -65,7 +65,7 @@ test('cores unknown are listed, never guessed; facts by name fill them in', () =
 });
 
 test('oracle scope vcenter / host, entitlements, expiry, settings validation', () => {
-  const st = estate(), C = createCoreLicensing({ store: st, now: () => Date.parse('2026-10-12T00:00:00Z') });
+  const st = estate(), C = createCoreLicensing({ store: st }, { now: () => Date.parse('2026-10-12T00:00:00Z') });   // the clock is an option (2nd argument): in the app object it was ignored, and the contract expiring 2026-12-01 counted as expired once the real date passed it
   C.putFacts({ items: [{ id: 'h1', sockets: 2, cores_per_socket: 28, cluster: 'Prod' }, { id: 'h2', sockets: 2, cores_per_socket: 12, cluster: 'Prod' }, { id: 'h3', cluster: 'DR' }] }, adm);
   assert.equal(C.putSettings({ oracle_scope: 'vcenter' }, adm).products.oracle_ee.required, 28 + 12 + 32);
   assert.equal(C.putSettings({ oracle_scope: 'host' }, adm).products.oracle_ee.required, 28);
