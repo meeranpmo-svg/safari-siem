@@ -957,6 +957,29 @@
      extras:[{act:'apikey',label:'Add API key',icon:'key',role:'admin',when:function(r){return r.vendor==='fortigate'&&!r.api;}},{act:'syslog',label:'Syslog',icon:'file-text',role:'admin',when:function(r){return r.vendor==='fortigate';}},{act:'flows',label:'Flows',icon:'chart-dots-3',role:'admin',when:function(r){return r.vendor==='fortigate';}}],
      extra:function(act,id){return req(this.api,'GET','/netops/devices').then(function(d){var x=(d.items||[]).filter(function(y){return y.id===id;})[0];if(!x)throw new Error('device not found');if(act==='apikey')return fgtApiLogin({id:x.id,name:x.name||x.id,ip:x.ip,snmp:!!(x.credentials&&x.credentials.snmp)});return fgtDialog(act==='flows'?'flows':'syslog',[{name:x.name||x.id,ip:x.ip,site:x.site}],false,x.name||x.id);});},
      load:function(){return Promise.all([req(this.api,'GET','/netops/devices'),sideState()]).then(function(R){var d=R[0],S=R[1];return (d.items||[]).filter(function(x){return x.vendor!=='h3c-comware';}).map(function(x){   /* H3C switches: their own card */return {id:x.id,name:x.name,vendor:x.vendor,api:!!(x.credentials&&x.credentials.api),info:(x.vendor||'')+' · '+(x.ip||'')+(x.credentials&&x.credentials.ssh?' · SSH '+(x.ssh_hostkey?'host key trusted':'host key not trusted yet'):'')+(x.vendor==='fortigate'&&x.ip?' · '+logState(S,x.ip).text+' · '+flowState(S,x.ip).text:''),cred:!!(x.credentials&&(x.credentials.api||x.credentials.snmp||x.credentials.ssh)),last:x.last?{at:x.last.at,errors:x.last.errors||[]}:null};});});},
+     // edit a device added by management IP: name, IP, role, the API key / certificate pin, SSH and SNMP logins. The id and the vendor
+     // stay (delete and add again to change them); a secret left empty keeps the stored one (credentials merge per kind in the engine)
+     edit:function(id){var self=this;return req(self.api,'GET','/netops/devices/'+encodeURIComponent(id)).then(function(d){var x=d.device||d;if(!x||!x.id)throw new Error('device not found');
+       var fg=x.vendor==='fortigate',cs=d.credentials||x.credentials||{};
+       openForm('Edit '+(x.name||x.id),'Device id '+x.id+' · '+(x.vendor||'')+' (the id and vendor stay - delete and add again to change them). Leave a key or password empty to keep the stored one.',[
+         {k:'name',label:'Name',value:x.name||x.id},{k:'ip',label:'Management IP',value:x.ip||'',required:true},
+         {k:'role',label:'Role',type:'select',value:x.role||'other',options:[{v:'firewall',l:'Firewall'},{v:'core',l:'Core switch'},{v:'distribution',l:'Distribution switch'},{v:'access',l:'Access switch'},{v:'router',l:'Router'},{v:'branch-router',l:'Branch router'},{v:'wan-edge',l:'WAN edge'},{v:'other',l:'Other'}]},
+         {k:'token',label:'API token / key (FortiGate / PAN-OS)'+(cs.api?' - set; empty keeps it':''),type:'password',hint:fg?'FortiGate: System → Administrators → REST API Admin (read-only profile, trusted host = the SIEM)':''},{k:'fingerprint256',label:'API certificate SHA-256 to pin (with a new key)'},
+         {k:'ssh_user',label:'SSH read-only user'+(cs.ssh?' - set; empty keeps it':'')},{k:'ssh_password',label:'SSH password',type:'password'},
+         {k:'snmp_user',label:'SNMPv3 user'+(cs.snmp?' - SNMP set; empty keeps it':'')},{k:'snmp_auth',label:'SNMPv3 authentication password',type:'password'},{k:'snmp_priv',label:'SNMPv3 privacy password',type:'password'},
+         {k:'snmp_community',label:'SNMP v2c community (if no SNMPv3)',type:'password'}
+       ],function(v){
+         if(v.snmp_user&&(!v.snmp_auth||v.snmp_auth.length<8))throw new Error('SNMPv3 authentication password: at least 8 characters');
+         if(v.ssh_user&&!v.ssh_password)throw new Error('SSH password: needed with the SSH user');
+         if(v.fingerprint256&&!v.token)throw new Error('API certificate SHA-256: give it with the new API key');
+         var cred={};if(v.token){cred.api={token:v.token};if(v.fingerprint256)cred.api.fingerprint256=v.fingerprint256;}
+         if(v.snmp_user)cred.snmp={version:'3',user:v.snmp_user,authProto:'sha',authKey:v.snmp_auth,privKey:v.snmp_priv||undefined};else if(v.snmp_community)cred.snmp={version:'2c',community:v.snmp_community};
+         if(v.ssh_user)cred.ssh={username:v.ssh_user,password:v.ssh_password};
+         var poll=Object.assign({ping:true},x.poll||{});if(cred.api)poll.api=true;if(cred.snmp)poll.snmp=true;
+         return req(self.api,'POST','/netops/devices',{id:x.id,name:v.name||x.id,vendor:x.vendor,ip:v.ip,role:v.role,poll:poll})
+           .then(function(){if(!Object.keys(cred).length)return;return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(x.id)+'/credentials',cred);})
+           .then(function(){return req(self.api,'POST','/netops/devices/'+encodeURIComponent(x.id)+'/poll').then(function(){return 'Saved - read again';},function(){return 'Saved (read pending)';});});
+       },null,'Save &amp; test');});},
      add:function(vend){var self=this;openForm(vend==='fortigate'?'Add a FortiGate on the LAN':'Add a firewall / network device','Read-only. H3C switches have their own card (H3C switches). FortiGate / Palo Alto: SNMP or the vendor API (firewalls appear on the AI Security Engineer). Cisco switches: a read-only SSH login is enough on its own - ports, VLANs, MAC tables, neighbours, CPU and memory (H3C Switch Manager); SNMP is optional and adds per-minute port use and errors. The switch\'s SSH host key is shown to you to confirm before anything is sent.',[
        {k:'id',label:'Device id',placeholder:'sw-hq-core-01',required:true,hint:'letters, digits and - (stays the same)'},{k:'name',label:'Name',placeholder:'HQ core switch 1'},
        {k:'vendor',label:'Vendor',type:'select',value:vend||'paloalto',options:[{v:'fortigate',l:'FortiGate'},{v:'paloalto',l:'Palo Alto'},{v:'cisco-asa',l:'Cisco ASA'},{v:'cisco-ios',l:'Cisco IOS switch or router'},{v:'other',l:'Other'}]},
@@ -1047,14 +1070,14 @@
           var rows=[];SRC={};R.forEach(function(x){
             if(x.e){rows.push({id:'('+WAY[x.src]+')',name:WAY[x.src],src:'err',info:'could not be read',cred:false,last:{at:Date.now(),errors:[x.e.message]},test:false,edit:false,del:false,extras:false});return;}
             x.L.forEach(function(r){if(SRC[r.id]){rows.push(Object.assign({},r,{src:'err',info:WAY[x.src]+' · '+(r.info||''),last:{at:Date.now(),errors:['the same name is also a '+WAY[SRC[r.id]]+' connection - rename one of them']},test:false,edit:false,del:false,extras:false}));return;}
-              SRC[r.id]=x.src;r.src=x.src;r.info=WAY[x.src]+' · '+(r.info||'');if(x.src==='net')r.edit=false; /* a LAN FortiGate: delete and add again to change it */rows.push(r);});});
+              SRC[r.id]=x.src;r.src=x.src;r.info=WAY[x.src]+' · '+(r.info||'');rows.push(r);});});
           return rows;});},
       add:function(){var opts=[{v:'fmg',l:'Through FortiManager - every FortiGate it manages, one read-only API admin'}];
         if(dir)opts.push({v:'dir',l:'Standalone - not in FortiManager, read by its DDNS name or public address'});
         opts.push({v:'net',l:'On the LAN - by its management IP (SNMP or the FortiOS API)'});
         openForm('Add a FortiGate','How does the SIEM reach it? Every FortiGate lands in this one list and on the FortiGate Fleet page, whichever way it is connected.',[{k:'how',label:'Connection',type:'select',value:'fmg',options:opts}],function(v){
           afterClose(function(){return v.how==='fmg'?fmg.add():v.how==='dir'?dir.add():net.add('fortigate');});return 'Next: the '+WAY[v.how]+' details';},null,'Next');},
-      edit:function(id){var p=this.part(id);if(p===net)throw new Error('A LAN FortiGate: delete it and add it again to change it');return p===fmg?fmg.edit():p.edit(id);},
+      edit:function(id){var p=this.part(id);return p===fmg?fmg.edit():p.edit(id);},
       test:function(id){var p=this.part(id);return p===fmg?fmg.test():p.test(id);},
       sync:function(id){var p=this.part(id);return p===fmg?fmg.sync():p.sync(id);},
       extra:function(act,id){return this.part(id).extra(act,id);},

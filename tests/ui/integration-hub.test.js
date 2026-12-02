@@ -114,6 +114,7 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/credentials$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.credentials = Object.assign({}, d.credentials, b.snmp ? { snmp: 'v3' } : {}, b.ssh ? { ssh: 'user ' + b.ssh.username } : {}, b.api ? { api: 'token' } : {}); json(200, { credentials: d.credentials }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/hostkey$/.test(u)) return body(() => json(200, { fingerprint: 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', matches: null }));
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/trust$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.ssh_hostkey = true; json(200, { fingerprint: b.fingerprint }); });
+    if (/^\/api\/soc\/netops\/devices\/[^/]+$/.test(u) && req.method === 'GET') { const d = NET.find((x) => u.endsWith('/' + x.id)); return d ? json(200, { device: Object.assign({}, d, { credentials: undefined }), credentials: d.credentials || {} }) : json(404, { error: 'device not found' }); }
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/poll$/.test(u)) return body(() => { NET[0].last = { at: Date.now(), errors: [] }; json(200, { ok: true }); });
     if (u === '/api/itam/hw' && req.method === 'GET') return json(200, { sources: HW });
     if (u === '/api/itam/hw/sources' && req.method === 'POST') return body((b) => { HW = [{ id: 'hw-001', kind: b.kind, label: b.label, host: b.host, location: b.location, pinned: false }]; json(200, HW[0]); });
@@ -488,8 +489,23 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     for (let i = 0; i < 50 && !calls.some((c) => /fw-syn\/poll$/.test(c[1])); i++) await page.waitForTimeout(100);
     const ak = calls.find((c) => /fw-syn\/credentials$/.test(c[1])); ok(ak && ak[2].api.token === 'SyntheticFortiKey0123456789ab' && ak[2].api.fingerprint256 === 'EF:'.repeat(31) + 'EF' && !ak[2].ssh, 'the key saved with the certificate pinned');
     ok(calls.some((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'fw-syn' && c[2].poll.api === true) && calls.some((c) => /fw-syn\/poll$/.test(c[1])), 'API polling on, polled');
+    // Edit a LAN FortiGate (from the field: the merged FortiGate card had no Edit for it): name, IP, role change; secrets left
+    // empty keep the stored ones - no credentials call; the id and vendor stay; then it is read again
+    await page.reload(); await page.waitForSelector('#cn-fmg');
+    ok(await wait(() => !!document.querySelector('#cn-fmg [data-act="edit"][data-id="fw-syn"]')), 'a LAN FortiGate has Edit');
+    const nCred = calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length;
+    await page.click('#cn-fmg [data-act="edit"][data-id="fw-syn"]'); await page.waitForSelector('#mf [name=ip]');
+    ok(await page.$eval('#mf [name=ip]', (x) => x.value) === '10.50.0.1' && await page.$eval('#mf [name=name]', (x) => x.value) === 'FW-SYN' && !(await page.$('#mf [name=id]')) && !(await page.$('#mf [name=vendor]')) && await page.$eval('#mf [name=token]', (x) => x.type === 'password' && x.value === ''), 'the edit form: the stored name and IP, no id / vendor field, the key empty and masked');
+    ok(/set; empty keeps it/.test(await page.textContent('#mf')), 'it says the key is set and an empty field keeps it');
+    await page.fill('#mf [name=ip]', '10.0.100.2'); await page.fill('#mf [name=name]', 'Primary firewall'); await page.click('#msave');
+    for (let i = 0; i < 50 && !calls.filter((c) => /fw-syn\/poll$/.test(c[1])).length; i++) await page.waitForTimeout(100);
+    ok(await wait(() => /Saved/.test(document.body.innerText)), 'saved and read again');
+    const ed = calls.filter((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'fw-syn').pop();
+    ok(ed && ed[2].ip === '10.0.100.2' && ed[2].name === 'Primary firewall' && ed[2].vendor === 'fortigate' && ed[2].poll.api === true, 'saved: the new IP and name, the same id and vendor, API polling kept: ' + JSON.stringify(ed && ed[2]));
+    ok(calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length === nCred, 'secrets left empty: the stored key is kept (no credentials call)');
+    await page.reload(); await page.waitForSelector('#cn-fmg'); await wait(() => /10\.0\.100\.2/.test(document.getElementById('cn-fmg').innerText));
     await page.click('#cn-fmg [data-act="x-flows"][data-id="fw-syn"]'); await page.waitForSelector('#mf select[name=allow]');
-    ok(calls.some((c) => c[1] === '/api/soc/fortimanager/setup' && c[2].ip === '10.50.0.1' && !c[2].fleet), 'one FortiGate: its own source-ip'); await page.click('#mcancel');
+    ok(calls.some((c) => c[1] === '/api/soc/fortimanager/setup' && c[2].ip === '10.0.100.2' && !c[2].fleet), 'one FortiGate: its own source-ip (its edited IP)'); await page.click('#mcancel');
     ok(!dialogs, 'still no browser pop-ups');
     // SSH only: no SNMP poll, no SNMP credentials; an id already used by another IP is refused
     await page.click('#cn-h3c [data-act=add]'); await page.waitForSelector('#mf select[name=role]');
