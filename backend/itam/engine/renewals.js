@@ -20,6 +20,10 @@ const ZYB_ORG = require('./brand');
  *   hijack       lock removed, registrar changed, expiry moved earlier - compared with the last RDAP reading
  *   escalation   overdue / at-risk renewals are signals for Notification & Escalation (on-call, ladders)
  *   advisor      the read-only AI renewal advisor (intel kit): it explains and drafts, never moves a task
+ *   other kinds  a module that owns its own dates adds a kind with addKind(kind, provider) - Microsoft subscriptions
+ *                (engine/m365-renewals.js): its items join the list, its tasks run the same people steps, and a provider that can
+ *                read the new date (Microsoft Graph) verifies the renewal itself; a "renewed" task whose date never moves within
+ *                STALE_DAYS (or by the old due date) is flagged. The provider raises its own signals (no duplicates here).
  *   GET  /renewals                          viewer (costs, owners and people: operator+)
  *   POST /renewals/rdap                     operator  {domain?}   read the registry now
  *   POST /renewals/hosting                  admin     {id?, provider, service, plan?, renews, term_months, auto_renew, cost?, currency?, owner, hosts[]?, notes?}
@@ -41,6 +45,7 @@ const BOOT = 'https://data.iana.org/rdap/dns.json', MAX_BYTES = 1048576;
 const LOCK = /client ?transfer ?prohibited|server ?transfer ?prohibited/i;
 const FLOW = { open: ['requested', 'cancelled'], requested: ['approved', 'cancelled'], approved: ['renewed', 'cancelled'], renewed: ['verified', 'cancelled'], verified: [], cancelled: [] };
 const DEF = { lead_days: 60 };
+const STALE_DAYS = 7;   // a renewal recorded as done whose source date has not moved after this many days is flagged
 const pctl = (a, p) => { if (!a.length) return null; const b = a.slice().sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(p * (b.length - 1) + 0.5))]; };
 
 // RDAP domain object -> the facts kept
@@ -64,6 +69,13 @@ function createRenewals(app, opts = {}) {
   const warn = (k, msg, x) => { if (app.log && app.log.every) app.log.every('renewals:' + k, 3600000, 'warn', msg, x); };
   const nextId = () => { let n = TK().all(() => true).length + 1, id; do { id = 'RN-' + String(n++).padStart(4, '0'); } while (TK().get(id)); return id; };
   const hist = (rec, who, what) => { rec.history = (rec.history || []).concat([{ at: iso(), by: who.user, what: String(what).slice(0, 500) }]).slice(-100); };
+  // kinds added by the modules that own their dates (Microsoft subscriptions): { label, verifier, items(), onVerified(id, date, who), signals?() }
+  const KINDS = {};
+  function addKind(kind, p) {
+    if (!/^[a-z0-9]{2,20}$/.test(kind) || ['domain', 'hosting'].includes(kind)) throw new Error('renewals: bad kind ' + kind);
+    if (!p || typeof p.items !== 'function') throw new Error('renewals: a kind needs items()');
+    KINDS[kind] = p;
+  }
 
   /* ---------- RDAP (read-only, https GET) ---------- */
   const doFetch = opts.fetch || (async (url) => {
@@ -124,6 +136,12 @@ function createRenewals(app, opts = {}) {
     const L = [];
     for (const d of D().all((x) => x.status !== 'retired')) L.push({ kind: 'domain', id: d.id, name: d.name, expires: d.expires || null, auto_renew: !!d.auto_renew, cost: d.cost == null ? null : d.cost, currency: d.currency || 'SAR', owner: d.owner || '', provider: d.registrar || '', ref: d });
     for (const h of HS().all((x) => x.status !== 'retired')) L.push({ kind: 'hosting', id: h.id, name: h.provider + ' · ' + h.service, expires: h.renews, auto_renew: !!h.auto_renew, cost: h.cost, currency: h.currency || 'SAR', owner: h.owner, provider: h.provider, ref: h });
+    for (const [kind, p] of Object.entries(KINDS)) {
+      let list = [];
+      try { list = p.items() || []; } catch (e) { warn('kind:' + kind, 'renewals: the ' + kind + ' items could not be read', { err: String(e.message).slice(0, 200) }); }
+      for (const x of list) L.push({ kind, id: x.id, name: x.name, expires: x.expires || null, auto_renew: x.auto_renew == null ? null : !!x.auto_renew, cost: x.cost == null ? null : x.cost, currency: x.currency || 'SAR', owner: x.owner || '', provider: x.provider || p.label || kind,
+        lead: x.lead || null, auto_verify: !!x.auto_verify, verifier: p.verifier || p.label || kind, risk: x.risk || [], plan: x.plan || '', ref: x });
+    }
     return L;
   }
   function leadDays() {
@@ -146,11 +164,25 @@ function createRenewals(app, opts = {}) {
         const r = RD().get(it.name);
         if (r && r.ok && r.expires && r.expires > open.due) { open.state = 'verified'; open.verified_at = iso(); open.verified_by = 'registry (RDAP)'; open.verified_expiry = r.expires; hist(open, SYS, 'verified by the registry: expiry is now ' + r.expires); TK().put(open); audit(SYS, 'task.verified', open.id, { by: 'rdap', expires: r.expires }); }
       }
-      if (!open && it.expires && dl != null && dl <= lead) {
+      // a kind whose source reads the date (Microsoft Graph): verified when the source shows a date after the old one
+      if (open && open.state === 'renewed' && KINDS[it.kind] && it.auto_verify) {
+        if (it.expires && it.expires > open.due) {
+          Object.assign(open, { state: 'verified', verified_at: iso(), verified_by: it.verifier, verified_expiry: it.expires }); delete open.stale_since;
+          hist(open, SYS, 'verified by ' + it.verifier + ': the date is now ' + it.expires); TK().put(open); audit(SYS, 'task.verified', open.id, { by: it.verifier, expires: it.expires });
+          continue;
+        }
+        const since = Date.parse(open.renewed_at || 0);
+        if (!open.stale_since && (t - since >= STALE_DAYS * DAY || (open.due && day(t) > open.due))) {
+          open.stale_since = iso(); hist(open, SYS, 'flagged: recorded as renewed on ' + String(open.renewed_at).slice(0, 10) + ' but ' + it.verifier + ' still shows ' + (it.expires || 'no date') + ' - check the order with the provider');
+          TK().put(open); audit(SYS, 'task.stale', open.id, { item: open.item, due: open.due, renewed_at: open.renewed_at });
+        }
+      }
+      const itLead = it.lead || lead;
+      if (!open && it.expires && dl != null && dl <= itLead) {
         const done = TK().all((x) => x.item === it.kind + ':' + it.id && x.state === 'verified' && x.due === it.expires)[0];
         if (done) continue;   // this expiry was already renewed (the register date moves on verification)
         const tk = { id: nextId(), item: it.kind + ':' + it.id, kind: it.kind, name: it.name, due: it.expires, state: 'open', opened_at: iso(), opened_by: actor.user, owner: it.owner, auto_renew: it.auto_renew, last_cost: it.cost, currency: it.currency };
-        hist(tk, actor, 'opened by the autopilot: ' + it.name + ' expires ' + it.expires + ' (' + dl + ' day(s), lead time ' + lead + ' days)'); TK().put(tk);
+        hist(tk, actor, 'opened by the autopilot: ' + it.name + ' expires ' + it.expires + ' (' + dl + ' day(s), lead time ' + itLead + ' days)'); TK().put(tk);
         audit(actor, 'task.open', tk.id, { item: tk.item, due: tk.due, days: dl });
       }
     }
@@ -175,10 +207,12 @@ function createRenewals(app, opts = {}) {
       if (same(who.user, tk.renewed_by)) throw httpErr(403, 'four eyes: the renewal is verified by someone other than ' + tk.renewed_by + ', who renewed it');
       if (!b.evidence) throw httpErr(400, 'evidence: what you checked (the provider\'s portal, the invoice) is required');
       if (tk.kind === 'domain') { const r = RD().get(tk.name); if (r && r.ok) throw httpErr(409, 'this domain is verified by the registry (RDAP) automatically - the registry still shows ' + (r.expires || 'no expiry') + '; read it again after the registrar updates'); }
-      Object.assign(tk, { verified_at: iso(), verified_by: who.user, verified_evidence: b.evidence });
+      const k = tk.item.slice(0, tk.item.indexOf(':')), rid = tk.item.slice(tk.item.indexOf(':') + 1);
+      if (KINDS[k]) { const it = items().find((x) => x.kind === k && x.id === rid); if (it && it.auto_verify) throw httpErr(409, 'this renewal is verified by ' + it.verifier + ' automatically when it shows a date after ' + tk.due + ' - it still shows ' + (it.expires || 'no date')); }
+      Object.assign(tk, { verified_at: iso(), verified_by: who.user, verified_evidence: b.evidence }); delete tk.stale_since;
       // the register now carries the new date
-      const [k, rid] = tk.item.split(':'), col = k === 'domain' ? D() : HS(), rec = col.get(rid);
-      if (rec) { if (k === 'domain') rec.expires = tk.new_expiry; else rec.renews = tk.new_expiry; rec.updated_at = now(); col.put(rec); }
+      if (KINDS[k]) { if (typeof KINDS[k].onVerified === 'function') KINDS[k].onVerified(rid, tk.new_expiry, who); }
+      else { const col = k === 'domain' ? D() : HS(), rec = col.get(rid); if (rec) { if (k === 'domain') rec.expires = tk.new_expiry; else rec.renews = tk.new_expiry; rec.updated_at = now(); col.put(rec); } }
     }
     if (b.to === 'requested') { tk.requested_by = who.user; tk.requested_at = iso(); }
     if (b.to === 'approved') { tk.approved_by = who.user; tk.approved_at = iso(); }
@@ -215,7 +249,7 @@ function createRenewals(app, opts = {}) {
     const out = items().map((it) => {
       const dl = daysTo(it.expires, t), why = [], add = (p, txt) => why.push({ points: p, text: txt });
       if (dl == null) add(25, 'no expiry date known'); else if (dl < 0) add(50, 'expired ' + -dl + ' day(s) ago'); else if (dl <= 7) add(40, 'expires in ' + dl + ' day(s)'); else if (dl <= 30) add(30, 'expires in ' + dl + ' days'); else if (dl <= lead.used) add(15, 'inside the ' + lead.used + '-day lead time'); else if (dl <= 120) add(5, 'expires in ' + dl + ' days');
-      if (!it.auto_renew) add(10, 'auto-renew is off');
+      if (it.auto_renew === null) add(5, 'auto-renew not known - record it'); else if (!it.auto_renew) add(10, 'auto-renew is off');
       let rd = null, use = null;
       if (it.kind === 'domain') {
         rd = RD().get(it.name) || null; use = inUse(it.ref);
@@ -223,11 +257,13 @@ function createRenewals(app, opts = {}) {
         if (rd && rd.ok && !rd.locked) add(15, 'no transfer lock at the registry (clientTransferProhibited) - easier to hijack');
         if (rd && rd.ok && rd.expires && it.expires && rd.expires < it.expires) add(10, 'the register says ' + it.expires + ' but the registry says ' + rd.expires);
         if (rd && (rd.changes || []).some((c) => c.level === 'bad')) add(25, rd.changes.filter((c) => c.level === 'bad').map((c) => c.text).join('; '));
-      } else if ((it.ref.hosts || []).length) add(Math.min(15, it.ref.hosts.length * 5), it.ref.hosts.length + ' hostname(s) served');
+      } else if (KINDS[it.kind]) { for (const r of it.risk) add(r.points | 0, String(r.text).slice(0, 200)); }
+      else if ((it.ref.hosts || []).length) add(Math.min(15, it.ref.hosts.length * 5), it.ref.hosts.length + ' hostname(s) served');
       const task = T.filter((x) => x.item === it.kind + ':' + it.id && !['verified', 'cancelled'].includes(x.state))[0] || null;
       // a renewal verified in the last 30 days stays on its row, so the proof is seen, not just the absence of a task
       const recent = task ? null : T.filter((x) => x.item === it.kind + ':' + it.id && x.state === 'verified' && t - Date.parse(x.verified_at || 0) < 30 * DAY).sort((a, b) => String(b.verified_at).localeCompare(String(a.verified_at)))[0] || null;
       if (task) { const age = Math.round((t - Date.parse(task.history[task.history.length - 1].at)) / DAY); if (age > 7 && dl != null && dl <= 30) add(10, 'the renewal task has not moved for ' + age + ' days'); }
+      if (task && task.stale_since) add(20, 'recorded as renewed but ' + it.verifier + ' still shows the old date');
       if (done.length >= 3 && lateP >= 0.3) add(Math.round(lateP * 10), Math.round(lateP * 100) + ' % of past renewals here were done after the expiry date');
       const prev = done.filter((x) => x.item === it.kind + ':' + it.id && x.cost != null).sort((a, b) => String(b.renewed_at).localeCompare(String(a.renewed_at)))[0];
       const price = prev && it.cost != null && prev.cost ? Math.round((it.cost - prev.cost) / prev.cost * 1000) / 10 : null;
@@ -235,13 +271,14 @@ function createRenewals(app, opts = {}) {
       return { kind: it.kind, id: it.id, name: it.name, provider: it.provider, expires: it.expires, days_left: dl, auto_renew: it.auto_renew, cost: named ? it.cost : undefined, currency: it.currency, owner: named ? it.owner : undefined,
         score, level: score >= 60 ? 'high' : score >= 30 ? 'medium' : 'low', why, task: task || recent ? tview(task || recent, named) : null, price_change_pct: named ? price : undefined,
         registry: it.kind === 'domain' ? (rd ? { ok: rd.ok, at: rd.at, expires: rd.expires || null, registrar: rd.registrar || null, locked: rd.ok ? rd.locked : null, status: rd.status || [], error: rd.error || null, changes: rd.changes || [], no_rdap: !!rd.no_rdap } : null) : undefined,
-        in_use: use || undefined, hosts: it.kind === 'hosting' ? (it.ref.hosts || []).map((h) => (HO().get(h) || {}).fqdn || h) : undefined, plan: it.kind === 'hosting' ? it.ref.plan || '' : undefined, term_months: it.kind === 'hosting' ? it.ref.term_months : undefined };
+        in_use: use || undefined, hosts: it.kind === 'hosting' ? (it.ref.hosts || []).map((h) => (HO().get(h) || {}).fqdn || h) : undefined, plan: it.kind === 'hosting' || KINDS[it.kind] ? it.ref.plan || '' : undefined, term_months: it.kind === 'hosting' ? it.ref.term_months : undefined,
+        kind_label: KINDS[it.kind] ? KINDS[it.kind].label || it.kind : undefined, advice: KINDS[it.kind] ? (named ? it.ref.advice : it.ref.advice_seats) || null : undefined, auto_verify: KINDS[it.kind] ? (it.auto_verify ? it.verifier : null) : undefined, lead_days: KINDS[it.kind] ? it.lead || lead.used : undefined };
     }).sort((a, b) => b.score - a.score || (a.days_left == null ? -1 : a.days_left) - (b.days_left == null ? -1 : b.days_left));
     // 12-month cost forecast by the month each item renews (its recorded cost; unknown costs counted, not guessed)
     const months = Array.from({ length: 12 }, (_, i) => { const d = new Date(t); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + i); return d.toISOString().slice(0, 7); });
     const fc = months.map((m) => { const L = out.filter((x) => x.expires && x.expires.slice(0, 7) === m); return { month: m, items: L.length, cost: named ? Math.round(L.reduce((s, x) => s + (x.cost || 0), 0) * 100) / 100 : undefined, unknown_cost: L.filter((x) => x.cost == null).length }; });
     const open = T.filter((x) => !['verified', 'cancelled'].includes(x.state));
-    const kpis = { items: out.length, domains: out.filter((x) => x.kind === 'domain').length, hosting: out.filter((x) => x.kind === 'hosting').length, expired: out.filter((x) => x.days_left != null && x.days_left < 0).length,
+    const kpis = { items: out.length, domains: out.filter((x) => x.kind === 'domain').length, hosting: out.filter((x) => x.kind === 'hosting').length, other: out.filter((x) => KINDS[x.kind]).length, stale: open.filter((x) => x.stale_since).length, expired: out.filter((x) => x.days_left != null && x.days_left < 0).length,
       due_30: out.filter((x) => x.days_left != null && x.days_left >= 0 && x.days_left <= 30).length, high: out.filter((x) => x.level === 'high').length, open_tasks: open.length,
       awaiting_approval: open.filter((x) => x.state === 'requested').length, unlocked: out.filter((x) => x.registry && x.registry.ok && x.registry.locked === false).length, no_date: out.filter((x) => !x.expires).length,
       verified_12m: done.filter((x) => t - Date.parse(x.verified_at || x.renewed_at || 0) < 365 * DAY).length, late_rate: done.length ? Math.round(lateP * 100) : null };
@@ -250,24 +287,27 @@ function createRenewals(app, opts = {}) {
     A(95, out.filter((x) => x.registry && (x.registry.changes || []).some((c) => c.level === 'bad')).length + ' domain(s) with a registry change that looks like a hijack', 'Lock removed, registrar changed or expiry moved earlier since the last reading: confirm with the registrar today.', out.filter((x) => x.registry && (x.registry.changes || []).some((c) => c.level === 'bad')).length, 'hijack');
     A(90, kpis.due_30 + ' item(s) expire within 30 days', 'Each has a renewal task: request, approve (a second person), renew, and the registry confirms it.', kpis.due_30, 'due');
     A(80, kpis.awaiting_approval + ' renewal(s) waiting for approval', 'An administrator other than the requester approves.', kpis.awaiting_approval, 'approval');
+    A(75, kpis.stale + ' renewal(s) recorded as done whose date never moved', 'The source (Microsoft Graph) still shows the old date ' + STALE_DAYS + '+ days after the renewal was recorded: check the order with the provider or partner.', kpis.stale, 'stale');
     A(70, open.filter((x) => x.state === 'renewed' && x.kind === 'domain').length + ' domain renewal(s) not yet confirmed by the registry', 'The registrar may still be processing; if the registry date has not moved after a few days, call the registrar.', open.filter((x) => x.state === 'renewed' && x.kind === 'domain').length, 'unverified');
     A(60, kpis.unlocked + ' domain(s) without a transfer lock', 'Ask the registrar to set clientTransferProhibited (registrar lock) - it stops an unauthorised transfer.', kpis.unlocked, 'unlocked');
-    A(50, kpis.no_date + ' item(s) with no expiry date', 'Read the registry (domains) or enter the date from the provider (hosting).', kpis.no_date, 'nodate');
+    A(50, kpis.no_date + ' item(s) with no expiry date', 'Read the registry (domains) or enter the date from the provider (hosting; Microsoft subscriptions on Microsoft 365 Licences -> Renewals).', kpis.no_date, 'nodate');
     A(40, out.filter((x) => x.price_change_pct != null && x.price_change_pct > 15).length + ' item(s) cost more than 15 % above the last renewal', 'Check the plan and compare providers before approving.', out.filter((x) => x.price_change_pct != null && x.price_change_pct > 15).length, 'price');
     A(30, out.filter((x) => x.kind === 'domain' && x.registry && !x.registry.ok && !x.registry.no_rdap).length + ' domain(s) the registry could not be read for', 'Outbound HTTPS to the RDAP server may be blocked from this server - the dates come from the register until it is read.', out.filter((x) => x.kind === 'domain' && x.registry && !x.registry.ok && !x.registry.no_rdap).length, 'rdap');
     actions.sort((a, b) => b.priority - a.priority);
     if (named) audit(who, 'view', 'renewals', { items: out.length });
     return { generated_at: iso(), named: !!named, settings: K.settings(DEF), lead, kpis, actions, items: out, forecast: fc, hosts: named ? HO().all((h) => h.status !== 'retired').map((h) => ({ id: h.id, fqdn: h.fqdn })) : [],
       tasks: T.sort((a, b) => String(b.opened_at).localeCompare(String(a.opened_at))).slice(0, 200).map((x) => tview(x, named)), ai: K.aiStatus(),
-      note: 'The platform never logs in to a registrar or provider and never pays: it reads the registry (RDAP), opens each renewal in time, takes it through a requester and a different approver, and proves it - a domain by the registry\'s new expiry date.' };
+      note: 'The platform never logs in to a registrar or provider and never pays: it reads the registry (RDAP) and Microsoft Graph, opens each renewal in time, takes it through a requester and a different approver, and proves it - a domain by the registry\'s new expiry date, a Microsoft subscription by the new date Graph reports.' };
   }
   function signals() {
     const v = view(null), out = [];
     for (const x of v.items) {
+      if (KINDS[x.kind] && typeof KINDS[x.kind].signals === 'function') continue;   // that module raises its own (once per threshold)
       if (x.days_left != null && x.days_left < 0) out.push({ fp: 'renewal:expired:' + x.kind + ':' + x.id, source: 'platform', title: x.name + ' has expired', text: 'expired ' + x.expires + ' - renew now (Domains & DNS, Renewals)', severity: 4, condition: true });
       else if (x.days_left != null && x.days_left <= 14 && !(x.task && x.task.state === 'renewed')) out.push({ fp: 'renewal:due:' + x.kind + ':' + x.id, source: 'platform', title: x.name + ' expires in ' + x.days_left + ' day(s)', text: 'renewal ' + (x.task ? x.task.id + ' is ' + x.task.state : 'not started'), severity: x.days_left <= 7 ? 3 : 2, condition: true });
       if (x.registry && (x.registry.changes || []).some((c) => c.level === 'bad')) out.push({ fp: 'renewal:hijack:' + x.id, source: 'platform', title: 'Registry change on ' + x.name, text: x.registry.changes.filter((c) => c.level === 'bad').map((c) => c.text).join('; '), severity: 4, condition: true });
     }
+    for (const [kind, p] of Object.entries(KINDS)) if (typeof p.signals === 'function') { try { for (const x of p.signals() || []) out.push(x); } catch (e) { warn('signals:' + kind, 'renewals: the ' + kind + ' signals could not be read', { err: String(e.message).slice(0, 200) }); } }
     return out;
   }
   function saveSettings(b0, who) { person(who, 'changes renewal settings'); const b = body(b0 || {}).int('lead_days', { required: true, min: 14, max: 365 }).int('version', { required: true, min: 0 }).done(); return K.saveSettings(DEF, { lead_days: b.lead_days }, b.version, who); }
@@ -281,11 +321,11 @@ function createRenewals(app, opts = {}) {
   function start() { if (timer || app.noTimers || opts.noTimer) return; const loop = () => { timer = setTimeout(async () => { try { await tick(); } finally { loop(); } }, 3600000); if (timer.unref) timer.unref(); }; loop(); }
 
   K = createIntelKit(app, { key: 'renewals', feature: 'itam.renewal-advisor', now: opts.now, sdk: opts.sdk, getKey: opts.getKey, noTimer: true,
-    system: ('You are the renewal advisor for ' + ZYB_ORG.short + '\'s internet domains and hosting subscriptions. You see the register, what the registries (RDAP) report, the renewal tasks and their history, the risk scores and the cost forecast. Explain what is at risk and why, what to renew first, how to prevent a lapse or a hijack (registrar lock, auto-renew, valid payment, admin contacts), and draft the message to the registrar or the finance approver. You never move a task, approve, pay or change a register record - people do. Never invent a date or a price: use the tools.'),
-    tools: [{ name: 'renewals', description: 'Every domain and hosting item with expiry, days left, auto-renew, the registry reading, the risk score and its reasons, the open task, and the KPIs and actions.', run: async () => { const v = view({ user: 'ai:renewals', role: 'operator' }); return { kpis: v.kpis, lead: v.lead, actions: v.actions, items: v.items.map((x) => ({ kind: x.kind, name: x.name, expires: x.expires, days_left: x.days_left, auto_renew: x.auto_renew, score: x.score, why: x.why.map((w) => w.text), registry: x.registry ? { expires: x.registry.expires, registrar: x.registry.registrar, locked: x.registry.locked, changes: x.registry.changes } : null, task: x.task ? { id: x.task.id, state: x.task.state } : null, cost: x.cost, currency: x.currency })) }; } },
+    system: ('You are the renewal advisor for ' + ZYB_ORG.short + '\'s internet domains, hosting subscriptions and Microsoft 365 / Microsoft subscriptions. You see the register, what the registries (RDAP) report, the renewal tasks and their history, the risk scores and the cost forecast. Explain what is at risk and why, what to renew first, how to prevent a lapse or a hijack (registrar lock, auto-renew, valid payment, admin contacts), and draft the message to the registrar, the Microsoft partner or the finance approver. For Microsoft subscriptions, say what renews next and what can be cut (right-size: the seats to keep and the saving, from the tools). You never move a task, approve, pay or change a register record - people do. Never invent a date or a price: use the tools.'),
+    tools: [{ name: 'renewals', description: 'Every domain and hosting item with expiry, days left, auto-renew, the registry reading, the risk score and its reasons, the open task, and the KPIs and actions.', run: async () => { const v = view({ user: 'ai:renewals', role: 'operator' }); return { kpis: v.kpis, lead: v.lead, actions: v.actions, items: v.items.map((x) => ({ kind: x.kind, name: x.name, plan: x.plan || undefined, advice: x.advice || undefined, expires: x.expires, days_left: x.days_left, auto_renew: x.auto_renew, score: x.score, why: x.why.map((w) => w.text), registry: x.registry ? { expires: x.registry.expires, registrar: x.registry.registrar, locked: x.registry.locked, changes: x.registry.changes } : null, task: x.task ? { id: x.task.id, state: x.task.state } : null, cost: x.cost, currency: x.currency })) }; } },
       { name: 'forecast', description: 'Renewal cost per month for the next 12 months (recorded costs; items without a cost counted separately).', run: async () => view({ user: 'ai:renewals', role: 'operator' }).forecast }] });
 
-  return { view, refresh, advance, putHosting, retireHosting, saveSettings, signals, sync, readOne, tick, start, ask: K.ask, aiStatus: K.aiStatus, TOOLS: K.TOOLS };
+  return { view, refresh, advance, putHosting, retireHosting, saveSettings, signals, sync, readOne, tick, start, addKind, tasksFor: (item) => TK().all((x) => x.item === item), ask: K.ask, aiStatus: K.aiStatus, TOOLS: K.TOOLS };
 }
 
 function registerRenewals(srv, app, X) {

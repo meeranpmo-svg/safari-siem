@@ -9,6 +9,7 @@ const { isHuman } = require('./approve-scopes');
  *   certificate       the certificate scans (not after)          domain / hosting   Domains & Hosting (registry expiry, renews)
  *   app secret        non-human identities (secret / credential expiry, and the rotation due date from the NHI policy)
  *   warranty / support  asset warranty and support end dates    Cisco Smart Net    Cisco coverage by serial
+ *   Microsoft subscription  renewal / expiry dates read from Microsoft Graph (engine/m365-renewals.js; a date entered by an admin when Graph has none)
  * Tracking per item (operators, a person, audited): owner, in progress, renewed (new date, cost, reference), not renewing (reason).
  * "Renewed" is a CLAIM until the owning module shows a date later than the old expiry - then VERIFIED; it is never marked verified
  * by the claim alone.
@@ -22,8 +23,8 @@ const { isHuman } = require('./approve-scopes');
  *   POST /expiry/track               operator {key, action: owner|in_progress|renewed|not_renewing, owner?, new_expiry?, cost?, reference?, note?}
  */
 const DAY = 86400000;
-const KINDS = { licence: 'Licence', support: 'Support contract', certificate: 'Certificate', domain: 'Domain', hosting: 'Hosting', secret: 'App secret / credential', warranty: 'Warranty', asset_support: 'Asset support', cisco: 'Cisco Smart Net' };
-const LEAD_DEFAULT = { licence: 60, support: 60, certificate: 30, domain: 30, hosting: 30, secret: 14, warranty: 60, asset_support: 60, cisco: 60 };
+const KINDS = { licence: 'Licence', support: 'Support contract', certificate: 'Certificate', domain: 'Domain', hosting: 'Hosting', secret: 'App secret / credential', warranty: 'Warranty', asset_support: 'Asset support', cisco: 'Cisco Smart Net', m365: 'Microsoft subscription' };
+const LEAD_DEFAULT = { licence: 60, support: 60, certificate: 30, domain: 30, hosting: 30, secret: 14, warranty: 60, asset_support: 60, cisco: 60, m365: 90 };
 const CRITICAL = { certificate: 1, domain: 1, secret: 1 };
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
 const d10 = (v) => { if (v == null || v === '') return null; if (typeof v === 'number') return new Date(v).toISOString().slice(0, 10); const t = Date.parse(String(v).length <= 10 ? v + 'T00:00:00Z' : v); return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : null; };
@@ -54,6 +55,7 @@ function createExpiryHub(app, opts = {}) {
       if (a.warranty && a.warranty.end) A({ kind: 'warranty', id: a.id, name: (a.name || a.id) + ' warranty' + (a.warranty.provider ? ' (' + a.warranty.provider + ')' : ''), expires: d10(a.warranty.end), cost: null, owner: a.owner || a.custodian || null, source: 'Asset register', href: 'asset-studio.html' });
       if (a.support && a.support.end) A({ kind: 'asset_support', id: a.id, name: (a.name || a.id) + ' support' + (a.support.provider ? ' (' + a.support.provider + ')' : ''), expires: d10(a.support.end), cost: null, owner: a.owner || null, verified_source: !!a.support.verified, source: 'Asset register', href: 'asset-autofill.html' }); } });
     await safe('cisco', () => { for (const c of C('cisco_coverage').all()) { const end = d10(c.end || (c.api && c.api.end)); if (end) A({ kind: 'cisco', id: c.id, name: 'Smart Net ' + (c.contract || '') + ' serial ' + c.id, expires: end, cost: null, owner: null, source: 'Cisco support', href: 'cisco-update.html' }); } });
+    await safe('m365', () => { const M = app.addons && app.addons.m365Renewals; if (!M || typeof M.expiryItems !== 'function') return; for (const x of M.expiryItems()) A(x); });
     return { items: out, errors: errs };
   }
 

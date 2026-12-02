@@ -76,11 +76,16 @@ function createM365LicenceIntel(app, opts = {}) {
           last_activity: last, in_report: !!a, desktop: desktopUse(ap), web_mobile: webOnly(ap) };
       });
       const concealed = (r.act || []).length > 0 && (r.act || []).every((x) => /^[0-9A-F]{32}$/i.test(String(x.userPrincipalName || '')));
-      const rec = { id: 'cur', at: iso(), skus: r.skus || [], users, errors: (r.errors || []).slice(0, 10), reports: { activity: (r.act || []).length, apps: (r.apps || []).length, concealed } };
+      const rec = { id: 'cur', at: iso(), skus: r.skus || [], users, errors: (r.errors || []).slice(0, 10), reports: { activity: (r.act || []).length, apps: (r.apps || []).length, concealed },
+        // the subscriptions behind the licences (renewal date, status, trial, seats) for the renewal alerts; null = not readable (subs_error says why)
+        subs: Array.isArray(r.subs) ? r.subs.slice(0, 500) : null, subs_error: r.subs_error ? String(r.subs_error).slice(0, 300) : null };
       latest().put(rec);
       const d = iso().slice(0, 10); daily().put({ id: d, skus: Object.fromEntries((r.skus || []).map((s) => [s.part, { enabled: s.enabled, consumed: s.consumed }])) });
       for (const o of daily().all((x) => now() - Date.parse(x.id + 'T00:00:00Z') > 400 * DAY)) daily().remove(o.id);
       if (who && who.user && !/^system:/.test(who.user)) audit(who, 'refresh', 'm365', { skus: rec.skus.length, users: users.length, errors: rec.errors.length });
+      // the renewal alerts (engine/m365-renewals.js) look at the new reading at once: thresholds, status changes, seats removed
+      const ren = app.addons && app.addons.m365Renewals;
+      if (ren && typeof ren.evaluate === 'function') { try { ren.evaluate(); } catch (e) { log('renewals', 'Microsoft 365 renewal alerts failed after a read', { err: String(e.message || e).slice(0, 200) }); } }
       return rec;
     })();
     try { return await running; } finally { running = null; }
@@ -100,7 +105,8 @@ function createM365LicenceIntel(app, opts = {}) {
       if (last30.length >= 7) { const m = last30.reduce((a, b) => a + b, 0) / last30.length, sd = Math.sqrt(last30.reduce((a, b) => a + (b - m) * (b - m), 0) / last30.length) || 1, z = (s.consumed - m) / sd;
         if (Math.abs(z) >= 3 && Math.abs(s.consumed - m) >= 5) jump = { z: Math.round(z * 10) / 10, from: Math.round(m), to: s.consumed }; }
       return { sku_id: s.sku_id, part: s.part, name: NAMES[s.part] || s.part, free_sku: FREE.test(s.part), bought: s.enabled, assigned: s.consumed, free: s.enabled - s.consumed,
-        expiring: s.warning || 0, suspended: s.suspended || 0, util: s.enabled ? Math.round(1000 * s.consumed / s.enabled) / 10 : null, price: price(s.part), days_to_full: days, jump, history: pts.length };
+        expiring: s.warning || 0, suspended: s.suspended || 0, util: s.enabled ? Math.round(1000 * s.consumed / s.enabled) / 10 : null, price: price(s.part), days_to_full: days, jump, history: pts.length,
+        growth_per_day: f ? Math.round(f.slope * 1000) / 1000 : null };   // least-squares seats a day (5+ days of history), for the renewal right-size
     }).sort((a, b) => (b.bought - a.bought));
     // waste per user licence (paid subscriptions only); each with its reason and evidence
     const cutoff = new Date(now() - (st.inactive_days || 90) * DAY).toISOString().slice(0, 10), W = [];
@@ -189,4 +195,4 @@ function registerM365LicenceIntel(srv, app, X, opts = {}) {
   return X;
 }
 
-module.exports = { createM365LicenceIntel, registerM365LicenceIntel, NAMES, CAPS };
+module.exports = { createM365LicenceIntel, registerM365LicenceIntel, NAMES, CAPS, FREE };

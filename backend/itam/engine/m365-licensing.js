@@ -130,7 +130,7 @@ function createM365Licensing(app, opts = {}) {
     return r.json || {};
   }
   // ---- read-only: Microsoft 365 licences and app usage per user (User Inventory, engine/people-inventory.js) ----------------
-  // GET only: /subscribedSkus, /users (User.Read.All), and the usage reports (Reports.Read.All) - the beta report endpoints are
+  // GET only: /subscribedSkus, /directory/subscriptions (renewal dates), /users (User.Read.All), and the usage reports (Reports.Read.All) - the beta report endpoints are
   // the ones that answer in JSON. Paging follows @odata.nextLink only while it stays on Graph.
   const connected = () => { const c = cfg(); return !!(c.tenant_id && c.client_id && c.secret_enc); };
   const betaBase = (opts.graphBetaBase || graphBase.replace(/\/v1\.0$/, '/beta')).replace(/\/+$/, '');
@@ -148,13 +148,19 @@ function createM365Licensing(app, opts = {}) {
     if (!connected()) throw httpErr(409, 'Microsoft 365 is not connected - an administrator sets the tenant, app and secret in HR Onboarding -> Microsoft 365');
     const t = await token(), errors = [];
     const perm = (e, what, p) => (e.http === 403 || /Authorization|Forbidden|Access/i.test(e.message) ? what + ': the app registration needs the ' + p + ' application permission (admin consent)' : what + ': ' + String(e.message).slice(0, 200));
-    let skus = [], users = [], apps = null, act = null;
+    let skus = [], users = [], apps = null, act = null, subs = null, subsError = null;
     try { skus = skuRows(await graph(t, 'GET', '/subscribedSkus')); } catch (e) { errors.push(perm(e, 'licences', 'Organization.Read.All')); }
+    // the subscriptions behind the licences: renewal / expiry date (nextLifecycleDateTime), status, trial, seats - for the renewal alerts
+    try { subs = (await getAll(t, graphBase, '/directory/subscriptions', 10)).map(subRow); } catch (e) { subsError = perm(e, 'subscription dates', 'LicenseManagement.Read.All (or Organization.Read.All)'); }   // said by the renewal alerts (m365-renewals.js), not an error of the other readers
     try { users = await getAll(t, graphBase, '/users?$select=id,userPrincipalName,mail,displayName,accountEnabled,assignedLicenses&$top=999', 50); } catch (e) { errors.push(perm(e, 'users', 'User.Read.All')); }
     try { apps = await getAll(t, betaBase, "/reports/getM365AppUserDetail(period='D30')?$format=application/json", 50); } catch (e) { errors.push(perm(e, 'app usage', 'Reports.Read.All')); }
     try { act = await getAll(t, betaBase, "/reports/getOffice365ActiveUserDetail(period='D30')?$format=application/json", 50); } catch (e) { errors.push(perm(e, 'service usage', 'Reports.Read.All')); }
-    return { skus, users, apps, act, errors };
+    return { skus, users, apps, act, subs, subs_error: subsError, errors };
   }
+  // GET /directory/subscriptions (companySubscription): only what the renewal alerts need - no owner or tenant ids are kept
+  const subRow = (x) => ({ id: String(x.id || '').slice(0, 80), commerce_id: x.commerceSubscriptionId ? String(x.commerceSubscriptionId).slice(0, 80) : null, sku_id: x.skuId || null, part: String(x.skuPartNumber || '').slice(0, 80),
+    status: String(x.status || '').slice(0, 20), is_trial: x.isTrial === true, total: Number.isFinite(Number(x.totalLicenses)) ? Number(x.totalLicenses) : null, created: x.createdDateTime || null,
+    next: x.nextLifecycleDateTime && /^\d{4}-\d{2}-\d{2}/.test(String(x.nextLifecycleDateTime)) ? String(x.nextLifecycleDateTime).slice(0, 25) : null });
   const skuRows = (j) => (j.value || []).map((s) => ({ sku_id: s.skuId, part: s.skuPartNumber, enabled: (s.prepaidUnits || {}).enabled || 0, consumed: s.consumedUnits || 0, free: ((s.prepaidUnits || {}).enabled || 0) - (s.consumedUnits || 0),
     warning: (s.prepaidUnits || {}).warning || 0, suspended: (s.prepaidUnits || {}).suspended || 0, applies_to: s.appliesTo || '',
     plans: (s.servicePlans || []).map((p) => ({ id: p.servicePlanId, name: p.servicePlanName })).slice(0, 80) }));

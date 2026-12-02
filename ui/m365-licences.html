@@ -4,7 +4,10 @@
      bought / assigned / free / expiring seats and the ML forecast; the waste (disabled, inactive, never used, overlapping, desktop
      Office unused) with its cost from the prices an administrator enters; the security the licences buy (Entra ID P1 / P2, Defender
      for Office 365 / Endpoint, Intune, Purview) and who is without it; what the AI noticed. Names for operators and above (PDPL);
-     reclaiming is done through HR Offboarding (four-eyes) or the Microsoft 365 admin centre - never from here. -->
+     reclaiming is done through HR Offboarding (four-eyes) or the Microsoft 365 admin centre - never from here.
+     Renewals (/api/itam/m365-renewals, engine/m365-renewals.js): each subscription's renewal / expiry date from Microsoft Graph, a 12-month
+     timeline, the cost renewing and the right-size saving (operators and above), alerts at the lead times / grace / suspended / trial /
+     seats removed, and the Renewal Autopilot task (request -> a different admin approves -> renewed -> verified by Graph). -->
 <style>
 .g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:0 0 12px}.g3 .card{margin:0}.cv{position:relative;height:230px}
 .mut{color:#8b93a4}.sm{font-size:12px}.ins{list-style:none;margin:0;padding:0}.ins li{display:flex;gap:10px;padding:8px 2px;border-bottom:1px solid rgba(127,140,160,.18)}.ins li:last-child{border-bottom:0}
@@ -12,6 +15,9 @@
 .mbar{display:inline-block;width:90px;height:8px;border-radius:5px;background:rgba(127,140,160,.18);vertical-align:middle;margin-right:6px;overflow:hidden}.mbar>i{display:block;height:100%;border-radius:5px;background:linear-gradient(90deg,var(--v-acc,#2f8fd8),var(--v-teal,#19a7b8))}.mbar.warn>i{background:#e3b341}.mbar.bad>i{background:#ff7b72}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}.chips button{border-radius:999px;padding:4px 11px;font-size:12px}.chips button[aria-pressed="true"]{background:var(--v-acc,#1f6feb);border-color:var(--v-acc,#1f6feb);color:#fff}
 .frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;align-items:end}.frm label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
+.tl{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;margin:6px 0 12px}.tl>div{border:1px solid rgba(127,140,160,.22);border-radius:6px;padding:5px;min-height:74px;font-size:11.5px}.tl b{display:block;font-size:11px;color:#8b93a4;margin-bottom:3px}
+.tl .ev{display:block;border-radius:4px;padding:2px 4px;margin:2px 0;background:rgba(88,166,255,.14);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tl .ev.warn{background:rgba(227,179,65,.2)}.tl .ev.bad{background:rgba(255,123,114,.2)}
+@media (max-width:900px){.tl{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .note{border-left:3px solid #f59f00;padding:6px 10px;border-radius:4px;background:rgba(245,159,0,.08);font-size:12.5px;margin:6px 0}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Microsoft 365 · licences · security</div><h1>Microsoft 365 Licences &amp; Security</h1><div class="mut sm">Every subscription, what is wasted and what it costs, when seats run out, and the security the licences buy - learned from the tenant, read-only</div></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="rf">⟳ Refresh</button></div>
@@ -26,6 +32,19 @@
  </div>
  <section class="card"><h2>Assigned seats over time <span class="c">the daily history behind the forecast</span></h2><div class="cv"><canvas id="cv-trend"></canvas></div></section>
  <section class="card"><h2>What the AI noticed <span class="c">AI · ML</span></h2><ul class="ins" id="ins"></ul><p class="mut sm" style="margin:8px 0 0">Indicators from the tenant's own data, not proof. Reclaim a licence through HR Offboarding (a second administrator approves) or the Microsoft 365 admin centre - this page never changes the tenant.</p></section>
+ <section class="card" id="renewals"><h2>Renewals <span class="c" id="rsub">Microsoft subscriptions · when they renew or expire, what it costs, what to cut</span><span class="sp"></span><button type="button" id="rev" hidden>Check alerts now</button></h2>
+  <div id="rempty"></div>
+  <div id="rbody" hidden>
+   <div class="k" id="rkp"></div>
+   <h3 class="sm mut" style="margin:4px 0">Next 12 months</h3><div class="tl" id="rtl" aria-label="renewals in the next 12 months"></div>
+   <div id="rnote"></div>
+   <div class="tw" id="rtab"></div>
+   <div id="rman"></div>
+   <h3 class="sm mut" style="margin:12px 0 4px">Open alerts <span id="ralc"></span></h3><ul class="ins" id="ral"></ul>
+   <div id="rset"></div>
+   <p class="mut sm" id="rfoot" style="margin:8px 0 0"></p>
+  </div>
+ </section>
  <section class="card"><h2>Licences <span class="c" id="lc"></span></h2><div class="tw" id="lic"></div></section>
  <section class="card" id="wastec"><h2>Reclaim candidates <span class="c" id="wc"></span></h2><div class="chips" id="wchips"></div><div class="tw" id="waste"></div></section>
  <section class="card"><h2>Security coverage <span class="c">what each licensed person is protected by</span></h2><div class="tw" id="sec"></div><div id="nop1"></div></section>
@@ -97,12 +116,58 @@
       + '<div><button type="submit" class="pri">Save</button> <span class="mut sm" id="sfm"></span></div></form><p class="mut sm">Prices are what ' + esc((window.ZYB_ORG || {}).short || 'the company') + ' pays per seat a month - only to put a cost on the waste; nothing is bought or changed.</p>'; }
     $('foot').textContent = (v.read.errors || []).length ? 'Not everything could be read: ' + v.read.errors.join(' · ') : (v.read.reports && v.read.reports.concealed ? 'The usage reports hide user names: in the Microsoft 365 admin centre turn off "Display concealed user, group and site names" so inactive and right-size can be matched.' : '');
   }
-  function load() { return req('GET', '/m365-licences').then(function (j) { V = j; $('err').innerHTML = ''; draw(); }, function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'Microsoft 365 Licences is not installed in IT Asset Management yet - run the update.' : e.message) + '</div></div>'; }); }
-  document.addEventListener('click', function (e) { var t = e.target.closest('[data-wf]'); if (t) { WF = t.getAttribute('data-wf'); draw(); } });
-  document.addEventListener('submit', function (e) { if (e.target.id !== 'sf') return; e.preventDefault(); var f = e.target, prices = {};
+  // ---- Renewals (engine/m365-renewals.js)
+  var R = null, MAN = null;
+  var STS = { Enabled: ['Active', 'ok'], Warning: ['Grace (Warning)', 'warn'], Suspended: ['Suspended', 'bad'], LockedOut: ['Locked out', 'bad'], Deleted: ['Deleted', 'bad'] };
+  var TST = { open: ['open', 'warn'], requested: ['requested', 'warn'], approved: ['approved', 'info'], renewed: ['renewed - waiting for Graph', 'info'], verified: ['verified', 'ok'], cancelled: ['cancelled', ''] };
+  function sevc(n) { return n >= 4 ? 'bad' : n >= 3 ? 'bad' : n >= 2 ? 'warn' : 'info'; }
+  function drawRen() {
+    var r = R; if (!r) return;
+    $('rev').hidden = !can('operator') || !!r.empty;
+    if (r.empty) { $('rbody').hidden = true; $('rempty').innerHTML = '<div class="empty"><b>' + esc(r.empty.why) + '</b><p>' + esc(r.empty.how) + '</p><p class="mut sm">Permission: ' + esc(r.empty.permission) + ' - read-only; nothing in the tenant is changed.</p></div>'; return; }
+    $('rempty').innerHTML = ''; $('rbody').hidden = false;
+    var k = r.kpis, cur = k.currency || 'SAR';
+    $('rkp').innerHTML = tile('Renewing in 30 days', num(k.renew_30), 'subscriptions', k.renew_30 ? 'warn' : 'ok') + tile('Renewing in 90 days', num(k.renew_90), k.subscriptions + ' paid subscriptions', '')
+      + (r.named ? tile('Cost renewing in 90 days', num(k.cost_90) + ' ' + cur, k.cost_90_unpriced ? k.cost_90_unpriced + ' without a price' : 'a year, at the prices entered', '') + tile('Savings by right-sizing', num(k.savings) + ' ' + cur, k.reducible + ' subscription(s) can shrink · a year', k.savings ? 'ok' : '') : '')
+      + tile('In grace / suspended', k.grace + ' / ' + k.suspended, 'act now', k.suspended ? 'bad' : k.grace ? 'warn' : 'ok') + tile('No date from Graph', num(k.no_date), k.no_date ? 'an administrator enters it' : 'all dates read', k.no_date ? 'warn' : 'ok');
+    $('rtl').innerHTML = r.timeline.map(function (m) { return '<div><b>' + esc(m.month) + '</b>' + (m.items.length ? m.items.map(function (x) { var c = x.days <= 30 ? 'bad' : x.days <= 90 ? 'warn' : ''; return '<span class="ev ' + c + '" title="' + esc(x.name + ' · ' + x.date + (x.seats != null ? ' · ' + x.seats + ' seats' : '') + (x.cost != null ? ' · ' + x.cost + ' ' + cur + ' a year' : '') + (x.trial ? ' · trial' : '')) + '">' + esc(x.date.slice(8) + ' ' + x.name) + '</span>'; }).join('') : '<span class="mut">–</span>') + (r.named && m.cost ? '<span class="mut">' + esc(num(m.cost) + ' ' + cur) + '</span>' : '') + '</div>'; }).join('');
+    $('rnote').innerHTML = r.note ? '<p class="note">' + esc(r.note) + '</p>' : '';
+    $('rtab').innerHTML = r.rows.length ? '<table><thead><tr><th>Subscription</th><th>Seats</th><th>Renews / expires</th><th>Status</th>' + (r.named ? '<th>A year</th>' : '') + '<th>Right-size</th><th>Alerts</th><th>Renewal task</th></tr></thead><tbody>' + r.rows.map(function (x) {
+      var st = STS[x.status] || [x.status, 'warn'], d = x.date ? esc(x.date) + '<div class="' + (x.days != null && x.days <= 30 ? 'err' : 'mut') + ' sm">' + esc(x.days < 0 ? -x.days + ' days ago' : x.days + ' days') + ' · ' + esc(x.source === 'graph' ? 'from Graph' : 'entered by hand') + '</div>' : '<span class="mut sm">no date from Graph</span>';
+      var rs = x.rightsize ? '<span class="sm">' + pill(x.rightsize.action === 'reduce' ? 'reduce' : x.rightsize.action === 'true-up' ? 'true-up' : 'keep', x.rightsize.action === 'reduce' ? 'ok' : x.rightsize.action === 'true-up' ? 'warn' : '') + ' ' + esc(x.rightsize.text) + '</span><div class="mut sm">' + esc(x.rightsize.assigned + ' assigned - ' + x.rightsize.reclaimable + ' reclaimable + ' + x.rightsize.growth + ' forecast' + (x.rightsize.other_seats ? ' - ' + x.rightsize.other_seats + ' in other subscriptions' : '')) + '</div>' : '<span class="mut sm">' + (x.free_sku ? 'free' : '–') + '</span>';
+      var al = (x.alerts || []).map(function (a) { return pill(a.kind === 'lead' ? 'lead time' : a.kind, sevc(a.severity)); }).join(' ') + (x.fired && x.fired.length ? '<div class="mut sm">fired: ' + esc(x.fired.join(' / ')) + ' days</div>' : '');
+      var tk = x.task ? '<a href="domains.html#ren" class="sm">' + pill(x.task.id + ' ' + (TST[x.task.state] || [x.task.state])[0], (TST[x.task.state] || ['', ''])[1]) + '</a>' + (x.task.stale ? '<div class="err sm">recorded as renewed - Graph still shows the old date</div>' : '') : '<span class="mut sm">opens ' + esc(r.settings.lead_days[0]) + ' days ahead</span>';
+      return '<tr data-sub="' + esc(x.id) + '"><td><b>' + esc(x.name) + '</b><div class="mut sm">' + esc(x.part) + (x.is_trial ? ' · trial' : '') + (r.named && x.contract_ref ? ' · ' + esc(x.contract_ref) : '') + (x.auto_renew === true ? ' · auto-renew' : x.auto_renew === false ? ' · no auto-renew' : '') + '</div>'
+        + (r.named && x.lineup && x.lineup.length ? '<div class="mut sm">' + x.lineup.map(function (l) { return esc(l.register + ': ' + l.name + (l.ends ? ' ends ' + l.ends : '')) + (l.differs_days && Math.abs(l.differs_days) > 31 ? ' ' + pill('dates differ by ' + Math.abs(l.differs_days) + ' days', 'warn') : ''); }).join('<br>') + '</div>' : '')
+        + (can('admin') ? '<div><button type="button" class="sm" data-man="' + esc(x.id) + '">' + (x.source === 'none' ? 'Enter the date' : 'Contract details') + '</button></div>' : '') + '</td>'
+        + '<td>' + esc(x.seats == null ? '–' : x.seats) + '<div class="mut sm">' + esc((x.assigned == null ? '–' : x.assigned) + ' assigned · ' + (x.free == null ? '–' : x.free) + ' free') + '</div></td><td>' + d + '</td><td>' + pill(st[0], st[1]) + '</td>'
+        + (r.named ? '<td>' + (x.annual != null ? esc(num(x.annual) + ' ' + x.currency) + '<div class="mut sm">' + esc(x.price + ' a seat a month') + '</div>' : '<span class="mut sm">no price</span>') + '</td>' : '') + '<td>' + rs + '</td><td>' + (al || '<span class="mut sm">–</span>') + '</td><td>' + tk + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">The tenant has no subscriptions.</div>';
+    $('ralc').textContent = r.alerts.length ? '(' + r.alerts.length + ')' : '';
+    $('ral').innerHTML = r.alerts.length ? r.alerts.map(function (a) { return '<li><span class="dot ' + sevc(a.severity) + '"></span><span style="flex:1"><b>' + esc(a.title) + '</b><div class="mut sm">' + esc(a.text) + ' · ' + esc(String(a.at).slice(0, 16).replace('T', ' ')) + '</div></span>' + (can('operator') ? '<button type="button" class="sm" data-ack="' + esc(a.id) + '">Acknowledge</button>' : '') + '</li>'; }).join('') : '<li class="mut">No open alert. Alerts go to Notification &amp; Escalation as well.</li>';
+    if (MAN) { var m = r.rows.filter(function (x) { return x.id === MAN; })[0]; $('rman').innerHTML = m ? '<form id="rmf" class="frm card" data-id="' + esc(m.id) + '"><h3 style="grid-column:1/-1;margin:0">' + esc(m.name) + '</h3>'
+      + (m.source === 'graph' ? '<p class="mut sm" style="grid-column:1/-1">Microsoft Graph gives the date (' + esc(m.date) + ') - it cannot be replaced by hand.</p>' : '<label>Renewal / expiry date (from the invoice or the partner)<input type="date" name="renews" value="' + esc(m.source === 'manual' ? m.date : '') + '"></label>')
+      + '<label>Contract reference<input name="contract_ref" maxlength="80" value="' + esc(m.contract_ref || '') + '"></label><label>Auto-renew<select name="auto_renew"><option value="">not known</option><option value="true"' + (m.auto_renew === true ? ' selected' : '') + '>yes</option><option value="false"' + (m.auto_renew === false ? ' selected' : '') + '>no</option></select></label>'
+      + '<label>Owner<input name="owner" maxlength="120" value="' + esc(m.owner || '') + '"></label><label style="grid-column:1/-1">Notes<input name="notes" maxlength="1000" value="' + esc(m.notes || '') + '"></label><div><button type="submit" class="pri">Save</button> <button type="button" id="rmx">Close</button> <span class="err sm" id="rmm"></span></div></form>' : ''; } else $('rman').innerHTML = '';
+    $('rset').innerHTML = can('admin') ? '<form id="rsf" class="frm" style="margin-top:12px"><label>Alert lead times (days, comma-separated)<input name="lead_days" value="' + esc(r.settings.lead_days.join(', ')) + '"></label><label>Trial warning (days)<input name="trial_days" type="number" min="1" max="90" value="' + esc(r.settings.trial_days) + '"></label><div><button type="submit">Save alert settings</button> <span class="mut sm" id="rsm"></span></div></form>' : '';
+    $('rfoot').textContent = 'Read-only: dates from Microsoft Graph (' + r.permission + '). Each lead time alerts once; a renewal opens a task in the Renewal Autopilot (Domains & DNS), a person requests, a different administrator approves, and Graph confirms the new date.';
+  }
+  function loadRen() { return req('GET', '/m365-renewals').then(function (j) { R = j; drawRen(); }, function (e) { R = null; $('rbody').hidden = true; $('rempty').innerHTML = '<div class="err">' + esc(e.status === 404 ? 'Renewal alerts are not installed in IT Asset Management yet - run the update.' : e.message) + '</div>'; }); }
+  function load() { loadRen(); return req('GET', '/m365-licences').then(function (j) { V = j; $('err').innerHTML = ''; draw(); }, function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'Microsoft 365 Licences is not installed in IT Asset Management yet - run the update.' : e.message) + '</div></div>'; }); }
+  document.addEventListener('click', function (e) { var t = e.target.closest('[data-wf]'); if (t) { WF = t.getAttribute('data-wf'); draw(); return; }
+    t = e.target.closest('[data-man]'); if (t) { MAN = t.getAttribute('data-man'); drawRen(); var f = $('rmf'); if (f) f.scrollIntoView({ block: 'nearest' }); return; }
+    if (e.target.id === 'rmx') { MAN = null; drawRen(); return; }
+    t = e.target.closest('[data-ack]'); if (t) { var note = window.prompt('Acknowledge this alert - what is being done? (it will not fire again for this threshold)'); if (!note) return;
+      req('POST', '/m365-renewals/alerts/' + encodeURIComponent(t.getAttribute('data-ack')) + '/ack', { note: note }).then(function (j) { R = j; drawRen(); toast('Alert acknowledged'); }, function (er) { toast(er.message); }); } });
+  document.addEventListener('submit', function (e) {
+    if (e.target.id === 'rmf') { e.preventDefault(); var g = e.target, b = {}; if (g.renews && g.renews.value) b.renews = g.renews.value; if (g.contract_ref.value.trim()) b.contract_ref = g.contract_ref.value.trim(); if (g.auto_renew.value) b.auto_renew = g.auto_renew.value === 'true'; if (g.owner.value.trim()) b.owner = g.owner.value.trim(); if (g.notes.value.trim()) b.notes = g.notes.value.trim();
+      req('PUT', '/m365-renewals/subscriptions/' + encodeURIComponent(g.getAttribute('data-id')), b).then(function (j) { R = j; MAN = null; drawRen(); toast('Saved'); }, function (er) { $('rmm').textContent = er.message; }); return; }
+    if (e.target.id === 'rsf') { e.preventDefault(); var h = e.target, days = h.lead_days.value.split(/[ ,;]+/).filter(Boolean).map(Number);
+      req('PUT', '/m365-renewals/settings', { lead_days: days, trial_days: Number(h.trial_days.value), version: R.settings.version }).then(function (j) { R = j; drawRen(); toast('Alert settings saved'); }, function (er) { $('rsm').textContent = er.message; }); return; }
+    if (e.target.id !== 'sf') return; e.preventDefault(); var f = e.target, prices = {};
     [].forEach.call(f.querySelectorAll('[data-price]'), function (i) { if (i.value !== '') prices[i.getAttribute('data-price')] = Number(i.value); });
     req('PUT', '/m365-licences/settings', { inactive_days: Number(f.inactive_days.value), currency: f.currency.value.trim().toUpperCase(), prices: prices }).then(function (j) { V = Object.assign(V, j); toast('Settings saved'); draw(); }, function (er) { $('sfm').textContent = er.message; }); });
-  $('rf').addEventListener('click', function () { var b = this; b.disabled = true; b.textContent = 'Reading the tenant…'; req('POST', '/m365-licences/refresh', {}).then(function (j) { V = j; draw(); toast('Read from Microsoft 365'); }, function (e) { toast(e.message); }).then(function () { b.disabled = false; b.textContent = '⟳ Refresh'; }); });
+  $('rev').addEventListener('click', function () { var b = this; b.disabled = true; req('POST', '/m365-renewals/evaluate', {}).then(function (j) { R = j; drawRen(); toast((j.fired || []).length ? (j.fired.length + ' new alert(s)') : 'No new alert'); }, function (er) { toast(er.message); }).then(function () { b.disabled = false; }); });
+  $('rf').addEventListener('click', function () { var b = this; b.disabled = true; b.textContent = 'Reading the tenant…'; req('POST', '/m365-licences/refresh', {}).then(function (j) { V = j; draw(); loadRen(); toast('Read from Microsoft 365'); }, function (e) { toast(e.message); }).then(function () { b.disabled = false; b.textContent = '⟳ Refresh'; }); });
   var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.onload = function () { try { var j = JSON.parse(w.responseText); ME = { user: String(j.user || ''), role: String(j.role || 'viewer').toLowerCase() }; } catch (e) { /* not JSON: viewer */ } load(); }; w.onerror = load; w.send();
   setInterval(function () { if (!document.hidden) load(); }, 300000);
 })();
