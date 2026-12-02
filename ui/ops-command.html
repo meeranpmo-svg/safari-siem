@@ -44,10 +44,10 @@
     { id: 'hv', name: 'Hyper-V servers', page: 'hyperv.html', get: function () { return itam('/hyperv'); } },
     { id: 'uc', name: 'Call Manager', page: 'cucm.html', get: function () { return itam('/cucm'); } },
     { id: 'cc', name: 'Aramco CCC', page: 'aramco-ccc.html', get: function () { return itam('/aramco-ccc'); } },
-    { id: 'dsoc', name: 'AI engineers (security and network)', page: 'ai-team.html', get: function () { return S.req('GET', '/duty/items?status=open&limit=500'); } },
+    { id: 'dsoc', name: 'AI engineers (security and network)', page: 'ai-team.html', get: function () { DUTY = S.req('GET', '/duty/items?status=open&limit=500'); return DUTY; } },
     { id: 'ditam', name: 'AI engineers (IT)', page: 'ai-team.html', get: function () { return itam('/duty/items?status=open&limit=500'); } },
     // servers sending logs to the SIEM: the SIEM state of every monitored server (Server Availability - what the SIEM received, by name or IP)
-    { id: 'siem', name: 'Servers in the SIEM', page: 'server-availability.html', get: function () { return S.req('GET', '/netops/avail'); } },
+    { id: 'siem', name: 'Servers in the SIEM', page: 'server-availability.html', heavy: true, get: function () { return S.req('GET', '/netops/avail'); } },
     // CrowdStrike Falcon: the platform's last Falcon reading (sensors, coverage of the asset inventory, open alerts)
     { id: 'edr', name: 'Endpoint protection (Falcon)', page: 'crowdstrike.html', get: function () { return itam('/falcon'); } },
     // firmware: the H3C switches against the target per model, and the four-eyes upgrade plans of both (the FortiGates' versions come from the fleet)
@@ -60,13 +60,17 @@
     { id: 'syn', name: 'Microsoft Dynamics 365', page: 'synthetic.html', get: function () { return S.req('GET', '/netops/synthetic'); } },
     // the Use Case Library: which detections have the data they need, by attack stage; what to connect or tune next
     // web browsing from the web-filter / application-control logs (counts for everyone; names stay on Browsing Traffic for operators)
-    { id: 'web', name: 'Browsing traffic', page: 'browsing-monitor.html', get: function () { return S.req('GET', '/web/browsing?hours=24'); } },
-    { id: 'ucl', name: 'Detection coverage', page: 'usecase-library.html', get: function () { return S.req('GET', '/soc/usecases'); } },
-    { id: 'dperf', name: 'Dynamics 365 performance', page: 'dynamics-performance.html', get: function () { return S.req('GET', '/netops/dynamics/perf'); } },
+    { id: 'web', name: 'Browsing traffic', page: 'browsing-monitor.html', heavy: true, get: function () { return S.req('GET', '/web/browsing?hours=24'); } },
+    { id: 'ucl', name: 'Detection coverage', page: 'usecase-library.html', heavy: true, get: function () { return S.req('GET', '/soc/usecases'); } },
+    { id: 'dperf', name: 'Dynamics 365 performance', page: 'dynamics-performance.html', heavy: true, get: function () { return S.req('GET', '/netops/dynamics/perf'); } },
     // the H3C wireless controller and its access points (counts only - no client identity)
-    { id: 'wlan', name: 'Wireless (H3C)', page: 'h3c-wireless.html', get: function () { return S.req('GET', '/netops/h3c-wlan'); } },
+    { id: 'wlan', name: 'Wireless (H3C)', page: 'h3c-wireless.html', heavy: true, get: function () { return S.req('GET', '/netops/h3c-wlan'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
+  // performance (from the field: slow pages, "the server took too long"): the heavy aggregates (servers in the SIEM, browsing,
+  // detection coverage, Dynamics 365 performance, wireless) are re-read every 5 minutes, not every round; the SOC engineers'
+  // open work is read once per round and filtered here for the AI panel; a round never starts while the previous one runs
+  var HEAVY_MS = 300000, HEAVY = {}, DUTY = null, BUSY = false;
   function on(s) { return OFF.indexOf(s.page.replace(/\.html$/, '')) < 0; }
   function why(e) { return e.status === 404 ? 'not installed on this server yet - run the update' : e.status === 403 ? 'your role cannot see this' : e.status === 401 ? 'sign in again' : e.status === 0 ? 'the server did not answer' : e.message; }
   function panel(id, title, st, foot, page) {
@@ -315,6 +319,7 @@
       S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '') + (k.dperf ? S.tile('Dynamics 365 p95', k.dperf, k.dperfs, k.dperfc) : '') + (k.wlan ? S.tile('Wi-Fi APs up', k.wlan, k.wlans, k.wlanc) : '');
     var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []).concat(k.wlan ? ['h3c-wireless.html'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
+    if (window.Chart && window.Chart.getChart) [].forEach.call(document.querySelectorAll('#grid canvas'), function (c) { var ch = window.Chart.getChart(c); if (ch) ch.destroy(); });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });
     att.sort(function (a, b) { return (SEVR[b.sev] || 0) - (SEVR[a.sev] || 0); });
@@ -324,17 +329,25 @@
     fwSiem(R.fw && R.fw.ok && R.fw.v ? (R.fw.v.devices || []) : []);
     $('up').textContent = 'updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   }
-  function load() { var R = {}; return Promise.all(SRC.map(function (s) { return settle(on(s) ? s.get() : Promise.reject(Object.assign(new Error('off'), { status: -1 }))).then(function (x) { R[s.id] = x; }); })).then(function () { draw(R); }); }
-  $('rf').addEventListener('click', function () { load(); });
+  function load(force) { if (BUSY) return Promise.resolve(); BUSY = true; var R = {}, t = Date.now();
+    return Promise.all(SRC.map(function (s) {
+      var h = s.heavy && HEAVY[s.id]; if (h && !force && t - h.at < HEAVY_MS) { R[s.id] = h.r; return Promise.resolve(); }
+      return settle(on(s) ? s.get() : Promise.reject(Object.assign(new Error('off'), { status: -1 }))).then(function (x) { R[s.id] = x; if (s.heavy && x.ok) HEAVY[s.id] = { at: Date.now(), r: x }; }); }))
+      .then(function () { draw(R); }).then(function () { BUSY = false; }, function (e) { BUSY = false; throw e; }); }
+  $('rf').addEventListener('click', function () { load(true); });
   // ---- the AI Security Administrator (the same guarded assistant as the FortiGate, audit, NAC, port map and NDR pages) ----
   var ENG = [['fortigate', 'AI Firewall Engineer (FortiGate)', 'Firewall'], ['nac', 'AI Network Access Engineer', 'NAC'], ['ndr', 'AI NDR Analyst', 'NDR']];
+  var AIF = null;
   function aiLoad() {
     $('aiask').hidden = !S.can('operator'); $('aiview').hidden = S.can('operator');
-    S.req('GET', '/netops/fortigate-admin').then(function (v) { var a = (v && v.ai) || {}; $('aistat').textContent = a.enabled ? 'AI on' : 'AI off' + (a.reason ? ' - ' + a.reason : ''); $('aib').disabled = !a.enabled; },
+    if (!AIF || Date.now() - AIF.at > 600000) AIF = { at: Date.now(), p: S.req('GET', '/netops/fortigate-admin') };
+    AIF.p.then(function (v) { var a = (v && v.ai) || {}; $('aistat').textContent = a.enabled ? 'AI on' : 'AI off' + (a.reason ? ' - ' + a.reason : ''); $('aib').disabled = !a.enabled; },
       function (e) { $('aistat').textContent = e.status === 503 ? 'AI status not read - FortiManager is not connected yet' : e.status === 404 ? 'not on this SIEM yet - run the platform update' : 'status not read (' + e.message + ')'; $('aib').disabled = e.status === 404; });
     // their work names devices and hosts: analysts and above
     if (!S.can('analyst')) { $('aiw').innerHTML = '<div class="sm mut">Their work names devices and hosts - visible to analysts and above.</div>'; return; }
-    Promise.all(ENG.map(function (g) { return settle(S.req('GET', '/duty/items?status=open&engineer=' + g[0] + '&limit=10')); })).then(function (R2) {
+    // the open work of the whole SOC desk is read once (the dsoc source of the round); split per engineer here
+    var dutyAll = settle(DUTY || S.req('GET', '/duty/items?status=open&limit=500'));
+    Promise.all(ENG.map(function (g) { return dutyAll.then(function (r) { return r.ok ? { ok: true, v: { items: ((r.v && r.v.items) || []).filter(function (x) { return x.engineer === g[0]; }).slice(0, 10) } } : r; }); })).then(function (R2) {
       var it = [], miss = [];
       R2.forEach(function (r, k) { if (!r.ok) { miss.push(ENG[k][2]); return; } (r.v.items || []).forEach(function (x) { it.push({ x: x, g: ENG[k] }); }); });
       it.sort(function (a, b) { return (SEVR[b.x.severity] || 0) - (SEVR[a.x.severity] || 0); });
@@ -354,6 +367,8 @@
       function (e) { $('aians').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('aib').disabled = false; });
   }
   document.addEventListener('click', function (ev) { var t = ev.target, c = t.closest && t.closest('[data-aiq]'); if (c) { $('aiq').value = c.getAttribute('data-aiq'); $('aiq').focus(); return; } if (t.id === 'aib') aiAsk(); });
-  S.ready(load); S.ready(aiLoad); setInterval(function () { if (!document.hidden) { load(); aiLoad(); } }, 120000);
+  function round() { (document.hidden ? Promise.resolve() : Promise.all([load(), Promise.resolve().then(aiLoad)])).then(next, next); }
+  function next() { setTimeout(round, 120000); }
+  S.ready(function () { Promise.all([load(), Promise.resolve().then(aiLoad)]).then(next, next); });
 })();
 </script></body></html>

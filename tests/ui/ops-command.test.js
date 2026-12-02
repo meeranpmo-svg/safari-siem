@@ -17,7 +17,7 @@ const API = {
   '/api/soc/ndr': { ran: false, note: 'NDR has not run yet - it runs every hour over the firewalls\' traffic logs, or press Run now.' },
   '/api/itam/hyperv': { kpis: { hosts: 1, vms: 3, running: 2, high: 0, stale_hosts: 0 }, verbs: {}, actions: [], note: '', hosts: [{ name: 'HV-SYN-01', at: NOW, cpu_pct: 40, mem_total_mb: 1000, mem_free_mb: 300, volumes: [], capacity: { volumes: [] }, nics: [], disk: {}, vms: [] }], findings: [{ severity: 'medium', host: 'HV-SYN-01', title: 'checkpoint older than 7 days', fix: 'Merge it' }] },
   '/api/itam/aramco-ccc': { controls_total: 10, score: 62, assessed: 8, applicable: 10, stages: [{ name: 'Scope', done: true }, { name: 'Evidence', done: false, why: '3 controls without evidence', next: 'Collect evidence' }] },
-  '/api/soc/duty/items': { items: [{ engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'high' }, { engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'low' }] },
+  '/api/soc/duty/items': { items: [{ engineer: 'fortigate', engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'high', title: 'FGT-SYN CPU high' }, { engineer: 'fortigate', engineer_name: 'AI Firewall Engineer (FortiGate)', severity: 'low', title: 'FGT-SYN firmware' }] },
   '/api/soc/duty/engineers': { engineers: [{ id: 'fw-eng-syn', name: 'AI Firewall Engineer (FortiGate)', on_duty: true, open: 2, critical: 0, by_status: {}, resolved_24h: 0 }] },
   '/api/soc/duty/reports': { reports: [] },
   '/api/soc/netops/fortigate-admin': { ai: { enabled: true } },
@@ -170,7 +170,10 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const at2 = await p.textContent('#att'); ok(/SRV-SYN-02 <img src=x onerror=alert\(9\)> stopped sending logs/.test(at2) && /SRV-SYN-03 \(critical\) sends no logs/.test(at2) && !/SRV-SYN-04/.test(at2), 'attention: the server that stopped, the critical one that never sent - not every non-critical one');
   // the AI Security Administrator: the three security engineers' work, a question, each proposal with where it is approved
   await p.waitForFunction(() => /Firewall/.test(document.getElementById('aiw').innerText) && /AI on/.test(document.getElementById('aistat').textContent));
-  ok(['fortigate', 'nac', 'ndr'].every((e) => dutyQ.includes(e)) && /<b>Firewall<\/b>/.test(await p.$eval('#aiw', (e) => e.innerHTML)) && (await p.$$('#aiw a')).length === 3, 'AI: the firewall, NAC and NDR engineers\' work, linked');
+  ok(/<b>Firewall<\/b>/.test(await p.$eval('#aiw', (e) => e.innerHTML)) && /FGT-SYN CPU high/.test(await p.textContent('#aiw')) && (await p.$$('#aiw a')).length === 3, 'AI: the firewall, NAC and NDR engineers\' work, linked');
+  // performance: the SOC desk's open work is read ONCE per round (no per-engineer reads) and split in the page
+  { const n0 = dutyQ.length; await p.goto(base); await p.waitForFunction(() => /FGT-SYN CPU high/.test((document.getElementById('aiw') || {}).textContent || ''), null, { timeout: 15000 }); await p.waitForTimeout(500);
+    const q = dutyQ.slice(n0); ok(q.length === 1 && q[0] === null, 'one load of the page: the duty list read once, not per engineer: ' + JSON.stringify(q)); }
   await p.click('[data-aiq="Is any NDR detection likely an attack, and what is the response?"]'); await p.click('#aib'); await p.waitForFunction(() => /Start with FGT-SYN-01/.test(document.getElementById('aians').innerText));
   ok(asked.length === 1 && asked[0].question === 'About the network security estate (firewalls, audit, network access, NDR): Is any NDR detection likely an attack, and what is the response?', 'AI: the question: ' + JSON.stringify(asked[0]));
   ok(JSON.stringify(await p.$$eval('#aians a', (L) => L.map((a) => a.getAttribute('href')))) === JSON.stringify(['fortigate-admin.html', 'fortigate-nac.html', 'ndr.html']), 'AI: each proposal links to where it is approved');
