@@ -44,7 +44,17 @@
       el.appendChild(a);
     }
   }
-  setInterval(hint, 1500);
+  // re-checks the page soon after it changes instead of on a 1-second timer (from the field: slow pages): at most every 2 s while
+  // the page keeps changing, nothing while the tab is hidden, and once more when it is shown again
+  function zybOnChange(fn) {
+    var t = null, last = 0;
+    var go = function () { t = null; if (document.hidden) return; last = Date.now(); fn(); };
+    var kick = function () { if (!t) t = setTimeout(go, Math.max(300, last + 2000 - Date.now())); };
+    new MutationObserver(kick).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    document.addEventListener('visibilitychange', kick);
+    kick();
+  }
+  zybOnChange(hint);
   function pull() { try { if (typeof pullM365 === 'function') pullM365(); } catch (e) { /* portal not ready */ } }   // eslint-disable-line no-undef
   setTimeout(pull, 1500);
   setInterval(function () { if (!document.hidden) pull(); }, 5 * 60000);

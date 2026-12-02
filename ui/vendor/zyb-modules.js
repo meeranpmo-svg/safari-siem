@@ -152,11 +152,25 @@
     Array.prototype.forEach.call(main.children, function (c) { c.style.display = 'none'; }); main.appendChild(box);
   }
   function apply() { narrow(); hideLinks(); guardPage(); try { window.dispatchEvent(new CustomEvent('zyb-subscription', { detail: ST })); } catch (e) { /* old browser: menus refresh on the next page */ } }
+  // ONE read of the job role per page (/api/itam/roles/me): zyb-dash.js and zyb-modules.js both need it and each asked for it;
+  // whichever runs first starts the request, the other gets the same answer. Kept for this page only (no stored permission).
+  window.zybRolesMe = window.zybRolesMe || (function () {
+    var P = null;
+    return function () {
+      if (!P) P = new Promise(function (ok) {
+        var x = new XMLHttpRequest(); x.open('GET', '/api/itam/roles/me'); x.withCredentials = true; x.timeout = 15000; x.zybQuiet = true;
+        x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not JSON: treated as no role */ } ok({ status: x.status, json: x.status === 200 ? j : null }); };
+        x.onerror = x.ontimeout = function () { ok({ status: 0, json: null }); /* no answer: as before, administrators approve */ };
+        x.send();
+      });
+      return P;
+    };
+  })();
   var busy = false;
   function load() {
     if (busy || typeof fetch !== 'function') return; busy = true;
     var q = function (u) { return fetch(u, { credentials: 'same-origin', cache: 'no-store', zybQuiet: true }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); };
-    Promise.all([q('/auth/org'), q('/auth/whoami'), q('/api/itam/roles/me')]).then(function (R) {
+    Promise.all([q('/auth/org'), q('/auth/whoami'), window.zybRolesMe().then(function (r) { return r.json; })]).then(function (R) {
       busy = false;
       if (!R[0] && !R[2]) return;   // no answer: keep what was known (a missing service must not hide the whole platform)
       var org = R[0] || (ST || {});

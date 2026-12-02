@@ -9,9 +9,10 @@
   if (window.__zybRoles) return; window.__zybRoles = true;
   var ME = null, ALLOW = null, ROLE = null, GATE = '';
   function toast(m) { try { if (typeof infoToast === 'function') { infoToast(m); return; } } catch (e) { /* none */ } }   // eslint-disable-line no-undef
+  function sig45() { if (typeof AbortController !== 'function') return undefined; var ac = new AbortController(); setTimeout(function () { ac.abort(); }, 45000); return ac.signal; }   // a read gives up in 45 s (a hung read held the sync busy)
   function load() {
-    Promise.all([fetch('/api/itam/roles/me', { credentials: 'include', cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-      fetch('/auth/whoami', { credentials: 'include', cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })]).then(function (R) {
+    Promise.all([fetch('/api/itam/roles/me', { credentials: 'include', cache: 'no-store', signal: sig45() }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      fetch('/auth/whoami', { credentials: 'include', cache: 'no-store', signal: sig45() }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })]).then(function (R) {
       ME = R[0]; GATE = String((R[1] && R[1].role) || '').toLowerCase();
       if (!ME || !ME.role) { ALLOW = null; ROLE = null; show(); return; }
       ROLE = ME.role; ALLOW = { home: 1 }; var known = {};
@@ -60,6 +61,16 @@
     var li = e.target && e.target.closest && e.target.closest('ul.nav li[data-view]');
     if (li && !allowed(li.getAttribute('data-view'))) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); toast('Your role does not include this section.'); }
   }, true);
-  load(); setInterval(load, 5 * 60000);
-  setInterval(function () { guard(); apply(); usersLink(); }, 1200);
+  // re-checks the page soon after it changes instead of on a 1-second timer (from the field: slow pages): at most every 2 s while
+  // the page keeps changing, nothing while the tab is hidden, and once more when it is shown again
+  function zybOnChange(fn) {
+    var t = null, last = 0;
+    var go = function () { t = null; if (document.hidden) return; last = Date.now(); fn(); };
+    var kick = function () { if (!t) t = setTimeout(go, Math.max(300, last + 2000 - Date.now())); };
+    new MutationObserver(kick).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    document.addEventListener('visibilitychange', kick);
+    kick();
+  }
+  load(); setInterval(function () { if (!document.hidden) load(); }, 5 * 60000);   // nothing while the tab is hidden
+  zybOnChange(function () { guard(); apply(); usersLink(); });
 })();

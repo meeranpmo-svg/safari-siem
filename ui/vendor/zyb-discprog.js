@@ -70,7 +70,17 @@
     b.innerHTML = '<span style="flex:1;min-width:200px">🖥️ <b>VMware vCenter &amp; Nutanix Prism</b> <span style="color:var(--muted,#8C93A1)">— add any number of vCenters and Nutanix Prism here; their hosts and VMs come into these results and the inventory automatically.</span></span><a href="/dashboards/virtualization.html" style="padding:6px 12px;border-radius:7px;border:1px solid var(--line,#2E3440);color:inherit;text-decoration:none;font-weight:600">Open platforms →</a>';
     root.parentNode.insertBefore(b, root);
   }
-  setInterval(platformsLink, 1500);
+  // re-checks the page soon after it changes instead of on a 1-second timer (from the field: slow pages): at most every 2 s while
+  // the page keeps changing, nothing while the tab is hidden, and once more when it is shown again
+  function zybOnChange(fn) {
+    var t = null, last = 0;
+    var go = function () { t = null; if (document.hidden) return; last = Date.now(); fn(); };
+    var kick = function () { if (!t) t = setTimeout(go, Math.max(300, last + 2000 - Date.now())); };
+    new MutationObserver(kick).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    document.addEventListener('visibilitychange', kick);
+    kick();
+  }
+  zybOnChange(platformsLink);
   fetch('/api/itam/status', { credentials: 'include' }).then(function (r) { return r.json(); }).then(function (j) { ADMIN = !!(j && j.me && j.me.role === 'admin'); }).catch(function () { ADMIN = false; });
   poll();
 })();

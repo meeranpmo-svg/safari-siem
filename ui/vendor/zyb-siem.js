@@ -11,7 +11,9 @@
   var LEVEL = [3, 3, 6, 10, 13];   // SIEM severity 0-4 -> Wazuh-style level (>=12 critical, 8-11 high, 5-7 medium)
   var TAC = { TA0001: 'Initial Access', TA0002: 'Execution', TA0003: 'Persistence', TA0004: 'Privilege Escalation', TA0005: 'Stealth', TA0112: 'Defense Impairment', TA0006: 'Credential Access', TA0007: 'Discovery', TA0008: 'Lateral Movement', TA0009: 'Collection', TA0010: 'Exfiltration', TA0011: 'Command & Control', TA0040: 'Impact', TA0042: 'Resource Development', TA0043: 'Reconnaissance' };
 
-  function j(u) { return orig(u, { credentials: 'include', cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); }
+  // at most 20 s per read (a slow SIEM must not keep the portal's tiles waiting); a read that fails or times out counts as no answer
+  function j(u) { var ac = typeof AbortController === 'function' ? new AbortController() : null, t = ac ? setTimeout(function () { ac.abort(); }, 20000) : null;
+    return orig(u, { credentials: 'include', cache: 'no-store', zybQuiet: true, signal: ac ? ac.signal : undefined }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; /* no answer: the tiles keep what they showed */ }).then(function (v) { if (t) clearTimeout(t); return v; }); }
   function top(map, n) { return Object.keys(map).map(function (k) { return { key: k, count: map[k] }; }).sort(function (a, b) { return b.count - a.count; }).slice(0, n); }
   function tactic(a) { var t = a.tactic || ''; if (t === 'defense-evasion') t = 'stealth';   /* ATT&CK v20 renamed TA0005 */
     if (TAC[t]) return TAC[t]; if (t) return t.replace(/[-_]/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); }); var m = (a.mitre || [])[0]; return m && TAC[m] ? TAC[m] : ''; }
@@ -43,16 +45,25 @@
     });
   }
 
+  // the open-alert view is built once and shared for 50 s: the portal asks for /api/wazuh several times while it opens and every
+  // minute, and each ask pulled up to 5,000 open alerts again (from the field: slow pages). A failed build is not kept.
+  var B = null;
+  function buildShared() {
+    if (B && (B.p || Date.now() - B.at < 50000)) return B.p || Promise.resolve(B.v);
+    var m = { at: Date.now() };
+    m.p = build().then(function (v) { m.v = v; m.at = Date.now(); m.p = null; if (!v && B === m) B = null; return v; }, function (e) { if (B === m) B = null; throw e; });
+    B = m; return m.p;
+  }
   window.fetch = function (input, init) {
     var u = typeof input === 'string' ? input : input && input.url, m = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
     var path = ''; try { path = new URL(u, location.href).pathname; } catch (e) { /* not a URL */ }
     if (path !== '/api/wazuh' || m !== 'GET') return orig(input, init);
     var json = function (o) { return new Response(JSON.stringify(o), { status: 200, headers: { 'Content-Type': 'application/json' } }); };
     return orig(input, init).then(function (r) {
-      var mine = function () { return build().then(function (o) { return o ? json(o) : r; }); };
+      var mine = function () { return buildShared().then(function (o) { return o ? json(o) : r; }); };
       if (!r.ok) return mine();
       return r.clone().json().then(function (h) { if (h && h.configured && h.wazuh) { LIVE = null; return r; } return mine(); }).catch(mine);
-    }, function () { return build().then(function (o) { if (o) return json(o); throw new Error('SIEM not reachable'); }); });
+    }, function () { return buildShared().then(function (o) { if (o) return json(o); throw new Error('SIEM not reachable'); }); });
   };
 
   /* the portal estimates "open" / "critical" from the top rules; use the SIEM's real counts */
@@ -80,7 +91,8 @@
       if (html !== host.innerHTML) host.innerHTML = html;
     } catch (e) { /* the portal's home is not ready yet: the next tick tries again */ }
   }
-  [1500, 4000, 9000, 20000].forEach(function (ms) { setTimeout(function () { pull(); setTimeout(refreshHome, 600); }, ms); });
+  // while the portal opens: a few early refreshes of the tiles (the build is shared, so they cost one SIEM read), not when hidden
+  [1500, 4000, 9000, 20000].forEach(function (ms) { setTimeout(function () { if (document.hidden) return; pull(); setTimeout(refreshHome, 600); }, ms); });
   setInterval(function () { if (!document.hidden) { pull(); setTimeout(refreshHome, 600); } }, 60000);
   document.addEventListener('click', function () { setTimeout(refreshHome, 400); });   // back to Home from another page
 })();

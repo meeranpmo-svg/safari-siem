@@ -44,10 +44,13 @@
   'use strict';
   if (window.__zybAiAsk) return; window.__zybAiAsk = true;
   var NOT = 'The portal\'s built-in AI assistant is not connected on this server (no /api/ai route). The AI engineers and the AI IT / Cyber Security Auditors run in AI & Automation → AI Engineering Team and AI Auditors.';
+  // every request gives up in time (from the field: requests left hanging kept the page busy); under the proxy's 120 s
+  function tmo(ms) { if (typeof AbortController !== 'function') return undefined; var ac = new AbortController(); setTimeout(function () { ac.abort(); }, ms); return ac.signal; }
+  function slow(e) { if (e && e.name === 'AbortError') throw new Error('took too long to answer - try again in a moment'); throw e; }
   function wrap() {
     if (typeof window.aiAsk !== 'function' || window.aiAsk.__zyb) return;
     var shim = async function (system, prompt, max) {
-      var r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ system: system, prompt: prompt, max: max || 1400 }) });
+      var r = await fetch('/api/ai', { method: 'POST', signal: tmo(110000), headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ system: system, prompt: prompt, max: max || 1400 }) }).catch(slow);
       var txt = await r.text(), j = null;
       try { j = JSON.parse(txt); } catch (e) { j = null; }   // an HTML error page: handled below
       if (!j) throw new Error(r.status === 401 || r.status === 403 ? 'Not allowed to use the AI assistant (HTTP ' + r.status + ').' : NOT);
@@ -613,7 +616,8 @@
   function retree() { var n = nav(); if (!n || typeof window.initNavTree !== 'function') return; try { n._tree = false; window.initNavTree(); } catch (e) { /* the menu stays as it is */ } }
   function groupName(h) { return labelOf(h).replace(/[▸▾▼►▶▲△▽]/g, '').replace(/\s+\d+\s*$/, '').trim(); }   /* without the arrows and a trailing count */
   function req(method, url, body) {
-    return fetch(url, { method: method, credentials: 'same-origin', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+    var ac = typeof AbortController === 'function' ? new AbortController() : null; if (ac) setTimeout(function () { ac.abort(); }, 30000);   // a saved menu change gives up in 30 s
+    return fetch(url, { method: method, credentials: 'same-origin', signal: ac ? ac.signal : undefined, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
   }
   function toast(msg) {

@@ -153,7 +153,6 @@
     f.setAttribute('list', 'zar-locs'); f.setAttribute('autocomplete', 'off');
     f.addEventListener('change', function () { var c = document.querySelector('[data-af="city"]'), x = (f._L || []).filter(function (y) { return lk(y.name) === lk(f.value); })[0]; if (c && x && x.city && !c.value.trim()) c.value = x.city; });
   }
-  setInterval(formHelp, 1500);
 
   function csv() {
     var L = rowsNow(), cols = ['dev', 'ip', 'type', 'layer', 'purpose', 'bg', 'owner', 'cust', 'env', 'loc', 'city', 'C', 'I', 'A', 'risk', 'mfr', 'model'];
@@ -175,5 +174,15 @@
     if (e.key === 'Escape' && document.getElementById('zar-ov')) { close(); return; }
     if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.getAttribute) { if (e.target.getAttribute('data-zybar-t')) { e.preventDefault(); open(+e.target.getAttribute('data-zybar-t')); } else if (e.target.getAttribute('data-g')) { e.preventDefault(); e.target.click(); } }
   });
-  setInterval(decorate, 1200);
+  // re-checks the page soon after it changes instead of on a 1-second timer (from the field: slow pages): at most every 2 s while
+  // the page keeps changing, nothing while the tab is hidden, and once more when it is shown again
+  function zybOnChange(fn) {
+    var t = null, last = 0;
+    var go = function () { t = null; if (document.hidden) return; last = Date.now(); fn(); };
+    var kick = function () { if (!t) t = setTimeout(go, Math.max(300, last + 2000 - Date.now())); };
+    new MutationObserver(kick).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    document.addEventListener('visibilitychange', kick);
+    kick();
+  }
+  zybOnChange(function () { formHelp(); decorate(); });
 })();

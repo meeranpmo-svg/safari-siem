@@ -18,8 +18,9 @@
 
   function has() { try { return typeof NET_ASSETS !== 'undefined' && Array.isArray(NET_ASSETS); } catch (e) { return false; } }   // eslint-disable-line no-undef
   function canWrite() { try { return typeof _can !== 'function' || _can('operate'); } catch (e) { return false; } }            // eslint-disable-line no-undef
+  function sig45() { if (typeof AbortController !== 'function') return undefined; var ac = new AbortController(); setTimeout(function () { ac.abort(); }, 45000); return ac.signal; }   // a read gives up in 45 s (a hung read held the sync busy)
   function get(p) {
-    return fetch(p, { credentials: 'include', cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+    return fetch(p, { credentials: 'include', cache: 'no-store', signal: sig45() }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
   }
   function low(v) { return String(v || '').trim().toLowerCase(); }
 
@@ -158,10 +159,11 @@
     var bar = add.parentNode, b = document.getElementById('zyb-netsync');
     if (!b) { b = document.createElement('span'); b.id = 'zyb-netsync'; b.style.cssText = 'font-size:11px;color:var(--muted);display:inline-flex;gap:8px;align-items:center'; bar.insertBefore(b, add); }
     var when = LAST.at ? new Date(LAST.at).toLocaleTimeString() : '…';
-    b.innerHTML = (LAST.err ? '<span class="stpill" style="font-size:10px;border-color:#f85149;color:#f85149" title="' + LAST.err.replace(/"/g, '&quot;') + '">● ITAM sync failed</span>'
+    var h = (LAST.err ? '<span class="stpill" style="font-size:10px;border-color:#f85149;color:#f85149" title="' + LAST.err.replace(/"/g, '&quot;') + '">● ITAM sync failed</span>'
       : '<span class="stpill ok" style="font-size:10px">● auto-synced from IT Asset Management</span>')
       + '<span>' + LAST.n + ' assets · last sync ' + when + '</span>'
       + '<button type="button" data-zybnetsync style="border:1px solid var(--line);background:transparent;color:var(--txt);border-radius:6px;padding:4px 10px;cursor:pointer;font-size:11px">⟳ Sync now</button>';
+    if (b._zh !== h) { b._zh = h; b.innerHTML = h; }   // unchanged: not redrawn (the redraw would itself be a page change)
     [].forEach.call(document.querySelectorAll('[data-netrem^="itam-"]'), function (x) { x.title = 'Delete from IT Asset Management'; });
     clickable(bar);
   }
@@ -568,11 +570,20 @@
     if (!has()) { if ((start.n = (start.n || 0) + 1) < 40) setTimeout(start, 500); return; }
     extendCats(); try { if (onPage() && typeof renderFocus === 'function') renderFocus(); } catch (e) { /* portal redraws later */ }   // eslint-disable-line no-undef
     setTimeout(function () { sync(true); }, 3000);   // after the portal's own pullNet()
-    setInterval(function () { sync(false); }, 60000);
-    setInterval(banner, 1500);
-    setInterval(addButton, 1000);
-    setInterval(rowButtons, 1000);
+    setInterval(function () { if (!document.hidden) sync(false); }, 60000);   // nothing while the tab is hidden
+    zybOnChange(function () { banner(); addButton(); rowButtons(); });
   }
+  // re-checks the page soon after it changes instead of on a 1-second timer (from the field: slow pages): at most every 2 s while
+  // the page keeps changing, nothing while the tab is hidden, and once more when it is shown again
+  function zybOnChange(fn) {
+    var t = null, last = 0;
+    var go = function () { t = null; if (document.hidden) return; last = Date.now(); fn(); };
+    var kick = function () { if (!t) t = setTimeout(go, Math.max(300, last + 2000 - Date.now())); };
+    new MutationObserver(kick).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    document.addEventListener('visibilitychange', kick);
+    kick();
+  }
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
   window.__zybNetinvTest = { toRow: toRow, merge: merge, discRow: discRow, rowButtons: rowButtons };
 })();

@@ -9,7 +9,16 @@
  * and none is ever put in the summary (PDPL). Nothing here changes the controller: changes are proposals on H3C Wireless. */
 (function () {
   'use strict';
-  function load() { return new Promise(function (ok) { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/h3c-wlan'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
+  // shared: callers at the same moment get one request, and a result is kept 90 s in this page (memory only - nothing is written
+  // to the browser's storage); a failed read (null) is not kept, so the next caller asks again. load({ fresh: true }) skips the cache.
+  var MEMO = null;
+  function load(o) {
+    if (MEMO && !(o && o.fresh) && (MEMO.p || Date.now() - MEMO.at < 90000)) return MEMO.p || Promise.resolve(MEMO.v);
+    var m = { at: Date.now() };
+    m.p = loadRaw().then(function (v) { m.v = v; m.at = Date.now(); m.p = null; if (v == null && MEMO === m) MEMO = null; return v; });
+    MEMO = m; return m.p;
+  }
+  function loadRaw() { return new Promise(function (ok) { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/h3c-wlan'); x.withCredentials = true; x.timeout = 60000; x.zybQuiet = true;
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not readable: no wireless status */ } ok(x.status >= 200 && x.status < 300 ? j : null); };
     x.onerror = x.ontimeout = function () { ok(null); /* the engine did not answer: the page shows no wireless status */ }; x.send(); }); }
   // guest vs staff from the SSID name only (no other knowledge): "guest" / "visitor" → guest; staff / corp / employee / office → staff

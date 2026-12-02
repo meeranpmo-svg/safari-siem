@@ -11,7 +11,16 @@
   function get(u) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open('GET', u); x.withCredentials = true; x.timeout = 30000; x.zybQuiet = true;
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says what happened */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || 'HTTP ' + x.status), { status: x.status })); };
     x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('not reachable'), { status: 0 })); }; x.send(); }); }
-  function load() {
+  // shared: callers at the same moment get one request, and a result is kept 90 s in this page (memory only - nothing is written
+  // to the browser's storage); a failed read (null) is not kept, so the next caller asks again. load({ fresh: true }) skips the cache.
+  var MEMO = null;
+  function load(o) {
+    if (MEMO && !(o && o.fresh) && (MEMO.p || Date.now() - MEMO.at < 90000)) return MEMO.p || Promise.resolve(MEMO.v);
+    var m = { at: Date.now() };
+    m.p = loadRaw().then(function (v) { m.v = v; m.at = Date.now(); m.p = null; if (v == null && MEMO === m) MEMO = null; return v; });
+    MEMO = m; return m.p;
+  }
+  function loadRaw() {
     var d = { cfg: null, cfgErr: null, groups: null, groupsErr: null };
     return Promise.all([get('/auth/admin/config').then(function (c) { d.cfg = (c && c.sso) || {}; }, function (e) { d.cfgErr = e; }),
       get('/api/itam/sso-groups').then(function (g) { d.groups = g; }, function (e) { d.groupsErr = e; })]).then(function () { return d; });

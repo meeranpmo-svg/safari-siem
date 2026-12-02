@@ -9,7 +9,7 @@
   var NAME=EXN?'AI Exchange Server Administrator':'AI Windows Server Administrator';
   var $=function(id){return document.getElementById(id);};
   function can(r){return RANK[ROLE]>=RANK[r];}
-  function req(method,path,body){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(method,API+path);x.withCredentials=true;x.timeout=method==='POST'&&/ask/.test(path)?300000:method==='POST'?180000:30000;if(body)x.setRequestHeader('Content-Type','application/json');
+  function req(method,path,body){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(method,API+path);x.withCredentials=true;x.timeout=method==='POST'?110000:30000;x.zybQuiet=true;/* under the proxy's 120 s (a longer wait only ended in its 504); the page shows its own message */if(body)x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)return ok(j);bad(new Error((j&&(j.errors&&j.errors.join('; ')||j.error))||(x.status===404?'the SIEM does not have the AI Server Administrators yet - run the update':'HTTP '+x.status)));};
     x.onerror=x.ontimeout=function(){bad(new Error('the SIEM API is not reachable'));};x.send(body?JSON.stringify(body):null);});}
   function toast(t,err){var d=document.createElement('div');d.className='toast'+(err?' err':'');d.setAttribute('role','status');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},4500);}
@@ -88,7 +88,7 @@
   $('findings').addEventListener('click',function(e){var bt=e.target.closest('[data-askf]');if(!bt)return;e.stopPropagation();var x=OV.findings[+bt.getAttribute('data-askf')];if(!x||!askable())return;
     show('ask');$('q').value='Investigate this problem on '+x.server_name+': '+x.title+'. What is the impact, the cause and the safe fix?';$('q').focus();},true);
   /* IT Asset Management → this page: what the sync sent, what is waiting, and why an asset was NOT sent (engine/sysadmin-sync.js in ITAM) */
-  function itReq(m,p){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/itam'+p);x.withCredentials=true;x.timeout=120000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300&&j)return ok(j);bad(Object.assign(new Error((j&&j.error)||'HTTP '+x.status),{status:x.status}));};x.onerror=x.ontimeout=function(){bad(new Error('IT Asset Management not reachable'));};x.send(m!=='GET'?'{}':null);});}
+  function itReq(m,p){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/itam'+p);x.withCredentials=true;x.timeout=m==='GET'?45000:110000;x.zybQuiet=true;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300&&j)return ok(j);bad(Object.assign(new Error((j&&j.error)||'HTTP '+x.status),{status:x.status}));};x.onerror=x.ontimeout=function(){bad(new Error('IT Asset Management not reachable'));};x.send(m!=='GET'?'{}':null);});}
   function drawItSync(v){var el=$('itsync');el.hidden=false;
     var L=v.last,mine=function(a){return !EXN||a.exchange;};
     var P=(v.pending||[]).filter(mine),K=(v.skipped||[]).filter(mine),S=(v.sent||[]).filter(function(x){return !EXN||(x.roles||[]).indexOf('exchange')>=0;});
@@ -235,5 +235,5 @@
   $('refresh').onclick=function(){loadOverview();var t=document.querySelector('[aria-selected="true"][data-tab]').getAttribute('data-tab');if(t!=='overview')show(t);};
   function start(){[].forEach.call(document.querySelectorAll('.admin-only'),function(x){x.hidden=!can('admin');});
     loadOverview().then(aiState);var t='overview';try{t=localStorage.getItem('zyb-sa-tab-'+ROLE_PAGE)||'overview';}catch(e){ /* browser storage blocked (private window): the page works without it */ }show(t);setInterval(function(){if(!document.hidden)loadOverview();},60000);}
-  var xr=new XMLHttpRequest();xr.open('GET','/dashboards/whoami.json');xr.onload=function(){try{var j=JSON.parse(xr.responseText);var rl=String(j.role||'').toLowerCase();if(RANK[rl]!=null)ROLE=rl;}catch(e){ /* not JSON: treated as no data */ }start();};xr.onerror=start;xr.send();
+  var xr=new XMLHttpRequest();xr.open('GET','/dashboards/whoami.json');xr.timeout=10000;xr.zybQuiet=true;/* no answer in 10 s: carries on as a viewer */xr.onload=function(){try{var j=JSON.parse(xr.responseText);var rl=String(j.role||'').toLowerCase();if(RANK[rl]!=null)ROLE=rl;}catch(e){ /* not JSON: treated as no data */ }start();};xr.onerror=xr.ontimeout=start;xr.send();
 })();

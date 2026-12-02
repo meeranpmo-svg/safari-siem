@@ -118,6 +118,20 @@
   // window.zybApproves(scope) answers from the job role (/api/itam/roles/me), cached for the browser session; pages show
   // their Approve buttons when it is true. The SERVER decides - this only stops hiding a button the server would accept.
   // When the answer arrives after the page drew, 'zyb-approves' is fired so a page can redraw.
+  // ONE read of the job role per page (/api/itam/roles/me): zyb-dash.js and zyb-modules.js both need it and each asked for it;
+  // whichever runs first starts the request, the other gets the same answer. Kept for this page only (no stored permission).
+  window.zybRolesMe = window.zybRolesMe || (function () {
+    var P = null;
+    return function () {
+      if (!P) P = new Promise(function (ok) {
+        var x = new XMLHttpRequest(); x.open('GET', '/api/itam/roles/me'); x.withCredentials = true; x.timeout = 15000; x.zybQuiet = true;
+        x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not JSON: treated as no role */ } ok({ status: x.status, json: x.status === 200 ? j : null }); };
+        x.onerror = x.ontimeout = function () { ok({ status: 0, json: null }); /* no answer: as before, administrators approve */ };
+        x.send();
+      });
+      return P;
+    };
+  })();
   (function () {
     var KEYA = 'zyb-approves', A = null;
     try { A = JSON.parse(sessionStorage.getItem(KEYA) || 'null'); } catch (e) { A = null; }
@@ -125,15 +139,13 @@
     var GRP = { 'eng:virt': 'infra', 'eng:network': 'infra', 'eng:windows': 'infra', 'eng:exchange': 'infra', 'eng:desktop': 'infra', 'eng:security': 'security', 'eng:soc': 'security', 'eng:ksc': 'security', 'eng:zscaler': 'security', 'eng:dfir': 'security', 'eng:pentest': 'security' };
     window.zybApproves = function (scope) { return !!(A && (A.indexOf(scope) >= 0 || (GRP[scope] && A.indexOf(GRP[scope]) >= 0))); };
     try {
-      var x = new XMLHttpRequest(); x.open('GET', '/api/itam/roles/me'); x.withCredentials = true; x.timeout = 15000;
-      x.onload = function () {
-        var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
-        var nA = (x.status === 200 && j && j.role && Array.isArray(j.role.approves)) ? j.role.approves.slice() : [];
+      window.zybRolesMe().then(function (r) {
+        var j = r.json;
+        var nA = (r.status === 200 && j && j.role && Array.isArray(j.role.approves)) ? j.role.approves.slice() : [];
         var changed = JSON.stringify(nA) !== JSON.stringify(A || []); A = nA;
         try { sessionStorage.setItem(KEYA, JSON.stringify(A)); } catch (e) { /* storage blocked */ }
         if (changed) { try { window.dispatchEvent(new Event('zyb-approves')); } catch (e) { /* old browser */ } }
-      };
-      x.send();
+      });
     } catch (e) { /* no job roles: administrators approve, as before */ }
   })();
   var THEMES = {

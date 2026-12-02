@@ -54,7 +54,7 @@
   }, true);
   function refresh() { req('GET', '/map').then(function (j) { MAP = (j && j.hosts) || {}; paint(); }).catch(function () { /* a background refresh: the panel keeps its last state and the next refresh retries */ }); }
   function boot() {
-    var x = new XMLHttpRequest(); x.open('GET', '/dashboards/whoami.json'); x.onload = function () { try { var j = JSON.parse(x.responseText); var rl = String(j.role || '').toLowerCase(); if (RANK[rl] != null) ROLE = rl; } catch (e) { /* not JSON: treated as no data */ } refresh(); }; x.onerror = refresh; x.send();
+    var x = new XMLHttpRequest(); x.open('GET', '/dashboards/whoami.json'); x.timeout = 10000; x.zybQuiet = true; /* no answer in 10 s: carries on as a viewer */ x.onload = function () { try { var j = JSON.parse(x.responseText); var rl = String(j.role || '').toLowerCase(); if (RANK[rl] != null) ROLE = rl; } catch (e) { /* not JSON: treated as no data */ } refresh(); }; x.onerror = x.ontimeout = refresh; x.send();
     setInterval(function () { if (!document.hidden) refresh(); }, 60000);
     var t = null; new MutationObserver(function (ms) { for (var i = 0; i < ms.length; i++) { if (ms[i].target.closest && ms[i].target.closest('.zav')) continue; if (!t) t = setTimeout(function () { t = null; paint(); }, 600); return; } }).observe(document.body, { childList: true, subtree: true });
   }

@@ -17,8 +17,11 @@
   var IPRE = /^\s*(\d{1,3}(?:\.\d{1,3}){3})\b/, MAP = {}, ADMIN = false, SITES = ((window.ZYB_ORG && window.ZYB_ORG.sites) || []).map(function (x) { return x.name; }), CAT = null;
   var KINDS = [['cisco', 'Cisco switch / router / AP (syslog)'], ['cisco-asa-ftd', 'Cisco ASA / Firepower'], ['fortigate', 'Fortinet FortiGate'], ['palo-alto', 'Palo Alto Networks'], ['check-point', 'Check Point'], ['sophos-firewall', 'Sophos firewall'], ['sonicwall', 'SonicWall'], ['f5-bigip', 'F5 BIG-IP'], ['syslog', 'Other device (generic syslog)']];
   function E(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  // every request gives up in time (from the field: requests left hanging kept the page busy); under the proxy's 120 s
+  function tmo(ms) { if (typeof AbortController !== 'function') return undefined; var ac = new AbortController(); setTimeout(function () { ac.abort(); }, ms); return ac.signal; }
+  function slow(e) { if (e && e.name === 'AbortError') throw new Error('took too long to answer - try again in a moment'); throw e; }
   function call(m, url, b) {
-    return fetch(url, { method: m, credentials: 'include', cache: 'no-store', headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined }).then(function (r) {
+    return fetch(url, { method: m, credentials: 'include', cache: 'no-store', signal: tmo(m === 'GET' ? 45000 : 110000), headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined }).catch(slow).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw Object.assign(new Error((j && (j.error || (j.errors && j.errors.join('; ')))) || ('HTTP ' + r.status)), { status: r.status }); return j; });
     });
   }

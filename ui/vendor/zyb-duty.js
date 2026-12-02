@@ -29,12 +29,16 @@
   function stPill(s) { var x = ST[s] || [s, 'mut']; return pill(x[0], x[1]); }
   function req(api, m, p, b) {
     return new Promise(function (ok, bad) {
-      var x = new XMLHttpRequest(); x.open(m, api + p); x.withCredentials = true; x.timeout = /investigate/.test(p) ? 300000 : 60000;
+      var x = new XMLHttpRequest(); x.open(m, api + p); x.withCredentials = true;
+      // a read gives up before the next 60-s refresh; an action (an investigation runs the AI) waits longer but stays under the
+      // proxy's 120 s. The page shows its own message, so the shared error box stays quiet.
+      x.timeout = m === 'GET' ? 45000 : 110000; x.zybQuiet = true;
       if (b) x.setRequestHeader('Content-Type', 'application/json');
       x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
         if (x.status >= 200 && x.status < 300) return ok(j);
         bad(Object.assign(new Error((j && ((j.errors && j.errors.join('; ')) || j.error)) || ('HTTP ' + x.status)), { status: x.status })); };
-      x.onerror = x.ontimeout = function () { bad(new Error('not reachable')); };
+      x.onerror = function () { bad(new Error('not reachable')); };
+      x.ontimeout = function () { bad(new Error('took too long to answer - try again in a moment')); };
       x.send(b ? JSON.stringify(b) : (m === 'POST' || m === 'PUT' ? '{}' : null));
     });
   }
@@ -112,7 +116,14 @@
           + '<td>' + esc(x.owner || '—') + '</td><td class="zdt-mono">' + esc((x.changes || []).join(' ')) + (x.ticket ? ' #' + esc(x.ticket.request_id) : '') + '</td></tr>';
       }).join('') + '</tbody></table>';
     }
+    // one load at a time: a refresh asked for while one runs is done once, after it (so a change is never shown stale)
+    var LBUSY = null, LAGAIN = false;
     function load() {
+      if (LBUSY) { LAGAIN = true; return LBUSY; }
+      LBUSY = loadRaw().then(function () { LBUSY = null; if (LAGAIN) { LAGAIN = false; return load(); } });
+      return LBUSY;
+    }
+    function loadRaw() {
       return Promise.all([req(api, 'GET', '/duty/engineers'), req(api, 'GET', '/duty/items?engineer=' + encodeURIComponent(eng) + '&status=' + encodeURIComponent(S.f) + '&limit=300')]).then(function (R) {
         S.me = ((R[0] && R[0].engineers) || []).filter(function (e) { return e.id === eng; })[0] || null; S.codes = (R[0] && R[0].close_codes) || {};
         S.items = (R[1] && R[1].items) || []; head(); body(); loadKpi();
@@ -216,16 +227,16 @@
     });
     // a link from My Work (page.html#item=<id>) opens that work item straight away
     var hm = /[#&]item=([A-Za-z0-9_.:-]{1,80})/.exec(location.hash || ''); if (hm) setTimeout(function () { detail(hm[1]); el.scrollIntoView({ block: 'start' }); }, 300);
-    load(); setInterval(function () { var zd = document.getElementById('zd'); if (!document.hidden && (!zd || zd.hidden)) load(); }, 60000);   // not while a work item is open
+    load(); setInterval(function () { var zd = document.getElementById('zd'); if (!document.hidden && !LBUSY && (!zd || zd.hidden)) load(); }, 60000);   // not while a work item is open
   }
 
   function start() {
     var els = document.querySelectorAll('[data-zyb-duty]'); if (!els.length) return;
     var st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
-    var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json');
-    var go = function () { [].forEach.call(els, mount); };
+    var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.timeout = 10000; w.zybQuiet = true;
+    var gone = false, go = function () { if (gone) return; gone = true; [].forEach.call(els, mount); };   // no answer in 10 s: carries on as a viewer
     w.onload = function () { try { var j = JSON.parse(w.responseText), r = String(j.role || '').toLowerCase(); if (RANK[r] != null) ROLE = r; WHO = j.user || j.name || ''; } catch (e) { /* viewer */ } go(); };
-    w.onerror = go; w.send();
+    w.onerror = w.ontimeout = go; w.send();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();

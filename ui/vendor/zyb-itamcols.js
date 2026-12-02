@@ -93,7 +93,7 @@
       if (!seen) { seen = true; refresh(); }
       if (!t) t = setTimeout(function () { t = null; paint(); }, 200);
     }).observe(document.body, { childList: true, subtree: true });
-    setInterval(refresh, EVERY);
+    setInterval(function () { if (!document.hidden) refresh(); }, EVERY);   // nothing while the tab is hidden
     refresh();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
