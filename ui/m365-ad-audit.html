@@ -1,0 +1,214 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Microsoft 365 &amp; AD Audit</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Microsoft 365 & AD Audit over /api/soc/m365-audit (engine/soc/m365-audit.js) and the licence audit of IT Asset Management
+     (/api/itam/m365-licences, summary only): the licence audit with its cross-checks (licensed but disabled in Entra ID / AD, no
+     sign-in, shared mailboxes with a licence, overlapping plans), the Active Directory audit summary, the mailbox audit from the
+     unified audit log (non-owner access with its explainable baseline, permissions, forwarding, inbox rules, auditing off, purges,
+     eDiscovery) and email use per mailbox (Graph reports). READ-ONLY. Names for operators and above, every named read audited by the
+     engine; viewers see counts. CSV export for operators (audited). "Ask about the audit" for operators (read-only AI). -->
+<style>
+.mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-go]{cursor:pointer}.k .t[data-go]:hover{outline:2px solid rgba(88,166,255,.55)}
+.g2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:0 0 12px}.g2 .card{margin:0}.cv{position:relative;height:230px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 12px}.tabs button{border-radius:16px}.tabs button.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}.tw{max-height:560px;overflow:auto}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18);margin:1px 2px 1px 0}.pill.critical,.pill.bad{background:rgba(255,123,114,.18);color:#ff7b72}
+.pill.high{background:rgba(240,136,62,.18);color:#f0883e}.pill.medium,.pill.warn{background:rgba(227,179,65,.18);color:#e3b341}.pill.low,.pill.info{background:rgba(88,166,255,.15);color:#58a6ff}.pill.ok{background:rgba(47,212,122,.16);color:#2fd47a}
+.note{border-left:3px solid #f59f00;padding:6px 10px;border-radius:4px;background:rgba(245,159,0,.08);font-size:12.5px;margin:6px 0}.note.info{border-color:#58a6ff;background:rgba(88,166,255,.08)}
+.why{margin:0;padding-left:16px;font-size:12px}.q{display:flex;align-items:center;gap:6px;min-width:130px}.q .m{flex:1;height:7px;border-radius:4px;background:rgba(127,140,160,.2);overflow:hidden}.q .m i{display:block;height:100%}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}.chips button{border-radius:999px;padding:4px 11px;font-size:12px}.chips button[aria-pressed="true"]{background:#1f6feb;border-color:#1f6feb;color:#fff}
+.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}textarea{width:100%;min-height:60px;box-sizing:border-box}
+.frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;align-items:end}.frm label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Microsoft 365 · Active Directory · audit</div><h1>Microsoft 365 &amp; AD Audit</h1><div class="mut sm">Licences, the directory, who opens whose mailbox and how each mailbox is used - read-only, for an auditor</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><a class="btn" href="m365-licences.html">Full licence audit</a><a class="btn" href="ad-audit.html">Full AD audit</a><button type="button" id="readb" hidden>⟳ Read now</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <div class="k" id="kp"></div>
+ <div class="tabs" id="tabs" role="tablist"><button type="button" data-tab="lic" class="on">Licence audit</button><button type="button" data-tab="ad">Active Directory audit</button><button type="button" data-tab="mbx">Mailbox audit</button><button type="button" data-tab="use">Email use by mailbox</button></div>
+ <div id="pane"></div>
+ <section class="card" id="askc" hidden><h2>Ask about the audit <span class="c">AI · read-only</span></h2><textarea id="q" aria-label="Question" placeholder="Who opened someone else's mailbox this week? Which mailboxes still hold a licence but are not used?"></textarea>
+  <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Read-only tools over the four audits; it cannot change, approve or forward anything.</span></div><div id="ans"></div></section>
+ <section class="card" id="setc" hidden><h2>Settings <span class="c">administrators</span></h2><div id="set"></div></section>
+ <p class="mut sm" id="perm"></p>
+</div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
+  var S = null, MB = null, EU = null, LC = null, IT = null, TAB = 'lic', F = { days: '7', kind: '', severity: '', period: '30', use: '', q: '', check: 'disabled_entra' };
+  var KIND = { 'non-owner-access': 'Non-owner access', 'access-volume': 'Unusual access volume', permission: 'Permission change', forwarding: 'Forwarding', 'inbox-rule': 'Inbox rule', 'audit-off': 'Auditing off', purge: 'Purge / bulk delete', ediscovery: 'eDiscovery' };
+  var CHECK = { disabled_entra: 'Licensed, disabled in Entra ID', disabled_ad: 'Licensed, disabled in AD', no_signin: 'Licensed, no sign-in', shared_licensed: 'Shared mailbox with a licence', overlap: 'Overlapping plans' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function can(r) { return (RANK[ME.role] || 0) >= RANK[r]; }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/') === 0 && u.indexOf('/api/') !== 0 && u.indexOf('/dashboards') !== 0 ? '/api/soc' + u : u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The server is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function num(n) { return n == null ? '–' : Number(n).toLocaleString('en-US'); }
+  function pill(t, c) { return '<span class="pill ' + esc(c || '') + '">' + esc(t) + '</span>'; }
+  function tile(l, v, s, c, go) { return '<div class="t ' + esc(c || '') + '"' + (go ? ' data-go="' + esc(go) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(head, rows, empty) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(empty) + '</div>'; }
+  function card(title, sub, inner, id) { return '<section class="card"' + (id ? ' id="' + esc(id) + '"' : '') + '><h2>' + esc(title) + (sub ? ' <span class="c">' + esc(sub) + '</span>' : '') + '</h2>' + inner + '</section>'; }
+  function cv(id, title) { return '<section class="card"><h2>' + esc(title) + '</h2><div class="cv"><canvas id="' + esc(id) + '"></canvas></div></section>'; }
+  function expBtn(tbl) { return can('operator') ? '<button type="button" class="sm" data-exp="' + esc(tbl) + '">Export CSV</button>' : ''; }
+  function flash(t, bad) { $('err').innerHTML = '<div class="card"><div class="' + (bad ? 'err' : 'ok') + '">' + esc(t) + '</div></div>'; }
+  function quota(m) { var p = m.used_pct, c = p == null ? '#4a5162' : p >= 100 ? '#ff7b72' : p >= 90 ? '#f0883e' : p >= 80 ? '#e3b341' : '#2fd47a'; return '<div class="q"><div class="m"><i style="width:' + Math.min(100, p || 0) + '%;background:' + c + '"></i></div><span class="sm">' + (p == null ? '–' : esc(p) + '%') + '</span></div>'; }
+  function namesNote(what) { return '<div class="empty">' + esc(what + ' are personal data: operators and above see them (every view is recorded). The counts above are for everyone.') + '</div>'; }
+  function failed(x) { return x && x._err ? '<div class="note">' + esc(x._err) + '</div>' : ''; }
+
+  function kpis() {
+    var mk = MB && MB.kpis || {}, ek = EU && EU.kpis || {}, lc = LC && LC.counts || {};
+    $('kp').innerHTML = tile('Mailbox findings', MB && !MB._err ? num(mk.findings) : '–', MB && !MB._err ? num(mk.critical) + ' critical · ' + num(mk.high) + ' high · ' + F.days + ' days' : 'not available', mk.critical ? 'bad' : mk.high ? 'warn' : 'ok', 'mbx:sev:critical')
+      + tile('Non-owner access', num(mk.non_owner), num(mk.unusual) + ' unusual volume', mk.unusual ? 'warn' : '', 'mbx:kind:non-owner-access')
+      + tile('Forwarding & rules', num(mk.forwarding), 'forwarding set or risky inbox rules', mk.forwarding ? 'bad' : 'ok', 'mbx:kind:forwarding')
+      + tile('Auditing turned off', num(mk.audit_off), 'mailbox or organisation', mk.audit_off ? 'bad' : 'ok', 'mbx:kind:audit-off')
+      + tile('Inactive, licensed', num(ek.inactive_licensed), 'mailboxes - reclaim', ek.inactive_licensed ? 'warn' : '', 'use:use:inactive')
+      + tile('Near quota', num(ek.near_quota), num(ek.prohibit_send) + ' cannot send', ek.prohibit_send ? 'bad' : ek.near_quota ? 'warn' : 'ok', 'use:use:near')
+      + tile('Licensed but disabled', lc.disabled_entra == null ? '–' : num((lc.disabled_entra || 0) + (lc.disabled_ad || 0)), 'Entra ID or AD', (lc.disabled_entra || lc.disabled_ad) ? 'bad' : 'ok', 'lic:check:disabled_entra')
+      + tile('Licensed, no sign-in', num(lc.no_signin), LC && LC.inactive_days ? LC.inactive_days + '+ days' : '', lc.no_signin ? 'warn' : '', 'lic:check:no_signin');
+  }
+
+  /* ---- Licence audit */
+  function paneLic() {
+    var h = '', C = window.zybCharts;
+    if (IT && !IT._err && IT.read) { var T = IT.totals || {}, B = (IT.waste || {}).by_reason || {};
+      h += card('Licence audit summary', 'IT Asset Management · read-only', '<div class="k">' + tile('Paid seats bought', num(T.bought)) + tile('Assigned', num(T.assigned), T.util != null ? T.util + '% used' : '') + tile('Free seats', num(T.free)) + tile('On disabled accounts', num(B.disabled), '', B.disabled ? 'bad' : 'ok') + tile('Inactive / never used', num((B.inactive || 0) + (B['never-used'] || 0)), '', '') + tile('Overlapping', num(B.overlap)) + '</div><p class="sm"><a href="m365-licences.html">Open the full licence audit (subscriptions, cost, forecast, security coverage) →</a></p>');
+    } else h += card('Licence audit summary', '', '<div class="empty">' + esc(IT && IT._err ? IT._err : IT && IT.note ? IT.note : 'The licence audit of IT Asset Management has not read the tenant yet.') + '</div><p class="sm"><a href="m365-licences.html">Open the licence audit →</a></p>');
+    if (!LC || LC._err) return h + card('Licence cross-checks', '', failed(LC) || '<div class="empty">Loading…</div>');
+    if (LC.state !== 'ok') return h + card('Licence cross-checks', '', '<div class="empty">' + esc(LC.note) + '</div>');
+    var chips = Object.keys(CHECK).map(function (k) { return '<button type="button" data-check="' + k + '" aria-pressed="' + (F.check === k) + '">' + esc(CHECK[k]) + ' <span class="mut">' + num(LC.counts[k]) + '</span></button>'; }).join('');
+    var body = '';
+    if (!LC.checks) body = namesNote('The accounts behind these counts');
+    else { var L = LC.checks[F.check] || []; body = table(['Account', 'Department', 'Licences', 'Why'], L.slice(0, 1000).map(function (x) { return '<tr><td><b>' + esc(x.name || x.upn) + '</b><div class="sm mut">' + esc(x.upn) + '</div></td><td class="sm">' + esc(x.dept || '–') + '</td><td class="sm">' + esc((x.skus || []).join(', ')) + '</td><td class="sm">' + esc(x.reason) + '</td></tr>'; }), 'Nothing found for this check.'); }
+    h += '<div class="g2">' + cv('c-lic', 'Cross-checks') + cv('c-waste', 'Licence waste (licence audit)') + '</div>';
+    h += card('Licence cross-checks', LC.licensed + ' licensed accounts · ' + (LC.updated ? 'Graph ' + String(LC.updated).slice(0, 16).replace('T', ' ') : ''), '<div class="chips">' + chips + '</div><div class="flt">' + expBtn('licence-checks') + '</div><div class="tw">' + body + '</div>' + (LC.notes || []).map(function (n) { return '<p class="note info">' + esc(n) + '</p>'; }).join(''));
+    setTimeout(function () { if (!C || !window.Chart) return; var k = Object.keys(CHECK);
+      if ($('c-lic')) C.bars($('c-lic'), k.map(function (x) { return CHECK[x]; }), [{ label: 'Accounts', data: k.map(function (x) { return LC.counts[x] || 0; }), colors: k.map(function (x) { return LC.counts[x] ? 'warn' : 'ok'; }) }], { horizontal: true });
+      var B = IT && IT.waste && IT.waste.by_reason; if ($('c-waste')) { if (B && (B.disabled + B.inactive + B['never-used'] + B.overlap)) C.ring($('c-waste'), ['Disabled', 'Inactive', 'Never used', 'Overlapping', 'Right-size'], [B.disabled, B.inactive, B['never-used'], B.overlap, B['right-size']], ['crit', 'warn', 'pink', 'purple', 'acc'], null, {}); else C.empty($('c-waste'), 'No waste reported by the licence audit.'); } }, 0);
+    return h;
+  }
+  /* ---- Active Directory audit */
+  function paneAd() {
+    var ad = LC && LC.ad;
+    if (!ad) return card('Active Directory audit', '', failed(LC) || '<div class="empty">Loading…</div>');
+    if (ad.state !== 'ok') return card('Active Directory audit', '', '<div class="empty">' + esc(ad.how) + '</div><p class="sm"><a href="ad-audit.html">Open the AD audit →</a></p>');
+    var c = ad.counts || {};
+    var h = card('Active Directory audit summary', 'snapshot ' + String(ad.synced || '').slice(0, 16).replace('T', ' '), '<div class="k">' + tile('Accounts', num(c.users), num(c.enabled) + ' enabled') + tile('Disabled', num(c.disabled)) + tile('Privileged', num(c.privileged), num(c.privileged_enabled) + ' enabled', c.privileged_enabled > 10 ? 'warn' : '')
+      + tile('Dormant', num(c.dormant), (ad.dormant_days || 90) + '+ days, ' + num(c.dormant_privileged) + ' privileged', c.dormant_privileged ? 'bad' : c.dormant ? 'warn' : 'ok') + tile('Never logged on', num(c.never_logon), 'enabled accounts') + tile('Password never expires', num(c.pwd_never_expires), num(c.privileged_pwd_never_expires) + ' privileged', c.privileged_pwd_never_expires ? 'bad' : '')
+      + tile('Password not required', num(c.pwd_not_required), '', c.pwd_not_required ? 'bad' : 'ok') + tile('Kerberos pre-auth off', num(c.no_preauth), 'AS-REP roastable', c.no_preauth ? 'bad' : 'ok') + tile('Unconstrained delegation', num(c.delegation), '', c.delegation ? 'warn' : 'ok') + tile('Password over a year old', num(c.old_pwd)) + tile('adminCount leftovers', num(c.admin_count_orphans)) + '</div>'
+      + '<p class="sm"><a href="ad-audit.html">Open the full AD audit (accounts, changes, lockouts, GPO, report) →</a></p>');
+    h += '<div class="g2">' + cv('c-ad', 'Directory hygiene') + card('Privileged groups', 'members', table(['Group', 'Members', 'Through nesting'], (ad.privileged_groups || []).map(function (g) { return '<tr><td>' + esc(g.name) + '</td><td>' + num(g.members) + '</td><td>' + num(g.nested_members) + '</td></tr>'; }), 'No privileged group read.')) + '</div>';
+    h += card('Licensed in Microsoft 365, disabled in AD', num(LC.counts && LC.counts.disabled_ad) + ' accounts', '<p class="sm">An account disabled on-premises keeps its licence until synchronisation and licence removal catch up. <button type="button" class="sm" data-go="lic:check:disabled_ad">Show them</button></p>');
+    setTimeout(function () { var C = window.zybCharts; if (!C || !window.Chart || !$('c-ad')) return; var L = [['Dormant', c.dormant], ['Never logged on', c.never_logon], ['Pwd never expires', c.pwd_never_expires], ['Pwd not required', c.pwd_not_required], ['Pre-auth off', c.no_preauth], ['Delegation', c.delegation], ['Old password', c.old_pwd]];
+      C.bars($('c-ad'), L.map(function (x) { return x[0]; }), [{ label: 'Accounts', data: L.map(function (x) { return x[1] || 0; }), colors: L.map(function (x) { return x[1] ? 'warn' : 'ok'; }) }], { horizontal: true }); }, 0);
+    return h;
+  }
+  /* ---- Mailbox audit */
+  function paneMbx() {
+    var flt = '<div class="flt"><label class="sm">Window <select id="f-days" aria-label="Window"><option value="7">7 days</option><option value="30">30 days</option></select></label>';
+    if (!MB || MB._err) return card('Mailbox audit', '', flt + '</div>' + (failed(MB) || '<div class="empty">Loading…</div>'));
+    var r = MB, h = '<p class="note"><b>Indicators for a person to review, not proof.</b> A delegate, an assistant, a helpdesk task or an eDiscovery case can explain any of these. Check with the mailbox owner and the person who acted before drawing a conclusion.</p>';
+    if (r.empty) h += '<p class="note info">' + esc(r.empty) + '</p>';
+    else if (r.collector && r.collector.how) h += '<p class="note info">' + esc(r.collector.how) + '</p>';
+    if (r.truncated) h += '<p class="note">More than 100,000 events in this window: only the first 100,000 were analysed - narrow the window.</p>';
+    h += '<div class="g2">' + cv('c-mbx-day', 'Non-owner access and changes per day') + cv('c-mbx-kind', 'Findings by kind') + '</div>';
+    flt += '<select id="f-kind" aria-label="Kind"><option value="">Every kind</option>' + Object.keys(KIND).map(function (k) { return '<option value="' + k + '">' + esc(KIND[k]) + ' (' + num(r.by_kind[k]) + ')</option>'; }).join('') + '</select>'
+      + '<select id="f-sev" aria-label="Severity"><option value="">Every severity</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>' + expBtn('mailbox-findings') + '</div>';
+    var body;
+    if (!r.named) body = table(['Finding', 'Count'], Object.keys(KIND).map(function (k) { return '<tr><td>' + esc(KIND[k]) + '</td><td>' + num(r.by_kind[k]) + '</td></tr>'; }), '') + namesNote('Who acted on which mailbox');
+    else { var L = (r.findings || []).filter(function (f) { return (!F.kind || f.kind === F.kind || (F.kind === 'forwarding' && f.kind === 'inbox-rule')) && (!F.severity || f.severity === F.severity); });
+      body = table(['Severity', 'Finding', 'Actor', 'Mailbox', 'Count', 'Last seen', 'Reasons'], L.slice(0, 1000).map(function (f) {
+        return '<tr><td>' + pill(f.severity, f.severity) + '</td><td>' + esc(KIND[f.kind] || f.kind) + '</td><td class="sm">' + esc(f.actor || '–') + '</td><td class="sm">' + esc(f.mailbox || '–') + '</td><td>' + num(f.count) + '</td><td class="sm">' + esc(String(f.last || '').slice(0, 16).replace('T', ' ')) + '</td><td><ul class="why">' + (f.reasons || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></td></tr>'; }), r.events ? 'No finding matches.' : 'No mailbox event in this window.'); }
+    h += card('Findings', num(r.kpis.findings) + ' in ' + r.days + ' days · ' + num(r.events) + ' events', flt + '<div class="tw">' + body + '</div>');
+    if (r.named) h += card('Non-owner access baseline', 'robust z-score per mailbox: 0.6745 × (busiest day − median) ÷ MAD, against its own ' + 28 + ' days before', '<div class="flt">' + expBtn('mailbox-baseline') + '</div><div class="tw">' + table(['Mailbox', 'Busiest day', 'Accesses', 'Median / day', 'MAD', 'z', '', 'Why'], (r.baseline || []).slice(0, 200).map(function (b) {
+      return '<tr><td class="sm">' + esc(b.mailbox) + '</td><td class="sm">' + esc(b.peak_day) + '</td><td>' + num(b.peak) + '</td><td>' + num(b.median) + '</td><td>' + num(b.mad) + '</td><td>' + esc(b.z) + '</td><td>' + (b.flagged ? pill('unusual', 'high') : pill('usual', 'ok')) + '</td><td class="sm">' + esc(b.why) + '</td></tr>'; }), 'No non-owner access in this window.') + '</div>');
+    else h += card('Non-owner access baseline', '', '<p>' + num(r.baseline_summary.flagged) + ' of ' + num(r.baseline_summary.mailboxes) + ' mailboxes opened by someone other than the owner were unusual against their own history.</p>');
+    setTimeout(function () { var C = window.zybCharts; if (!C || !window.Chart) return; var s = r.series || [];
+      if ($('c-mbx-day')) { if (s.length) C.area($('c-mbx-day'), s.map(function (x) { return x.day.slice(5); }), [{ label: 'Non-owner accesses', data: s.map(function (x) { return x.accesses; }), color: 'acc' }, { label: 'Changes found', data: s.map(function (x) { return x.changes; }), color: 'crit', fill: false }], {}); else C.empty($('c-mbx-day'), 'No data.'); }
+      if ($('c-mbx-kind')) { var k = Object.keys(KIND); C.bars($('c-mbx-kind'), k.map(function (x) { return KIND[x]; }), [{ label: 'Findings', data: k.map(function (x) { return r.by_kind[x] || 0; }), colors: k.map(function (x) { return x === 'audit-off' || x === 'forwarding' ? 'crit' : 'warn'; }) }], { horizontal: true }); } }, 0);
+    return h;
+  }
+  /* ---- Email use */
+  function paneUse() {
+    var flt = '<div class="flt"><label class="sm">Period <select id="f-period" aria-label="Period"><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></label>';
+    if (!EU || EU._err) return card('Email use by mailbox', '', flt + '</div>' + (failed(EU) || '<div class="empty">Loading…</div>'));
+    if (EU.state !== 'ok') return card('Email use by mailbox', '', '<div class="empty">' + esc(EU.note) + '</div>');
+    var k = EU.kpis, h = '';
+    if (EU.concealed) h += '<p class="note"><b>Names are concealed by Microsoft 365.</b> ' + esc(EU.conceal_how) + '</p>';
+    if (EU.errors && Object.keys(EU.errors).length) h += '<p class="note">Not read: ' + esc(Object.keys(EU.errors).map(function (x) { return x + ' (' + EU.errors[x] + ')'; }).join('; ')) + '</p>';
+    if (EU.users_note) h += '<p class="note info">' + esc(EU.users_note) + '</p>';
+    h += '<div class="k">' + tile('Mailboxes', num(k.mailboxes), num(k.user) + ' user · ' + num(k.shared) + ' shared') + tile('Storage', num(k.storage_gb) + ' GB') + tile('Sent', num(k.sent), 'last ' + EU.period + ' days') + tile('Received', num(k.received), 'last ' + EU.period + ' days') + tile('Read', num(k.read))
+      + tile('With an archive', num(k.archive), num(k.large_no_archive) + ' large without one', k.large_no_archive ? 'warn' : '', 'use:use:noarch') + tile('Inactive', num(k.inactive), num(k.inactive_licensed) + ' still licensed', k.inactive_licensed ? 'warn' : '', 'use:use:inactive') + '</div>';
+    h += '<div class="g2">' + cv('c-trend', 'Total mailbox size per day') + cv('c-quota', 'Mailboxes by quota used') + cv('c-dept', 'Departments with the most mail') + (EU.named ? cv('c-top', 'Top senders') : '') + '</div>';
+    flt += '<select id="f-use" aria-label="Mailboxes"><option value="">All mailboxes</option><option value="inactive">Inactive (' + EU.settings.inactive_days + '+ days)</option><option value="near">Near quota / warning / cannot send</option><option value="shared">Shared</option><option value="noarch">Large, no archive</option><option value="archive">With an archive</option></select><input id="f-q" placeholder="Search name or address" aria-label="Search" value="' + esc(F.q) + '">' + (EU.named ? expBtn('email-use') : '') + '</div>';
+    var body;
+    if (!EU.named) body = EU.concealed ? '<div class="empty">Per-mailbox rows are hidden while Microsoft conceals the names (they would be hashes, not people).</div>' : namesNote('Mailbox names and their use');
+    else { var q = F.q.toLowerCase(), L = (EU.mailboxes || []).filter(function (m) { var f = F.use; return (!f || (f === 'inactive' ? m.inactive : f === 'near' ? ['near', 'warning', 'prohibit-send'].indexOf(m.quota_state) >= 0 : f === 'shared' ? /shared/i.test(m.type) : f === 'archive' ? m.has_archive : (!m.has_archive && (m.size_mb || 0) >= 40960))) && (!q || (m.upn + ' ' + m.name + ' ' + m.dept).toLowerCase().indexOf(q) >= 0); });
+      body = table(['Mailbox', 'Type', 'Department', 'Sent', 'Received', 'Read', 'Used of quota', 'Size', 'Growth 30 d', 'Archive', 'Last activity', 'Licence'], L.slice(0, 1000).map(function (m) {
+        var qs = { 'prohibit-send': ['cannot send', 'bad'], warning: ['warning', 'warn'], near: ['near', 'warn'] }[m.quota_state];
+        return '<tr><td><b>' + esc(m.name || m.upn) + '</b><div class="sm mut">' + esc(m.upn) + '</div></td><td class="sm">' + esc(m.type) + '</td><td class="sm">' + esc(m.dept || '–') + '</td><td>' + num(m.sent) + '</td><td>' + num(m.received) + '</td><td>' + num(m.read) + '</td><td>' + quota(m) + (qs ? pill(qs[0], qs[1]) : '') + '</td><td class="sm">' + (m.size_mb == null ? '–' : esc((m.size_mb / 1024).toFixed(1) + ' GB')) + '</td><td class="sm">' + (m.growth30_mb == null ? '–' : esc((m.growth30_mb / 1024).toFixed(2) + ' GB')) + '</td><td>' + (m.has_archive ? pill('yes', 'ok') : pill('no')) + '</td>'
+          + '<td class="sm">' + esc(m.last_activity || 'never') + (m.inactive ? ' ' + pill('inactive', 'warn') : '') + '</td><td class="sm">' + (m.licensed == null ? '–' : m.licensed ? (m.inactive ? '<a href="m365-licences.html">' + pill('licensed - reclaim?', 'warn') + '</a>' : 'licensed') : 'none') + '</td></tr>'; }), 'No mailbox matches.'); }
+    h += card('Mailboxes', 'Microsoft Graph usage reports, refreshed ' + (EU.refreshed || '?') + ' · read ' + String(EU.at || '').slice(0, 16).replace('T', ' '), flt + '<div class="tw">' + body + '</div>');
+    if (EU.named && (EU.growth || []).length) h += card('Fastest growing mailboxes', 'from the daily history', table(['Mailbox', 'Size', 'Growth 7 d', 'Growth 30 d'], EU.growth.map(function (g) { return '<tr><td class="sm">' + esc(g.name || g.upn) + '</td><td>' + esc(((g.size_mb || 0) / 1024).toFixed(1) + ' GB') + '</td><td>' + (g.growth7_mb == null ? '–' : esc((g.growth7_mb / 1024).toFixed(2) + ' GB')) + '</td><td>' + esc((g.growth30_mb / 1024).toFixed(2) + ' GB') + '</td></tr>'; }), ''));
+    setTimeout(function () { var C = window.zybCharts; if (!C || !window.Chart) return;
+      if ($('c-trend')) { if ((EU.trend || []).length > 1) C.area($('c-trend'), EU.trend.map(function (x) { return x.day.slice(5); }), [{ label: 'GB', data: EU.trend.map(function (x) { return x.total_gb; }), color: 'acc' }], {}); else C.empty($('c-trend'), 'The history adds one point a day; growth shows from the second day.'); }
+      if ($('c-quota')) C.bars($('c-quota'), EU.quota_buckets.map(function (b) { return b.label; }), [{ label: 'Mailboxes', data: EU.quota_buckets.map(function (b) { return b.n; }), colors: ['ok', 'acc', 'warn', 'warn', 'crit'] }], {});
+      if ($('c-dept')) { var D = (EU.departments || []).slice(0, 10); if (D.length) C.bars($('c-dept'), D.map(function (d) { return d.dept; }), [{ label: 'Sent', data: D.map(function (d) { return d.sent; }), color: 'acc' }, { label: 'Received', data: D.map(function (d) { return d.received; }), color: 'teal' }], { stacked: true, horizontal: true }); else C.empty($('c-dept'), 'No department read.'); }
+      if ($('c-top')) { var T = EU.top_senders || []; if (T.length) C.bars($('c-top'), T.map(function (x) { return x.name || x.upn; }), [{ label: 'Sent', data: T.map(function (x) { return x.n; }), color: 'purple' }], { horizontal: true }); else C.empty($('c-top'), 'No mail sent in this period.'); } }, 0);
+    return h;
+  }
+  function pane() {
+    document.querySelectorAll('#tabs button').forEach(function (b) { var on = b.getAttribute('data-tab') === TAB; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+    $('pane').innerHTML = TAB === 'lic' ? paneLic() : TAB === 'ad' ? paneAd() : TAB === 'mbx' ? paneMbx() : paneUse();
+    if ($('f-days')) $('f-days').value = F.days; if ($('f-kind')) $('f-kind').value = F.kind; if ($('f-sev')) $('f-sev').value = F.severity; if ($('f-period')) $('f-period').value = F.period; if ($('f-use')) $('f-use').value = F.use;
+  }
+  function draw() { kpis(); pane(); misc(); }
+  function misc() {
+    $('readb').hidden = !can('operator');
+    var ai = S && S.ai; $('askc').hidden = !can('operator'); $('aist').textContent = ai && ai.enabled ? 'Read-only tools over the four audits; it cannot change, approve or forward anything.' : 'AI not available: ' + ((ai && ai.reason) || 'unknown');
+    $('askb').disabled = !(ai && ai.enabled);
+    $('perm').textContent = S && S.permissions ? 'Read-only permissions this page uses: ' + S.permissions.join(' · ') + '.' : '';
+    $('up').textContent = EU && EU.at ? 'mailboxes read ' + String(EU.at).replace('T', ' ').slice(0, 16) + ' UTC' : '';
+    if (!can('admin') || !S) { $('setc').hidden = true; return; } $('setc').hidden = false; var st = S.settings;
+    $('set').innerHTML = '<form id="sf" class="frm"><label>Inactive after (days)<input name="inactive_days" type="number" min="14" max="365" value="' + esc(st.inactive_days) + '"></label><label>Near quota (%)<input name="near_quota_pct" type="number" min="50" max="99" value="' + esc(st.near_quota_pct) + '"></label>'
+      + '<label>Bulk delete (items / hour)<input name="bulk_delete_items" type="number" min="10" value="' + esc(st.bulk_delete_items) + '"></label><label>Unusual access (robust z)<input name="z_threshold" type="number" step="0.5" min="2" max="10" value="' + esc(st.z_threshold) + '"></label><label>…and at least (accesses)<input name="min_access" type="number" min="1" value="' + esc(st.min_access) + '"></label>'
+      + '<div><button type="submit">Save</button> <span class="sm mut" id="sfm"></span></div></form>';
+  }
+  var BAD = function (k) { return function (e) { if (k === 'IT') IT = { _err: e.status === 404 ? 'The licence audit is not installed in IT Asset Management yet - run the update.' : e.message }; else if (k === 'MB') MB = { _err: e.status === 404 ? 'Microsoft 365 & AD Audit is not on this SIEM yet - run the platform update.' : e.message }; else if (k === 'EU') EU = { _err: e.message }; else if (k === 'LC') LC = { _err: e.message }; }; };
+  function loadMbx() { return req('GET', '/m365-audit/mailbox?days=' + F.days).then(function (j) { MB = j; }, BAD('MB')); }
+  function loadUse() { return req('GET', '/m365-audit/email-use?period=' + F.period).then(function (j) { EU = j; }, BAD('EU')); }
+  function load() {
+    return Promise.all([req('GET', '/m365-audit/status').then(function (j) { S = j; }, function () { S = null; /* the other parts say what is wrong */ }), loadMbx(), loadUse(),
+      req('GET', '/m365-audit/licence').then(function (j) { LC = j; }, BAD('LC')), req('GET', '/api/itam/m365-licences').then(function (j) { IT = j; }, BAD('IT'))])
+      .then(function () { $('main').hidden = false; if (MB && MB._err && EU && EU._err && LC && LC._err) flash(MB._err, true); draw(); });
+  }
+  function exportCsv(tbl, btn) {
+    btn.disabled = true;
+    req('GET', '/m365-audit/export?table=' + encodeURIComponent(tbl) + '&days=' + F.days + '&period=' + F.period).then(function (r) {
+      var a = document.createElement('a'), url = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' })); a.href = url; a.download = r.filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+      flash(r.rows + ' rows exported to ' + r.filename + ' (recorded in the audit log).');
+    }, function (e) { flash(e.message, true); }).then(function () { btn.disabled = false; });
+  }
+  function go(g) { var p = g.split(':'); TAB = p[0]; if (p[1] === 'sev') { F.severity = p[2]; F.kind = ''; } if (p[1] === 'kind') { F.kind = p[2]; F.severity = ''; } if (p[1] === 'use') F.use = p[2]; if (p[1] === 'check') F.check = p[2]; pane(); $('tabs').scrollIntoView({ block: 'nearest' }); }
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-go],[data-tab],[data-check],[data-exp]'); if (!t) return;
+    if (t.hasAttribute('data-go')) go(t.getAttribute('data-go'));
+    else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); pane(); }
+    else if (t.hasAttribute('data-check')) { F.check = t.getAttribute('data-check'); pane(); }
+    else if (t.hasAttribute('data-exp')) exportCsv(t.getAttribute('data-exp'), t);
+  });
+  document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-go]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
+  document.addEventListener('change', function (e) { var t = e.target; if (!t) return;
+    if (t.id === 'f-days') { F.days = t.value; MB = null; pane(); loadMbx().then(draw); }
+    else if (t.id === 'f-period') { F.period = t.value; EU = null; pane(); loadUse().then(draw); }
+    else if (t.id === 'f-kind') { F.kind = t.value; pane(); } else if (t.id === 'f-sev') { F.severity = t.value; pane(); } else if (t.id === 'f-use') { F.use = t.value; pane(); } });
+  document.addEventListener('input', function (e) { if (e.target && e.target.id === 'f-q') { F.q = e.target.value; pane(); var n = $('f-q'); n.focus(); n.setSelectionRange(F.q.length, F.q.length); } });
+  document.addEventListener('submit', function (e) { if (!e.target || e.target.id !== 'sf') return; e.preventDefault(); var f = e.target, b = {};
+    ['inactive_days', 'near_quota_pct', 'bulk_delete_items', 'min_access'].forEach(function (k) { if (f[k].value !== '') b[k] = parseInt(f[k].value, 10); }); if (f.z_threshold.value !== '') b.z_threshold = Number(f.z_threshold.value);
+    req('PUT', '/m365-audit/settings', b).then(function (r) { S.settings = r.values; flash('Settings saved.'); return Promise.all([loadMbx(), loadUse()]).then(draw); }, function (er) { $('sfm').textContent = er.message; }); });
+  $('readb').addEventListener('click', function () { var b = $('readb'); b.disabled = true; req('POST', '/m365-audit/email-use/read').then(function (r) { flash('Read ' + r.mailboxes + ' mailboxes from the Microsoft Graph reports' + (r.concealed ? ' - names are concealed by Microsoft 365.' : '.')); return load(); }, function (e) { flash(e.message, true); }).then(function () { b.disabled = false; }); });
+  $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
+    req('POST', '/m365-audit/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div><p class="sm mut">Indicators for a person to review, not proof. The AI only read the audit; nothing was changed.</p>'; }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(load);
+})();
+</script></body></html>

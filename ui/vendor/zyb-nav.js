@@ -1518,6 +1518,7 @@ window.ZYB_NAV = [
     },
     "g": "Microsoft 365"
    },
+   {"h": "m365-ad-audit.html", "s": "M365 & AD Audit", "t": "Microsoft 365 & AD Audit - licences, the directory, mailbox access and email use per mailbox", "d": "Read-only audit for an auditor: licence cross-checks (licensed but disabled in Entra ID or AD, no sign-in, shared mailboxes with a licence, overlapping plans), the Active Directory audit summary, the mailbox audit from the unified audit log (non-owner access with an explainable baseline, permission changes, forwarding, inbox rules that forward or delete, auditing turned off, purges, eDiscovery exports) and email use per mailbox (sent / received / read, size against quota, archive, growth, departments); names for operators, CSV export, AI questions.", "g": "Microsoft 365", "fw": {"nca": ["2-2", "2-4", "2-12"], "pdpl": ["Art. 19"]}},
    {"h": "m365-licences.html", "s": "M365 Licences & Security", "t": "Microsoft 365 Licences & Security - every subscription, the waste and its cost, when seats run out, and the security the licences buy", "d": "Read-only from the tenant: bought / assigned / free / expiring seats, licences on disabled, inactive or never-used accounts, overlapping licences, desktop Office unused, the ML forecast and unusual jumps, Entra ID P1 / P2, Defender and Intune coverage with who is without it.", "g": "Microsoft 365"},
    {
     "h": "m365-security.html",
