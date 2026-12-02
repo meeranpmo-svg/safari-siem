@@ -20,10 +20,11 @@ let FMGERR = null, FMGCHK = null, chkN = 0, NEW = null, pinned = false, wrongPas
 const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CERTIFICATE-----\n';
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
 let NEVTEST = { id: 'x', state: 'waiting', events_24h: 0, hosts: [], relay: { forwarded_since_start: 0, devices: 0 } };
-const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] }, FGD = [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }, { name: 'FGT-NOKEY-SYN', host: 'nokey.fortiddns.example', port: 8443, api_key_set: false, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }];
+const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] }, FGD = [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }, { name: 'FGT-NOKEY-SYN', host: 'nokey.fortiddns.example', port: 8443, api_key_set: false, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }];
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0], json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (req.method === 'GET' && u.startsWith('/api/')) GETS[u] = (GETS[u] || 0) + 1;
     // like the SIEM's server: a write that is not marked JSON is refused (a POST without a body included)
     if (req.method !== 'GET' && u.startsWith('/api/') && !/^application\/json/.test(req.headers['content-type'] || '')) { res.writeHead(415, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Content-Type must be application/json' })); }
     const body = (fn) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const j = b ? JSON.parse(b) : {}; calls.push([req.method, u, j]); fn(j); }); };
@@ -141,6 +142,10 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
   const txt = (sel) => page.$eval(sel, (x) => x.innerText.replace(/\s+/g, ' '));
   try {
     await page.goto('http://127.0.0.1:' + srv.address().port + '/connections.html?standalone=1');
+    // one load asks for each shared list once (from the field: ~40 calls with onboard/sources 9 times and netflow/status 5 times
+    // queued behind the browser's connection limit and timed out together)
+    await page.waitForTimeout(2500);
+    { const g = Object.assign({}, GETS); ok(g['/api/soc/onboard/sources'] === 1 && g['/api/soc/netflow/status'] === 1 && (g['/api/soc/netops/devices'] || 0) <= 1, 'one load: each shared list fetched once: ' + JSON.stringify({ sources: g['/api/soc/onboard/sources'], netflow: g['/api/soc/netflow/status'], devices: g['/api/soc/netops/devices'] })); }
     ok(await wait(() => document.getElementById('cn-virt') && /VC-HQ/.test(document.getElementById('cn-virt').innerText)), 'virtualization card with its connections');
     ok(/Integration Hub/.test(await page.title()) && /Integration Hub/.test(await txt('.page-title')), 'the page is the Integration Hub');
     const att = await txt('#needs');

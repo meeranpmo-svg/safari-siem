@@ -32,7 +32,13 @@
   var RANK={viewer:0,analyst:1,operator:2,admin:3},ROLE='viewer',ROLE_RAW='';
   function can(r){return RANK[ROLE]>=RANK[r];}
   function toast(t){var d=document.createElement('div');d.className='toast-zyb';d.setAttribute('role','status');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},4600);}
-  function req(api,m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,api+p);x.withCredentials=true;x.timeout=120000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');   /* every write is JSON, also one without a body ({}): the SIEM refuses anything else */
+  // the lists several cards read (log sources, flow exporters, network devices, FortiGates) are fetched ONCE and shared for 15 s:
+  // the hub fired ~40 calls on load with the same list up to 9 times, which queued behind the browser's connection limit and timed
+  // out. Any write (POST / PUT / DELETE) clears the shared answers, so a card always reads its own change back; a failure is not kept.
+  var SHARED=/^\/(onboard\/sources|netflow\/status|netops\/devices|netops\/h3c|fortimanager\/direct|fortimanager\/settings|fortimanager\/status)$/,SH={};
+  function req(api,m,p,b){if(m!=='GET'){SH={};return reqRaw(api,m,p,b);}if(!SHARED.test(p))return reqRaw(api,m,p,b);
+    var k=api+p,c=SH[k];if(c&&Date.now()-c.at<15000)return c.p;var pr=reqRaw(api,m,p,b);SH[k]={at:Date.now(),p:pr};pr.catch(function(){if(SH[k]&&SH[k].p===pr)delete SH[k]; /* a failure is not shared: the next card asks again */});return pr;}
+  function reqRaw(api,m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,api+p);x.withCredentials=true;x.timeout=120000;if(m!=='GET')x.setRequestHeader('Content-Type','application/json');   /* every write is JSON, also one without a body ({}): the SIEM refuses anything else */
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)return ok(j||{});bad(Object.assign(new Error((j&&((j.errors&&j.errors.join('; '))||j.error))||(x.status>=502&&x.status<=504?'The SIEM engine did not answer (HTTP '+x.status+')'+(x.status===504?' in time':'')+': it may be restarting after an update - wait a minute and try again. If it repeats, on the server: sudo journalctl -u sentra-siem -n 50':'HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(new Error('not reachable'));};x.send(b?JSON.stringify(b):(m!=='GET'?'{}':null));});}
   var TONE={ok:'green',warn:'yellow',bad:'red',info:'azure',mut:'secondary'};
