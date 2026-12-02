@@ -32,7 +32,7 @@ tbody tr[data-k]{cursor:pointer}tbody tr[data-k]:hover td{background:rgba(255,25
   var PLAN_SRC=[['network','/api/soc/netops/changes'],['server','/api/soc/sysadmin/changes'],['kaspersky','/api/soc/ksc/changes'],['zscaler','/api/soc/zscaler/changes']], CHG_MAX=1000, AUD_MAX=5000, busy=false;
   var $=function(id){return document.getElementById(id);};
   var SENS=/^(access\.denied|netops\.device\.(credentials|put|remove)|onboard\.source|netops\.change\.(approved|rejected|applied)|ui\.menu\.order|rule\.|case\.delete|compliance\.)/;
-  function get(url){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',url);x.withCredentials=true;x.timeout=30000;x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }
+  function get(url){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',url);x.withCredentials=true;x.zybQuiet=true;/* the page shows its own error */x.timeout=30000;x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }
       var raw=x.responseText||'';
       // what came back instead of data, in words: its type, size and first words (tags removed) - names the cause on the page
       var seen=(x.getResponseHeader('content-type')||'no content type').split(';')[0]+', '+raw.length+' bytes'+(raw.trim()?': "'+raw.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,90)+'…"':' (empty)');

@@ -244,7 +244,7 @@ td>b{white-space:nowrap}tbody tr{cursor:pointer}tbody tr:hover td{background:rgb
   /* add found devices to the inventory (admin): discovery results are approved (same dedupe as Asset Discovery), Intune
      devices are created as assets */
   var ADMIN=false;
-  function post(url,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open('POST',url);x.withCredentials=true;x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)ok(j);else bad(new Error((j&&j.error)||'HTTP '+x.status));};x.onerror=function(){bad(new Error('not reachable'));};x.send(JSON.stringify(b||{}));});}
+  function post(url,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open('POST',url);x.withCredentials=true;x.zybQuiet=true;/* the caller shows the error */x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)ok(j);else bad(new Error((j&&j.error)||'HTTP '+x.status));};x.onerror=function(){bad(new Error('not reachable'));};x.send(JSON.stringify(b||{}));});}
   function addOne(a){
     if(a._disc) return post('/api/itam/discovery/results/'+encodeURIComponent(a._disc)+'/approve');
     var m=a._intune||{};return post('/api/itam/assets',{type:a.type,name:a.name,serial:a.serial||m.serial||'',owner:a.owner||m.user||'',os:a.os||m.os||'',status:'in_use',tags:[a._only==='endpointcentral'?'endpointcentral':'intune']});
@@ -254,7 +254,7 @@ td>b{white-space:nowrap}tbody tr{cursor:pointer}tbody tr:hover td{background:rgb
     if(e.target.id==='addall'){var L=ALL.filter(function(x){return x._only;});if(!confirm('Add '+L.length+' devices to IT Asset Management?'))return;var t=e.target,i=0,ok=0,bad=0;t.disabled=true;
       (function next(){if(i>=L.length){t.textContent='Done: '+ok+' added'+(bad?', '+bad+' failed':'');setTimeout(load,800);return;}t.textContent='Adding '+(i+1)+' / '+L.length+'…';addOne(L[i++]).then(function(){ok++;},function(){bad++;}).then(next);})();}
   });
-  var wr=new XMLHttpRequest();wr.open('GET','/api/itam/status');wr.withCredentials=true;wr.onload=function(){try{var j=JSON.parse(wr.responseText);ADMIN=!!(j.me&&j.me.role==='admin');}catch(er){ /* not JSON: treated as no data */ }};wr.send();
+  var wr=new XMLHttpRequest();wr.open('GET','/api/itam/status');wr.withCredentials=true;wr.zybQuiet=true;wr.timeout=15000;/* no answer: the page stays read-only */wr.onload=function(){try{var j=JSON.parse(wr.responseText);ADMIN=!!(j.me&&j.me.role==='admin');}catch(er){ /* not JSON: treated as no data */ }};wr.send();
   // the next sync 2 minutes after the last one finished - never two at once
   function tick(){setTimeout(function(){(document.hidden?Promise.resolve():load()).then(tick,tick);},120000);}
   load().then(tick,tick);

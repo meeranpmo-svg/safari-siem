@@ -90,7 +90,7 @@ window.ZYB_AT_META={azure:['cloud','azure-cloud.html','blue'],pamofficer:['key',
   'use strict';
   var esc=window.zybDetail.esc, $=function(id){return document.getElementById(id);};
   var ST={ready:['Fully working','green'],partial:['Working - something to fix','yellow'],blocked:['Cannot do its job yet','red']};
-  function get(u){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',u);x.withCredentials=true;x.timeout=60000;x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }ok(x.status===200?j:{error:x.status===404?'not installed - run the engine update':'HTTP '+x.status});};x.onerror=x.ontimeout=function(){ok({error:'not reachable'});};x.send();});}
+  function get(u){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',u);x.withCredentials=true;x.zybQuiet=true;/* the page shows its own error */x.timeout=60000;x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }ok(x.status===200?j:{error:x.status===404?'not installed - run the engine update':'HTTP '+x.status});};x.onerror=x.ontimeout=function(){ok({error:'not reachable'});};x.send();});}
   function card(e){var s=ST[e.status]||['?','secondary'],fails=e.checks.filter(function(c){return c.ok===false;}),oks=e.checks.filter(function(c){return c.ok!==false;});
     return '<div class="col-md-6 col-xl-4"><div class="card card-sm h-100"><div class="card-body"><div class="d-flex align-items-center gap-2 flex-wrap"><span class="status-dot status-'+s[1]+'"></span><span class="fw-semibold">'+esc(e.name)+'</span><span class="badge bg-'+s[1]+'-lt ms-auto">'+esc(s[0])+'</span></div>'
       +(fails.length?'<ul>'+fails.map(function(c){return '<li class="fx"><span class="fw-semibold">'+esc(c.name)+':</span> '+esc(c.detail)+'<span class="how">→ '+esc(c.fix)+'</span></li>';}).join('')+'</ul>':'')
@@ -136,7 +136,7 @@ window.ZYB_AT_META={azure:['cloud','azure-cloud.html','blue'],pamofficer:['key',
   function pill(t,k){return '<span class="badge bg-'+(TONE[k]||'secondary')+'-lt">'+esc(t)+'</span>';}
   function ago(t){if(!t)return 'never';var s=Math.max(0,(Date.now()-t)/1000);return s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' d ago';}
   function toast(t){var d=document.createElement('div');d.className='toast-zyb';d.setAttribute('role','status');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},4200);}
-  function req(api,m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,api+p);x.withCredentials=true;x.timeout=120000;if(b)x.setRequestHeader('Content-Type','application/json');
+  function req(api,m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,api+p);x.withCredentials=true;x.zybQuiet=true;/* the page shows its own error */x.timeout=m==='GET'?45000:120000;if(b)x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)return ok(j);bad(Object.assign(new Error((j&&((j.errors&&j.errors.join('; '))||j.error))||('HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(new Error('not reachable'));};x.send(b?JSON.stringify(b):(m!=='GET'?'{}':null));});}
 
