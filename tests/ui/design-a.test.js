@@ -2,7 +2,7 @@
 'use strict';
 // Browser test: the approved design (vendor/zyb-vivid.css, design canvas Oct 2026) on the portal menu and on a dashboard.
 // Menu: dark side panel, workspace icons coloured but not on a filled tile, quiet headings, the page you are on = blue row
-// with a blue dot. Tiles: dark panel with a status dot, red tiles glow, no gradient fills. Tables: plain header row.
+// with a blue dot. Tiles: dark panel tinted in the tile's colour (zyb-color.css) with a status dot, red tiles glow. Tables: plain header row.
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node design-a.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
@@ -56,7 +56,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><div
     const t = document.querySelectorAll('#tst .t'), ic = document.querySelector('#zyb-side .zs-ic'), on = document.querySelector('#zyb-side .zs-it.on');
     return { side: g(document.getElementById('zyb-side'), 'backgroundColor'), icBg: g(ic, 'backgroundImage') + '|' + g(ic, 'backgroundColor'),
       onBg: g(on, 'backgroundColor'), onDot: ps(on, '::before', 'backgroundColor'), lblT: g(document.querySelector('#zyb-side .zs-lbl'), 'textTransform'),
-      tBg: g(t[0], 'backgroundColor'), tImg: g(t[0], 'backgroundImage'), glow: g(t[0], 'boxShadow'), okGlow: g(t[1], 'boxShadow'),
+      tImg: g(t[0], 'backgroundImage'), okImg: g(t[1], 'backgroundImage'), tTop: g(t[0], 'borderTopWidth') + ' ' + g(t[0], 'borderTopColor'), color: document.documentElement.classList.contains('zyb-color'), glow: g(t[0], 'boxShadow'), okGlow: g(t[1], 'boxShadow'),
       badDot: ps(t[0].querySelector('.l'), '::before', 'backgroundColor'), okDot: ps(t[1].querySelector('.l'), '::before', 'backgroundColor'), ctxDot: ps(t[2].querySelector('.l'), '::before', 'backgroundColor'),
       badV: g(t[0].querySelector('.v'), 'color'), th: g(document.querySelector('#tst th'), 'textTransform') + '|' + g(document.querySelector('#tst th'), 'backgroundColor'),
       pill: ps(document.querySelector('#tst .pill'), '::before', 'width') }; });
@@ -64,8 +64,11 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><div
   ok(/^none\|rgba\(0, 0, 0, 0\)/.test(d.icBg), 'dashboard workspace icon is not on a filled tile: ' + d.icBg);
   ok(d.lblT === 'uppercase', 'dashboard headings are uppercase labels');
   ok(d.onBg === 'rgb(29, 42, 64)' && d.onDot === 'rgb(87, 148, 242)', 'the page you are on: blue row, blue dot: ' + d.onBg + ' ' + d.onDot);
-  ok(d.tBg === 'rgb(24, 27, 31)' && d.tImg === 'none', 'tiles are dark panels, no gradient fill: ' + d.tBg + ' ' + d.tImg);
-  ok(/242, 73, 92/.test(d.glow) && d.okGlow === 'none', 'only the act-now tile glows: ' + d.glow + ' / ' + d.okGlow);
+  // the colour layer (vendor/zyb-color.css, on every page since Nov 2026 unless the brand says colourful: false) tints each
+  // tile in its own colour over the same dark panel, with a bold top edge; the act-now tile keeps the red glow
+  ok(d.color && /^linear-gradient\(140deg, .*rgb\(24, 27, 31\) 72%\)$/.test(d.tImg) && d.okImg !== d.tImg && /^3px /.test(d.tTop),
+    'tiles: the dark panel tinted in the tile\'s own colour, bold top edge: ' + d.tImg + ' / ' + d.okImg + ' / ' + d.tTop);
+  ok(/242, 73, 92/.test(d.glow) && !/242, 73, 92/.test(d.okGlow), 'only the act-now tile glows red: ' + d.glow + ' / ' + d.okGlow);
   ok(d.badDot === 'rgb(242, 73, 92)' && d.okDot === 'rgb(115, 191, 105)' && d.ctxDot && d.ctxDot !== d.okDot, 'status dot by meaning, context tiles get a rotation colour: ' + [d.badDot, d.okDot, d.ctxDot].join(' '));
   ok(d.badV === 'rgb(255, 138, 150)', 'act-now value in red: ' + d.badV);
   ok(/^none\|rgba\(0, 0, 0, 0\)/.test(d.th), 'plain table header: ' + d.th);

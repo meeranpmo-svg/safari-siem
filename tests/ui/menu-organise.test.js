@@ -44,13 +44,15 @@ let ORDER = null, EDIT = false;
       m365: (() => { const e = document.querySelector('ul.nav li[data-view="m365"]'); return { dup: e.getAttribute('data-zyb-dup') || '', shown: getComputedStyle(e).display !== 'none' }; })(),
       odd2: (() => { const e = document.querySelector('ul.nav li[data-view="odd2"]'); return { dup: e.getAttribute('data-zyb-dup') || '', shown: getComputedStyle(e).display !== 'none' }; })(),
       hMs: head('Microsoft'), ourM365: document.querySelectorAll('ul.nav li[data-zyb-href="/dashboards/m365.html"]').length,
-      hSec: head('Security Operations (SIEM)'), hNet: head('Network & Servers'), hOther: head('Other tools'), cmdCount: (document.querySelector('li.zyb-area[data-zyb-area="cmd"] .zyb-cnt') || {}).textContent };
+      hSec: head('Security Operations (SIEM)'), hNet: head('Network & Servers'), hOther: head('Other tools'), cmdCount: (document.querySelector('li.zyb-area[data-zyb-area="cmd"] .zyb-cnt') || {}).textContent,
+      cmdWant: ((window.ZYB_NAV || []).find((a) => a.id === 'cmd') || { pages: [] }).pages.filter((x) => !x.start).length, cmdHeads: document.querySelectorAll('li.zyb-sub.zyb-sg[data-zyb-area="cmd"]').length };
   });
   ok(JSON.stringify(st.lbl) === JSON.stringify(['Start here', 'Overview', 'Security', 'Infrastructure', 'Business services', 'Governance & compliance', 'Data privacy', 'Audit & assurance', 'Administration', 'Artificial Intelligence']), 'Start here + the nine headings in order (AI last, apart from the main menu): ' + st.lbl);
   ok(JSON.stringify(st.order) === JSON.stringify(['cmd', 'soc', 'pt', 'eps', 'usr', 'net', 'srv', 'stor', 'db', 'eud', 'app', 'ast', 'grc', 'brisk', 'cmp', 'pdpl', 'aud', 'adm', 'ai']), 'workspaces grouped under their heading: ' + st.order);
   ok(st.dup.every((x) => x === 1), 'My Work, Connections & Setup, AI Engineering Team appear once (Start here), not again in their workspace: ' + st.dup);
-  // 20 pages in ZYB_NAV cmd (incl. Custom Dashboards, Platform Map, Update Guardrails, Workflow Automation) less My Workspace and My Work
-  ok(st.cmdCount === '19', 'Command Center counts its own pages (19 since Patching - All Assets joined Live operations), not its sub-menu headings, without the two Start-here pages (My Workspace, My Work): ' + st.cmdCount);
+  // the registry's Command Center pages (zyb-nav.js) less the Start-here ones (My Workspace, My Work); the sub-menu headings
+  // drawn between them are not counted (the number grows as pages join the section, so it is read from the registry)
+  ok(st.cmdWant > 10 && st.cmdHeads > 0 && st.cmdCount === String(st.cmdWant), 'Command Center counts its own pages, not its sub-menu headings, without the two Start-here pages (My Workspace, My Work): ' + st.cmdCount + ' vs ' + st.cmdWant + ' pages, ' + st.cmdHeads + ' headings');
   ok(st.alerts === 'soc' && st.search === 'soc', 'portal SIEM pages -> Security Monitoring');
   ok(st.netdev === 'net' && st.hosts === 'srv' && st.vc === 'srv', 'portal network / server pages -> Network, Servers & Virtualization: ' + [st.netdev, st.hosts, st.vc]);
   ok(st.comp === 'cmp' && st.lic === 'ast' && st.mail === 'eps' && st.mbx === 'usr', 'compliance -> Compliance & Frameworks, licences -> IT Assets, mail -> Endpoint & Email, Exchange -> Identity: ' + [st.comp, st.lic, st.mail, st.mbx]);

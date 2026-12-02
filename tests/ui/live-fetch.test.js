@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE.
 'use strict';
 // the vCenter / Nutanix view: an organisation with VMware on (Safari's brand runs Hyper-V only - virtualization-hyperv.test.js)
-// Browser test for "Fetch now" and the live line on the Nutanix VMs, Capacity and Virtualization pages, with the REAL ITAM
+// Browser test for "Fetch now" and the live line on the Nutanix VMs and Virtualization pages, with the REAL ITAM
 // capacity module (backend/itam engine/virt-capacity.js) over a fake Prism whose CPU figure changes; and Fetch now on
 // Server Availability (SIEM POST /netops/avail/scan) and Node Details (POST /netops/devices/:id/poll) over stubs.
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node live-fetch.test.js
@@ -65,11 +65,8 @@ const GiB = 1024 ** 3;
   ok(posted.includes('/api/itam/virt/capacity/live'), 'Fetch now asked ITAM for the live counters');
   ok(await page.evaluate(() => /PE-RUH: 1 hosts, 1 VMs updated/.test(document.body.innerText)), 'toast names what was updated');
 
-  // Capacity: Fetch now + live line + live interval setting for an admin
-  ROLE = 'admin'; await page.goto(base + 'capacity.html'); await page.waitForFunction(() => /Live counters/.test(document.getElementById('live').textContent));
-  ok(await page.evaluate(() => document.getElementById('s_l') && document.getElementById('s_l').value === '60'), 'live interval setting shown (60 s)');
-  cpu = '450000'; await page.click('#fetch'); await page.waitForFunction(() => !document.getElementById('fetch').disabled);
-  ok(/45(\.0)?\s*%/.test(await body()), 'capacity page shows the new figure after Fetch now');
+  // (Capacity Planning no longer reads vCenter / Prism live: since ea247c2 it plans Hyper-V, physical servers and Azure from
+  // collected history, without Fetch now - capacity.test.js)
 
   // Virtualization page has the button too; a viewer is told it needs an operator
   ROLE = 'viewer'; await page.goto(base + 'virtualization.html'); await page.waitForSelector('#fetch');

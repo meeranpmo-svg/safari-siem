@@ -28,9 +28,11 @@ const ADM = { user: 'syed', role: 'admin', ip: '' }, SECRET = 's'.repeat(32);
     if (p === '/targets' && o.method === 'POST') { const t = Object.assign({ id: 't_' + st.targets.length }, JSON.parse(o.body)); st.targets.push(t); return { status: 200, json: { target: t } }; }
     return { status: 404, json: {} };
   };
+  // installed: true - Infrastructure Automation is part of this installation (on a test machine there is no /etc/sentra-infra,
+  // and without it the engine only says it is not installed: backend/itam/tests/infra-sync.test.js); the link secret is missing at first
   let secretOk = false;
   try { require(path.join(ITAM, 'engine/reconcile')).registerReconcile(e.app.srv, e.app, { noTimer: true }); } catch (x) { /* the card under test does not need the reconciliation report */ }
-  require(path.join(ITAM, 'engine/infra-sync')).registerInfraSync(e.app.srv, e.app, { request: fake, readFile: () => { if (!secretOk) throw Object.assign(new Error('no'), { code: 'ENOENT' }); return SECRET; }, noTimer: true });
+  require(path.join(ITAM, 'engine/infra-sync')).registerInfraSync(e.app.srv, e.app, { installed: true, request: fake, readFile: () => { if (!secretOk) throw Object.assign(new Error('no'), { code: 'ENOENT' }); return SECRET; }, noTimer: true });
 
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };

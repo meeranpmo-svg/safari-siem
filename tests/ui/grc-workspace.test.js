@@ -33,8 +33,9 @@ let WHO = { user: 'rasheed', role: 'operator' };
     const u = req.url.split('?')[0];
     if (u === '/dashboards/whoami.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(WHO)); return; }
     // the page shell (vendor/zyb-dash.js, zyb-modules.js) asks the sign-in service on every page: the session and the
-    // organisation's modules - answered here (synthetic); the licence comes from the real licence module registered above
-    const stub = { '/auth/whoami': WHO, '/auth/org': { modules: null } }[u];
+    // organisation's modules, and the installed build (vendor/zyb-update.js) - answered here (synthetic); the licence comes
+    // from the real licence module registered above
+    const stub = { '/auth/whoami': WHO, '/auth/org': { modules: null }, '/dashboards/build.json': { build: '20261201000000' } }[u];
     if (stub && req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(stub)); return; }
     if (u.startsWith('/api/itam/')) {
       const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
