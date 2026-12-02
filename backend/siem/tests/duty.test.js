@@ -224,3 +224,20 @@ test('duty KPIs: measured from the work items; nothing to measure = not measured
   assert.equal(k.kpis.find((x) => x.id === 'sla_pct').value, 50); assert.equal(k.kpis.find((x) => x.id === 'open_serious').status, 'bad');
   assert.equal(k.domain[0].value, 1);
 });
+
+// from the field: GET /duty/items started a Python process with the whole item list on every call, three at once on the
+// Integration Hub. The list for one filter is shared for 15 s while nothing changed; any write drops it; callers at once share
+test('duty list: shared while nothing changes, fresh after any write, callers at the same moment share one read', async () => {
+  let t = Date.UTC(2026, 9, 15, 6, 0); const E = fakeEngineer(), st = await store();
+  let reads = 0; const coll0 = st.collection.bind(st); st.collection = (n) => { const c = coll0(n); if (n === 'duty_items') { const all0 = c.all.bind(c); c.all = (f) => { reads++; return all0(f); }; } return c; };
+  const D = createDuty({ store: st, engineers: [E.adapter], now: () => t });
+  E.list = [F()]; await D.patrol('network');
+  reads = 0; const [a, b] = await Promise.all([D.listAuto({ engineer: 'network' }), D.listAuto({ engineer: 'network' })]);
+  assert.equal(reads, 1, 'two callers at once: one read of the items'); assert.deepEqual(a, b);
+  await D.listAuto({ engineer: 'network' }); assert.equal(reads, 1, 'again within 15 s, nothing changed: no new read');
+  const id = a.items[0].id; await D.noteAuto(id, 'checked the circuit (synthetic)', 'omar.syn');
+  const c = await D.listAuto({ engineer: 'network' }); assert.ok(reads > 1, 'a write: read again');
+  assert.ok(JSON.stringify(D.get(id).history).includes('checked the circuit'), 'the note is there');
+  assert.equal(c.items[0].id, id);
+  await D.listAuto({ engineer: 'nac' }); assert.ok(reads > 2, 'another filter: its own read');
+});

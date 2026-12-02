@@ -289,7 +289,10 @@ function reportCore(inp) {
 }
 
 function createDuty({ store, log, now, engineers, ticketer, audit, policyDefaults, python } = {}) {
-  const items = store.collection('duty_items'), meta = store.collection('duty_meta'), reports = store.collection('duty_reports');
+  const itemsCol = store.collection('duty_items'), meta = store.collection('duty_meta'), reports = store.collection('duty_reports');
+  // every write to the items goes through here: rev changes, so a cached list is never served after a change (listAuto below)
+  let rev = 0;
+  const items = { all: (f) => itemsCol.all(f), get: (id) => itemsCol.get(id), put: (x) => { rev++; return itemsCol.put(x); } };
   const T = typeof now === 'function' ? now : () => Date.now();
   const L = log || { info() {}, warn() {}, error() {} };
   const AUD = typeof audit === 'function' ? audit : () => {};
@@ -539,7 +542,19 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
   /* ---- views: the same inputs to listCore / engineersCore / kpisCore / reportCore above, or to their Python twins (…Auto) */
   const listIn = (f) => ({ filter: f || {}, items: items.all((x) => (!(f || {}).engineer || x.engineer === f.engineer)) });
   function list(f = {}) { return listCore(listIn(f)); }
-  async function listAuto(f = {}) { const inp = listIn(f); return (await viaRules('duty.list', inp, (r) => Array.isArray(r.items))) || listCore(inp); }
+  // from the field: each GET /duty/items started a Python process with the whole item list, and pages ask for it several times at
+  // once (the Integration Hub: three engineers on load). The answer for one filter is shared for 15 s while nothing changed
+  // (rev: any write drops it); callers at the same moment share one Python call.
+  const listMemo = new Map();
+  async function listAuto(f = {}) {
+    const k = JSON.stringify(f || {}), c = listMemo.get(k), t = Date.now();
+    if (c && c.rev === rev && (c.p || t - c.at < 15000)) return c.p || c.v;
+    const r0 = rev, m = { rev: r0, at: t };
+    m.p = (async () => { const inp = listIn(f); return (await viaRules('duty.list', inp, (r) => Array.isArray(r.items))) || listCore(inp); })()
+      .then((v) => { m.v = v; m.at = Date.now(); m.p = null; return v; }, (e) => { if (listMemo.get(k) === m) listMemo.delete(k); throw e; });
+    listMemo.set(k, m); if (listMemo.size > 200) listMemo.delete(listMemo.keys().next().value);
+    return m.p;
+  }
   function get(id) { return must(id); }
   function engIn() {
     return { policy: policy(), now: T(), items: items.all(),
