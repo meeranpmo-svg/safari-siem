@@ -396,7 +396,10 @@ function analyse({ enclosures = [], blades = [], history = [], sources = [], hyp
 
 function createServerHardware(app, opts = {}) {
   const store = app.store, now = opts.now || Date.now, iso0 = () => new Date(now()).toISOString();
-  const srcCol = store.collection('hw_sources'), snapCol = store.collection('hw_snap'), histCol = store.collection('hw_samples'), actCol = store.collection('hw_actions');
+  // rev: every write to the sources, readings or samples changes it, so the cached analysis (view below) is never served after one
+  let rev = 0;
+  const bumping = (c) => Object.assign(Object.create(c), { put: (x) => { rev++; return c.put(x); }, patch: (id, f) => { rev++; return c.patch(id, f); }, remove: (id) => { rev++; return c.remove(id); } });
+  const srcCol = bumping(store.collection('hw_sources')), snapCol = bumping(store.collection('hw_snap')), histCol = bumping(store.collection('hw_samples')), actCol = store.collection('hw_actions');
   const dc = (app.config && app.config.discovery) || {};
   const sealer = opts.sealer || require('./discovery/vault').createSealer({ keyFile: dc.vault_key_file, createKey: dc.vault_create_key !== false, purpose: 'sentra-itam-hw' });
   const audit = (who, action, target, detail) => { if (app.audit) app.audit({ by: who.user, role: who.role || '', ip: who.ip || '', action, target, detail }); };
@@ -461,7 +464,20 @@ function createServerHardware(app, opts = {}) {
     audit(who, 'hw.action_login.set', id, { secret_set: true }); return pub(srcCol.get(id));
   }
 
-  async function sync(who) {
+  // From the performance audit: the sync looked up each blade's last sample by sorting all of the history (30 days x every blade)
+  // once per blade, and the 15-minute tick and Read now could run at the same time. The newest sample time per blade is kept in
+  // memory (built once from the store), and one sync runs at a time - a second caller shares the running one.
+  let lastT = null, syncing = null;
+  function lastSample(blade) {
+    if (!lastT) { lastT = new Map(); for (const h of histCol.all()) if (!(lastT.get(h.blade) >= h.t)) lastT.set(h.blade, h.t); }
+    return lastT.get(blade);
+  }
+  function sync(who) {
+    if (syncing) { if (!who) return syncing; return syncing.then((out) => { audit(who, 'hw.sync', 'hw', { sources: out.length, failed: out.filter((x) => !x.ok).length, joined: true }); return out; }); }
+    syncing = syncOnce(who).finally(() => { syncing = null; });
+    return syncing;
+  }
+  async function syncOnce(who) {
     const out = [];
     for (const x of srcCol.all()) {
       let secret = null, snap;
@@ -471,7 +487,7 @@ function createServerHardware(app, opts = {}) {
       catch (e) { snap = Object.assign({}, snapCol.get(x.id) || { id: x.id, enclosures: [], blades: [] }, { error: s(e.message, 300), error_at: iso0() }); if (L.every) L.every('hw:' + x.id, 600000, 'warn', 'hw: a source could not be read', { source: x.id, err: s(e.message, 200) }); }
       finally { wipe(secret); }
       snapCol.put(snap); const ok = !snap.error_at || (snap.at && snap.at > snap.error_at); out.push({ id: x.id, label: x.label, ok, error: ok ? null : snap.error });
-      if (ok) for (const b of snap.blades) { const last = histCol.all((h) => h.blade === b.id).sort((p, q) => q.t - p.t)[0]; if (!last || now() - last.t >= 55 * 60000) histCol.put({ id: b.id + '|' + now(), blade: b.id, t: now(), inlet_c: b.inlet_c, cpu_c: b.cpu_c, power_w: b.power_w }); }
+      if (ok) for (const b of snap.blades) { const last = lastSample(b.id); if (last == null || now() - last >= 55 * 60000) { const t0 = now(); histCol.put({ id: b.id + '|' + t0, blade: b.id, t: t0, inlet_c: b.inlet_c, cpu_c: b.cpu_c, power_w: b.power_w }); lastT.set(b.id, t0); } }
     }
     for (const o of histCol.all((h) => now() - h.t > 30 * DAY)) histCol.remove(o.id);
     if (who) audit(who, 'hw.sync', 'hw', { sources: out.length, failed: out.filter((x) => !x.ok).length });
@@ -485,8 +501,16 @@ function createServerHardware(app, opts = {}) {
       for (const b of S.blades || []) blades.push(Object.assign(JSON.parse(JSON.stringify(b)), { stale, read_at: S.at || null, read_error: S.error || null })); }
     return { enclosures, blades, sources };
   }
+  // From the performance audit: GET /hw deep-copied every enclosure and blade, read Hyper-V and analysed 30 days of samples on
+  // each request. The analysis is kept 60 s while nothing was written (rev); the actions and the AI status are read fresh.
+  let memo = null;
+  function analysed() {
+    const t = Date.now(); if (memo && memo.rev === rev && t - memo.at < 60000) return memo;
+    const M = model(); memo = { rev, at: t, M, v: analyse({ enclosures: M.enclosures, blades: M.blades, history: histCol.all(), sources: M.sources.map((x) => Object.assign({}, x)), hyperv: hyperv(), now: now() }) };
+    return memo;
+  }
   function view(role) {
-    const M = model(), v = analyse({ enclosures: M.enclosures, blades: M.blades, history: histCol.all(), sources: M.sources.map((x) => Object.assign({}, x)), hyperv: hyperv(), now: now() });
+    const A = analysed(), M = A.M, v = Object.assign({}, A.v);
     v.sources = RANK[role] >= RANK.admin ? M.sources : M.sources.map((x) => ({ id: x.id, kind: x.kind, label: x.label, read_at: x.read_at, error: x.error ? 'cannot be read' : null }));
     v.actions = actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))).slice(0, 100); v.action_names = ACTIONS; v.ai = aiStatus();
     return v;

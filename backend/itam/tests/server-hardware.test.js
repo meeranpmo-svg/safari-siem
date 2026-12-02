@@ -181,6 +181,7 @@ async function world(t, o = {}) {
   const readers = { oneview: async (src, sec, op) => { if (op.captureUntrusted) throw Object.assign(new Error('certificate not trusted (synthetic)'), { presented: { fingerprint256: 'ab'.repeat(32), subject: 'CN=oneview.syn.test', self_signed: true } }); return ovSnap(); },
     ilo: async () => iloSnap() };
   const hyperv = { view: () => ({ hosts: [{ name: 'HV-SYN-01', vms: [{ name: 'ERP-SYN', state: 'running' }] }] }) };
+  if (o.before) o.before(e);   // e.g. a spy on the store, installed before the module takes its collections
   const H0 = X.createServerHardware(e.app, Object.assign({ request, readers, hyperv, now: () => NOW, sealer: require('../engine/discovery/vault').createSealer({ keyFile: path.join(os.tmpdir(), 'hw-key-' + process.pid + '-' + Math.random().toString(36).slice(2)), createKey: true, purpose: 'test' }) }, o));
   X.registerServerHardware(e.app.srv, e.app, H0, { noTimer: true });
   const call = (m, p, who, b) => e.req(m, p, Object.assign({ body: b }, who));
@@ -262,4 +263,45 @@ test('AI Server Hardware Engineer: read-only tools, a proposal on the asker\'s b
   assert.equal((await w.call('POST', '/hw/ask', VW, { question: 'Which DIMM is failing?' })).status, 403, 'a viewer does not ask');
   assert.equal((await w.call('POST', '/hw/ask', OP, { question: 'x' })).status, 400, 'question validated');
   assert.ok(w.e.app.store.auditTail(500).some((x) => x.action === 'hw.ask'));
+});
+
+// ---- performance audit (slow pages): the per-blade sample lookup, one sync at a time, the cached GET /hw analysis ----
+const OVS = { kind: 'oneview', label: 'OneView SYN', host: 'oneview.syn.test', username: 'ro-ov', password: 'Synthetic-OV-Secret-1' };
+const ILS = { kind: 'ilo', label: 'BL460 Gen9 SYN', host: 'ilo-syn-09.syn.test', username: 'ro-ilo', password: 'Synthetic-ILO-Secret-1', enclosure: 'ENC-SYN-2', bay: 3 };
+test('perf: the sync reads the sample history once, not once per blade; a sample per blade per 55 min still', async (t) => {
+  let clock = NOW, sampleReads = 0;
+  const w = await world(t, { now: () => clock, before: (e) => { const orig = e.app.store.collection.bind(e.app.store);
+    e.app.store.collection = (name) => { const c = orig(name); if (name !== 'hw_samples') return c; const all = c.all.bind(c); return Object.assign(Object.create(c), { all: (f) => { sampleReads++; return all(f); } }); }; } });
+  await w.call('POST', '/hw/sources', ADM, OVS); await w.call('POST', '/hw/sources', ADM, ILS);
+  const samples = () => w.e.app.store.collection('hw_samples').all().length;
+  sampleReads = 0; await w.H0.sync(); const reads1 = sampleReads, n1 = samples();
+  assert.ok(n1 >= 4, 'one sample per blade: ' + n1);
+  assert.ok(reads1 <= 2, 'the history is read once (plus the 30-day clean-up), not per blade: ' + reads1);
+  sampleReads = 0; clock += 20 * 60000; await w.H0.sync(); const reads2 = sampleReads; assert.equal(samples(), n1, 'no second sample within 55 min'); assert.ok(reads2 <= 1, 'the newest sample per blade is kept in memory: ' + reads2);
+  clock += 40 * 60000; await w.H0.sync(); assert.equal(samples(), 2 * n1, 'a new sample per blade after 55 min');
+});
+
+test('perf: one hardware sync at a time - the tick and Read now share a running sync (a person joining is audited)', async (t) => {
+  let reads = 0, release; const gate = new Promise((r) => { release = r; });
+  const w = await world(t, { readers: { oneview: async () => { reads++; await gate; return ovSnap(); }, ilo: async () => iloSnap() } });
+  await w.call('POST', '/hw/sources', ADM, OVS);
+  const a = w.H0.sync(null), b = w.H0.sync(null), c = w.call('POST', '/hw/sync', OP);
+  await new Promise((r) => setTimeout(r, 30)); release();
+  const [ra, rb, rc] = await Promise.all([a, b, c]);
+  assert.equal(reads, 1, 'one read for three callers'); assert.equal(ra, rb); assert.equal(rc.status, 200, rc.text); assert.ok(rc.json.sources[0].ok);
+  const au = w.e.app.store.auditTail(500).filter((x) => x.action === 'hw.sync'); assert.equal(au.length, 1); assert.equal(au[0].by, OP.user); assert.equal(au[0].detail.joined, true);
+  await w.H0.sync(null); assert.equal(reads, 2, 'after it ends the next sync reads again');
+});
+
+test('perf: GET /hw reuses the analysis until a sync or a source change; actions are always current', async (t) => {
+  let hv = 0; const w = await world(t, { hyperv: { view: () => { hv++; return { hosts: [{ name: 'HV-SYN-01', vms: [{ name: 'ERP-SYN', state: 'running' }] }] }; } } });
+  await w.call('POST', '/hw/sources', ADM, OVS); await w.call('POST', '/hw/sync', OP);
+  hv = 0; const r1 = await w.call('GET', '/hw', VW), r2 = await w.call('GET', '/hw', ADM);
+  assert.equal(r1.json.kpis.blades, r2.json.kpis.blades); assert.equal(hv, 1, 'analysed once for two requests');
+  assert.equal(r1.json.sources[0].host, undefined, 'still per role: a viewer sees no addresses'); assert.equal(r2.json.sources[0].host, 'oneview.syn.test');
+  const bay1 = r2.json.blades.find((x) => x.name === 'ENC-SYN-1, bay 1');
+  const p = await w.call('POST', '/hw/actions', OP, { blade: bay1.id, action: 'uid_on', reason: 'find the blade in the rack (synthetic)' });
+  assert.equal(p.status, 200, p.text); assert.equal((await w.call('GET', '/hw', VW)).json.actions.length, 1, 'a new action shows at once'); assert.equal(hv, 1);
+  await w.call('PUT', '/hw/sources/hw-001', ADM, { label: 'OneView SYN renamed' }); await w.call('GET', '/hw', VW); assert.equal(hv, 2, 'a source change drops the cached analysis');
+  await w.call('POST', '/hw/sync', OP); await w.call('GET', '/hw', VW); assert.equal(hv, 3, 'a sync drops it');
 });
