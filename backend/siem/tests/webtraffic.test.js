@@ -52,3 +52,19 @@ test('a viewer gets aggregates without client IPs; no request time in the log = 
   assert.equal(v.series.length, 168, 'hourly for 7 days');
   assert.equal((await h.call({ site: "x' OR 1=1" })).status, 400);
 });
+
+test('simultaneous callers share one set of queries (60 s), a failed panel leaves the others answering', async () => {
+  let hold, gate = new Promise((r) => { hold = r; }), t = NOW;
+  const calls = [], routes = {};
+  const ch = { query: async (sql) => { const tag = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; calls.push(tag); await gate; if (tag === 'wt_pages') throw new Error('timeout'); return (A[tag] || []).map((r) => Object.assign({}, r)); } };
+  wt.register({ route: (m, p, fn) => { routes[m + ' ' + p] = fn; } }, { ch, now: () => t, config: {} });
+  const get = async () => { let out; const ctx = { query: { site: 'portal.corpgroup.test' }, role: 'operator', user: 'o.syn', ok: (b) => { out = { status: 200, body: b }; return out; }, fail: (s, m) => { out = { status: s, error: m }; return out; }, audit() {} };
+    await routes['GET /api/soc/web/traffic'](ctx); return out; };
+  const p1 = get(), p2 = get(); hold();
+  const [a, b] = await Promise.all([p1, p2]);
+  assert.equal(calls.filter((x) => x === 'wt_tot').length, 1);
+  assert.equal(a.status, 200); assert.deepEqual(a.body.unavailable, ['pages']); assert.deepEqual(a.body.pages, []); assert.equal(a.body.totals.requests, 12000);
+  assert.deepEqual(b.body.totals, a.body.totals);
+  t += 30000; await get(); assert.equal(calls.filter((x) => x === 'wt_tot').length, 1, 'kept for 60 s');
+  t += 40000; await get(); assert.equal(calls.filter((x) => x === 'wt_tot').length, 2, 'refreshed after 60 s');
+});

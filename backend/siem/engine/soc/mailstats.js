@@ -15,6 +15,7 @@
  * Aggregates only (counts and domain names, no addresses): any signed-in role. Audited. Every value a parameter.
  */
 const { wrap, audit, prefixOf, HttpError } = require('./routeutil');
+const { createMemo, panels } = require('./qmemo');
 const RANGES = { 1: 24, 7: 7, 30: 30 };   // days -> buckets (hours for 1 day, days otherwise)
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const MID = "if(fields['message_id'] != '', fields['message_id'], fields['internal_message_id'])";
@@ -39,15 +40,17 @@ async function stats(ch, db, o) {
   const sent = `action = 'send' AND ${inner} AND arrayExists(r -> r != '' AND NOT has({d:Array(String)}, ${DOM('r')}), splitByChar(';', fields['recipients']))`;
   const q = (tag, sql) => ch.query(`/*q:${tag}*/ ` + sql, p, { readonly: true });
   const split = o.domains.length > 0;
-  const [exN, tot, series, gw, spam, topR, topS] = await Promise.all([
-    q('ms_ex', `SELECT count() AS n FROM ${T} WHERE ${EX}`),
-    split ? q('ms_tot', `SELECT uniqExactIf(${MID}, ${recv}) AS r, uniqExactIf(${MID}, ${intl}) AS i, uniqExactIf(${MID}, ${sent}) AS s FROM ${T} WHERE ${EX}`) : [],
-    split ? q('ms_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {b:Int64}) AS k, uniqExactIf(${MID}, ${recv}) AS r, uniqExactIf(${MID}, ${intl}) AS i, uniqExactIf(${MID}, ${sent}) AS s FROM ${T} WHERE ${EX} GROUP BY k ORDER BY k`) : [],
-    q('ms_gw', `SELECT fields['email_direction'] AS dir, count() AS n FROM ${T} WHERE ${GW} GROUP BY dir`),
-    q('ms_spam', `SELECT fields['email_verdict'] AS v, if(fields['email_action'] != '', fields['email_action'], 'other') AS a, count() AS n FROM ${T} WHERE ${GW} AND fields['email_verdict'] IN ('spam', 'phishing', 'malware') GROUP BY v, a`),
-    split ? q('ms_top_r', `SELECT ${DOM('user')} AS dom, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND ${recv} GROUP BY dom ORDER BY n DESC LIMIT 10`) : [],
-    split ? q('ms_top_s', `SELECT ${DOM('r')} AS dom, uniqExact(${MID}) AS n FROM ${T} ARRAY JOIN splitByChar(';', fields['recipients']) AS r WHERE ${EX} AND ${sent} AND r != '' AND NOT has({d:Array(String)}, ${DOM('r')}) GROUP BY dom ORDER BY n DESC LIMIT 10`) : [],
+  const PN0 = await panels([
+    ['exN', q('ms_ex', `SELECT count() AS n FROM ${T} WHERE ${EX}`)],
+    ['tot', split ? q('ms_tot', `SELECT uniqExactIf(${MID}, ${recv}) AS r, uniqExactIf(${MID}, ${intl}) AS i, uniqExactIf(${MID}, ${sent}) AS s FROM ${T} WHERE ${EX}`) : []],
+    ['series', split ? q('ms_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {b:Int64}) AS k, uniqExactIf(${MID}, ${recv}) AS r, uniqExactIf(${MID}, ${intl}) AS i, uniqExactIf(${MID}, ${sent}) AS s FROM ${T} WHERE ${EX} GROUP BY k ORDER BY k`) : []],
+    ['gw', q('ms_gw', `SELECT fields['email_direction'] AS dir, count() AS n FROM ${T} WHERE ${GW} GROUP BY dir`)],
+    ['spam', q('ms_spam', `SELECT fields['email_verdict'] AS v, if(fields['email_action'] != '', fields['email_action'], 'other') AS a, count() AS n FROM ${T} WHERE ${GW} AND fields['email_verdict'] IN ('spam', 'phishing', 'malware') GROUP BY v, a`)],
+    ['topR', split ? q('ms_top_r', `SELECT ${DOM('user')} AS dom, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND ${recv} GROUP BY dom ORDER BY n DESC LIMIT 10`) : []],
+    ['topS', split ? q('ms_top_s', `SELECT ${DOM('r')} AS dom, uniqExact(${MID}) AS n FROM ${T} ARRAY JOIN splitByChar(';', fields['recipients']) AS r WHERE ${EX} AND ${sent} AND r != '' AND NOT has({d:Array(String)}, ${DOM('r')}) GROUP BY dom ORDER BY n DESC LIMIT 10`) : []],
   ]);
+  const [exN, tot, series, gw, spam, topR, topS] = ['exN', 'tot', 'series', 'gw', 'spam', 'topR', 'topS'].map((k) => (PN0.values[k] === undefined ? null : PN0.values[k] || []));   // a failed panel: empty, listed in PN0.unavailable
+  if (PN0.unavailable.includes('exN')) throw new Error('mail: the Exchange presence check failed - ' + PN0.errors[0]);   // every figure depends on it: no half answer
   const exchange = num((exN[0] || {}).n) > 0;
   const g = {}; for (const r of gw) g[String(r.dir || 'unknown')] = num(r.n);
   const gateway = Object.values(g).some((n) => n > 0);
@@ -64,7 +67,7 @@ async function stats(ch, db, o) {
   if (source === 'exchange') for (let i = 0; i < o.buckets; i++) { const r = byK.get(i) || {}; daily.push({ t: o.from + i * o.bucket, received: num(r.r), sent: num(r.s), internal: num(r.i) }); }
   const inbound = g.inbound || 0;
   return {
-    range_days: o.days, from: o.from, to: o.to, bucket_ms: o.bucket, source, exchange, gateway, domains_used: o.domains, totals,
+    range_days: o.days, from: o.from, to: o.to, bucket_ms: o.bucket, unavailable: PN0.unavailable, source, exchange, gateway, domains_used: o.domains, totals,
     spam: Object.assign(sp.spam, { share_of_inbound_pct: inbound ? Math.round(sp.spam.total * 1000 / inbound) / 10 : null }), phishing: sp.phishing, malware: sp.malware,
     gateway_counts: { inbound: g.inbound || 0, outbound: g.outbound || 0 }, series: daily,
     top_received_domains: topR.map((r) => ({ domain: r.dom, n: num(r.n) })), top_sent_domains: topS.map((r) => ({ domain: r.dom, n: num(r.n) })),
@@ -78,16 +81,19 @@ function register(api, deps) {
   const P = prefixOf(deps), { ch } = deps;
   const db = (deps.config && deps.config.clickhouse && deps.config.clickhouse.database) || 'siem';
   const now = deps.now || Date.now;
+  // up to 30 days of mail events per view, a dozen aggregations: one answer per view shared for 5 min (mail counts move
+  // slowly) and by callers at the same moment
+  const memo = createMemo({ ttl: 300000, max: 200, now });
   api.route('GET', `${P}/mail/stats`, wrap(deps, null, async (ctx) => {
     const o = options(ctx.query || {}, now());
-    const r = await stats(ch, db, o);
+    const r = await memo.get('stats|' + o.days + '|' + o.domains.join(','), () => stats(ch, db, o));
     audit(ctx, 'mail.stats.view', 'mail', { range: o.days, domains: o.domains.length, source: r.source });
     return ctx.ok(r);
   }));
   // counts for every signed-in role; addresses (top senders / recipients) for administrators only
   api.route('GET', `${P}/mail/traffic`, wrap(deps, null, async (ctx) => {
     const o = trafficOptions(ctx.query || {}, now()), named = ctx.role === 'admin';
-    const r = await traffic(ch, db, o, { named });
+    const r = await memo.get(['traffic', o.days, o.domains.join(','), o.domain, o.dir, o.limit, named ? 1 : 0].join('|'), () => traffic(ch, db, o, { named }));
     audit(ctx, 'mail.traffic.view', o.domain || 'mail', { range: o.days, domains: o.domains.length, dir: o.dir, named });
     return ctx.ok(r);
   }));
@@ -136,19 +142,21 @@ async function traffic(ch, db, o, { named = false } = {}) {
   const recv = `action = 'deliver' AND user != '' AND NOT ${inner('user')}`, intl = `action = 'deliver' AND ${inner('user')}`;
   const sent = `action = 'send' AND ${inner('user')} AND arrayExists(r -> r != '' AND NOT ${inner('r')}, ${RCPT})`;
   const MAIN = "('receive', 'send', 'deliver', 'fail', 'defer', 'dsn', 'drop')";
-  const [exN, st, reasons, series, hours, dow, sizes, split3, pdom, senders, rcpts] = await Promise.all([
-    q('tr_ex', `SELECT count() AS n FROM ${T} WHERE ${EX}`),
-    q('tr_status', `SELECT action AS a, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action IN ${MAIN}${scope} GROUP BY a`),
-    q('tr_reasons', `SELECT left(replaceRegexpAll(fields['recipient_status'], '[^\\\\s@<>;,]+@[^\\\\s@<>;,]+', '<address>'), 160) AS reason, action AS a, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action IN ('fail', 'drop', 'defer') AND fields['recipient_status'] != ''${scope} GROUP BY reason, a ORDER BY n DESC LIMIT 20`),
-    q('tr_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {b:Int64}) AS k, uniqExactIf(${MID}, action = 'receive') AS rcv, uniqExactIf(${MID}, action = 'deliver') AS dlv, uniqExactIf(${MID}, action = 'send') AS snd, uniqExactIf(${MID}, action IN ('fail', 'drop')) AS fl FROM ${T} WHERE ${EX}${scope} GROUP BY k ORDER BY k`),
-    q('tr_hours', `SELECT toHour(toTimeZone(ts, 'Asia/Riyadh')) AS h, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action = 'receive'${scope} GROUP BY h ORDER BY h`),
-    q('tr_dow', `SELECT toDayOfWeek(toTimeZone(ts, 'Asia/Riyadh')) AS d, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action = 'receive'${scope} GROUP BY d ORDER BY d`),
-    q('tr_sizes', `SELECT multiIf(sz < 10240, 0, sz < 102400, 1, sz < 1048576, 2, sz < 5242880, 3, sz < 10485760, 4, sz < 26214400, 5, 6) AS k, count() AS n, sum(sz) AS bytes FROM (SELECT ${MID} AS mid, max(toUInt64OrZero(fields['total_bytes'])) AS sz FROM ${T} WHERE ${EX} AND action = 'receive'${scope} GROUP BY mid) GROUP BY k ORDER BY k`),
-    split ? q('tr_split', `SELECT uniqExactIf(${MID}, ${recv}) AS r, uniqExactIf(${MID}, ${intl}) AS i, uniqExactIf(${MID}, ${sent}) AS s FROM ${T} WHERE ${EX}${scope}`) : [],
-    o.domain ? q('tr_domain', `SELECT uniqExactIf(${MID}, action = 'receive' AND ${fromD}) AS rf, uniqExactIf(${MID}, action IN ('send', 'deliver') AND ${toD}) AS st, uniqExactIf(${MID}, action IN ('fail', 'drop') AND ${toD}) AS fl FROM ${T} WHERE ${EX}`) : [],
-    named ? q('tr_senders', `SELECT user AS a, uniqExact(${MID}) AS n, sum(toUInt64OrZero(fields['total_bytes'])) AS bytes FROM ${T} WHERE ${EX} AND action = 'receive' AND user != ''${o.domain ? ' AND ' + fromD : ''}${dirS} GROUP BY a ORDER BY n DESC LIMIT {lim:UInt32}`) : [],
-    named ? q('tr_rcpts', `SELECT r AS a, uniqExact(${MID}) AS n FROM ${T} ARRAY JOIN ${RCPT} AS r WHERE ${EX} AND action IN ('deliver', 'send') AND r != ''${o.domain ? ` AND ${DOM('r')} = {pd:String}` : ''}${dirR} GROUP BY a ORDER BY n DESC LIMIT {lim:UInt32}`) : [],
+  const PN1 = await panels([
+    ['exN', q('tr_ex', `SELECT count() AS n FROM ${T} WHERE ${EX}`)],
+    ['st', q('tr_status', `SELECT action AS a, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action IN ${MAIN}${scope} GROUP BY a`)],
+    ['reasons', q('tr_reasons', `SELECT left(replaceRegexpAll(fields['recipient_status'], '[^\\\\s@<>;,]+@[^\\\\s@<>;,]+', '<address>'), 160) AS reason, action AS a, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action IN ('fail', 'drop', 'defer') AND fields['recipient_status'] != ''${scope} GROUP BY reason, a ORDER BY n DESC LIMIT 20`)],
+    ['series', q('tr_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {b:Int64}) AS k, uniqExactIf(${MID}, action = 'receive') AS rcv, uniqExactIf(${MID}, action = 'deliver') AS dlv, uniqExactIf(${MID}, action = 'send') AS snd, uniqExactIf(${MID}, action IN ('fail', 'drop')) AS fl FROM ${T} WHERE ${EX}${scope} GROUP BY k ORDER BY k`)],
+    ['hours', q('tr_hours', `SELECT toHour(toTimeZone(ts, 'Asia/Riyadh')) AS h, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action = 'receive'${scope} GROUP BY h ORDER BY h`)],
+    ['dow', q('tr_dow', `SELECT toDayOfWeek(toTimeZone(ts, 'Asia/Riyadh')) AS d, uniqExact(${MID}) AS n FROM ${T} WHERE ${EX} AND action = 'receive'${scope} GROUP BY d ORDER BY d`)],
+    ['sizes', q('tr_sizes', `SELECT multiIf(sz < 10240, 0, sz < 102400, 1, sz < 1048576, 2, sz < 5242880, 3, sz < 10485760, 4, sz < 26214400, 5, 6) AS k, count() AS n, sum(sz) AS bytes FROM (SELECT ${MID} AS mid, max(toUInt64OrZero(fields['total_bytes'])) AS sz FROM ${T} WHERE ${EX} AND action = 'receive'${scope} GROUP BY mid) GROUP BY k ORDER BY k`)],
+    ['split3', split ? q('tr_split', `SELECT uniqExactIf(${MID}, ${recv}) AS r, uniqExactIf(${MID}, ${intl}) AS i, uniqExactIf(${MID}, ${sent}) AS s FROM ${T} WHERE ${EX}${scope}`) : []],
+    ['pdom', o.domain ? q('tr_domain', `SELECT uniqExactIf(${MID}, action = 'receive' AND ${fromD}) AS rf, uniqExactIf(${MID}, action IN ('send', 'deliver') AND ${toD}) AS st, uniqExactIf(${MID}, action IN ('fail', 'drop') AND ${toD}) AS fl FROM ${T} WHERE ${EX}`) : []],
+    ['senders', named ? q('tr_senders', `SELECT user AS a, uniqExact(${MID}) AS n, sum(toUInt64OrZero(fields['total_bytes'])) AS bytes FROM ${T} WHERE ${EX} AND action = 'receive' AND user != ''${o.domain ? ' AND ' + fromD : ''}${dirS} GROUP BY a ORDER BY n DESC LIMIT {lim:UInt32}`) : []],
+    ['rcpts', named ? q('tr_rcpts', `SELECT r AS a, uniqExact(${MID}) AS n FROM ${T} ARRAY JOIN ${RCPT} AS r WHERE ${EX} AND action IN ('deliver', 'send') AND r != ''${o.domain ? ` AND ${DOM('r')} = {pd:String}` : ''}${dirR} GROUP BY a ORDER BY n DESC LIMIT {lim:UInt32}`) : []],
   ]);
+  const [exN, st, reasons, series, hours, dow, sizes, split3, pdom, senders, rcpts] = ['exN', 'st', 'reasons', 'series', 'hours', 'dow', 'sizes', 'split3', 'pdom', 'senders', 'rcpts'].map((k) => (PN1.values[k] === undefined ? null : PN1.values[k] || []));   // a failed panel: empty, listed in PN1.unavailable
+  if (PN1.unavailable.includes('exN')) throw new Error('mail: the Exchange presence check failed - ' + PN1.errors[0]);   // every figure depends on it: no half answer
   const exchange = num((exN[0] || {}).n) > 0;
   const by = {}; for (const r of st) by[String(r.a)] = num(r.n);
   const byK = new Map(series.map((r) => [num(r.k), r])), daily = [];
@@ -159,7 +167,7 @@ async function traffic(ch, db, o, { named = false } = {}) {
   const code = (s) => (/\b([245]\.\d{1,3}\.\d{1,3})\b/.exec(s) || /^(\d{3})\b/.exec(s) || [])[1] || '';
   const sp = split3[0] || {}, pd = pdom[0] || {};
   return {
-    range_days: o.days, from: o.from, to: o.to, bucket_ms: o.bucket, exchange, domains_used: o.domains, domain: o.domain || null, dir: o.dir, named,
+    range_days: o.days, from: o.from, to: o.to, bucket_ms: o.bucket, unavailable: PN1.unavailable, exchange, domains_used: o.domains, domain: o.domain || null, dir: o.dir, named,
     status: { received: by.receive || 0, delivered: by.deliver || 0, sent: by.send || 0, failed: by.fail || 0, deferred: by.defer || 0, dsn: by.dsn || 0, dropped: by.drop || 0 },
     reasons: reasons.map((r) => ({ reason: String(r.reason || ''), code: code(String(r.reason || '')), status: String(r.a), n: num(r.n) })),
     split: split ? { received_external: num(sp.r), sent_external: num(sp.s), internal: num(sp.i) } : null,

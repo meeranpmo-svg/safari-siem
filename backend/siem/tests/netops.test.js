@@ -718,7 +718,7 @@ test('availability reads: side by side, shared, a recent answer served while it 
   const state = await createState({ dir: tmp() });
   let t = Date.parse('2026-12-02T08:00:00Z'), fail = false, inflight = 0, maxInflight = 0; const q = [];
   const ch = { insertRows: async () => {}, query: async (sql) => {
-    const k = /host_up/.test(sql) ? 'avail' : /agent-heartbeat/.test(sql) ? 'perf' : /INTERVAL 400 DAY/.test(sql) ? 'boot' : 'logs';
+    const k = /host_up/.test(sql) ? 'avail' : /agent-heartbeat/.test(sql) ? 'perf' : /q:avail_boot\b/.test(sql) ? 'boot' : /q:avail_boot_deep/.test(sql) ? 'deep' : 'logs';
     q.push(k); inflight++; maxInflight = Math.max(maxInflight, inflight); await new Promise((r) => setTimeout(r, k === 'boot' ? 250 : 30)); inflight--;
     if (fail) throw new Error('clickhouse timeout (synthetic)'); return []; } };
   const A = av.createAvailability({ state, config: { clickhouse: { database: 'siem' } }, ch, probe: async () => ({ up: true, method: 'tcp/3389' }), now: () => t });
@@ -759,4 +759,43 @@ test('SSH helper: the Python is chosen on every session (a venv that appears lat
   fs.writeFileSync(venvPy, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
   const b = await run({ op: 'version' }, 10000);
   assert.equal(b.ok, true, JSON.stringify(b));
+});
+
+// from the field: the restart read scanned 400 days of events with a regex every 15 minutes, and every minute while it timed out
+test('availability restarts: 35 days, the 400-day read once per new host, last boot kept, failures backed off 1-2-4 min', async () => {
+  const av = require('../engine/netops/availability');
+  const state = await createState({ dir: tmp() });
+  let t = Date.parse('2026-12-02T08:00:00Z'), fail = false; const q = [];
+  let recent = [{ host_ip: '10.9.9.9', h: 'srv-syn', boot_evt: '2026-11-20 02:00:00', up_s: '0', up_ts: '1970-01-01 00:00:00', unexpected: 1, shutdown_evt: '2026-11-20 01:58:00' }];
+  const ch = { insertRows: async () => {}, query: async (sql) => {
+    const tag = (/\/\*q:([a-z_]+)\*\//.exec(sql) || [])[1] || 'other'; if (!/^avail_boot/.test(tag)) return [];
+    q.push({ tag, sql }); if (fail) throw new Error('clickhouse timeout (synthetic)');
+    return tag === 'avail_boot_deep' ? [{ host_ip: '10.9.9.9', h: 'srv-syn', boot_evt: '2026-03-01 00:00:00', up_s: '0', up_ts: '1970-01-01 00:00:00', unexpected: 0, shutdown_evt: '2026-02-28 23:59:00' }] : recent; } };
+  const A = av.createAvailability({ state, config: { clickhouse: { database: 'siem' } }, ch, probe: async () => ({ up: true }), now: () => t });
+  A.put({ id: 'h-syn', name: 'srv-syn.example', ip: '10.9.9.9', os: 'linux' }, 'admin');
+  const boot = async () => (await A.view()).items.find((i) => i.id === 'h-syn');
+  let h = await boot();
+  const main = q.filter((x) => x.tag === 'avail_boot'), deep = q.filter((x) => x.tag === 'avail_boot_deep');
+  assert.equal(main.length, 1); assert.match(main[0].sql, /INTERVAL 35 DAY/); assert.doesNotMatch(main[0].sql, /INTERVAL 400 DAY/);
+  assert.match(main[0].sql, /event_code IN \('6005','6006','6008','6009','6013','12','1074'\)/);
+  assert.equal(deep.length, 1, 'a host seen for the first time: one 400-day read'); assert.match(deep[0].sql, /INTERVAL 400 DAY/);
+  assert.equal(h.last_boot, Date.parse('2026-11-20T02:00:00Z'), 'the newer boot wins'); assert.equal(h.unexpected_shutdowns_30d, 1);
+  // 40 days on, no boot line in the window any more: the last boot found earlier is kept; no second 400-day read
+  t += 40 * 86400000; recent = [];
+  await A.view(); await new Promise((r) => setTimeout(r, 20)); h = await boot();
+  assert.equal(q.filter((x) => x.tag === 'avail_boot_deep').length, 1, 'never a second 400-day read for the same host');
+  assert.equal(h.last_boot, Date.parse('2026-11-20T02:00:00Z'), 'kept after it left the 35-day window'); assert.equal(h.unexpected_shutdowns_30d, 0);
+  // failures: retried after 1, then 2, then 4 minutes - not every minute
+  fail = true; t += 7 * 3600000; await A.view(); await new Promise((r) => setTimeout(r, 20));
+  const runs = () => q.filter((x) => x.tag === 'avail_boot').length, n0 = runs();
+  const at = async (ms) => { t += ms; await A.view(); await new Promise((r) => setTimeout(r, 20)); return runs(); };
+  assert.equal(await at(61000), n0 + 1, 'first retry after a minute');
+  assert.equal(await at(61000), n0 + 1, 'not again one minute later'); assert.equal(await at(61000), n0 + 2, 'then after 2 minutes');
+  assert.equal(await at(3 * 60000), n0 + 2); assert.equal(await at(61000 + 1000), n0 + 3, 'then after 4 minutes');
+  fail = false; assert.equal(await at(8 * 60000 + 1000), n0 + 4); const n1 = runs();
+  assert.equal(await at(5 * 60000), n1, 'a success resets the back-off: the normal 15 minutes again');
+  // a host whose address changes: what was kept for the old address is dropped
+  A.put({ id: 'h-syn', name: 'srv-syn.example', ip: '10.9.9.10', os: 'linux' }, 'admin');
+  t += 16 * 60000; await A.view(); await new Promise((r) => setTimeout(r, 20));
+  assert.equal(q.filter((x) => x.tag === 'avail_boot_deep').length, 2, 'a new address: read once more over 400 days');
 });

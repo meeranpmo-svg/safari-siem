@@ -117,3 +117,21 @@ test('analysis: a minute of denies far above the window’s usual, the deny rati
   assert.ok(v.insights.some((s) => /One conversation carries 90%/.test(s)) && v.insights.some((s) => /Destination port 3389 went up by 25 points/.test(s)));
   assert.deepEqual(F.analyse({ hist: [] }).anomalies, []);
 });
+
+// from the field (slow pages): the summary ran its aggregations again for every visitor, and one failed panel made the page an
+// error. Now one answer per view is shared (60 s, and by callers at the same moment), and a failed panel is listed, not fatal
+test('summary shared between callers; a failed panel leaves the rest answering; every panel failing is still an error', async () => {
+  const h = harness(ANSWERS);
+  const [a, b] = await Promise.all([h.call('/flows/summary', { range: '60' }), h.call('/flows/summary', { range: '60' })]);
+  assert.equal(a.status, 200); assert.deepEqual(a.body.hist, b.body.hist);
+  const n = h.ch.calls.filter((c) => c.tag === 'hist').length; assert.equal(n, 1, 'two callers at once: one set of queries');
+  await h.call('/flows/summary', { range: '60' }); assert.equal(h.ch.calls.filter((c) => c.tag === 'hist').length, 1, 'again within 60 s: none');
+  assert.equal(h.audits.filter((x) => x.a === 'flows.view').length, 3, 'every view is still audited');
+  const bad = Object.assign({}, ANSWERS); const ch2 = { calls: [], query: async (sql) => { const tag = /^\/\*q:([a-z_]+)\*\//.exec(sql)[1]; if (tag === 'countries') throw new Error('timeout (synthetic)'); return (bad[tag] || []).map((r) => Object.assign({}, r)); } };
+  const routes = {}; flows.register({ route: (m, p, fn) => { routes[m + ' ' + p] = fn; } }, { ch: ch2, now: () => NOW, config: {} });
+  let out = null; await routes['GET /api/soc/flows/summary']({ query: { range: '60' }, role: 'analyst', user: 'syed', ok: (x) => { out = x; }, fail: (c, m) => { throw new Error(c + ' ' + m); }, audit() {} });
+  assert.deepEqual(out.unavailable, ['countries']); assert.deepEqual(out.countries, []); assert.ok(out.total > 0 && out.connected, 'the other panels answer');
+  const ch3 = { query: async () => { throw new Error('clickhouse down (synthetic)'); } }, r3 = {}; flows.register({ route: (m, p, fn) => { r3[m + ' ' + p] = fn; } }, { ch: ch3, now: () => NOW, config: {} });
+  let f3 = null; await r3['GET /api/soc/flows/summary']({ query: { range: '60' }, role: 'analyst', user: 'syed', ok() { f3 = 'ok'; }, fail: (c, m) => { f3 = c; }, audit() {} });
+  assert.ok(f3 !== 'ok' && f3 >= 500, 'every panel failing: an error, not an empty page (' + f3 + ')');
+});

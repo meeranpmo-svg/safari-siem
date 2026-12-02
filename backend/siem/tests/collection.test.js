@@ -148,3 +148,23 @@ test('assurance: nothing connected = not connected; no inventory link = sources 
   const p = await e.call('PUT /api/soc/collection/policy', { body: { sla_min: { firewall: 30 }, require_workstations: true } });
   assert.equal(p.b.sla_min.firewall, 30); assert.equal(p.b.require_workstations, true); assert.equal(p.b.sla_min.dc, 15);
 });
+
+// from the field: the lag read had no bound on ts (the sort key) and every Integration Hub card ran it at once; "seen before"
+// scanned the whole per-minute statistics table; the source test read the newest rows of one source from every part
+test('bounded reads: lag on a ts window and shared between callers; "seen before" within 90 days (said); last events within 7 days', async () => {
+  const OS = require('../engine/onboard/state');
+  const e = await setup(), sqls = []; let hold, gate = new Promise((r) => { hold = r; }), n = 0;
+  e.deps.ch.query = async (sql) => { sqls.push(sql); if (/quantile/.test(sql)) { n++; await gate; return [{ src_id: 'a', p50: 2, p95: 9 }]; } return []; };
+  e.config.sources.push({ id: 'a', kind: 'fortigate' });
+  const a = e.call('GET /api/soc/collection/health', { role: 'viewer' }), b = e.call('GET /api/soc/collection/health', { role: 'viewer' }); hold();
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.equal(n, 1, 'two callers at the same moment: one lag read'); assert.equal(ra.b.sources.find((x) => x.src_id === 'a').lag_p95_s, 9); assert.deepEqual(rb.b.sources, ra.b.sources);
+  const lagSql = sqls.find((x) => /quantile/.test(x)); assert.match(lagSql, /ts >= now\(\) - INTERVAL 7 DAY AND rts >= now\(\) - INTERVAL 15 MINUTE/);
+  assert.equal(ra.b.ever_days, 90, 'the page can say how far back "seen before" looks');
+  e.now += 30000; await e.call('GET /api/soc/collection/health', { role: 'viewer' }); assert.equal(n, 1, 'kept for a minute');
+  e.now += 31000; await e.call('GET /api/soc/collection/health', { role: 'viewer' }); assert.equal(n, 2);
+  const older = sqls.find((x) => /minute < now\(\) - INTERVAL 24 HOUR/.test(x)); assert.match(older, /minute >= now\(\) - INTERVAL 90 DAY/, '"seen before" is bounded');
+  const ls = []; await OS.lastEvents({ query: async (sql) => { ls.push(sql); return []; } }, 'siem', 'a', 3);
+  assert.match(ls[0], /ts >= now\(\) - INTERVAL 7 DAY AND src_id = \{src:String\}/);
+  const r = await OS.collectAgg({ query: async () => { throw new Error('down'); } }, 'siem'); assert.equal(r.ok, false); assert.equal(r.ever_days, 90);
+});

@@ -77,6 +77,7 @@ function evaluate(hosts, status, settings) {
 function createAvailability({ state, config, log, ch, evidence, discovery, probe, now } = {}) {
   const L = log || { info() {}, warn() {} }, clock = now || Date.now;
   const hostsCol = state.collection('avail_hosts'), evCol = state.collection('avail_events'), cfgCol = state.collection('avail_settings');
+  const bootCol = state.collection('avail_boot');   // last boot / shutdown per host, kept across reads and restarts (see restarts())
   const live = new Map(); let timer = null, syncTimer = null, running = false;
   const db = (config && config.clickhouse && config.clickhouse.database) || 'siem';
   const stats = { scans: 0, last_scan_ms: 0, last_scan_at: 0 };
@@ -161,14 +162,20 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
    * load once a cache had expired - one of them scans 400 days of events - and a read that timed out was run again by the next
    * visitor. Each read now: answers from its last result at once and refreshes in the background when that is older than its
    * time-to-live, as long as that result is not older than maxStale (older: the fresh read is waited for, as the first one is);
-   * callers at the same moment share one query; a failed read keeps the last result and is tried again after a minute, not on
-   * every request. */
+   * callers at the same moment share one query; a failed read keeps the last result and is tried again after a minute, then after
+   * 2, 4, 8 ... minutes while it keeps failing (at most 30) - not on every request, and not every minute against a store that is
+   * down or overloaded. */
   function swr(box, ttl, what, run, maxStale) {
     const t = clock();
     if (box.at && t - box.at < ttl) return Promise.resolve(box.data);
     if (!box.p) {
-      box.p = Promise.resolve().then(run).then((d) => { box.data = d; box.at = clock(); box.ok = true; },
-        (e) => { box.at = clock() - ttl + 60000; L.warn(what + ' query failed', { err: String((e && e.message) || e).slice(0, 200) }); })
+      box.p = Promise.resolve().then(run).then((d) => { box.data = d; box.at = clock(); box.ok = true; box.fails = 0; },
+        (e) => {
+          box.fails = (box.fails || 0) + 1;
+          const wait = Math.min(30 * 60000, 60000 * 2 ** (box.fails - 1));
+          box.at = clock() - ttl + wait;
+          L.warn(what + ' query failed', { err: String((e && e.message) || e).slice(0, 200), failures: box.fails, retry_in_s: wait / 1000 });
+        })
         .finally(() => { box.p = null; });
     }
     return box.ok && t - box.at < (maxStale || ttl * 6) ? Promise.resolve(box.data) : box.p.then(() => box.data);
@@ -185,26 +192,40 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
   async function restarts() {
     if (!ch) return cacheBoot.data;
     if (!hostsCol.all().length) return {};
-    return swr(cacheBoot, 900000, 'restart', async () => {   // last boot from 400 days of events: an answer up to 6 h old is served at once
+    /* from the field: this read scanned 400 days of events with a regex on every message, every 15 minutes, and again every minute
+     * while it timed out. Now it reads 35 days (the 30-day unexpected-shutdown count, and Windows writes its uptime - event 6013 -
+     * every day, so a Windows boot of any age is in it), and keeps each host's last boot / shutdown in the state (avail_boot): an
+     * older boot found once stays known. A host seen for the first time gets one 400-day read of its own (event codes and boot
+     * lines only, its own rows only), then never again. */
+    return swr(cacheBoot, 900000, 'restart', async () => {   // an answer up to 6 h old is served at once
       const hosts = hostsCol.all();
-      const ips = hosts.map((h) => h.ip), names = hosts.map((h) => h.name.toLowerCase()), shorts = hosts.map((h) => h.name.toLowerCase().split('.')[0]);
-      const rows = await ch.query(`SELECT host_ip, lower(host) AS h,
+      const sel = (hs) => ({ ips: { type: 'Array(String)', value: hs.map((h) => h.ip) }, names: { type: 'Array(String)', value: hs.map((h) => h.name.toLowerCase()) }, shorts: { type: 'Array(String)', value: hs.map((h) => h.name.toLowerCase().split('.')[0]) } });
+      const BOOT = `event_code IN ('6005','6006','6008','6009','6013','12','1074') OR match(message, '(?i)Linux version [0-9]|Startup finished|kernel: Command line:')`;
+      const WHO = `(host_ip IN {ips:Array(String)} OR lower(host) IN {names:Array(String)} OR lower(host) IN {shorts:Array(String)})`;
+      const read = (tag, days, hs) => ch.query(`/*q:${tag}*/ SELECT host_ip, lower(host) AS h,
           maxIf(ts, event_code IN ('6005','6009','12') OR match(message, '(?i)Linux version [0-9]|systemd\\\\[1\\\\]: Startup finished|kernel: Command line:')) AS boot_evt,
           argMaxIf(toUInt64OrZero(extract(message, '(?i)uptime is ([0-9]+) seconds')), ts, event_code = '6013') AS up_s, maxIf(ts, event_code = '6013') AS up_ts,
           countIf(event_code = '6008' AND ts >= now() - INTERVAL 30 DAY) AS unexpected, maxIf(ts, event_code IN ('1074','6006')) AS shutdown_evt
-        FROM ${db}.events WHERE ts >= now() - INTERVAL 400 DAY AND (host_ip IN {ips:Array(String)} OR lower(host) IN {names:Array(String)} OR lower(host) IN {shorts:Array(String)})
-          AND (event_code IN ('6005','6006','6008','6009','6013','12','1074') OR match(message, '(?i)Linux version [0-9]|Startup finished|kernel: Command line:'))
-        GROUP BY host_ip, h`, { ips: { type: 'Array(String)', value: ips }, names: { type: 'Array(String)', value: names }, shorts: { type: 'Array(String)', value: shorts } }, { readonly: true, timeout_ms: 20000 });
-      const m = {};
-      for (const h of hosts) {
-        const n = h.name.toLowerCase(), sh = n.split('.')[0];
-        for (const r of rows.filter((x) => x.host_ip === h.ip || x.h === n || x.h === sh || x.h.split('.')[0] === sh)) {
-          const t = (v) => { const x = Date.parse(String(v).replace(' ', 'T') + 'Z'); return x > 86400000 ? x : 0; };
+        FROM ${db}.events WHERE ts >= now() - INTERVAL ${days} DAY AND ${WHO} AND (${BOOT})
+        GROUP BY host_ip, h`, sel(hs), { readonly: true, timeout_ms: 30000, settings: { max_execution_time: 25 } });
+      const fresh = hosts.filter((h) => !(bootCol.get(h.id) || {}).deep);
+      const [rows, deepRows] = await Promise.all([read('avail_boot', 35, hosts), fresh.length ? read('avail_boot_deep', 400, fresh) : []]);
+      const t = (v) => { const x = Date.parse(String(v).replace(' ', 'T') + 'Z'); return x > 86400000 ? x : 0; };
+      const fold = (h, rs) => {
+        const n = h.name.toLowerCase(), sh = n.split('.')[0], o = { last_boot: 0, unexpected_30d: 0, last_shutdown: 0 };
+        for (const r of rs.filter((x) => x.host_ip === h.ip || x.h === n || x.h === sh || x.h.split('.')[0] === sh)) {
           let boot = t(r.boot_evt); const upS = Number(r.up_s), upTs = t(r.up_ts);
           if (upS > 0 && upTs) boot = Math.max(boot, upTs - upS * 1000);
-          const cur = m[h.id] || { last_boot: 0, unexpected_30d: 0 };
-          m[h.id] = { last_boot: Math.max(cur.last_boot, boot), unexpected_30d: cur.unexpected_30d + Number(r.unexpected || 0), last_shutdown: Math.max(cur.last_shutdown || 0, t(r.shutdown_evt)) };
+          o.last_boot = Math.max(o.last_boot, boot); o.unexpected_30d += Number(r.unexpected || 0); o.last_shutdown = Math.max(o.last_shutdown, t(r.shutdown_evt));
         }
+        return o;
+      };
+      const m = {};
+      for (const h of hosts) {
+        const cur = fold(h, rows), kept = bootCol.get(h.id) || {}, isFresh = !kept.deep, deep = isFresh ? fold(h, deepRows) : null;
+        const last_boot = Math.max(cur.last_boot, kept.last_boot || 0, deep ? deep.last_boot : 0), last_shutdown = Math.max(cur.last_shutdown, kept.last_shutdown || 0, deep ? deep.last_shutdown : 0);
+        if (isFresh || last_boot !== (kept.last_boot || 0) || last_shutdown !== (kept.last_shutdown || 0)) bootCol.put({ id: h.id, last_boot, last_shutdown, deep: true, at: clock() });
+        if (last_boot || last_shutdown || cur.unexpected_30d) m[h.id] = { last_boot, unexpected_30d: cur.unexpected_30d, last_shutdown };
       }
       return m;
     }, 6 * 3600000);
@@ -339,8 +360,8 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
     async checkNow(id) { const h = hostsCol.get(id); if (!h) throw Object.assign(new Error('host not found'), { code: 404 }); const s0 = live.get(id); if (s0) s0.fails = Math.max(0, settings().fail_threshold - 1); await check(h); return live.get(id); },
     list: () => hostsCol.all(),
     get: (id) => hostsCol.get(id) || null,
-    put(input, by) { const ex = input.id ? hostsCol.get(String(input.id).toLowerCase()) : null; const h = validate(input, ex); h.updated = clock(); h.updated_by = by || ''; if (!ex) h.created = h.updated; hostsCol.put(h); return h; },
-    remove(id) { if (!hostsCol.get(id)) throw Object.assign(new Error('host not found'), { code: 404 }); hostsCol.remove(id); live.delete(id); for (const e of evCol.all((x) => x.host === id)) evCol.remove(e.id); return { removed: id }; },
+    put(input, by) { const ex = input.id ? hostsCol.get(String(input.id).toLowerCase()) : null; const h = validate(input, ex); h.updated = clock(); h.updated_by = by || ''; if (!ex) h.created = h.updated; if (ex && (ex.ip !== h.ip || ex.name !== h.name) && bootCol.get(h.id)) bootCol.remove(h.id); hostsCol.put(h); return h; },
+    remove(id) { if (!hostsCol.get(id)) throw Object.assign(new Error('host not found'), { code: 404 }); hostsCol.remove(id); if (bootCol.get(id)) bootCol.remove(id); live.delete(id); for (const e of evCol.all((x) => x.host === id)) evCol.remove(e.id); return { removed: id }; },
     importHosts(items, by) {
       if (!Array.isArray(items) || items.length > 5000) throw Object.assign(new Error('items must be a list (max 5000)'), { code: 400 });
       const res = { added: 0, updated: 0, skipped: 0, errors: [] };

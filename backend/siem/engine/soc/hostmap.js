@@ -16,7 +16,9 @@
  *        agent or syslog source. Cached 60 s.
  * Read-only; any signed-in caller (ITAM calls it server side with the proxy secret).
  */
+const crypto = require('crypto');
 const { HttpError, wrap, prefixOf } = require('./routeutil');
+const { createMemo } = require('./qmemo');
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const BAD_IP = new Set(['', '-', '127.0.0.1', '::1', '0.0.0.0']);
@@ -43,7 +45,7 @@ async function lookup(ch, db, names, days) {
   if (ips.length) {
     const macs = await ch.query(`SELECT src_ip AS ip, argMax(fields['srcmac'], ts) AS mac FROM ${T}
         WHERE ts >= now() - INTERVAL 3 DAY AND src_type = 'fortigate' AND fields['srcmac'] != '' AND src_ip IN {ips:Array(String)} GROUP BY src_ip`,
-      { ips: ips.concat(ips.map((x) => '::ffff:' + x)) }, { readonly: true, timeout_ms: 60000, settings: { max_execution_time: 60 } }).catch(() => []);
+      { ips: ips.concat(ips.map((x) => '::ffff:' + x)) }, { readonly: true, timeout_ms: 60000, settings: { max_execution_time: 60 } }).catch(() => []);   // MAC is optional: the addresses answer without it
     const byIp = new Map((macs || []).map((m) => [cleanIp(m.ip), macFmt(m.mac)]));
     for (const h of Object.values(hosts)) h.mac = byIp.get(h.ip) || '';
   }
@@ -60,22 +62,26 @@ async function reportingHosts(ch, db, hours) {
 
 function register(api, deps) {
   const P = prefixOf(deps), ch = deps.ch, db = (deps.config && deps.config.clickhouse && deps.config.clickhouse.database) || 'siem';
+  // from the field: ITAM discovery and several pages asked for the same names at once - each ran the 14-day union again. One answer
+  // per (names, days) for 5 minutes (addresses change by the hour at most), simultaneous callers share it; a failure is not kept.
+  const now = deps.now || Date.now;
+  const hmMemo = createMemo({ ttl: 300000, max: 50, now }), rhMemo = createMemo({ ttl: 60000, max: 20, now });
   api.route('POST', `${P}/hostmap`, wrap(deps, null, async (ctx) => {
     const b = ctx.body || {};
     if (!Array.isArray(b.names)) throw new HttpError(400, 'names[] required');
     const names = [...new Set(b.names.map((n) => String(n || '').trim().toLowerCase().split('.')[0]).filter((n) => NAME_RE.test(n)))].slice(0, 5000);
     if (!names.length) return ctx.ok({ hosts: {} });
     if (!ch || typeof ch.query !== 'function') throw new HttpError(503, 'log store not available');
-    return ctx.ok({ hosts: await lookup(ch, db, names, b.days) });
+    const d = Math.max(1, Math.min(30, Number(b.days) || 14));
+    const key = d + '|' + crypto.createHash('sha256').update(names.slice().sort().join(',')).digest('hex');
+    return ctx.ok({ hosts: await hmMemo.get(key, () => lookup(ch, db, names, d)) });
   }), { anyRole: 'a lookup of host names in the logs (POST only for the size of the list)' });
-  let rcache = null;
+  // one answer per window for 60 s, and callers arriving while it is being read share that read (before: one slot, so two windows
+  // asked in turn re-ran the scan each time, and simultaneous callers each ran it)
   api.route('GET', `${P}/reporting-hosts`, wrap(deps, null, async (ctx) => {
     if (!ch || typeof ch.query !== 'function') throw new HttpError(503, 'log store not available');
-    const hours = (ctx.query || {}).hours;
-    if (rcache && rcache.hours === String(hours || '') && Date.now() - rcache.at < 60000) return ctx.ok(rcache.v);
-    const v = await reportingHosts(ch, db, hours);
-    rcache = { at: Date.now(), hours: String(hours || ''), v };
-    return ctx.ok(v);
+    const h = Math.max(1, Math.min(720, Math.trunc(Number((ctx.query || {}).hours) || 168)));
+    return ctx.ok(await rhMemo.get(String(h), () => reportingHosts(ch, db, h)));
   }));
 }
 

@@ -109,3 +109,24 @@ test('per firewall: requests, blocked, risky requests allowed (a policy gap on t
   assert.deepEqual(v.devices.map((d) => [d.device, d.requests, d.blocked, d.risky_allowed, d.users]), [['FGT-SYN-HQ', 9000, 500, 30, 120], ['FGT-SYN-JED', 3000, 100, 0, 20]]);
   assert.match(h.calls.find((c) => c.tag === 'bw_devs').sql, /GROUP BY dev/);
 });
+
+test('one answer for simultaneous callers (15 s), a failed panel leaves the others answering, all failing is an error', async () => {
+  let hold, gate = new Promise((r) => { hold = r; }), t = NOW;
+  const calls = [], routes = {};
+  const ch = { query: async (sql) => { const tag = /^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]; calls.push(tag); await gate; if (tag === 'bw_cats') throw new Error('timeout'); return (A[tag] || []).map((r) => Object.assign({}, r)); } };
+  bw.register({ route: (m, p, fn) => { routes[m + ' ' + p] = fn; } }, { ch, now: () => t, config: {}, auditLog: { add() {} } });
+  const get = async (role) => { let out; const ctx = { query: {}, role, user: role + '.syn', ip: '10.0.0.5', path: '/x', ok: (b) => { out = { status: 200, body: b }; return out; }, fail: (s, m) => { out = { status: s, error: m }; return out; }, audit() {} };
+    await routes['GET /api/soc/web/browsing'](ctx); return out; };
+  const p1 = get('viewer'), p2 = get('viewer'); hold();
+  const [a, b] = await Promise.all([p1, p2]);
+  assert.equal(calls.filter((x) => x === 'bw_tot').length, 1, 'two callers at the same moment share one set of queries');
+  assert.equal(a.status, 200); assert.deepEqual(a.body.unavailable, ['cats']); assert.deepEqual(a.body.categories, []); assert.equal(a.body.totals.requests, 12000);
+  assert.deepEqual(b.body.totals, a.body.totals);
+  t += 10000; await get('viewer'); assert.equal(calls.filter((x) => x === 'bw_tot').length, 1, 'kept for 15 s');
+  await get('operator'); assert.equal(calls.filter((x) => x === 'bw_tot').length, 2, 'an operator (names shown) has its own answer');
+  t += 20000; await get('viewer'); assert.equal(calls.filter((x) => x === 'bw_tot').length, 3, 'refreshed after 15 s');
+  const routes2 = {};
+  bw.register({ route: (m, p, fn) => { routes2[m + ' ' + p] = fn; } }, { ch: { query: async (sql) => { if (/q:bw_src/.test(sql)) return A.bw_src; throw new Error('down'); } }, now: () => t, config: {}, auditLog: { add() {} } });
+  let st; await routes2['GET /api/soc/web/browsing']({ query: {}, role: 'viewer', user: 'v.syn', ok: () => { st = 200; }, fail: (s) => { st = s; }, audit() {} });
+  assert.ok(st >= 500, 'every panel failing is still an error, not an empty page');
+});

@@ -57,3 +57,20 @@ test('route: operator reads (history queried for 14 days), a viewer is refused, 
   r = await api.call('GET', '/api/soc/db/oracle/connections/intel?instance=ORCLPRD', { role: 'viewer' }); assert.equal(r.status, 403);
   r = await api.call('GET', "/api/soc/db/oracle/connections/intel?instance=x' or 1=1", { role: 'operator' }); assert.equal(r.status, 400); assert.match(r.body.error, /instance/);
 });
+
+test('route: history shared per instance for 5 minutes; history failing leaves the live view answering (no client called new)', async () => {
+  const api = fakeApi({ realRanks: true }), w = world(); let t = NOW, n = 0, fail = false, hold, gate = Promise.resolve();
+  const deps = { now: () => t, ch: { query: async (q, p, o) => { n++; assert.ok(o.settings && o.settings.max_execution_time, 'its own time limit'); await gate; if (fail) throw new Error('timeout'); return w.history; } }, dbConnections: { view: async () => w.view } };
+  CI.register(api, deps, '/api/soc');
+  const U = '/api/soc/db/oracle/connections/intel?instance=ORCLPRD';
+  gate = new Promise((r) => { hold = r; });
+  const p1 = api.call('GET', U, { role: 'operator' }), p2 = api.call('GET', U, { role: 'operator' }); hold();
+  const [a, b] = await Promise.all([p1, p2]);
+  assert.equal(n, 1, 'two callers at the same moment: one history read'); assert.equal(a.body.counts.leak, 1); assert.deepEqual(b.body.counts, a.body.counts);
+  t += 60000; await api.call('GET', U, { role: 'operator' }); assert.equal(n, 1, 'kept for 5 minutes');
+  t += 300000; fail = true;
+  const r = await api.call('GET', U, { role: 'operator' }); assert.equal(n, 2);
+  assert.equal(r.status, 200); assert.equal(r.body.history_unavailable, true); assert.deepEqual(r.body.unavailable, ['history']);
+  assert.equal(r.body.counts.new, 0, 'without the history no client is called new'); assert.ok(r.body.apps.length > 0, 'the live view still answers');
+  fail = false; await api.call('GET', U, { role: 'operator' }); assert.equal(n, 3, 'a failure is not kept');
+});

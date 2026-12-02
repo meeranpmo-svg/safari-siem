@@ -120,3 +120,17 @@ test('AI NAC analyst: read-only tools only, an injected host name is framed as u
   assert.ok(audits.some((x) => x.a === 'netops.nac.ask'));
   assert.deepEqual(N.nac.toolsFor('viewer'), [], 'a viewer gets no tools');
 });
+
+test('auth series: one read for 10 minutes shared by simultaneous page loads; a failure is not kept', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-nac-'));
+  const state = await createState({ dir: path.join(dir, 'state') });
+  let t = NOW, n = 0, fail = false, hold, gate = new Promise((r) => { hold = r; });
+  const ch = { query: async (sql) => { n++; assert.match(sql, /q:nac_auth/); await gate; if (fail) throw new Error('timeout'); return [{ h: '2026-10-20 09:00:00', ok: 40, fail: 2 }]; } };
+  const inv = { list: () => [{ id: 'nac', name: 'GENIAN-SYN', vendor: 'genian', site: 'Riyadh HQ' }] };
+  const N = NAC.createNac({ inventory: inv, poller: { snapshot: () => ({ at: NOW, nac: { items: [] } }) }, state, ch, config: {}, log: { info() {}, warn() {} }, now: () => t });
+  const a = N.view('viewer'), b = N.view('analyst'); hold(); await Promise.all([a, b]);
+  assert.equal(n, 1, 'two page loads at the same moment: one read');
+  t += 5 * 60000; await N.view('viewer'); assert.equal(n, 1, 'kept for 10 minutes');
+  t += 6 * 60000; fail = true; const v = await N.view('viewer'); assert.equal(n, 2); assert.equal(v.auth.connected, false, 'a failed read: auth not shown, the rest answers');
+  fail = false; await N.view('viewer'); assert.equal(n, 3, 'the failure was not kept');
+});

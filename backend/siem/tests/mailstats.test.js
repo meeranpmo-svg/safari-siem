@@ -49,3 +49,19 @@ test('mail stats without Exchange: gateway counts, internal not available; nothi
   const bad = await harness({}).call({ domains: "x.test');DROP" }); assert.equal(bad.status, 400);
   const many = await harness({}).call({ domains: Array.from({ length: 21 }, (_, i) => 'd' + i + '.test').join(',') }); assert.equal(many.status, 400);
 });
+
+test('shared for 5 minutes between callers; a failed panel leaves the others answering; the Exchange check failing is an error', async () => {
+  let hold, gate = new Promise((r) => { hold = r; }), t = NOW, failTag = 'ms_spam';
+  const calls = [], routes = {};
+  const A = { ms_ex: [{ n: 500 }], ms_tot: [{ r: 120, i: 300, s: 80 }], ms_gw: [{ dir: 'inbound', n: 400 }], ms_spam: [{ v: 'spam', a: 'quarantined', n: 60 }] };
+  const ch = { query: async (sql) => { const tag = /^\/\*q:([a-z_]+)\*\//.exec(sql)[1]; calls.push(tag); await gate; if (tag === failTag) throw new Error('timeout'); return (A[tag] || []).map((r) => Object.assign({}, r)); } };
+  ms.register({ route: (m, p, fn) => { routes[m + ' ' + p] = fn; } }, { ch, now: () => t, config: {} });
+  const get = async (q) => { let out; await routes['GET /api/soc/mail/stats']({ query: q, role: 'viewer', user: 'v.syn', ok: (b) => { out = { status: 200, body: b }; }, fail: (s, m) => { out = { status: s, error: m }; }, audit() {} }); return out; };
+  const Q = { range: '7', domains: 'corpgroup.test' };
+  const p1 = get(Q), p2 = get(Q); hold(); const [a, b] = await Promise.all([p1, p2]);
+  assert.equal(calls.filter((x) => x === 'ms_ex').length, 1, 'two callers at the same moment: one set of queries');
+  assert.equal(a.status, 200); assert.deepEqual(a.body.unavailable, ['spam']); assert.deepEqual(a.body.totals, { received_external: 120, sent_external: 80, internal: 300 }); assert.deepEqual(b.body.totals, a.body.totals);
+  t += 4 * 60000; await get(Q); assert.equal(calls.filter((x) => x === 'ms_ex').length, 1, 'kept for 5 minutes');
+  failTag = 'ms_ex'; t += 2 * 60000; const r = await get(Q);
+  assert.ok(r.status >= 500, 'without the Exchange check every figure would be wrong: an error, not a half answer');
+});

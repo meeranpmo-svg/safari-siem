@@ -18,6 +18,7 @@
  * GET {P}/db/oracle/connections/intel?instance=    operator (machine names, programs and database users - as the page)
  */
 const { wrap, HttpError } = require('../soc/routeutil');
+const { createMemo } = require('../soc/qmemo');
 
 const H = 3600000, DAY = 86400000;
 const r1 = (x) => Math.round(x * 10) / 10;
@@ -27,7 +28,7 @@ const hourOf = (t) => new Date(t + 3 * H).getUTCHours(), dayOf = (t) => new Date
 const keyOf = (a) => [a.service, a.machine, a.program, a.db_user].join('|');
 
 /* pure: the current view (connections.js) + hourly history rows [{k, h (ms, hour start), s (max sessions), idle}] -> intelligence */
-function analyse({ view, history = [], now = Date.now() }) {
+function analyse({ view, history = [], now = Date.now(), historyUnavailable = false }) {
   const t = now, today = dayOf(t), hr = hourOf(t), apps = (view && view.applications) || [];
   const byKey = new Map(); for (const r of history) { const k = r.k; (byKey.get(k) || byKey.set(k, []).get(k)).push({ t: r.h, s: Number(r.s) || 0, idle: r.idle == null ? null : Number(r.idle) }); }
   const out = [];
@@ -38,7 +39,8 @@ function analyse({ view, history = [], now = Date.now() }) {
     const base = atHour.length >= 3 ? { median: r1(median(atHour.map((p) => p.s))), p90: r1(pct(atHour.map((p) => p.s), 0.9)), days: daysAtHour } : null;
     const r = { key: k, service: a.service, machine: a.machine, program: a.program, db_user: a.db_user, state: a.state, sessions: a.sessions, max_idle_s: a.max_idle_s, baseline: base, verdicts: [] };
     const V = (verdict, severity, why) => r.verdicts.push({ verdict, severity, why });
-    if (!H0.length || (allDays === 0 && earlier.length === 0)) { if (!H0.some((p) => dayOf(p.t) !== today)) V('new', 'medium', 'never seen in the 14 days before today - confirm this client is expected (a new server, or another program using ' + a.db_user + ')'); }
+    // NEW rests on the history: when it could not be read, no client is called new (it would be every client)
+    if (!historyUnavailable && (!H0.length || (allDays === 0 && earlier.length === 0))) { if (!H0.some((p) => dayOf(p.t) !== today)) V('new', 'medium', 'never seen in the 14 days before today - confirm this client is expected (a new server, or another program using ' + a.db_user + ')'); }
     if (a.state === 'dropped' && base && daysAtHour >= 3 && base.median > 0) V('missing', 'high', 'usually connected at ' + String(hr).padStart(2, '0') + ':00 (' + daysAtHour + ' days, about ' + base.median + ' sessions) - no session now');
     const last12 = H0.filter((p) => t - p.t <= 12 * H);
     if (a.state === 'connected' && last12.length >= 6) {
@@ -80,12 +82,23 @@ function register(api, deps, P) {
   const C = deps.dbConnections; if (!C || !deps.ch) return null;
   const db = (deps.config && deps.config.clickhouse && deps.config.clickhouse.database) || 'siem';
   const hist = (inst) => deps.ch.query(`/*q:cn_hist*/ SELECT fields['key'] AS k, toUnixTimestamp64Milli(toStartOfHour(ts)) AS h, max(toFloat64OrZero(fields['sessions'])) AS s, max(toFloat64OrNull(fields['max_idle_s'])) AS idle
-    FROM ${db}.events WHERE ts >= now64(3) - INTERVAL 14 DAY AND has(tags, 'db-health') AND action = 'app-session' AND upper(fields['instance']) = {inst:String} GROUP BY k, h ORDER BY h LIMIT 200000`, { inst: { type: 'String', value: inst } }, { readonly: true, timeout_ms: 30000 });
+    FROM ${db}.events WHERE ts >= now64(3) - INTERVAL 14 DAY AND has(tags, 'db-health') AND action = 'app-session' AND upper(fields['instance']) = {inst:String} GROUP BY k, h ORDER BY h LIMIT 200000`, { inst: { type: 'String', value: inst } },
+    { readonly: true, timeout_ms: 30000, settings: { max_execution_time: 25 } });
+  // the 14-day history moves by the hour: one read per instance for 5 minutes, simultaneous callers share it (from the field: every
+  // open Application Connections page re-scanned 14 days of events on each refresh)
+  const histMemo = createMemo({ ttl: 300000, max: 50, now: deps.now });
   api.route('GET', `${P}/db/oracle/connections/intel`, wrap(deps, 'operator', async (ctx) => {
     const inst = String((ctx.query || {}).instance || '').toUpperCase();
     if (!/^[A-Z][A-Z0-9_$#.]{0,63}$/.test(inst)) throw new HttpError(400, 'instance must be an Oracle instance / DB_UNIQUE_NAME');
-    const [view, history] = await Promise.all([C.view(inst), hist(inst)]);
-    return ctx.ok(analyse({ view, history: (history || []).map((r) => ({ k: r.k, h: Number(r.h), s: Number(r.s), idle: r.idle })), now: (deps.now || Date.now)() }));
+    // the history failing leaves the live view answering (said so: history_unavailable); the view failing is an error, as before
+    const histP = histMemo.get(inst, () => hist(inst)).then((rows) => ({ rows }), (e) => {
+      if (deps.log && deps.log.every) deps.log.every('conn-intel.hist', 300000, 'warn', 'connections intel: 14-day history unavailable', { instance: inst, err: String((e && e.message) || e).slice(0, 160) });
+      return { rows: [], failed: true };
+    });
+    const view = await C.view(inst), h = await histP, historyUnavailable = !!h.failed;
+    const r = analyse({ view, history: h.rows.map((x) => ({ k: x.k, h: Number(x.h), s: Number(x.s), idle: x.idle })), now: (deps.now || Date.now)(), historyUnavailable });
+    if (historyUnavailable) { r.history_unavailable = true; r.unavailable = ['history']; }
+    return ctx.ok(r);
   }));
   return true;
 }

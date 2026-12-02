@@ -26,6 +26,7 @@ const ZYB_ORG = require('../util/brand');
 const path = require('node:path');
 const { body: check } = require('../util/check');
 const { wrap, audit, prefixOf, HttpError } = require('./routeutil');
+const { createMemo, panels } = require('./qmemo');
 const G = require('../util/ai-guard');
 
 const WINDOWS = { 1: 300000, 24: 3600000, 168: 21600000 };
@@ -65,20 +66,21 @@ async function model(ch, db, o, canName) {
   const q = (tag, sql) => ch.query(`/*q:${tag}*/ ` + sql, p, { readonly: true, timeout_ms: 30000 });
   const src = await q('bw_src', `SELECT src_type AS s, count() AS n, max(ts) AS last FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({s7:Int64}) AND category = 'web' GROUP BY s ORDER BY n DESC LIMIT 10`);
   if (!src.length) return { configured: false, sources: [], note: 'No web-filter log has reached the SIEM in 7 days. Send the firewall\'s web-filter / URL logs to the SIEM (FortiGate: log webfilter events to the syslog server; Palo Alto: forward URL filtering logs) - the monitor fills by itself once they arrive.' };
-  const [tot, series, sites, cats, risky, newSites, tail, users, spikes, apps, appUsers, devs] = await Promise.all([
-    q('bw_tot', `SELECT count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(user) AS users, uniqExact(src_ip) AS devices, uniqExact(${HOST}) AS sites, countIf(ts >= fromUnixTimestamp64Milli({r5:Int64})) AS last5 FROM ${T} WHERE ${W}`),
-    q('bw_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {f:Int64}, {b:Int64}) AS k, countIf(NOT ${BLOCKED}) AS ok, countIf(${BLOCKED}) AS blk FROM ${T} WHERE ${W} GROUP BY k ORDER BY k`),
-    q('bw_sites', `SELECT ${HOST} AS site, count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(${WHO}) AS u, any(${CAT}) AS cat FROM ${T} WHERE ${W} GROUP BY site ORDER BY n DESC LIMIT 25`),
-    q('bw_cats', `SELECT ${CAT} AS cat, count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(${WHO}) AS u FROM ${T} WHERE ${W} GROUP BY cat ORDER BY n DESC LIMIT 25`),
-    q('bw_risky', `SELECT ${CAT} AS cat, ${HOST} AS site, countIf(${BLOCKED}) AS blk, countIf(NOT ${BLOCKED}) AS ok, uniqExact(${WHO}) AS u FROM ${T} WHERE ${W} AND match(lower(${CAT}), {rx:String}) GROUP BY cat, site ORDER BY ok DESC, blk DESC LIMIT 40`),
-    q('bw_new', `SELECT ${HOST} AS site, min(ts) AS first, count() AS n, uniqExact(${WHO}) AS u, any(${CAT}) AS cat FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({w7:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND ${F} GROUP BY site HAVING first >= fromUnixTimestamp64Milli({f:Int64}) ORDER BY u DESC, n DESC LIMIT 30`),
-    q('bw_tail', `SELECT ts, ${WHO} AS who, ${HOST} AS site, ${CAT} AS cat, ${BLOCKED} AS blocked, src_type AS s FROM ${T} WHERE ${W} ORDER BY ts DESC LIMIT 40`),
-    canName ? q('bw_users', `SELECT ${WHO} AS who, count() AS n, countIf(${BLOCKED}) AS blk, countIf(match(lower(${CAT}), {rx:String})) AS risky, uniqExact(${HOST}) AS sites FROM ${T} WHERE ${W} GROUP BY who ORDER BY n DESC LIMIT 25`) : Promise.resolve([]),
-    canName ? q('bw_spike', `SELECT ${WHO} AS who, toUnixTimestamp(toStartOfHour(ts)) AS h, count() AS n FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({s7:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND ${F} GROUP BY who, h LIMIT 200000`) : Promise.resolve([]),
-    q('bw_apps', `SELECT fields['app'] AS app, any(fields['appcat']) AS cat, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes, uniqExact(${WHO}) AS u FROM ${T} WHERE ${AW} GROUP BY app ORDER BY n DESC LIMIT 25`),
-    canName && o.app ? q('bw_appusers', `SELECT ${WHO} AS who, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes FROM ${T} WHERE ${AW} GROUP BY who ORDER BY n DESC LIMIT 25`) : Promise.resolve([]),
-    q('bw_devs', `SELECT host AS dev, count() AS n, countIf(${BLOCKED}) AS blk, countIf(match(lower(${CAT}), {rx:String}) AND NOT ${BLOCKED}) AS gap, uniqExact(${WHO}) AS u, max(ts) AS last FROM ${T} WHERE ${W} GROUP BY dev ORDER BY n DESC LIMIT 50`),
+  const PN0 = await panels([
+    ['tot', q('bw_tot', `SELECT count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(user) AS users, uniqExact(src_ip) AS devices, uniqExact(${HOST}) AS sites, countIf(ts >= fromUnixTimestamp64Milli({r5:Int64})) AS last5 FROM ${T} WHERE ${W}`)],
+    ['series', q('bw_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {f:Int64}, {b:Int64}) AS k, countIf(NOT ${BLOCKED}) AS ok, countIf(${BLOCKED}) AS blk FROM ${T} WHERE ${W} GROUP BY k ORDER BY k`)],
+    ['sites', q('bw_sites', `SELECT ${HOST} AS site, count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(${WHO}) AS u, any(${CAT}) AS cat FROM ${T} WHERE ${W} GROUP BY site ORDER BY n DESC LIMIT 25`)],
+    ['cats', q('bw_cats', `SELECT ${CAT} AS cat, count() AS n, countIf(${BLOCKED}) AS blk, uniqExact(${WHO}) AS u FROM ${T} WHERE ${W} GROUP BY cat ORDER BY n DESC LIMIT 25`)],
+    ['risky', q('bw_risky', `SELECT ${CAT} AS cat, ${HOST} AS site, countIf(${BLOCKED}) AS blk, countIf(NOT ${BLOCKED}) AS ok, uniqExact(${WHO}) AS u FROM ${T} WHERE ${W} AND match(lower(${CAT}), {rx:String}) GROUP BY cat, site ORDER BY ok DESC, blk DESC LIMIT 40`)],
+    ['newSites', q('bw_new', `SELECT ${HOST} AS site, min(ts) AS first, count() AS n, uniqExact(${WHO}) AS u, any(${CAT}) AS cat FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({w7:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND ${F} GROUP BY site HAVING first >= fromUnixTimestamp64Milli({f:Int64}) ORDER BY u DESC, n DESC LIMIT 30`)],
+    ['tail', q('bw_tail', `SELECT ts, ${WHO} AS who, ${HOST} AS site, ${CAT} AS cat, ${BLOCKED} AS blocked, src_type AS s FROM ${T} WHERE ${W} ORDER BY ts DESC LIMIT 40`)],
+    ['users', canName ? q('bw_users', `SELECT ${WHO} AS who, count() AS n, countIf(${BLOCKED}) AS blk, countIf(match(lower(${CAT}), {rx:String})) AS risky, uniqExact(${HOST}) AS sites FROM ${T} WHERE ${W} GROUP BY who ORDER BY n DESC LIMIT 25`) : null],
+    ['spikes', canName ? q('bw_spike', `SELECT ${WHO} AS who, toUnixTimestamp(toStartOfHour(ts)) AS h, count() AS n FROM ${T} WHERE ts >= fromUnixTimestamp64Milli({s7:Int64}) AND ts < fromUnixTimestamp64Milli({t:Int64}) AND ${F} GROUP BY who, h LIMIT 200000`) : null],
+    ['apps', q('bw_apps', `SELECT fields['app'] AS app, any(fields['appcat']) AS cat, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes, uniqExact(${WHO}) AS u FROM ${T} WHERE ${AW} GROUP BY app ORDER BY n DESC LIMIT 25`)],
+    ['appUsers', canName && o.app ? q('bw_appusers', `SELECT ${WHO} AS who, count() AS n, countIf(${ABLK}) AS blk, sum(${BYTES}) AS bytes FROM ${T} WHERE ${AW} GROUP BY who ORDER BY n DESC LIMIT 25`) : null],
+    ['devs', q('bw_devs', `SELECT host AS dev, count() AS n, countIf(${BLOCKED}) AS blk, countIf(match(lower(${CAT}), {rx:String}) AND NOT ${BLOCKED}) AS gap, uniqExact(${WHO}) AS u, max(ts) AS last FROM ${T} WHERE ${W} GROUP BY dev ORDER BY n DESC LIMIT 50`)],
   ]);
+  const [tot, series, sites, cats, risky, newSites, tail, users, spikes, apps, appUsers, devs] = ['tot', 'series', 'sites', 'cats', 'risky', 'newSites', 'tail', 'users', 'spikes', 'apps', 'appUsers', 'devs'].map((k) => (PN0.values[k] || []));   // a failed or skipped panel: empty (a failure is listed in PN0.unavailable)
   const t = tot[0] || {}, n = num(t.n), byK = new Map(series.map((x) => [num(x.k), x])), buckets = Math.ceil((o.to - o.from) / o.bucket), S = [];
   for (let i = 0; i < buckets; i++) { const x = byK.get(i) || {}; S.push({ t: o.from + i * o.bucket, allowed: num(x.ok), blocked: num(x.blk) }); }
   // unusual users: last full hour vs the user's own 7-day hourly mean (hours with no request count as zero)
@@ -102,6 +104,7 @@ async function model(ch, db, o, canName) {
     series: S,
     sites: sites.map((x) => ({ site: x.site || '(no host)', requests: num(x.n), blocked: num(x.blk), users: num(x.u), category: x.cat || null, risky: RISKY_JS.test(x.cat || '') })),
     categories: cats.map((x) => ({ category: x.cat || '(not classified)', requests: num(x.n), blocked: num(x.blk), users: num(x.u), risky: RISKY_JS.test(x.cat || '') })),
+    unavailable: PN0.unavailable,
     risky: { allowed: rk.reduce((a, x) => a + x.allowed, 0), blocked: rk.reduce((a, x) => a + x.blocked, 0), rows: rk, gaps: rk.filter((x) => x.allowed > 0) },
     first_seen: newSites.map((x) => ({ site: x.site, first: x.first, requests: num(x.n), users: num(x.u), category: x.cat || null, risky: RISKY_JS.test(x.cat || '') })),
     unusual: canName ? unusual.slice(0, 20) : { hidden: true },
@@ -175,10 +178,13 @@ function register(api, deps) {
   const now = deps.now || Date.now;
   const A = deps.browsingAnalyst || createAnalyst({ config: deps.config, log: deps.log, sdk: deps.anthropicSdk });
   const named = (ctx) => (RANK[String(ctx.role || '').toLowerCase()] || 0) >= RANK.operator;
+  // a live page polled by every open browser: one answer per filter (and naming level) for 15 s, simultaneous callers share it
+  const memo = createMemo({ ttl: 15000, max: 200, now });
   // counts for any signed-in role; user names and device IPs only for operators and above (PDPL), every named view audited
   api.route('GET', `${P}/web/browsing`, wrap(deps, null, async (ctx) => {
     const canName = named(ctx), o = options(ctx.query || {}, now(), canName);
-    const r = await model(ch, db, o, canName); r.ai = A.status();
+    const key = [o.hours, o.cat || '', o.site || '', o.user || '', o.app || '', canName ? 1 : 0].join('|');
+    const r = Object.assign({}, await memo.get(key, () => model(ch, db, o, canName))); r.ai = A.status();
     audit(ctx, 'web.browsing.view', o.user || o.site || o.app || o.cat || 'all', { hours: o.hours, named: canName, user_filter: !!o.user, app: o.app || null });
     return ctx.ok(r);
   }));

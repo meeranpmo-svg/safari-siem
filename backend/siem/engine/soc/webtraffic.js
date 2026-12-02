@@ -15,6 +15,7 @@
  * otherwise latency is "not in the log format", never 0. Every value is a parameter; audited.
  */
 const { wrap, audit, prefixOf, HttpError } = require('./routeutil');
+const { createMemo, panels } = require('./qmemo');
 
 const HOURS = { 24: 900000, 168: 3600000, 720: 21600000 };
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -37,18 +38,19 @@ async function traffic(ch, db, o, canSeeIps) {
   const q = (tag, sql) => ch.query(`/*q:${tag}*/ ` + sql, p, { readonly: true, timeout_ms: 30000 });
   const sites = await q('wt_sites', `SELECT ${SITE} AS site, count() AS n FROM ${T} WHERE ${W} GROUP BY site ORDER BY n DESC LIMIT 30`);
   if (!o.site) return { sites: sites.map((r) => ({ site: r.site, requests: num(r.n) })), site: null };
-  const [tot, rt, series, pages, errs, codes, ips, vis] = await Promise.all([
-    q('wt_tot', `SELECT count() AS n, uniqExact(src_ip) AS u, uniqExactIf(src_ip, ts >= fromUnixTimestamp64Milli({rt5:Int64})) AS now5, sum(toUInt64OrZero(fields['bytes'])) AS by,
-      countIf(http_status < 300) AS s2, countIf(http_status >= 300 AND http_status < 400) AS s3, countIf(http_status >= 400 AND http_status < 500) AS s4, countIf(http_status >= 500) AS s5 FROM ${T} WHERE ${WS}`),
-    q('wt_rt', `SELECT count() AS n, quantile(0.5)(${RT}) AS p50, quantile(0.95)(${RT}) AS p95, max(${RT}) AS mx FROM ${T} WHERE ${WS} AND ${RT} IS NOT NULL`),
-    q('wt_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {f:Int64}, {b:Int64}) AS k, countIf(http_status < 300) AS s2, countIf(http_status >= 300 AND http_status < 400) AS s3,
-      countIf(http_status >= 400 AND http_status < 500) AS s4, countIf(http_status >= 500) AS s5, sum(toUInt64OrZero(fields['bytes'])) AS by, quantile(0.95)(${RT}) AS p95 FROM ${T} WHERE ${WS} GROUP BY k ORDER BY k`),
-    q('wt_pages', `SELECT ${PATH} AS pth, count() AS n, countIf(http_status >= 500) AS e5, uniqExact(src_ip) AS u FROM ${T} WHERE ${WS} GROUP BY pth ORDER BY n DESC LIMIT 10`),
-    q('wt_errs', `SELECT ${PATH} AS pth, countIf(http_status >= 400 AND http_status < 500) AS e4, countIf(http_status >= 500) AS e5, groupUniqArray(4)(toString(http_status)) AS cs FROM ${T} WHERE ${WS} AND http_status >= 400 GROUP BY pth ORDER BY (e4 + e5) DESC LIMIT 10`),
-    q('wt_codes', `SELECT toString(http_status) AS c, count() AS n FROM ${T} WHERE ${WS} GROUP BY c ORDER BY n DESC LIMIT 20`),
-    canSeeIps ? q('wt_ips', `SELECT src_ip AS ip, countIf(http_status >= 400 AND http_status < 500) AS e4, countIf(http_status >= 500) AS e5, count() AS n FROM ${T} WHERE ${WS} AND http_status >= 400 AND src_ip != '' GROUP BY ip ORDER BY (e4 + e5) DESC LIMIT 10`) : Promise.resolve([]),
-    q('wt_vis', `SELECT src_ip AS ip, count() AS n FROM ${T} WHERE ${WS} AND src_ip != '' GROUP BY ip ORDER BY n DESC LIMIT 500`),
+  const PN0 = await panels([
+    ['tot', q('wt_tot', `SELECT count() AS n, uniqExact(src_ip) AS u, uniqExactIf(src_ip, ts >= fromUnixTimestamp64Milli({rt5:Int64})) AS now5, sum(toUInt64OrZero(fields['bytes'])) AS by,
+      countIf(http_status < 300) AS s2, countIf(http_status >= 300 AND http_status < 400) AS s3, countIf(http_status >= 400 AND http_status < 500) AS s4, countIf(http_status >= 500) AS s5 FROM ${T} WHERE ${WS}`)],
+    ['rt', q('wt_rt', `SELECT count() AS n, quantile(0.5)(${RT}) AS p50, quantile(0.95)(${RT}) AS p95, max(${RT}) AS mx FROM ${T} WHERE ${WS} AND ${RT} IS NOT NULL`)],
+    ['series', q('wt_series', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {f:Int64}, {b:Int64}) AS k, countIf(http_status < 300) AS s2, countIf(http_status >= 300 AND http_status < 400) AS s3,
+      countIf(http_status >= 400 AND http_status < 500) AS s4, countIf(http_status >= 500) AS s5, sum(toUInt64OrZero(fields['bytes'])) AS by, quantile(0.95)(${RT}) AS p95 FROM ${T} WHERE ${WS} GROUP BY k ORDER BY k`)],
+    ['pages', q('wt_pages', `SELECT ${PATH} AS pth, count() AS n, countIf(http_status >= 500) AS e5, uniqExact(src_ip) AS u FROM ${T} WHERE ${WS} GROUP BY pth ORDER BY n DESC LIMIT 10`)],
+    ['errs', q('wt_errs', `SELECT ${PATH} AS pth, countIf(http_status >= 400 AND http_status < 500) AS e4, countIf(http_status >= 500) AS e5, groupUniqArray(4)(toString(http_status)) AS cs FROM ${T} WHERE ${WS} AND http_status >= 400 GROUP BY pth ORDER BY (e4 + e5) DESC LIMIT 10`)],
+    ['codes', q('wt_codes', `SELECT toString(http_status) AS c, count() AS n FROM ${T} WHERE ${WS} GROUP BY c ORDER BY n DESC LIMIT 20`)],
+    ['ips', canSeeIps ? q('wt_ips', `SELECT src_ip AS ip, countIf(http_status >= 400 AND http_status < 500) AS e4, countIf(http_status >= 500) AS e5, count() AS n FROM ${T} WHERE ${WS} AND http_status >= 400 AND src_ip != '' GROUP BY ip ORDER BY (e4 + e5) DESC LIMIT 10`) : null],
+    ['vis', q('wt_vis', `SELECT src_ip AS ip, count() AS n FROM ${T} WHERE ${WS} AND src_ip != '' GROUP BY ip ORDER BY n DESC LIMIT 500`)],
   ]);
+  const [tot, rt, series, pages, errs, codes, ips, vis] = ['tot', 'rt', 'series', 'pages', 'errs', 'codes', 'ips', 'vis'].map((x) => (PN0.values[x] || []));   // a failed or skipped panel: empty (a failure is listed in PN0.unavailable)
   // countries as the firewall logged each client IP (its traffic log carries the country it resolved)
   const ipList = [...new Set(vis.map((r) => r.ip).concat(ips.map((r) => r.ip)))].slice(0, 600);
   let geo = [];
@@ -72,6 +74,7 @@ async function traffic(ch, db, o, canSeeIps) {
     error_paths: errs.map((x) => ({ path: x.pth || '/', e4: num(x.e4), e5: num(x.e5), codes: x.cs || [] })), codes: codes.map((x) => ({ code: x.c, n: num(x.n) })),
     error_ips: canSeeIps ? ips.map((x) => ({ ip: x.ip, e4: num(x.e4), e5: num(x.e5), requests: num(x.n), country: C.get(x.ip) || null })) : null,
     countries: Object.values(byC).sort((a, b) => b.visitors - a.visitors), not_seen_by_firewall: { visitors: unseen, requests: unseenReq },
+    unavailable: PN0.unavailable,
     note: (latency ? '' : 'Request time is not in this web server\'s log format - add $request_time to the nginx log_format to see latency. ') + 'Countries are as the firewall logged each client IP; visitors the firewall did not log are counted separately, not guessed.',
   };
 }
@@ -81,11 +84,13 @@ function register(api, deps) {
   const db = (deps.config && deps.config.clickhouse && deps.config.clickhouse.database) || 'siem';
   const now = deps.now || Date.now;
   const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
+  // one answer per site / window / IP visibility for 60 s; simultaneous callers share one set of queries
+  const memo = createMemo({ ttl: 60000, max: 200, now });
   // aggregates for any signed-in role; the client IP list only for operators and above
   api.route('GET', `${P}/web/traffic`, wrap(deps, null, async (ctx) => {
     const o = options(ctx.query || {}, now());
     const ipsOk = (RANK[String(ctx.role || '').toLowerCase()] || 0) >= RANK.operator;
-    const r = await traffic(ch, db, o, ipsOk);
+    const r = await memo.get([o.site || '', o.hours, ipsOk ? 1 : 0].join('|'), () => traffic(ch, db, o, ipsOk));
     audit(ctx, 'web.traffic.view', o.site || 'sites', { hours: o.hours, ips: ipsOk && !!o.site });
     return ctx.ok(r);
   }));

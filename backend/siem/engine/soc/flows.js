@@ -19,6 +19,7 @@
  * Every view is written to the audit trail. Read-only: nothing is changed anywhere.
  */
 const { wrap, audit, prefixOf, HttpError } = require('./routeutil');
+const { createMemo, panels } = require('./qmemo');
 
 const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
 const RANGES = { 15: 30, 60: 60, 1440: 48, 10080: 84 };   // minutes → histogram buckets
@@ -156,20 +157,23 @@ async function summary(ch, db, o, withAddresses) {
   const prev = whereOf(Object.assign({}, o, { from: o.from - (o.to - o.from), to: o.to }));
   const q = (tag, sql, params) => ch.query(`/*q:${tag}*/ ` + sql, params || base.params, { readonly: true });
   const step = { step: { type: 'Int64', value: o.step } };
-  const [hist, ctry, zs, zd, ports, apps, fws, talk, conv, devPort, devC, devApp] = await Promise.all([
-    q('hist', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {step:Int64}) AS b, ${X.allow} AS a, ${X.deny} AS d, sum(${X.bytes}) AS by FROM ${T} WHERE ${base.w} GROUP BY b ORDER BY b`, Object.assign({}, base.params, step)),
-    q('countries', `SELECT ${ctryOf(o.dir)} AS c, ${X.allow} AS a, ${X.deny} AS d, sum(${X.bytes}) AS by FROM ${T} WHERE ${dirW.w} GROUP BY c ORDER BY a + d DESC LIMIT 80`, dirW.params),
-    q('zsrc', `SELECT ${X.zs} AS z, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${base.w} AND ${X.zs} != '' GROUP BY z ORDER BY a + d DESC LIMIT 12`),
-    q('zdst', `SELECT ${X.zd} AS z, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${base.w} AND ${X.zd} != '' GROUP BY z ORDER BY a + d DESC LIMIT 12`),
-    q('ports', `SELECT action, proto, dst_port AS port, count() AS n FROM ${T} WHERE ${base.w} GROUP BY action, proto, port ORDER BY n DESC LIMIT 60`),
-    q('apps', `SELECT action, ${X.app} AS app, count() AS n FROM ${T} WHERE ${base.w} AND ${X.app} != '' GROUP BY action, app ORDER BY n DESC LIMIT 40`),
-    q('firewalls', `SELECT host, any(src_type) AS src_type, count() AS n, toUnixTimestamp64Milli(max(ts)) AS last FROM ${T} WHERE ts >= now() - INTERVAL 1 DAY AND category = 'network' AND action IN ('allowed', 'blocked') AND host != '' GROUP BY host ORDER BY n DESC LIMIT 50`, {}),
-    withAddresses ? q('talkers', `SELECT src_ip, any(${ctryOf(o.dir)}) AS c, dst_ip, proto, dst_port AS port, any(${X.app}) AS app, count() AS flows, ${X.deny} AS deny, sum(${X.bytes}) AS by FROM ${T} WHERE ${dirW.w} GROUP BY src_ip, dst_ip, proto, port ORDER BY flows DESC LIMIT 10`, dirW.params) : null,
-    withAddresses ? q('conv', `SELECT src_ip, host AS fw, ${X.app} AS app, dst_ip, count() AS flows, sum(${X.bytes}) AS by FROM ${T} WHERE ${base.w} GROUP BY src_ip, fw, app, dst_ip ORDER BY by DESC, flows DESC LIMIT 12`) : null,
-    q('dev_port', `SELECT ts >= fromUnixTimestamp64Milli({cur:Int64}) AS cur, toString(dst_port) AS v, count() AS n FROM ${T} WHERE ${prev.w} GROUP BY cur, v`, Object.assign({}, prev.params, { cur: { type: 'Int64', value: o.from } })),
-    q('dev_country', `SELECT ts >= fromUnixTimestamp64Milli({cur:Int64}) AS cur, ${ctryOf(o.dir)} AS v, count() AS n FROM ${T} WHERE ${prev.w} AND ${DIR[o.dir]} AND ${ctryOf(o.dir)} != '' GROUP BY cur, v`, Object.assign({}, prev.params, { cur: { type: 'Int64', value: o.from } })),
-    q('dev_app', `SELECT ts >= fromUnixTimestamp64Milli({cur:Int64}) AS cur, ${X.app} AS v, count() AS n FROM ${T} WHERE ${prev.w} AND ${X.app} != '' GROUP BY cur, v`, Object.assign({}, prev.params, { cur: { type: 'Int64', value: o.from } })),
+  const PN = await panels([
+    ['hist', q('hist', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {step:Int64}) AS b, ${X.allow} AS a, ${X.deny} AS d, sum(${X.bytes}) AS by FROM ${T} WHERE ${base.w} GROUP BY b ORDER BY b`, Object.assign({}, base.params, step))],
+    ['countries', q('countries', `SELECT ${ctryOf(o.dir)} AS c, ${X.allow} AS a, ${X.deny} AS d, sum(${X.bytes}) AS by FROM ${T} WHERE ${dirW.w} GROUP BY c ORDER BY a + d DESC LIMIT 80`, dirW.params)],
+    ['zsrc', q('zsrc', `SELECT ${X.zs} AS z, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${base.w} AND ${X.zs} != '' GROUP BY z ORDER BY a + d DESC LIMIT 12`)],
+    ['zdst', q('zdst', `SELECT ${X.zd} AS z, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${base.w} AND ${X.zd} != '' GROUP BY z ORDER BY a + d DESC LIMIT 12`)],
+    ['ports', q('ports', `SELECT action, proto, dst_port AS port, count() AS n FROM ${T} WHERE ${base.w} GROUP BY action, proto, port ORDER BY n DESC LIMIT 60`)],
+    ['apps', q('apps', `SELECT action, ${X.app} AS app, count() AS n FROM ${T} WHERE ${base.w} AND ${X.app} != '' GROUP BY action, app ORDER BY n DESC LIMIT 40`)],
+    ['firewalls', q('firewalls', `SELECT host, any(src_type) AS src_type, count() AS n, toUnixTimestamp64Milli(max(ts)) AS last FROM ${T} WHERE ts >= now() - INTERVAL 1 DAY AND category = 'network' AND action IN ('allowed', 'blocked') AND host != '' GROUP BY host ORDER BY n DESC LIMIT 50`, {})],
+    ['talkers', withAddresses ? q('talkers', `SELECT src_ip, any(${ctryOf(o.dir)}) AS c, dst_ip, proto, dst_port AS port, any(${X.app}) AS app, count() AS flows, ${X.deny} AS deny, sum(${X.bytes}) AS by FROM ${T} WHERE ${dirW.w} GROUP BY src_ip, dst_ip, proto, port ORDER BY flows DESC LIMIT 10`, dirW.params) : null],
+    ['conv', withAddresses ? q('conv', `SELECT src_ip, host AS fw, ${X.app} AS app, dst_ip, count() AS flows, sum(${X.bytes}) AS by FROM ${T} WHERE ${base.w} GROUP BY src_ip, fw, app, dst_ip ORDER BY by DESC, flows DESC LIMIT 12`) : null],
+    ['dev_port', q('dev_port', `SELECT ts >= fromUnixTimestamp64Milli({cur:Int64}) AS cur, toString(dst_port) AS v, count() AS n FROM ${T} WHERE ${prev.w} GROUP BY cur, v`, Object.assign({}, prev.params, { cur: { type: 'Int64', value: o.from } }))],
+    ['dev_country', q('dev_country', `SELECT ts >= fromUnixTimestamp64Milli({cur:Int64}) AS cur, ${ctryOf(o.dir)} AS v, count() AS n FROM ${T} WHERE ${prev.w} AND ${DIR[o.dir]} AND ${ctryOf(o.dir)} != '' GROUP BY cur, v`, Object.assign({}, prev.params, { cur: { type: 'Int64', value: o.from } }))],
+    ['dev_app', q('dev_app', `SELECT ts >= fromUnixTimestamp64Milli({cur:Int64}) AS cur, ${X.app} AS v, count() AS n FROM ${T} WHERE ${prev.w} AND ${X.app} != '' GROUP BY cur, v`, Object.assign({}, prev.params, { cur: { type: 'Int64', value: o.from } }))],
   ]);
+  const V = PN.values, rows = (k) => V[k] || [];   // a failed panel: empty, listed in unavailable - the rest of the page answers
+  const hist = rows('hist'), ctry = rows('countries'), zs = rows('zsrc'), zd = rows('zdst'), ports = rows('ports'), apps = rows('apps'), fws = rows('firewalls'),
+    talk = V.talkers === undefined ? null : rows('talkers'), conv = V.conv === undefined ? null : rows('conv'), devPort = rows('dev_port'), devC = rows('dev_country'), devApp = rows('dev_app');
   const byB = new Map(hist.map((r) => [num(r.b), r]));
   const h = []; for (let i = 0; i < o.buckets; i++) { const r = byB.get(i) || {}; h.push({ i, t: o.from + i * o.step, allow: num(r.a), deny: num(r.d), bytes: num(r.by) }); }
   const total = h.reduce((n, x) => n + x.allow + x.deny, 0), denied = h.reduce((n, x) => n + x.deny, 0);
@@ -181,7 +185,7 @@ async function summary(ch, db, o, withAddresses) {
     return { label, rows: top.map(([v, n]) => ({ v, now: nc ? n / nc * 100 : 0, before: np ? (pre.get(v) || 0) / np * 100 : null })), previous_flows: np };
   }
   return {
-    connected: fws.length > 0, range: o.range, from: o.from, to: o.to, step_ms: o.step, dir: o.dir, fw: o.fw || 'all',
+    connected: fws.length > 0 || (PN.unavailable.includes('firewalls') && total > 0), range: o.range, from: o.from, to: o.to, step_ms: o.step, dir: o.dir, fw: o.fw || 'all',
     firewalls: fws.map((r) => ({ host: r.host, src_type: r.src_type, flows_24h: num(r.n), last: num(r.last) || null })),
     total, denied, bytes_reported: h.some((x) => x.bytes > 0),
     hist: h,
@@ -192,7 +196,7 @@ async function summary(ch, db, o, withAddresses) {
     talkers: talk ? talk.map((r) => ({ src: r.src_ip, country: r.c || '', dst: r.dst_ip, svc: svc(r.proto, num(r.port), r.app), flows: num(r.flows), deny: num(r.deny), bytes: num(r.by) })) : null,
     conv: conv ? conv.map((r) => ({ src: r.src_ip, fw: r.fw || '', app: r.app || '(no app)', dst: r.dst_ip, flows: num(r.flows), bytes: num(r.by) })) : null,
     dev: [dev(devPort, 'Destination port'), dev(devC, o.dir === 'in' ? 'Source country (inbound)' : 'Destination country (outbound)'), dev(devApp, 'Application')],
-    addresses_included: !!withAddresses,
+    addresses_included: !!withAddresses, unavailable: PN.unavailable,
   };
 }
 
@@ -240,18 +244,19 @@ async function mailGeo(ch, db, o, withAddresses) {
   const T = `${db}.events`, inW = whereOf(o, `${DIR.in} AND ${MAILP}`), outW = whereOf(o, `${DIR.out} AND ${MAILP}`), allW = whereOf(o, MAILP);
   const q = (tag, sql, params) => ch.query(`/*q:${tag}*/ ` + sql, params, { readonly: true });
   const step = { step: { type: 'Int64', value: o.step } };
-  const [hist, cin, cout, fws, srcs] = await Promise.all([
-    q('mail_hist', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {step:Int64}) AS b, countIf(${DIR.in}) AS i, countIf(${DIR.out}) AS o, ${X.deny} AS d FROM ${T} WHERE ${allW.w} GROUP BY b ORDER BY b`, Object.assign({}, allW.params, step)),
-    q('mail_in', `SELECT ${X.srcC} AS c, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${inW.w} GROUP BY c ORDER BY a + d DESC LIMIT 80`, inW.params),
-    q('mail_out', `SELECT ${X.dstC} AS c, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${outW.w} GROUP BY c ORDER BY a + d DESC LIMIT 80`, outW.params),
-    q('mail_fw', `SELECT count() AS n FROM ${T} WHERE ts >= now() - INTERVAL 1 DAY AND category = 'network' AND action IN ('allowed', 'blocked')`, {}),
-    withAddresses ? q('mail_src', `SELECT src_ip, any(${X.srcC}) AS c, count() AS n, ${X.deny} AS d FROM ${T} WHERE ${inW.w} GROUP BY src_ip ORDER BY n DESC LIMIT 15`, inW.params) : null,
+  const PN = await panels([
+    ['mail_hist', q('mail_hist', `SELECT intDiv(toUnixTimestamp64Milli(ts) - {t_from:Int64}, {step:Int64}) AS b, countIf(${DIR.in}) AS i, countIf(${DIR.out}) AS o, ${X.deny} AS d FROM ${T} WHERE ${allW.w} GROUP BY b ORDER BY b`, Object.assign({}, allW.params, step))],
+    ['mail_in', q('mail_in', `SELECT ${X.srcC} AS c, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${inW.w} GROUP BY c ORDER BY a + d DESC LIMIT 80`, inW.params)],
+    ['mail_out', q('mail_out', `SELECT ${X.dstC} AS c, ${X.allow} AS a, ${X.deny} AS d FROM ${T} WHERE ${outW.w} GROUP BY c ORDER BY a + d DESC LIMIT 80`, outW.params)],
+    ['mail_fw', q('mail_fw', `SELECT count() AS n FROM ${T} WHERE ts >= now() - INTERVAL 1 DAY AND category = 'network' AND action IN ('allowed', 'blocked')`, {})],
+    ['mail_src', withAddresses ? q('mail_src', `SELECT src_ip, any(${X.srcC}) AS c, count() AS n, ${X.deny} AS d FROM ${T} WHERE ${inW.w} GROUP BY src_ip ORDER BY n DESC LIMIT 15`, inW.params) : null],
   ]);
+  const V = PN.values, rows = (k) => V[k] || [], hist = rows('mail_hist'), cin = rows('mail_in'), cout = rows('mail_out'), fws = rows('mail_fw'), srcs = V.mail_src === undefined ? null : rows('mail_src');
   const byB = new Map(hist.map((r) => [num(r.b), r])), h = [];
   for (let i = 0; i < o.buckets; i++) { const r = byB.get(i) || {}; h.push({ i, t: o.from + i * o.step, inbound: num(r.i), outbound: num(r.o), deny: num(r.d) }); }
   const ctry = (rows) => rows.map((r) => ({ name: String(r.c || ''), allow: num(r.a), deny: num(r.d) }));
   const sum = (rows) => rows.reduce((a, r) => ({ total: a.total + num(r.a) + num(r.d), denied: a.denied + num(r.d) }), { total: 0, denied: 0 });
-  return { connected: num((fws[0] || {}).n) > 0, range: o.range, from: o.from, to: o.to, step_ms: o.step, hist: h,
+  return { connected: num((fws[0] || {}).n) > 0 || (PN.unavailable.includes('mail_fw') && h.some((x) => x.inbound + x.outbound > 0)), unavailable: PN.unavailable, range: o.range, from: o.from, to: o.to, step_ms: o.step, hist: h,
     inbound: Object.assign(sum(cin), { countries: ctry(cin) }), outbound: Object.assign(sum(cout), { countries: ctry(cout) }),
     top_sources: srcs ? srcs.map((r) => ({ src: r.src_ip, country: r.c || '', n: num(r.n), deny: num(r.d) })) : null, addresses_included: !!withAddresses,
     note: 'SMTP sessions (TCP 25, 465, 587) through the firewalls, by country as the firewall reports it. A firewall that does not log allowed sessions shows only what it blocked.' };
@@ -262,16 +267,20 @@ function register(api, deps) {
   if (!ch || typeof ch.query !== 'function') throw new Error('network flows need deps.ch');
   const db = (deps.config && deps.config.clickhouse && deps.config.clickhouse.database) || 'siem';
   const now = deps.now || Date.now;
+  // from the field: a dozen aggregations over raw events per page load, for every visitor. One answer per view (range,
+  // direction, firewall, source, with or without addresses) is shared for 60 s and by callers at the same moment
+  const memo = createMemo({ ttl: 60000, max: 200, now }), nfMemo = createMemo({ ttl: 60000, max: 1, now });
+  const keyOf = (o, full) => [o.source, o.range, o.dir, o.fw || '', full ? 1 : 0].join('|');
   api.route('GET', `${P}/flows/summary`, wrap(deps, null, async (ctx) => {
     const o = options(ctx.query || {}, now()), full = (RANK[ctx.role] || 0) >= RANK.analyst;
-    const r = analyse(o.source === 'netflow' ? await netflowSummary(ch, db, o, full) : await summary(ch, db, o, full));
-    r.source = o.source; r.netflow_available = o.source === 'netflow' ? r.connected : await netflowAvailable(ch, db);
+    const r = Object.assign({}, await memo.get('sum|' + keyOf(o, full), async () => analyse(o.source === 'netflow' ? await netflowSummary(ch, db, o, full) : await summary(ch, db, o, full))));
+    r.source = o.source; r.netflow_available = o.source === 'netflow' ? r.connected : await nfMemo.get('nf', () => netflowAvailable(ch, db));
     audit(ctx, 'flows.view', o.fw || 'all', o.source === 'netflow' ? { range: o.range, dir: o.dir, addresses: full, source: 'netflow' } : { range: o.range, dir: o.dir, addresses: full });
     return ctx.ok(r);
   }));
   api.route('GET', `${P}/flows/mail`, wrap(deps, null, async (ctx) => {
     const o = options(ctx.query || {}, now()), full = (RANK[ctx.role] || 0) >= RANK.analyst;
-    const r = await mailGeo(ch, db, o, full);
+    const r = await memo.get('mail|' + keyOf(o, full), () => mailGeo(ch, db, o, full));
     audit(ctx, 'flows.mail.view', 'smtp', { range: o.range, addresses: full });
     return ctx.ok(r);
   }));

@@ -20,6 +20,7 @@ const ZYB_ORG = require('../util/brand');
 const G = require('../util/ai-guard');
 const SCH = require('../util/ai-schema');
 const path = require('node:path');
+const { createMemo } = require('../soc/qmemo');
 
 const DAY = 86400000, MODEL = 'claude-opus-5-5', MAX_STEPS = 6, MAX_RESULT = 50000;
 const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
@@ -145,16 +146,23 @@ function createNac({ inventory, poller, state, ch, config, log, now, sdk, eviden
     const portMacs = state.collection('portmap_macs').all().filter((m) => clock() - (m.last || 0) < 3 * DAY).map((m) => ({ mac: m.id, switch: names.get(m.device) || m.device, port: m.port, last: m.last }));
     return { nac, portMacs };
   }
+  // the 8-day hourly series scans every event for 802.1X / RADIUS words: one read for 10 minutes (the newest hour moves slowly),
+  // simultaneous page loads share it, a failure is not kept (the next load tries again). From the field: each NAC page load
+  // re-ran it, a dozen times a minute with a few pages open.
+  const authMemo = createMemo({ ttl: 600000, max: 1, now: clock });
   async function authSeries() {
     if (!ch) return null;
     try {
-      const rows = await ch.query(`/*q:nac_auth*/ SELECT toString(toStartOfHour(ts)) AS h, countIf(outcome IN ('success','allow','permit') OR match(message, '(?i)(auth(entication)? (succe|accept)|access-accept)')) AS ok,
+      return await authMemo.get('auth', () => authRead());
+    } catch (e) { L.warn && L.warn('nac auth series failed', { err: String(e.message).slice(0, 160) }); return null; }
+  }
+  async function authRead() {
+    const rows = await ch.query(`/*q:nac_auth*/ SELECT toString(toStartOfHour(ts)) AS h, countIf(outcome IN ('success','allow','permit') OR match(message, '(?i)(auth(entication)? (succe|accept)|access-accept)')) AS ok,
         countIf(outcome IN ('failure','fail','deny','reject') OR match(message, '(?i)(auth(entication)? fail|access-reject|reject)')) AS fail
         FROM ${db}.events WHERE ts >= now() - toIntervalDay(8)
           AND (src_type ILIKE '%genian%' OR src_type ILIKE '%nac%' OR src_type ILIKE '%radius%' OR match(message, '(?i)(dot1x|802\\.1x|\\bmab\\b|radius)'))
         GROUP BY h ORDER BY h`, {}, { readonly: true, timeout_ms: 15000, settings: { max_execution_time: 12 } });
-      return { rows };
-    } catch (e) { L.warn && L.warn('nac auth series failed', { err: String(e.message).slice(0, 160) }); return null; }
+    return { rows };
   }
   async function view(role) {
     const named = (RANK[role] || 0) >= RANK.analyst, s = sources();

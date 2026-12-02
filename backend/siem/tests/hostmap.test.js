@@ -37,3 +37,18 @@ test('reporting-hosts: every host that sent logs, last seen per host, hours clam
   const R2 = {}; H.register({ route: (m, p, h) => { R2[m + ' ' + p] = h; } }, { config: {}, log: { error() {} } });
   const o = {}; await R2['GET /api/soc/reporting-hosts']({ query: {}, ok() {}, fail(c) { o.s = c; } }); assert.equal(o.s, 503);
 });
+
+test('simultaneous callers share one read; a window asked in turn with another stays cached; hostmap cached per names', async () => {
+  let n = 0, hold, gate = new Promise((r) => { hold = r; }), t = Date.UTC(2026, 10, 1);
+  const ch = { query: async (sql) => { n++; await gate; if (/argMax\(s\.ip/.test(sql)) return [{ name: 'pc-1', ip: '10.0.0.9', seen: 's', via: 'kerberos' }]; if (/srcmac/.test(sql)) return []; return [{ host: 'srv-a', ip: '10.0.0.1', src_id: 'x', last_seen: 't', events: 3 }]; } };
+  const R = {}; H.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { ch, now: () => t, config: {}, log: { error() {} } });
+  const get = async (q) => { const o = {}; await R['GET /api/soc/reporting-hosts']({ query: q, ok(x) { o.s = 200; o.b = x; }, fail(c, m) { o.s = c; o.e = m; } }); return o; };
+  const a = get({ hours: '24' }), b = get({ hours: '24' }); hold(); await Promise.all([a, b]);
+  assert.equal(n, 1, 'two callers at the same moment: one scan');
+  await get({ hours: '168' }); await get({ hours: '24' }); await get({ hours: '168' }); assert.equal(n, 2, 'two windows in turn: each kept');
+  t += 61000; await get({ hours: '24' }); assert.equal(n, 3, 'refreshed after 60 s');
+  const post = async (b) => { const o = {}; await R['POST /api/soc/hostmap']({ body: b, ok(x) { o.s = 200; o.b = x; }, fail(c, m) { o.s = c; o.e = m; } }); return o; };
+  n = 0; const r1 = await post({ names: ['PC-1', 'pc-2'] }), r2 = await post({ names: ['pc-2', 'pc-1'] });
+  assert.equal(n, 2, 'lookup + MAC once; the same names in another order: cached'); assert.deepEqual(r2.b, r1.b); assert.equal(r1.b.hosts['pc-1'].ip, '10.0.0.9');
+  await post({ names: ['pc-1', 'pc-2'], days: 3 }); assert.equal(n, 4, 'another window is its own answer');
+});

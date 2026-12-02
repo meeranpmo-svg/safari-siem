@@ -25,7 +25,11 @@
 const net = require('node:net');
 const { HttpError, wrap, audit, body, prefixOf } = require('../soc/routeutil');
 const catalog = require('./catalog');
-const { collectAgg } = require('./state');
+const { collectAgg, EVER_DAYS } = require('./state');
+const { createMemo } = require('../soc/qmemo');
+// the lag read is bounded on ts (the table's sort key) as well as on receipt time: an event received in the last 15 minutes that is
+// more than 7 days old (a replayed backlog) is left out of the lag figures - it would say nothing about today's delivery
+const LAG_TS_DAYS = 7;
 const { StoreError, isPrivate } = require('./store');
 
 // minutes without an event before a source of this class counts as silent
@@ -87,18 +91,19 @@ function register(api, deps) {
     return p;
   }
 
-  let lagCache = null;
-  async function lagBySrc() {
-    if (lagCache && clock() - lagCache.at < 60000) return lagCache.v;
+  // the delivery lag per source (receipt time - event time, last 15 min): one read a minute, simultaneous callers share it; a failed
+  // read is kept for the minute too (shown as not measured) so a store that times out is not asked again on every load
+  const lagMemo = createMemo({ ttl: 60000, max: 1, now: clock });
+  const lagBySrc = () => lagMemo.get('lag', lagRead);
+  async function lagRead() {
     const out = new Map();
     if (deps.ch && typeof deps.ch.query === 'function') {
       try {
         const rows = await deps.ch.query(`SELECT src_id, quantile(0.5)(greatest(0, dateDiff('second', ts, rts))) AS p50, quantile(0.95)(greatest(0, dateDiff('second', ts, rts))) AS p95
-          FROM ${db}.events WHERE rts >= now() - INTERVAL 15 MINUTE GROUP BY src_id`, {}, { readonly: true, timeout_ms: 8000, settings: { max_execution_time: 8 } });
+          FROM ${db}.events WHERE ts >= now() - INTERVAL ${LAG_TS_DAYS} DAY AND rts >= now() - INTERVAL 15 MINUTE GROUP BY src_id`, {}, { readonly: true, timeout_ms: 8000, settings: { max_execution_time: 8 } });
         for (const r of rows || []) out.set(r.src_id, { p50: Math.round(Number(r.p50) || 0), p95: Math.round(Number(r.p95) || 0) });
       } catch (e) { /* lag is optional - shown as not measured */ }
     }
-    lagCache = { at: clock(), v: out };
     return out;
   }
 
@@ -122,7 +127,7 @@ function register(api, deps) {
     });
     // events arriving under an id that is not a configured source = the collectors' catch-all (unidentified senders)
     const unconfigured = [...live.values()].filter((l) => !(cfg.sources || []).some((s) => s && s.id === l.src_id)).map((l) => ({ src_id: l.src_id, collector: l.collector || '', last_seen: l.last_seen, eps_1h: l.eps_1h, events_since_start: l.events_since_start, hosts: l.hosts || [] }));
-    return { sources: rows, unconfigured, stats_available: ok, generated_at: new Date(now).toISOString() };
+    return { sources: rows, unconfigured, stats_available: ok, ever_days: EVER_DAYS, generated_at: new Date(now).toISOString() };
   }
 
   function siteFor(want) {
