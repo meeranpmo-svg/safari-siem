@@ -51,7 +51,10 @@
   function init() {
     if (FULL || !window.ZYB_NAV || !window.ZYB_NAV.length) return !!FULL;
     FULL = window.ZYB_NAV.map(function (a) { return Object.assign({}, a, { pages: a.pages.slice() }); });
-    FULL.forEach(function (a) { a.pages.forEach(function (p) { var k = p.h.replace(/\.html$/, ''); OF[p.h] = PAGE[k] || AREA[a.id] || null; AOF[p.h] = a.id; }); });
+    FULL.forEach(function (a) { a.pages.forEach(function (p) { var k = file(p.h).replace(/\.html$/, ''); OF[p.h] = PAGE[k] || AREA[a.id] || null; AOF[p.h] = a.id; }); });
+    // an entry that opens a view of a page (server-hardware.html?view=blades) also answers for the page itself, unless the page
+    // has its own entry: every lookup below goes by file name, and a page found nowhere would be open to every role and module
+    FULL.forEach(function (a) { a.pages.forEach(function (p) { var f = file(p.h); if (f !== p.h && !(f in AOF)) { OF[f] = OF[p.h]; AOF[f] = a.id; } }); });
     sectorPrune();
     return true;
   }
@@ -61,11 +64,11 @@
   function sectorPrune() {
     var O = window.ZYB_ORG || {}; if (O.frameworks_all || (!(O.modules_off || []).length && !(O.pages_off || []).length)) return;
     var offP = {}; (O.pages_off || []).forEach(function (k) { offP[k + '.html'] = 1; });
-    Object.keys(OF).forEach(function (h) { if (offP[h]) delete OF[h]; });
-    FULL.forEach(function (a) { a.pages = a.pages.filter(function (p) { return !offP[p.h]; }); });
+    Object.keys(OF).forEach(function (h) { if (offP[file(h)]) delete OF[h]; });
+    FULL.forEach(function (a) { a.pages = a.pages.filter(function (p) { return !offP[file(p.h)]; }); });
     var gone = {}; (O.modules_off || []).forEach(function (id) { gone[id] = 1; });
     CAT.forEach(function (m) { var o = m[5] || {}; if (o.core) { delete gone[m[0]]; return; } var had = false, left = false;
-      Object.keys(AOF).forEach(function (h) { var k = h.replace(/\.html$/, ''), mod = PAGE[k] || AREA[AOF[h]] || null; if (mod === m[0]) { had = true; if (!offP[h]) left = true; } });
+      Object.keys(AOF).forEach(function (h) { var k = file(h).replace(/\.html$/, ''), mod = PAGE[k] || AREA[AOF[h]] || null; if (mod === m[0]) { had = true; if (!offP[file(h)]) left = true; } });
       if (had && !left && !(m[4] || []).length) gone[m[0]] = 1; });
     for (var i = CAT.length - 1; i >= 0; i--) if (gone[CAT[i][0]]) { delete BY[CAT[i][0]]; CAT.splice(i, 1); }
     Object.keys(SOLUTIONS).forEach(function (k) { if (Array.isArray(SOLUTIONS[k])) { SOLUTIONS[k] = SOLUTIONS[k].filter(function (id) { return !gone[id]; }); if (!SOLUTIONS[k].length) delete SOLUTIONS[k]; } });
