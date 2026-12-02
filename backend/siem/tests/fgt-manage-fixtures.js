@@ -23,6 +23,9 @@ function fortios(o = {}) {
     calls.push({ method: m, path: u.pathname + u.search, key, body: opt.body ? JSON.parse(opt.body) : undefined });
     if (m !== 'GET' && key !== 'WriteKeySynthetic0123456789') return { status: 403, json: null };
     if (m === 'GET' && key !== 'ReadKeySynthetic0123456789' && key !== 'WriteKeySynthetic0123456789') return { status: 401, json: null };
+    // the configuration backup as text (fgt-config.js): built from the objects, with a password that must never be kept
+    if (p === '/api/v2/monitor/system/config/backup') return { status: 200, json: null, text: ['#config-version=FGT60F-7.2.10-FW-build1234', 'config system admin', '    edit "admin"', '        set password ENC SyntheticAdminSecret==', '    next', 'end', 'config firewall address']
+      .concat(db['firewall/address'].flatMap((x) => ['    edit "' + x.name + '"', '        set subnet ' + (x.subnet || ''), '    next'])).concat(['end']).join('\n') };
     if (p === '/api/v2/monitor/firewall/policy') return { status: 200, json: { results: [{ policyid: 1, hit_count: 9000, last_used: NOW / 1000 }, { policyid: 2, hit_count: 40 }, { policyid: 3, hit_count: 0 }] } };
     const mm = /^\/api\/v2\/cmdb\/(firewall(?:\.service|\.schedule)?\/[a-z]+|system\/interface)(?:\/(.+))?$/.exec(p); if (!mm) return { status: 404, json: null };
     const T = db[mm[1]] || (db[mm[1]] = []), k = mm[2], idk = mm[1] === 'firewall/policy' ? 'policyid' : 'name', at = k == null ? -1 : T.findIndex((x) => String(x[idk]) === k);

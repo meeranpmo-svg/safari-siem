@@ -26,8 +26,10 @@ const LANX = require(path.resolve(__dirname, '../../backend/siem/engine/netops/f
 // Policy & Objects through the REAL engine (engine/netops/fgt-manage.js) over a SYNTHETIC FortiOS for the LAN FortiGate
 const SIEMD = path.resolve(__dirname, '../../backend/siem'), FOS = require(path.join(SIEMD, 'tests/fgt-manage-fixtures')).fortios();
 const MDIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'fgtm-ui-')), MAPI = fakeApi({ realRanks: true });
-require(path.join(SIEMD, 'engine/netops/fgt-manage')).register(MAPI, { state: require(path.join(SIEMD, 'engine/soc/state')).createState({ dir: MDIR }), config: { _paths: { secrets: require('path').join(MDIR, 'secrets.json') }, secrets: { netops: {} } }, log: { info() {}, warn() {}, error() {} },
-  fgtHttp: { getRaw: FOS.getRaw }, netopsInstance: { inventory: { list: () => [{ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2' }], get: () => ({ id: 'fortigate601', ip: '10.0.100.2' }), credentials: () => ({ api: { token: 'ReadKeySynthetic0123456789', port: 8443 } }) }, poller: { snapshot: () => ({ at: Date.now(), ok: true, sources: ['api'], errors: [], system: {} }) } } });
+const MDEPS = { state: require(path.join(SIEMD, 'engine/soc/state')).createState({ dir: MDIR }), config: { _paths: { secrets: require('path').join(MDIR, 'secrets.json') }, secrets: { netops: {} } }, log: { info() {}, warn() {}, error() {} },
+  fgtHttp: { getRaw: FOS.getRaw }, netopsInstance: { inventory: { list: () => [{ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2' }], get: () => ({ id: 'fortigate601', ip: '10.0.100.2' }), credentials: () => ({ api: { token: 'ReadKeySynthetic0123456789', port: 8443 } }) }, poller: { snapshot: () => ({ at: Date.now(), ok: true, sources: ['api'], errors: [], system: {} }) } }, noTimers: true, now: () => Date.now() };
+MDEPS.config.state_dir = MDIR;
+require(path.join(SIEMD, 'engine/netops/fgt-manage')).register(MAPI, MDEPS); require(path.join(SIEMD, 'engine/netops/fgt-config')).register(MAPI, MDEPS);
 const FLEET = win.ZYB_POC[0].data(), DEVV = (n0) => JSON.parse(JSON.stringify(win.ZYB_POC[1].data({ pathname: '/x/' + encodeURIComponent(n0) })));
 let ACLS = [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web <b>exceptions</b>', default_action: 'block' }, { id: 'netusers', kind: 'usergroup', adom: 'Sites', target: 'INTERNET-USERS', ldap_server: 'AD-SYN', label: 'Internet users' }, { id: 'other', kind: 'address', adom: 'root', target: 'X', label: 'Other ADOM list' }]; const putAcl = [], vpnReads = [];
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [], SIEMUP = true; const siemQ = [];
@@ -42,7 +44,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     // MODE 'lan': no FortiManager, one FortiGate added on the LAN by its management IP - through the REAL engine (fgt-admin.js) over a
     // synthetic inventory + poller snapshot (from the field: a LAN FortiGate did not appear here)
-    if (MODE === 'lan' && u.pathname.startsWith('/api/soc/netops/fortigate-admin/manage')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await MAPI.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
+    if (MODE === 'lan' && /^\/api\/soc\/netops\/fortigate-admin\/(manage|config)\//.test(u.pathname)) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await MAPI.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
     if (MODE === 'lan' && u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return json(200, Object.assign(LANX.view(), { role: WHO.role }));
     if (MODE === 'lan' && /^\/api\/soc\/netops\/fortigate-admin\/devices\//.test(u.pathname)) { try { return json(200, LANX.device(decodeURIComponent(u.pathname.split('/').pop()), WHO.role)); } catch (e) { return json(e.code || 500, { error: e.message }); } }
     if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }, AION ? {} : { ai: { enabled: false, reason: 'AI switched off in config' } }));
@@ -186,6 +188,15 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     ok(!(await p.content()).includes('WriteKeySynthetic'), 'the write key is not on the page');
     await p.click('#osub [data-osub="plans"]'); await p.waitForSelector('#tab [data-prun]'); await p.click('#tab [data-prun]');
     ok(await p.waitForFunction(() => /FGPL-000001: done/.test(document.getElementById('err').textContent), null, { timeout: 10000 }).then(() => true, () => false) && FOS.db['firewall/policy'][0].status === 'disable', 'run by the approver: done on the FortiGate');
+    // Configuration: a backup (the password removed), the FortiGate changed directly, a second backup marked outside the platform,
+    // its difference; the download is offered to the administrator
+    await p.click('#tabs [data-tab="cfg"]'); await p.waitForSelector('#cbk'); await p.click('#cbk');
+    ok(await p.waitForFunction(() => /Revision 1 kept/.test(document.getElementById('err').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'the first revision');
+    FOS.db['firewall/address'].push({ name: 'ADDED-ON-THE-BOX', type: 'ipmask', subnet: '10.77.0.0 255.255.0.0' }); await p.click('#cbk');
+    ok(await p.waitForFunction(() => /Revision 2 kept - changed outside the platform/.test(document.getElementById('err').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'a change made on the FortiGate: outside the platform');
+    await p.waitForSelector('#tab [data-cdiff]'); await p.click('#tab [data-cdiff]');
+    ok(await p.waitForFunction(() => /\+    edit "ADDED-ON-THE-BOX"/.test(document.getElementById('tab').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'the difference shows the added object');
+    ok(!!(await p.$('#tab [data-cdl]')) && !(await p.content()).includes('SyntheticAdminSecret'), 'the download is offered to the administrator; the password is nowhere on the page');
     await p.close(); MODE = 'ok';
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); fs.rmSync(MDIR, { recursive: true, force: true }); }

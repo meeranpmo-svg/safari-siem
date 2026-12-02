@@ -261,6 +261,18 @@ function createFgtManage(deps) {
     if (r.status >= 300) throw new HttpError(502, d.name + ' answered HTTP ' + r.status + ' for ' + method + ' ' + p.split('?')[0] + (r.json && r.json.cli_error ? ': ' + String(r.json.cli_error).slice(0, 160) : ''));
     return r.json || {};
   }
+  // the configuration backup as text (fgt-config.js): a LAN FortiGate with its READ key, the others through fmg.js
+  async function readText(id, p) {
+    const d = dev(id);
+    if (d.via !== 'lan') return F().deviceText(d.name, p);
+    if (!/^\/api\/v2\/monitor\/system\/config\/backup\?scope=(global|vdom)(&vdom=[A-Za-z0-9_-]{1,31})?$/.test(p)) throw bad('not an allowed FortiOS text read');
+    const n = N(), cred = (n.inventory.credentials(d.inv_id) || {}).api || {}, dv = n.inventory.get(d.inv_id) || {};
+    if (!cred.token) throw new HttpError(409, d.name + ' has no API key - Integration Hub → the FortiGate → Add API key');
+    const r = await H.getRaw('https://' + (dv.api_host || dv.ip) + ':' + (cred.port || 443) + p, { timeoutMs: 30000, headers: { Authorization: 'Bearer ' + cred.token }, tls: cred.tls || {}, maxBytes: 16 * 1024 * 1024 });
+    if (r.status === 401 || r.status === 403) throw new HttpError(502, d.name + ' refused the read key for the configuration backup (HTTP ' + r.status + ') - the REST API admin profile needs read access to System');
+    if (r.status !== 200) throw new HttpError(502, d.name + ' answered HTTP ' + r.status + ' for the configuration backup');
+    return r.text || '';
+  }
   async function readPath(d, p) {
     if (d.via === 'lan') return lanCall(d, 'GET', p, null, false);
     return F().deviceGet(d.name, p);
@@ -381,7 +393,7 @@ function createFgtManage(deps) {
     return Object.assign({ device: d.name }, writeState(d));
   }
   function writeView() { return devices().map((d) => Object.assign({ device: d.name, id: d.id, via: d.via }, writeState(d))); }
-  return { devices, read, objects, propose, decide, run, list, setWrite, writeView, get: (id) => plans.get(id), TYPES };
+  return { devices, dev, read, readText, objects, propose, decide, run, list, setWrite, writeView, get: (id) => plans.get(id), plansOf: (id) => plans.all((x) => x.device_id === id), TYPES };
 }
 
 function register(api, deps) {

@@ -847,9 +847,29 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     if (method !== 'get' && !(C().write_enabled && S().write_key)) throw new FmgError(409, 'FortiManager writes are switched off - an administrator stores a FortiManager write key and switches it on (Integration Hub → FortiManager)');
     return rpc(method, url, extra, { write: method !== 'get' });
   }
+  // the configuration backup as text (/api/v2/monitor/system/config/backup only): a standalone FortiGate with its READ key, or through
+  // FortiManager's proxy - a proxy answer that is not text is said, not guessed
+  const BACKUP = /^\/api\/v2\/monitor\/system\/config\/backup\?scope=(global|vdom)(&vdom=[A-Za-z0-9_-]{1,31})?$/;
+  async function deviceText(name, resource) {
+    if (!BACKUP.test(String(resource))) throw new FmgError(400, 'not an allowed FortiOS text read');
+    const d = devs.all((x) => !x.removed_at).find((x) => x.name === name); if (!d) throw new FmgError(404, 'FortiGate ' + name + ' is not in the FortiManager / standalone list');
+    if (d.via === 'direct') {
+      const cfg = (C().direct || []).find((x) => x && x.name === name), key = ((S().direct || {})[name]) || '';
+      if (!cfg || !key) throw new FmgError(409, name + ': host, certificate fingerprint and read key are all needed');
+      if (opts.directTransport) { const t = await opts.directTransport(cfg, resource, key, { text: true }); return String(t || ''); }
+      const r = await H.getRaw(`https://${cfg.host}:${cfg.port || 443}${resource}`, { timeoutMs: 30000, headers: { Authorization: 'Bearer ' + key }, tls: { fingerprint256: cfg.tls_fingerprint }, maxBytes: 16 * 1024 * 1024 });
+      if (r.status === 401 || r.status === 403) throw new FmgError(502, name + ' refused the read key for the configuration backup (HTTP ' + r.status + ') - the REST API admin profile needs read access to System');
+      if (r.status !== 200) throw new FmgError(502, name + ' answered HTTP ' + r.status + ' for the configuration backup');
+      return r.text || '';
+    }
+    const t = `adom/${d.adom}/device/${d.name}`, r = (await proxy(resource, [t])).get(t);
+    if (!r || r.error) throw new FmgError(502, 'FortiManager proxy to ' + name + ': ' + ((r && r.error) || 'no answer'));
+    if (typeof r.response !== 'string') throw new FmgError(502, 'FortiManager did not return the configuration as text - use FortiManager\'s revision history for ' + name);
+    return r.response;
+  }
   const directHasWriteKey = (name) => !!((S().direct_write || {})[name]);
   const fmgWriteOn = () => !!(C().write_enabled && S().write_key);
-  return { deviceGet, directWrite, fmgObjects, directHasWriteKey, fmgWriteOn, verifyFirmware, sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
+  return { deviceGet, deviceText, directWrite, fmgObjects, directHasWriteKey, fmgWriteOn, verifyFirmware, sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
 }
 
 module.exports = { normFirmware, upgradePath, normSsl, normTokens, normUsers, vpnPicture, listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };
