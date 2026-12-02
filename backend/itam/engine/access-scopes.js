@@ -16,6 +16,10 @@
  * from what each engineer's pages call (tools/frontend-audit/engineer-access.test.js opens every page and fails on a call
  * the list would refuse). Deliberately NOT given to engineers: the SIEM's log search, top and histogram (every event of
  * every source), SOC approvals, executive figures and the database health of the whole estate.
+ *
+ * READ_COMMON / READ hold prefixes an engineer may only READ (GET / HEAD): panels their pages show from data another team
+ * owns, where the same prefix also takes writes (FortiManager change requests and runs, a scan-assurance rescan, the print
+ * header's brand) that stay outside the job role. A caller that does not say the method gets no read-only prefix.
  */
 const ENGINEER_FNS = ['vuln', 'network', 'virtualization', 'windows', 'exchange', 'backup', 'databases'];
 
@@ -23,6 +27,8 @@ const COMMON = {
   itam: ['/health', '/licence', '/roles/me', '/workflow', '/platform/client-errors', '/me', '/workspace/me', '/workspace/org', '/workspace/tasks', '/duty/engineers', '/duty/items', '/duty/kpis', '/duty/readiness'],
   soc: ['/health', '/duty/engineers', '/duty/items', '/duty/kpis', '/duty/readiness'],
 };
+// read only, every engineer: the company name on the print header (vendor/zyb-print.js) - its PUT stays admin and outside the role
+const READ_COMMON = { itam: ['/pentest/report-brand'], soc: [] };
 const SERVER_AVAIL = '/netops/avail', SERVER_HEALTH = '/netops/health/types';   // availability, and health counts by device type (Server Availability)
 const ALLOW = {
   vuln: {
@@ -57,6 +63,17 @@ const ALLOW = {
   },
 };
 
+// read only (GET / HEAD) per function: the panels on the engineer's pages that read another team's records
+const READ = {
+  vuln: { itam: ['/attack-surface', '/scan-assurance', '/vapt-workflow'], soc: [] },
+  network: {
+    itam: [],
+    soc: ['/fortimanager/access-lists', '/fortimanager/changes', '/fortimanager/fleet', '/nac/endpoints', '/nac/sites', '/onboard/sources', '/soc/usecases', '/web/browsing'],
+  },
+  virtualization: { itam: ['/capacity-plan', '/hyperv/network'], soc: ['/capacity/servers'] },
+  windows: { itam: ['/capacity-plan'], soc: ['/capacity/servers'] },
+};
+
 // the engineer functions a job role is limited to, or null when the role is not restricted (see the top of this file)
 function restrictedFns(role, gatewayRole) {
   if (String(gatewayRole || '').toLowerCase() === 'admin') return null;
@@ -69,12 +86,17 @@ function restrictedFns(role, gatewayRole) {
 }
 
 const under = (p, pre) => p === pre || p.startsWith(pre + '/');
-// may a person limited to these functions call this path (below the API prefix) on this service ('itam' | 'soc')?
-function allows(service, fns, path) {
+// may a person limited to these functions call this path (below the API prefix) on this service ('itam' | 'soc')? method: the
+// request's HTTP method - the read-only prefixes need GET or HEAD, and a caller that does not pass it gets none of them
+function allows(service, fns, path, method) {
   const p = '/' + String(path || '').replace(/^\/+/, '').replace(/\/+$/, '');
   if (/(^|\/)\.\.?(\/|$)/.test(p)) return false;   // no dot segments: the prefix test must see the path the router sees
   if ((COMMON[service] || []).some((pre) => under(p, pre))) return true;
-  return (fns || []).some((fn) => ((ALLOW[fn] && ALLOW[fn][service]) || []).some((pre) => under(p, pre)));
+  if ((fns || []).some((fn) => ((ALLOW[fn] && ALLOW[fn][service]) || []).some((pre) => under(p, pre)))) return true;
+  const m = String(method || '').toUpperCase();
+  if (m !== 'GET' && m !== 'HEAD') return false;
+  if ((READ_COMMON[service] || []).some((pre) => under(p, pre))) return true;
+  return (fns || []).some((fn) => ((READ[fn] && READ[fn][service]) || []).some((pre) => under(p, pre)));
 }
 
-module.exports = { ENGINEER_FNS, COMMON, ALLOW, restrictedFns, allows };
+module.exports = { ENGINEER_FNS, COMMON, ALLOW, READ_COMMON, READ, restrictedFns, allows };

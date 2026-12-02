@@ -30,7 +30,9 @@ test('engineer access: pushed with the approvers, validated, enforced before eve
   const api = createApi({ port: 0, audit: (e) => audits.push(e), proxySecret: SECRET });
   approvers.register(api, { state, config: {}, log: { error() {} } });
   let ran = 0;
-  for (const p of ['/api/soc/search', '/api/soc/sysadmin/targets', '/api/soc/netops/overview', '/api/soc/netops/avail', '/api/soc/duty/items', '/api/soc/approvals']) api.route('GET', p, () => { ran++; return { ok: true }; });
+  for (const p of ['/api/soc/search', '/api/soc/sysadmin/targets', '/api/soc/netops/overview', '/api/soc/netops/avail', '/api/soc/duty/items', '/api/soc/approvals',
+    '/api/soc/fortimanager/changes', '/api/soc/fortimanager/fleet', '/api/soc/soc/usecases', '/api/soc/capacity/servers']) api.route('GET', p, () => { ran++; return { ok: true }; });
+  for (const p of ['/api/soc/fortimanager/changes', '/api/soc/web/browsing/ask']) api.route('POST', p, () => { ran++; return { ok: true }; });
   const { port } = await api.start();
   const SYS = { user: 'system:itam-roles', role: 'admin' };
   try {
@@ -58,6 +60,14 @@ test('engineer access: pushed with the approvers, validated, enforced before eve
     // the network engineer: netops yes, sysadmin no
     r = await req(port, 'GET', '/api/soc/netops/overview', omar); assert.equal(r.status, 200);
     r = await req(port, 'GET', '/api/soc/sysadmin/targets', omar); assert.equal(r.status, 403);
+    // read-only panels another team owns (FortiManager, NAC, use cases): the network engineer reads them, the writes stay refused
+    r = await req(port, 'GET', '/api/soc/fortimanager/changes', omar); assert.equal(r.status, 200, 'reads the FortiManager change list');
+    r = await req(port, 'GET', '/api/soc/soc/usecases', omar); assert.equal(r.status, 200, 'reads the use cases');
+    r = await req(port, 'POST', '/api/soc/fortimanager/changes', Object.assign({ body: { type: 'x' } }, omar)); assert.equal(r.status, 403, 'never proposes a firewall change');
+    assert.match(r.json.error, /not part of your job role/);
+    r = await req(port, 'POST', '/api/soc/web/browsing/ask', Object.assign({ body: { question: 'x' } }, omar)); assert.equal(r.status, 403, 'a read-only prefix takes no POST below it');
+    r = await req(port, 'GET', '/api/soc/capacity/servers', fahad); assert.equal(r.status, 200, 'Windows reads server capacity');
+    r = await req(port, 'GET', '/api/soc/fortimanager/fleet', fahad); assert.equal(r.status, 403, 'FortiManager is not a Windows panel');
     // unchanged: an administrator, a person not on the list, a service identity
     r = await req(port, 'GET', '/api/soc/search', { user: 'fahad.syn', role: 'admin' }); assert.equal(r.status, 200, 'a gateway administrator is never restricted');
     r = await req(port, 'GET', '/api/soc/search', { user: 'sara.syn', role: 'operator' }); assert.equal(r.status, 200);
@@ -77,4 +87,12 @@ test('the allow-list: whole segments only, no dot paths, nothing outside the lis
   assert.equal(AC.allows('soc', ['backup'], '/sysadmin'), false);
   assert.equal(AC.allows('soc', [], '/duty/items'), true, 'the work queue is common');
   assert.equal(AC.allows('soc', ['nope'], '/netops'), false);
+  // read-only prefixes: GET / HEAD only, and none when the caller does not say the method
+  assert.equal(AC.allows('soc', ['network'], '/fortimanager/changes', 'GET'), true);
+  assert.equal(AC.allows('soc', ['network'], '/fortimanager/changes', 'HEAD'), true);
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', undefined]) assert.equal(AC.allows('soc', ['network'], '/fortimanager/changes/c1/run', m), false, 'no ' + m);
+  assert.equal(AC.allows('soc', ['virtualization'], '/capacity/servers', 'get'), true, 'method in any case');
+  assert.equal(AC.allows('soc', ['backup'], '/capacity/servers', 'GET'), false, 'only the functions it is listed for');
+  assert.equal(AC.allows('soc', ['network'], '/fortimanager/../search', 'GET'), false, 'no dot paths for reads either');
+  for (const fn of Object.keys(AC.READ)) assert.ok(AC.ENGINEER_FNS.includes(fn), fn + ' is an engineer function');
 });

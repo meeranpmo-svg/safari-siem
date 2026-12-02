@@ -322,7 +322,7 @@ function registerRoles(srv, app, opts = {}) {
     }
     if (!fns) return;
     const rel = ctx.path.startsWith(PRE) ? ctx.path.slice(PRE.length) : ctx.path;
-    if (AC.allows('itam', fns, rel)) return;
+    if (AC.allows('itam', fns, rel, ctx.method)) return;
     const seg = rel.split('/')[1] || '', key = k(who.user) + '|' + seg, t = Date.now();
     if (!refused.has(key) || t - refused.get(key) > 600000) {
       refused.set(key, t); if (refused.size > 5000) refused.clear();

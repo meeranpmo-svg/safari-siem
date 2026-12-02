@@ -29,7 +29,7 @@ const OWN = ['index', 'my-work', 'my-workspace'];
     if (u === '/auth/org') return j(200, { modules: null });
     const m = /^\/api\/(itam|soc)(\/.*)?$/.exec(u);
     if (m) {
-      const svc = m[1], rel = m[2] || '/', allowed = AC.allows(svc, [FN], rel);
+      const svc = m[1], rel = m[2] || '/', allowed = AC.allows(svc, [FN], rel, req.method);   // the method too: some prefixes are read-only (access-scopes.js READ)
       calls.push({ fn: FN, svc, rel, allowed });
       if (!allowed) return j(403, { error: 'not part of your job role - an administrator can change it in Roles & Functions' });
       if (rel === '/roles/me') return j(200, { user: 'eng.syn', role: { id: FN + '-synthetic', name: 'Engineer (synthetic)', base: 'operator', functions: { [FN]: 'manage' } }, functions: [] });

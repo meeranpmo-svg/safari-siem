@@ -66,7 +66,7 @@ function register(api, deps) {
       const a = col.get('access'), fns = a && a.users && Object.prototype.hasOwnProperty.call(a.users, u) ? a.users[u] : null;
       if (!Array.isArray(fns) || !fns.length) return null;
       const rel = ctx.path.startsWith(P) ? ctx.path.slice(P.length) : ctx.path;
-      if (AC.allows('soc', fns, rel)) return null;
+      if (AC.allows('soc', fns, rel, ctx.method)) return null;
       const seg = rel.split('/')[1] || '', key = u + '|' + seg, t = Date.now();
       if (!refused.has(key) || t - refused.get(key) > 600000) { refused.set(key, t); if (refused.size > 5000) refused.clear(); audit(ctx, 'access.refused', ctx.method + ' ' + P + '/' + seg, { functions: fns, reason: 'outside the job role' }); }
       return 'not part of your job role - an administrator can change it in Roles & Functions';

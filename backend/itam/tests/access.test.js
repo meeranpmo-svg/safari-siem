@@ -37,6 +37,16 @@ test('who is restricted, and what a restricted person may call', () => {
   assert.equal(AC.allows('soc', ['network'], '/netops/overview'), true);
   assert.equal(AC.allows('soc', ['virtualization'], '/netops/overview'), false, 'virtualization: server availability only');
   assert.equal(AC.allows('soc', ['virtualization'], '/netops/avail/hosts'), true);
+  // read-only panels from another team's records: GET / HEAD only; their writes stay outside the role
+  assert.equal(AC.allows('itam', ['vuln'], '/scan-assurance', 'GET'), true);
+  assert.equal(AC.allows('itam', ['vuln'], '/scan-assurance/rescan', 'POST'), false, 'reads the scan assurance, never rescans');
+  assert.equal(AC.allows('itam', ['vuln'], '/attack-surface/snapshot', 'POST'), false);
+  assert.equal(AC.allows('itam', ['windows'], '/pentest/report-brand', 'GET'), true, 'every engineer: the print header brand');
+  assert.equal(AC.allows('itam', ['windows'], '/pentest/report-brand', 'PUT'), false, 'its change stays an administrator\'s');
+  assert.equal(AC.allows('itam', ['windows'], '/pentest/report-brand'), false, 'no method given: no read-only prefix');
+  assert.equal(AC.allows('itam', ['windows'], '/pentest', 'GET'), false, 'the brand only, not the pentest records');
+  assert.equal(AC.allows('itam', ['virtualization'], '/hyperv/network/trace', 'GET'), true);
+  assert.equal(AC.allows('itam', ['windows'], '/hyperv/network', 'GET'), false, 'Hyper-V network is the virtualization engineer\'s');
   for (const fn of AC.ENGINEER_FNS) assert.ok(AC.ALLOW[fn] && AC.ALLOW[fn].itam && AC.ALLOW[fn].soc, fn + ' has a list for both servers');
 });
 
