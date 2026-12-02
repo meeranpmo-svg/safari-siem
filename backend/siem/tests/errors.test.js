@@ -56,3 +56,24 @@ test('collector: a Graph sync that throws does not stop the schedule', async () 
   } finally { global.setTimeout = real; if (g) g.stop(); }
   assert.ok(shared().view().jobs.find((x) => x.name === 'collect.m365-graph.sync').failures >= 2, 'each failure is counted');
 });
+
+// from the field: interval jobs whose run took longer than the interval stacked their heavy queries until every page timed out.
+// A guarded job never runs twice at once: a start while it runs joins that run (counted as skipped); {overlap:true} opts out
+test('guard: a job never overlaps itself - a second start joins the running one; opt-out for per-call work', async () => {
+  const { createErrors } = require('../engine/util/errors');
+  const E = createErrors({ log: { error() {}, warn() {}, info() {}, every() {} } });
+  let runs = 0, release; const gate = new Promise((r) => { release = r; });
+  const job = E.guard('test.slow', async () => { runs++; await gate; return 'done-' + runs; });
+  const a = job(), b = job(), c = job();
+  assert.equal(runs, 1, 'only one run while it is going'); release();
+  assert.deepEqual(await Promise.all([a, b, c]), ['done-1', 'done-1', 'done-1'], 'the later starts get the running run\'s result');
+  const v = E.view().jobs.find((x) => x.name === 'test.slow'); assert.equal(v.skipped, 2); assert.equal(v.runs, 1); assert.equal(v.running_now, false); assert.equal(v.inflight, undefined);
+  assert.equal(await job(), 'done-2', 'after it finished, the next start runs');
+  // a self-rescheduling loop is not broken by a start that joins: the running run reschedules in its finally
+  let n = 0, ticks = 0; const loop = E.guard('test.loop', async () => { n++; try { await new Promise((r) => setTimeout(r, 20)); } finally { if (++ticks < 3) setTimeout(loop, 1); } });
+  loop(); loop();   // an extra start (e.g. "run now") while the first runs: joins
+  await new Promise((r) => setTimeout(r, 150)); assert.equal(n, 3, 'the loop carried on: ' + n);
+  // opt-out: each call runs
+  let m = 0; const each = E.guard('test.each', async () => { m++; await new Promise((r) => setTimeout(r, 10)); }, { overlap: true });
+  await Promise.all([each(), each()]); assert.equal(m, 2);
+});

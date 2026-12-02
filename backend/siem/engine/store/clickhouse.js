@@ -76,8 +76,10 @@ function createCH({ url = 'http://127.0.0.1:8123', user = 'default', password = 
         res = await fetch(fullUrl, { ...init, signal: AbortSignal.timeout(timeout) });
       } catch (e) {
         const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
-        const err = new CHError(`ClickHouse ${timedOut ? 'timeout after ' + timeout + ' ms' : 'unreachable: ' + ((e.cause && e.cause.code) || e.message)}`, { retriable: true });
-        if (attempt === 0 && idempotent) { stats.retries++; await new Promise((r) => setTimeout(r, 200)); continue; }
+        const err = new CHError(`ClickHouse ${timedOut ? 'timeout after ' + timeout + ' ms' : 'unreachable: ' + ((e.cause && e.cause.code) || e.message)}`, { retriable: !timedOut, timeout: timedOut });
+        // a timeout is NOT retried: the query is slow, not lost - a second copy doubled the wait past nginx's limit and the load on
+        // ClickHouse (from the field: pages answering "the server took too long"); a connection failure is retried once
+        if (attempt === 0 && idempotent && !timedOut) { stats.retries++; await new Promise((r) => setTimeout(r, 200)); continue; }
         note(err);
         throw err;
       }
@@ -102,8 +104,15 @@ function createCH({ url = 'http://127.0.0.1:8123', user = 'default', password = 
     stats.queries++;
     const q = hasFormat(sql) ? sql : sql.replace(/;\s*$/, '') + '\nFORMAT JSON';
     const extra = { ...(opts.settings || {}) };
-    if (opts.readonly) extra.readonly = 2;
-    const text = await request({ sql: q, params, extra, timeout: opts.timeout_ms || timeout_ms });
+    const tmo = opts.timeout_ms || timeout_ms;
+    if (opts.readonly) {
+      extra.readonly = 2;
+      // a read stops on the server when the client gives up: ClickHouse cancels it when the connection closes, and it is cut at
+      // the client's time limit (a second less) - unless the caller set its own (from the field: timed-out reads kept running)
+      if (extra.max_execution_time === undefined && !(settings && settings.max_execution_time !== undefined)) extra.max_execution_time = Math.max(1, Math.floor(tmo / 1000) - 1);
+      if (extra.cancel_http_readonly_queries_on_client_close === undefined && !(settings && settings.cancel_http_readonly_queries_on_client_close !== undefined)) extra.cancel_http_readonly_queries_on_client_close = 1;
+    }
+    const text = await request({ sql: q, params, extra, timeout: tmo });
     let j;
     try { j = JSON.parse(text); } catch { throw new CHError('ClickHouse returned non-JSON output'); }
     return { rows: j.data || [], meta: j.meta || [], statistics: j.statistics || {}, rows_before_limit_at_least: j.rows_before_limit_at_least };

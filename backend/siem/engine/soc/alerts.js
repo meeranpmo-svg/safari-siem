@@ -27,6 +27,18 @@ const { guard: guardJob } = require('../util/errors');
  * With opts.chExtraColumns = true it also sends (add these columns to schema.sql first):
  *   count UInt64, case_id String, source LowCardinality(String), src_type LowCardinality(String), src_id LowCardinality(String),
  *   host String, created DateTime64(3,'UTC'), closed_at Nullable(DateTime64(3,'UTC')), closure_reason String
+ *
+ * Load (from the field: a busy engine with a large alert store answered GET /alerts and the dashboards slowly):
+ *   - a merge (dedupe) changes the alert in memory at once and is written to the state journal once per mergeFlushMs
+ *     (default 1000; 0 = every merge) however many events merged meanwhile - before, every event re-wrote the whole alert
+ *     (history, notes) to the journal. Any workflow change, stop() and the timer write it; a crash loses at most that second
+ *     of merge counts (the events themselves are in ClickHouse).
+ *   - list() / stats() keep their answer for the current revision of the store (any change starts a new one), so pages that
+ *     ask together, and again before anything changed, do not filter and sort the whole store each time.
+ *   - retention: a CLOSED alert whose closed_at is older than closedRetentionDays (opts, or config.alerts.closed_retention_days;
+ *     default 90; 0 = keep all) leaves the local store - only once it is mirrored to ClickHouse (siem.alerts keeps it): never
+ *     while no mirror is configured or while it waits in the mirror queue; an alert linked to a case is kept. Hourly, at most
+ *     5000 per run, through guard('soc.alerts.retention').
  */
 
 const STATUSES = ['new', 'acknowledged', 'in-progress', 'closed-true-positive', 'closed-false-positive', 'closed-benign'];
@@ -71,6 +83,22 @@ function createAlerts(opts = {}) {
   const table = opts.chTable || 'siem.alerts';
   const col = state.collection('alerts');
   const counters = state.collection('counters');
+  // the revision of the store: every change below moves it, so a memo of list() / stats() is never served after a change
+  let rev = 0;
+  const patch = (id, fn) => { rev++; pending.delete(id); return col.patch(id, fn); };
+  // merges waiting to be written to the journal (ids; the change itself is already in memory)
+  const pending = new Set();
+  const mergeFlushMs = opts.mergeFlushMs !== undefined ? Math.max(0, Number(opts.mergeFlushMs) || 0) : 1000;
+  let pendingTimer = null;
+  function persistMerges() {
+    if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+    if (!pending.size) return 0;
+    const ids = [...pending]; pending.clear(); rev++;
+    let n = 0;
+    for (const id of ids) { const a = col.get(id); if (a) { col.put(a); n++; } }
+    return n;
+  }
+  const persistJob = guardJob('soc.alerts.persistMerges', () => persistMerges(), { overlap: true });
 
   // open-alert index: rule_id \u0002 group_key → alert id
   const openIdx = new Map();
@@ -160,7 +188,7 @@ function createAlerts(opts = {}) {
     const open = openId ? col.get(openId) : null;
     const win = p.suppress_s !== undefined && Number(p.suppress_s) > 0 ? Number(p.suppress_s) * 1000 : dedupeWindowMs;
     if (open && !isClosed(open.status) && (p.update === true || tsFirst - (open.ts_last || 0) <= win)) {
-      const a = col.patch(open.id, (x) => {
+      const mergeInto = (x) => {
         x.count = (x.count || 0) + count;
         if (tsFirst < x.ts_first) x.ts_first = tsFirst;
         if (tsLast > x.ts_last) x.ts_last = tsLast;
@@ -169,7 +197,14 @@ function createAlerts(opts = {}) {
         if (p.severity > x.severity) { hist(x, 'system', 'severity', `${x.severity}→${p.severity}`); x.severity = p.severity; }
         x.merges = (x.merges || 0) + 1;
         x.updated = t;
-      });
+      };
+      let a;
+      rev++;
+      if (mergeFlushMs > 0) {
+        mergeInto(open); a = open;   // the stored object: readers see the merge at once; the journal gets it below
+        pending.add(open.id);
+        if (!pendingTimer) { pendingTimer = setTimeout(persistJob, mergeFlushMs); if (pendingTimer.unref) pendingTimer.unref(); }
+      } else a = patch(open.id, mergeInto);
       st.merged++;
       return { alert: changed(a, 'merged'), created: false };
     }
@@ -188,7 +223,7 @@ function createAlerts(opts = {}) {
       if (p[extra] !== undefined) a[extra] = p[extra];
     }
     hist(a, 'system', 'created', `${a.source}: ${a.count} event(s)`);
-    col.put(a);
+    rev++; col.put(a);
     openIdx.set(k, a.id);
     st.created++;
     return { alert: changed(col.get(a.id), 'created'), created: true };
@@ -206,7 +241,7 @@ function createAlerts(opts = {}) {
     if (cur.status === status) return cur;
     if (!TRANSITIONS[cur.status].includes(status)) throw new WorkflowError(409, `cannot move alert from ${cur.status} to ${status}`);
     const t = now();
-    const a = col.patch(id, (x) => {
+    const a = patch(id, (x) => {
       const from = x.status;
       x.status = status;
       if (!x.ack_at && status !== 'new') x.ack_at = t;
@@ -229,7 +264,7 @@ function createAlerts(opts = {}) {
   }
   function assign(id, assignee, by) {
     must(id);
-    const a = col.patch(id, (x) => {
+    const a = patch(id, (x) => {
       const from = x.assignee || '';
       x.assignee = String(assignee || '');
       x.updated = now();
@@ -242,7 +277,7 @@ function createAlerts(opts = {}) {
     if (!tx) throw new WorkflowError(400, 'note text is empty');
     if (tx.length > 10000) throw new WorkflowError(400, 'note too long (max 10000 chars)');
     must(id);
-    const a = col.patch(id, (x) => {
+    const a = patch(id, (x) => {
       x.notes = x.notes || [];
       x.notes.push({ at: now(), by: by || 'system', text: tx });
       if (x.notes.length > MAX_NOTES) x.notes.shift();
@@ -262,7 +297,7 @@ function createAlerts(opts = {}) {
     const out = [];
     for (const id of ids) {
       const cur = must(id);
-      let a = col.patch(id, (x) => { x.case_id = caseId || ''; x.updated = now(); hist(x, by, 'case', caseId || 'unlinked'); });
+      let a = patch(id, (x) => { x.case_id = caseId || ''; x.updated = now(); hist(x, by, 'case', caseId || 'unlinked'); });
       if (caseId && cur.status === 'new') a = setStatus(id, 'in-progress', by, `case ${caseId}`);
       else changed(a, 'case');
       out.push(a);
@@ -291,7 +326,23 @@ function createAlerts(opts = {}) {
   }
 
   // ---- queries
+  // the filtered, sorted list for one filter (limit / offset aside) is kept for the current revision: a page asking again, or
+  // several pages at once, before anything changed get it without a scan and sort of the whole store
+  const listMemo = new Map();
   function list(f = {}) {
+    const fk = {}; for (const k of Object.keys(f || {}).sort()) if (k !== 'limit' && k !== 'offset') fk[k] = f[k];
+    const key = JSON.stringify(fk);
+    let m = listMemo.get(key);
+    if (!m || m.rev !== rev) {
+      m = { rev, items: listAll(f) };
+      listMemo.delete(key); listMemo.set(key, m);
+      if (listMemo.size > 50) listMemo.delete(listMemo.keys().next().value);
+    } else st.list_memo_hits = (st.list_memo_hits || 0) + 1;
+    const limit = Math.max(1, Math.min(500, Number(f.limit) || 100));
+    const offset = Math.max(0, Number(f.offset) || 0);
+    return { total: m.items.length, items: m.items.slice(offset, offset + limit) };
+  }
+  function listAll(f) {
     let statuses = f.status ? String(f.status).split(',').map((s) => s.trim()).filter(Boolean) : null;
     if (statuses && statuses.includes('all')) statuses = null;
     const sevMinRaw = f.min_severity !== undefined && f.min_severity !== '' ? f.min_severity : f.severity_min;
@@ -333,17 +384,42 @@ function createAlerts(opts = {}) {
       const c = x < y ? -1 : x > y ? 1 : 0;
       return desc ? -c : c;
     });
-    const limit = Math.max(1, Math.min(500, Number(f.limit) || 100));
-    const offset = Math.max(0, Number(f.offset) || 0);
-    return { total: items.length, items: items.slice(offset, offset + limit) };
+    return items;
   }
+  let openMemo = { rev: -1, n: 0 };
+  function openCount() {
+    if (openMemo.rev !== rev) { let n = 0; for (const a of col.all()) if (!isClosed(a.status)) n++; openMemo = { rev, n }; }
+    return openMemo.n;
+  }
+
+  // ---- retention of closed alerts (see the header)
+  const cfgA = (opts.config && opts.config.alerts) || {};
+  const retentionDays = Math.max(0, Number(opts.closedRetentionDays !== undefined ? opts.closedRetentionDays : cfgA.closed_retention_days !== undefined ? cfgA.closed_retention_days : 90) || 0);
+  function pruneClosed() {
+    if (!retentionDays) return { removed: 0, reason: 'retention off' };
+    if (!ch || typeof ch.insertRows !== 'function') {
+      if (typeof log.every === 'function') log.every('alerts-retention-nomirror', 86400000, 'info', 'closed-alert retention skipped: no ClickHouse mirror, so closed alerts stay in the local store');
+      return { removed: 0, reason: 'no ClickHouse mirror' };
+    }
+    const cut = now() - retentionDays * 86400000;
+    const old = col.all((a) => isClosed(a.status) && a.closed_at && a.closed_at < cut && !a.case_id && !mirrorQ.has(a.id) && !pending.has(a.id)).slice(0, 5000);
+    if (!old.length) return { removed: 0 };
+    rev++;
+    for (const a of old) col.remove(a.id);
+    st.retention_removed = (st.retention_removed || 0) + old.length;
+    log.info('closed alerts past retention left the local store (kept in ClickHouse siem.alerts)', { removed: old.length, days: retentionDays });
+    return { removed: old.length };
+  }
+  const retentionJob = guardJob('soc.alerts.retention', () => pruneClosed());
+  const retentionTimer = setInterval(retentionJob, opts.retentionMs || 3600000);
+  if (retentionTimer.unref) retentionTimer.unref();
 
   return {
     raise, get: (id) => col.get(id), list, all: (fn) => col.all(fn),
     ack, assign, note, setStatus, close, reopen, linkCase, bulk,
-    flushMirror,
-    stats: () => Object.assign({}, st, { open: col.all((a) => !isClosed(a.status)).length, total: col.size(), mirror_queue: mirrorQ.size }),
-    stop() { clearInterval(mirrorTimer); },
+    flushMirror, persistMerges, pruneClosed,
+    stats: () => Object.assign({}, st, { open: openCount(), total: col.size(), mirror_queue: mirrorQ.size, merges_pending: pending.size }),
+    stop() { clearInterval(mirrorTimer); clearInterval(retentionTimer); persistMerges(); },
   };
 }
 

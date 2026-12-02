@@ -271,3 +271,28 @@ test('verifyChain: deleted or added event rows in a tagged batch are reported as
   assert.equal(r.tampered_batches, 1);
   assert.equal(r.tampered_at, 2);
 });
+
+// from the field: reads that timed out kept running on ClickHouse and were retried, doubling the wait past nginx's limit.
+// A read now carries max_execution_time (the client's limit minus a second) and is cancelled when the client goes; a caller's own
+// settings win; a timeout is not retried (a connection failure still is, once)
+test('clickhouse client: reads stop on the server at the client limit; a timeout is not retried', async () => {
+  const fake = await startFakeCH({ respond: () => ({ data: [{ v: 1 }] }) });
+  try {
+    const ch = createCH({ url: fake.url, database: 'siem', timeout_ms: 30000 });
+    await ch.query('SELECT 1 AS v', {}, { readonly: true });
+    let p = fake.requests.at(-1).params;
+    assert.equal(p.max_execution_time, '29'); assert.equal(p.cancel_http_readonly_queries_on_client_close, '1');
+    await ch.query('SELECT 1 AS v', {}, { readonly: true, timeout_ms: 8000, settings: { max_execution_time: 5 } });
+    p = fake.requests.at(-1).params; assert.equal(p.max_execution_time, '5', 'the caller\'s own setting wins');
+    await ch.query('SELECT 1 AS v', {}, { readonly: true, timeout_ms: 500 });
+    assert.equal(fake.requests.at(-1).params.max_execution_time, '1', 'at least 1 s');
+    await ch.query('SELECT 1 AS v', {});
+    assert.equal(fake.requests.at(-1).params.max_execution_time, undefined, 'not a read: unchanged');
+    fake.hang = true; const slow = createCH({ url: fake.url, database: 'siem', timeout_ms: 150 }), n0 = fake.requests.length;
+    await assert.rejects(slow.query('SELECT 1', {}, { readonly: true }), /timeout after 150 ms/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(fake.requests.length - n0, 1, 'a timeout is not retried'); assert.equal(slow.stats().retries, 0);
+  } finally { await fake.close(); }
+  const dead = createCH({ url: 'http://127.0.0.1:1', timeout_ms: 300 });
+  await assert.rejects(dead.query('SELECT 1'), /unreachable/); assert.equal(dead.stats().retries, 1, 'a connection failure is retried once');
+});

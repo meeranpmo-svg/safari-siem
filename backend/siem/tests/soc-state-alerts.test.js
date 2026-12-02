@@ -50,16 +50,37 @@ test('state: put/get/patch/remove/all, persistence via journal and snapshot, tor
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('state: automatic snapshot after snapshotEvery writes', () => {
+test('state: the automatic snapshot after snapshotEvery writes runs after the write, not inside it; a failure is kept and nothing is lost', async () => {
   const dir = tmpDir('sentra-state-');
+  const tick = () => new Promise((r) => setImmediate(r));
   try {
     const st = createState({ dir, snapshotEvery: 10, log: quietLog });
     const c = st.collection('x');
     for (let i = 0; i < 25; i++) c.put({ id: `k${i}`, i });
-    const lines = fs.readFileSync(path.join(dir, 'x.jsonl'), 'utf8').split('\n').filter(Boolean);
-    assert.equal(lines.length, 5);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'x.snap.json'), 'utf8')).items.length, 20);
+    // the write that crossed the threshold returned before any snapshot: every write is still in the journal
+    const jl = () => fs.readFileSync(path.join(dir, 'x.jsonl'), 'utf8').split('\n').filter(Boolean).length;
+    assert.equal(jl(), 25);
+    assert.ok(!fs.existsSync(path.join(dir, 'x.snap.json')));
+    await tick();   // one snapshot on the next turn, however many writes crossed the threshold
+    assert.equal(jl(), 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'x.snap.json'), 'utf8')).items.length, 25);
+
+    // a snapshot that fails (the .tmp path is a directory) is logged / kept on Platform Health and loses no write
+    const errs = require('../engine/util/errors').shared();
+    const before = (errs.view().jobs.find((j) => j.name === 'state.snapshot') || { failures: 0 }).failures;
+    fs.mkdirSync(path.join(dir, 'x.snap.json.tmp'));
+    for (let i = 0; i < 12; i++) c.put({ id: `m${i}`, i });
+    await tick();
+    assert.equal((errs.view().jobs.find((j) => j.name === 'state.snapshot') || {}).failures, before + 1);
+    for (let i = 0; i < 12; i++) c.put({ id: `n${i}`, i });
+    await tick();   // not retried at once (a minute later at the earliest)
+    assert.equal((errs.view().jobs.find((j) => j.name === 'state.snapshot') || {}).failures, before + 1);
+    assert.equal(jl(), 24);
+    fs.rmdirSync(path.join(dir, 'x.snap.json.tmp'));
     st.close();
+    const st2 = createState({ dir, log: quietLog });
+    assert.equal(st2.collection('x').size(), 49);
+    st2.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -216,4 +237,76 @@ test('state: auditSince reads the monthly journals, survives a restart, filters 
     r = st.auditSince(0, 2); assert.equal(r.items.length, 2); assert.equal(r.capped, true, 'capped is reported');
     st.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('alerts: merges are written to the journal once per flush, not once per event; nothing is lost at stop', () => {
+  const s = setup({ mergeFlushMs: 3600000 });
+  try {
+    const { alert } = s.alerts.raise(partial());
+    const jl = () => fs.readFileSync(path.join(s.dir, 'alerts.jsonl'), 'utf8').split('\n').filter(Boolean).length;
+    const before = jl();
+    for (let i = 0; i < 50; i++) s.alerts.raise(partial({ count: 1, ts_first: T0 + i, ts_last: T0 + i }));
+    assert.equal(jl(), before, 'no journal line per merged event');
+    assert.equal(s.alerts.get(alert.id).count, 60, 'the merge is visible at once');
+    assert.equal(s.alerts.list({}).items[0].count, 60);
+    assert.equal(s.alerts.stats().merges_pending, 1);
+    // a workflow change writes the alert with its merges
+    s.alerts.ack(alert.id, 'ana');
+    assert.equal(s.alerts.stats().merges_pending, 0);
+    for (let i = 0; i < 5; i++) s.alerts.raise(partial({ count: 1, ts_first: T0 + 100 + i, ts_last: T0 + 100 + i }));
+    assert.equal(s.alerts.persistMerges(), 1);
+    assert.equal(jl(), before + 3, 'one line per flush (the merges), plus the ack and its assign');
+    for (let i = 0; i < 5; i++) s.alerts.raise(partial({ count: 1, ts_first: T0 + 200 + i, ts_last: T0 + 200 + i }));
+    s.alerts.stop(); s.state.close();
+    const st2 = createState({ dir: s.dir, log: quietLog });
+    assert.equal(st2.collection('alerts').get(alert.id).count, 70, 'stop() wrote the pending merges');
+    st2.close();
+  } finally { fs.rmSync(s.dir, { recursive: true, force: true }); }
+});
+
+test('alerts: list() and stats() reuse their answer until the store changes', () => {
+  const s = setup();
+  try {
+    for (let i = 0; i < 5; i++) s.alerts.raise(partial({ group: { user: `u${i}` }, group_key: `u${i}`, ts_first: T0 + i, ts_last: T0 + i }));
+    assert.equal(s.alerts.list({ status: 'open', limit: 2 }).total, 5);
+    const hits0 = s.alerts.stats().list_memo_hits || 0;
+    const p2 = s.alerts.list({ status: 'open', limit: 2, offset: 2 });
+    assert.equal(p2.items.length, 2);
+    assert.equal(p2.items[0].ts_last, T0 + 2, 'pages of the same filter share one sorted list');
+    assert.equal(s.alerts.stats().list_memo_hits, hits0 + 1);
+    const id = s.alerts.list({ status: 'open' }).items[0].id;
+    s.alerts.close(id, 'benign', 'ana');   // a change: the next answer is new
+    assert.equal(s.alerts.list({ status: 'open', limit: 2 }).total, 4);
+    assert.equal(s.alerts.stats().open, 4);
+    s.alerts.raise(partial({ group: { user: 'new' }, group_key: 'new' }));
+    assert.equal(s.alerts.list({ status: 'open', limit: 2 }).total, 5);
+    assert.equal(s.alerts.stats().open, 5);
+  } finally { s.done(); }
+});
+
+test('alerts: closed alerts past retention leave the local store once mirrored; open, case-linked and unmirrored ones stay', async () => {
+  const s = setup({ closedRetentionDays: 90, mirrorMs: 3600000 });
+  try {
+    const mk = (u) => s.alerts.raise(partial({ group: { user: u }, group_key: u })).alert.id;
+    const oldClosed = mk('a'), oldCase = mk('b'), open = mk('c'), recent = mk('d'), unmirrored = mk('e');
+    s.alerts.close(oldClosed, 'benign', 'ana');
+    s.alerts.linkCase([oldCase], 'CASE-1', 'ana'); s.alerts.close(oldCase, 'benign', 'ana');
+    await s.alerts.flushMirror();
+    s.alerts.close(unmirrored, 'benign', 'ana');   // waits in the mirror queue
+    s.setNow(T0 + 89 * 86400000);
+    s.alerts.close(recent, 'benign', 'ana'); await s.alerts.flushMirror();
+    s.alerts.note(unmirrored, 'x', 'ana');          // queued again, not yet flushed
+    s.setNow(T0 + 91 * 86400000);
+    assert.deepEqual(s.alerts.pruneClosed(), { removed: 1 });
+    assert.equal(s.alerts.get(oldClosed), null);
+    for (const id of [oldCase, open, recent, unmirrored]) assert.ok(s.alerts.get(id), id + ' kept');
+    assert.equal(s.alerts.stats().retention_removed, 1);
+    assert.equal(s.alerts.list({ status: 'all' }).total, 4);
+    // off, and no mirror: nothing leaves
+    const off = setup({ closedRetentionDays: 0 }); try { assert.equal(off.alerts.pruneClosed().removed, 0); } finally { off.done(); }
+    const nm = setup({ ch: null }); try {
+      const id = nm.alerts.raise(partial()).alert.id; nm.alerts.close(id, 'benign', 'ana'); nm.setNow(T0 + 365 * 86400000);
+      assert.equal(nm.alerts.pruneClosed().reason, 'no ClickHouse mirror'); assert.ok(nm.alerts.get(id));
+    } finally { nm.done(); }
+  } finally { s.done(); }
 });

@@ -3,10 +3,15 @@
 /* errors.js - one place where every failure of the platform is caught, counted and shown (the same file in sentra-itam
  * engine/errors.js and sentra-siem engine/util/errors.js).
  *
- *   guard(name, fn)     wraps a background job (a setInterval / setTimeout callback, a scheduler tick): a throw or a rejected
- *                       promise is logged (once a minute per job, so a broken job cannot flood the log), counted and kept as
- *                       the job's last error. It never reaches the process, so one broken job cannot stop the engine or the
- *                       other jobs. A job that swallowed its own errors before now returns them, so they are seen here.
+ *   guard(name, fn, {overlap?})  wraps a background job (a setInterval / setTimeout callback, a scheduler tick): a throw or a
+ *                       rejected promise is logged (once a minute per job, so a broken job cannot flood the log), counted and
+ *                       kept as the job's last error. It never reaches the process, so one broken job cannot stop the engine or
+ *                       the other jobs. A job that swallowed its own errors before now returns them, so they are seen here.
+ *                       A job never runs twice at once: while its previous run (same name) is still going, a new start JOINS
+ *                       that run (the caller gets its promise) and is counted as skipped - from the field: an interval whose
+ *                       run took longer than the interval stacked heavy queries until every page timed out. Joining, not
+ *                       dropping, keeps self-rescheduling loops alive (the running run reschedules in its finally).
+ *                       {overlap: true} opts a job out (runs that must each happen, e.g. per-request work).
  *   recordServer(..)    an HTTP handler that failed with a 5xx (the caller got "internal error"; the detail is kept here)
  *   recordClient(..)    an error a dashboard page reported (uncaught error, unhandled promise, failed request)
  *   process(proc, ..)   unhandledRejection is logged and kept; uncaughtException is logged, kept, the state is flushed and
@@ -39,7 +44,7 @@ function createErrors(opts = {}) {
 
   function job(name) {
     let j = jobs.get(name);
-    if (!j) { j = { name, runs: 0, failures: 0, consecutive: 0, running: 0, last_run: null, last_ok: null, last_error: null, last_error_at: null }; jobs.set(name, j); }
+    if (!j) { j = { name, runs: 0, failures: 0, consecutive: 0, running: 0, skipped: 0, last_skipped: null, last_run: null, last_ok: null, last_error: null, last_error_at: null, inflight: null }; jobs.set(name, j); }
     return j;
   }
   function fail(j, e) {
@@ -49,14 +54,23 @@ function createErrors(opts = {}) {
   function ok(j) { j.consecutive = 0; j.last_ok = iso(); }
 
   /* the wrapper keeps the job's return value, so callers that await it still can; a failure resolves to undefined */
-  function guard(name, fn) {
+  function guard(name, fn, gopts = {}) {
     if (typeof fn !== 'function') throw new TypeError('guard(' + name + '): not a function');
-    const j = job(String(name));
+    const j = job(String(name)), overlap = !!(gopts && gopts.overlap);
     const wrapped = function () {
+      if (!overlap && j.inflight) {
+        j.skipped++; j.last_skipped = iso();
+        if (typeof log.every === 'function') log.every('job-skip:' + j.name, 600000, 'info', 'background job still running - this start joins it', { job: j.name, skipped: j.skipped });
+        return j.inflight;
+      }
       j.runs++; j.last_run = iso(); j.running++;
       let r;
       try { r = fn.apply(this, arguments); } catch (e) { j.running--; fail(j, e); return undefined; }
-      if (r && typeof r.then === 'function') return r.then((v) => { j.running--; ok(j); return v; }, (e) => { j.running--; fail(j, e); return undefined; });
+      if (r && typeof r.then === 'function') {
+        const p = r.then((v) => { j.running--; if (j.inflight === p) j.inflight = null; ok(j); return v; }, (e) => { j.running--; if (j.inflight === p) j.inflight = null; fail(j, e); return undefined; });
+        if (!overlap) j.inflight = p;
+        return p;
+      }
       j.running--; ok(j); return r;
     };
     wrapped.job = j.name;
@@ -103,7 +117,7 @@ function createErrors(opts = {}) {
   }
 
   function view() {
-    const list = [...jobs.values()].map((j) => Object.assign({}, j, { state: j.consecutive >= 3 ? 'failing' : j.consecutive ? 'last run failed' : j.last_ok ? 'ok' : j.runs ? 'running' : 'not run yet' }))
+    const list = [...jobs.values()].map((j) => Object.assign({}, j, { inflight: undefined, running_now: !!j.inflight, state: j.consecutive >= 3 ? 'failing' : j.consecutive ? 'last run failed' : j.last_ok ? 'ok' : j.runs ? 'running' : 'not run yet' }))
       .sort((a, b) => b.consecutive - a.consecutive || b.failures - a.failures || a.name.localeCompare(b.name));
     return { at: iso(), jobs: list, failing: list.filter((j) => j.consecutive).length, server: server.slice(0, 100), client: client.slice(0, 100), process: Object.assign({}, proc) };
   }

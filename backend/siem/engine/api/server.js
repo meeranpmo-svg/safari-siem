@@ -10,6 +10,8 @@
 //   - ctx.audit(...) appends {at, by, role, ip, action, target, detail} via the injectable audit function
 //     (default: JSON line appended to <dataDir>/state/audit.jsonl)
 //   - opts.raw: skip JSON parsing (ctx.body = null, use ctx.rawBody); opts.maxBody: per-route body limit (bytes)
+//   - opts.deadline_ms: answer 504 at this deadline (GET default: createApi deadlineMs, 90 s - under nginx's 120 s; 0 = none;
+//     writes have none by default); a started stream is never cut
 //   - opts.preAuth(ctx): checked from the headers before the body is read; must return true (or reply and return false)
 // Proxy secret: every request below `protectPrefix` (/api/soc) must carry X-Sentra-Proxy-Secret equal to `proxySecret`
 // (secrets.json proxy_secret; nginx adds the header). Otherwise X-Auth-User / X-Auth-Role are ignored and the request is
@@ -63,7 +65,8 @@ function readDetail(src) {
 const PROTO_KEY = /"(__proto__|constructor|prototype)"\s*:|\\u/;   // \\u: an escaped key ("\\u005f_proto__") parses to the same key
 function noProtoKeys(k, v) { if (k === '__proto__' || k === 'constructor' || k === 'prototype') throw Object.assign(new Error('proto key'), { protoKey: k }); return v; }
 
-function createApi({ port = 9120, host = '127.0.0.1', log, audit, dataDir = '/var/lib/sentra-siem', maxBody = 5 * 1024 * 1024, trustProxy = true, proxySecret = null, protectPrefix = '/api/soc', onError = null } = {}) {
+const LATE = Symbol('deadline');
+function createApi({ port = 9120, host = '127.0.0.1', log, audit, dataDir = '/var/lib/sentra-siem', maxBody = 5 * 1024 * 1024, trustProxy = true, proxySecret = null, protectPrefix = '/api/soc', onError = null, deadlineMs = 90000 } = {}) {
   const secretDigest = typeof proxySecret === 'string' && proxySecret.length >= 16 ? digest(proxySecret) : null;
   if (proxySecret && !secretDigest && log) log.error('api: proxy_secret is shorter than 16 characters — treated as not configured');
   if (!secretDigest && log) log.error('api: no proxy_secret configured in secrets.json — all /api/soc requests except /api/soc/health will be refused');
@@ -177,9 +180,10 @@ function createApi({ port = 9120, host = '127.0.0.1', log, audit, dataDir = '/va
     const ctx = {
       method, path: p, params, query: Object.fromEntries(url.searchParams), headers: req.headers, user, role, ip,
       body: null, rawBody: null, req, res, sent: false, streaming: false,
-      ok(obj) { ctx.sent = true; ctx._okBody = obj; send(res, 200, obj); },
+      ok(obj) { if (ctx._late) return; ctx.sent = true; ctx._okBody = obj; send(res, 200, obj); },
       // 4xx replies carry {error, errors:[…]} (the portal lists `errors`); pass an array to report several problems
       fail(code, message, errors) {
+        if (ctx._late) return;   // the request already got its 504 at the deadline; the handler finished later
         ctx.sent = true;
         if (code >= 500) st.errors_5xx++; else st.errors_4xx++;
         const msg = message || http.STATUS_CODES[code] || 'error';
@@ -312,7 +316,29 @@ function createApi({ port = 9120, host = '127.0.0.1', log, audit, dataDir = '/va
         } else { let done; entry = new Promise((resolve) => { done = resolve; }); entry.done = done; inflight.set(dk, entry); }
       }
       let rv;
-      try { rv = await r.handler(ctx); } catch (e) { if (entry) { entry.done({ err: e }); inflight.delete(dk); } throw e; }
+      // the deadline: a read (GET) answers within deadlineMs (route option deadline_ms; 0 = none) - from the field: slow reads held
+      // the page until the browser / nginx gave up with "the server took too long", and nothing said what. At the deadline the
+      // request gets 504 with a plain reason; the handler may finish later (its answer is dropped). A stream that has started is
+      // never cut. Writes (POST / PUT / DELETE) have no default deadline: they may run long (an SSH read, an AI answer, an upload).
+      const dl = r.opts.deadline_ms !== undefined ? Number(r.opts.deadline_ms) || 0 : method === 'GET' && !r.opts.raw ? deadlineMs : 0;
+      try {
+        if (dl > 0) {
+          let tm; const late = new Promise((resolve) => { tm = setTimeout(() => resolve(LATE), dl); if (tm.unref) tm.unref(); });
+          const run = Promise.resolve().then(() => r.handler(ctx));
+          rv = await Promise.race([run, late]); clearTimeout(tm);
+          if (rv === LATE) {
+            if (!ctx.sent && !ctx.streaming) {
+              st.deadline_504 = (st.deadline_504 || 0) + 1;
+              if (log) log.every('api-deadline:' + r.pattern, 600000, 'warn', 'api: a request passed its deadline - answered 504', { method, path: p, deadline_ms: dl });
+              ctx.fail(504, 'this took longer than ' + Math.round(dl / 1000) + ' s - the server is busy with it; refresh in a minute');
+              ctx._late = true;
+            }
+            run.then(null, (e) => { if (log) log.every('api-late-error:' + r.pattern, 600000, 'warn', 'api: a request failed after its deadline', { path: p, err: e && e.message }); });
+            if (entry) { entry.done(ctx._fail ? { fail: ctx._fail } : null); inflight.delete(dk); }
+            return;
+          }
+        } else rv = await r.handler(ctx);
+      } catch (e) { if (entry) { entry.done({ err: e }); inflight.delete(dk); } throw e; }
       if (entry) {
         entry.done(ctx._fail ? { fail: ctx._fail } : ctx.sent ? (ctx._okBody !== undefined ? { ok: true, value: ctx._okBody } : null) : rv !== undefined ? { ok: true, value: rv } : null);
         inflight.delete(dk);

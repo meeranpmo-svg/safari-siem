@@ -70,10 +70,20 @@ function createState(opts = {}) {
     if (doFsync) fs.fsyncSync(col.fd);
     col.writes++;
   }
+  // a snapshot (the whole collection to JSON, written, fsync'd) never runs inside the write that crossed the threshold - from the
+  // field: the 10,000th write of a busy collection held that request (and every other one) while the whole collection was
+  // written. It runs on the next turn of the event loop, once per collection however many writes arrive meanwhile. Crash
+  // safety is unchanged: every write is in the journal first; the snapshot goes to a .tmp file, fsync, then an atomic rename,
+  // and only then is the journal emptied. A failed snapshot is kept on Platform Health (job state.snapshot) and retried after a
+  // minute at the earliest (the journal keeps every write meanwhile, so nothing is lost).
+  let errs = null;
+  try { errs = require('../util/errors').shared(); } catch (e) { errs = null; /* the errors register is optional here (tests, tools): the failure is still logged below */ }
+  const snapFail = (col, e) => { col.failedAt = Date.now(); log.error('state snapshot failed - the journal keeps every write; retried in a minute', { name: col.name, journal_writes: col.writes, err: e && e.message }); throw e; };
+  const snapRun = (col) => { try { snapshotCol(col); col.failedAt = 0; } catch (e) { snapFail(col, e); } };
+  const snapJob = errs ? errs.guard('state.snapshot', snapRun, { overlap: true }) : (col) => { try { snapRun(col); } catch (e) { /* logged in snapFail; no errors register to keep it */ } };
   function maybeSnapshot(col) {
-    if (col.writes >= snapshotEvery) {
-      try { snapshotCol(col); } catch (e) { log.error('state snapshot failed', { name: col.name, err: e.message }); }
-    }
+    if (col.writes < snapshotEvery || col.due || (col.failedAt && Date.now() - col.failedAt < 60000)) return;
+    col.due = setImmediate(() => { col.due = null; if (cols.get(col.name) === col && col.writes >= snapshotEvery) snapJob(col); });
   }
 
   function snapshotCol(col) {
@@ -169,12 +179,11 @@ function createState(opts = {}) {
   }
 
   function snapshot() {
-    for (const col of cols.values()) {
-      try { snapshotCol(col); } catch (e) { log.error('state snapshot failed', { name: col.name, err: e.message }); }
-    }
+    for (const col of cols.values()) { if (col.due) { clearImmediate(col.due); col.due = null; } snapJob(col); }
   }
 
-  const timer = setInterval(() => { for (const col of cols.values()) if (col.writes > 0) { try { snapshotCol(col); } catch (e) { log.error('state snapshot failed', { name: col.name, err: e.message }); } } }, snapshotMs);
+  const tick = () => { for (const col of cols.values()) if (col.writes > 0 && !col.due) snapJob(col); };
+  const timer = setInterval(errs ? errs.guard('state.snapshotTick', tick) : () => { try { tick(); } catch (e) { log.error('state snapshot tick failed', { err: e && e.message }); } }, snapshotMs);
   if (timer.unref) timer.unref();
 
   return {

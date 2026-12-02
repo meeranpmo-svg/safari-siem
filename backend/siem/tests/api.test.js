@@ -537,3 +537,26 @@ test('health: a detector whose stats() throws is reported as not running and deg
     assert.equal(r.json.status, 'degraded'); assert.ok(r.json.degraded_by.includes('detector'));
   } finally { await api.stop(); await fake.close(); }
 });
+
+// from the field: slow reads held pages until the browser / nginx gave up ("the server took too long"), with no reason. A read now
+// answers 504 with a plain reason at its deadline; a route with a longer deadline is not cut; writes have none by default; a
+// started stream is never cut; the handler's late answer is dropped without a crash
+test('api server: a read past its deadline answers 504; longer route deadlines, writes and streams are not cut', async () => {
+  const api = createApi({ port: 0, proxySecret: SECRET, deadlineMs: 150 });
+  const slow = (ms, v) => () => new Promise((r) => setTimeout(() => r(v), ms));
+  api.route('GET', '/api/soc/slow', slow(400, { late: true }));
+  api.route('GET', '/api/soc/long', slow(300, { ok: 'long' }), { deadline_ms: 1000 });
+  api.route('GET', '/api/soc/fast', slow(10, { ok: 'fast' }));
+  api.route('POST', '/api/soc/write', slow(300, { ok: 'write' }));
+  api.route('GET', '/api/soc/stream', (ctx) => new Promise((r) => { ctx.streaming = true; ctx.sent = true; ctx.res.writeHead(200, { 'Content-Type': 'text/plain' }); ctx.res.write('a'); setTimeout(() => { ctx.res.end('b'); r(); }, 300); }));
+  const { port } = await api.start();
+  try {
+    const a = await req(port, 'GET', '/api/soc/slow'); assert.equal(a.status, 504); assert.match(a.json.error, /took longer than \d+ s - the server is busy with it/);
+    assert.deepEqual((await req(port, 'GET', '/api/soc/long')).json, { ok: 'long' }, 'a route with its own longer deadline is not cut');
+    assert.deepEqual((await req(port, 'GET', '/api/soc/fast')).json, { ok: 'fast' });
+    assert.deepEqual((await req(port, 'POST', '/api/soc/write', { body: {} })).json, { ok: 'write' }, 'a write has no default deadline');
+    const s = await req(port, 'GET', '/api/soc/stream'); assert.equal(s.status, 200); assert.equal(s.text, 'ab', 'a started stream is not cut');
+    await new Promise((r) => setTimeout(r, 350));   // the slow handler finishes after its 504: dropped, nothing thrown
+    assert.equal(api.stats().deadline_504, 1);
+  } finally { await api.stop(); }
+});
