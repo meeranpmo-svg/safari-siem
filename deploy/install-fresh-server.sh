@@ -212,6 +212,13 @@ else
   ln -sf "$SITE" /etc/nginx/sites-enabled/sentra
   [ -L /etc/nginx/sites-enabled/default ] && rm -f /etc/nginx/sites-enabled/default   # the stock "Welcome to nginx" site
 fi
+# HTTP/2 on the portal's HTTPS listener (also on a site file written by an older installer and kept above): over HTTP/1.1 a
+# browser opens at most 6 connections to the server for ALL its tabs, so a page with many API calls (the Integration Hub makes
+# dozens) queues them, the queue counts against each request's timeout, and every open page reports "the server took too long".
+# Only the plain "listen ... 443 ssl;" lines are changed; the check below puts the previous file back if nginx refuses it.
+if [ -f "$SITE" ] && grep -Eq '^[[:space:]]*listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl;' "$SITE" && ! grep -Eq 'http2' "$SITE"; then
+  sed -i -E 's/^([[:space:]]*listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl);/\1 http2;/' "$SITE" && ok "HTTP/2 switched on for the portal (one connection carries a page's requests)"
+fi
 if nginx -t 2>/tmp/sentra-nginx-t.$$; then systemctl enable --quiet nginx; systemctl reload nginx 2>/dev/null || systemctl restart nginx; ok "nginx configuration is valid and loaded"
 else cat /tmp/sentra-nginx-t.$$ >&2; [ -n "$BAK" ] && cp -a "$BAK" "$SITE"; rm -f /tmp/sentra-nginx-t.$$; die "nginx refused the configuration (shown above) - the previous site file was put back"; fi
 rm -f /tmp/sentra-nginx-t.$$

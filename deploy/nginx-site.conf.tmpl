@@ -7,7 +7,8 @@ server {
     return 301 https://$host$request_uri;
 }
 server {
-    listen 443 ssl;
+    # HTTP/2: a page's many API calls share one connection instead of queueing behind the browser's 6-connections-per-host limit
+    listen 443 ssl http2;
     server_name @HOST@ @IP@;
 
     ssl_certificate     @CERT@;
