@@ -746,3 +746,17 @@ test('SSH helper that ends without an answer: the error says how (signal / exit 
   const b = await run(sys); assert.match(b.error, /killed by SIGSYS \(a system call the sentra-siem service sandbox refuses/);
   const c = await run(talk); assert.match(c.error, /ImportError: synthetic \(exit code 1\)/);
 });
+
+// from the field: "Netmiko is not installed" although it was - the engine chose its Python once at start (during an update,
+// before the venv was back) and kept the system python3. The Python is now chosen on every session.
+test('SSH helper: the Python is chosen on every session (a venv that appears later is used without a restart)', async () => {
+  const { realRunner } = require('../engine/netops/cli');
+  const dir = tmp(), venvPy = path.join(dir, 'venv-python'), helper = path.join(dir, 'h.sh');
+  fs.writeFileSync(helper, 'cat >/dev/null; echo "{\\"ok\\": true, \\"by\\": \\"$0\\"}"\n');
+  const run = realRunner({ netops: { cli: { python: venvPy, helper } } });
+  const a = await run({ op: 'version' }, 10000);
+  assert.notEqual(a.by, venvPy, 'no venv yet: another Python');
+  fs.writeFileSync(venvPy, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+  const b = await run({ op: 'version' }, 10000);
+  assert.equal(b.ok, true, JSON.stringify(b));
+});

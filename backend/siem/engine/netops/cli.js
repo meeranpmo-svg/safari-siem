@@ -204,8 +204,11 @@ function realRunner(config) {
   const c = (config && config.netops && config.netops.cli) || {};
   const helper = c.helper || path.join(__dirname, 'cli-helper.py');
   const candidates = [c.python, '/opt/sentra-siem/pyenv/bin/python3', 'python3'].filter(Boolean);
-  const py = candidates.find((p) => p === 'python3' || fs.existsSync(p));
+  // chosen on EVERY session, not once at start (from the field: the engine restarted during an update before the venv was put
+  // back, settled on the system python3 - which has no Netmiko - and said "Netmiko is not installed" until the next restart)
+  const pickPy = () => candidates.find((p) => p === 'python3' || fs.existsSync(p));
   return (req, timeoutMs) => new Promise((resolve) => {
+    const py = pickPy();
     let child; try { child = spawn(py, [helper], { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH || '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: process.env.HOME || '/tmp', PYTHONDONTWRITEBYTECODE: '1' } }); }
     catch (e) { return resolve({ ok: false, kind: 'missing', error: 'cannot start Python: ' + e.message }); }
     let out = '', err = '', done = false;
