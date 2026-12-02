@@ -291,16 +291,119 @@ const CW_TEMPLATES = {
     check: (p, out) => (!cwConfig(out[0]).shutdown ? { ok: true, detail: 'port bounced and enabled' } : { ok: false, detail: 'port is still shut down' }),
   },
 };
+/* ---------- H3C wireless controllers (WX series, Comware 7 WLAN; h3c-wlan.js) ----------
+ * Radio tuning (channel, transmit power, channel width, radio on / off), the AP's description (its location) and AP group,
+ * and service templates (SSID, VLAN, enable / disable, band steering, pre-shared key). Prechecks and verification read
+ * "display wlan ap all radio" / "display wlan ap all" / "display wlan service-template verbose" through h3c-wlan-parse.js;
+ * the rollback restores the values read in the precheck. A service template is disabled while its SSID / VLAN / key changes
+ * (H3C refuses those on an enabled template) and enabled again when it was enabled before.
+ * The command syntax follows H3C's Comware 7 WLAN command reference; it is NOT yet verified on a real WX2880X - the push
+ * stops on any line the controller refuses (cli-helper.py) and the rollback runs. These run only when an administrator has
+ * switched wireless changes on (the gate h3c-wlan.js adds) - otherwise the plan is stored and waits.
+ * The pre-shared key is never a task parameter: an administrator stores it (sealed, secrets.json) for the template, the plan
+ * names only the template, and the key is read at run time through the secret resolver; the plan and its steps show
+ * "<key removed>". */
+const WP = require('./h3c-wlan-parse');
+const APN = /^[A-Za-z0-9_.-]{1,64}$/, TPL = /^[A-Za-z0-9_.-]{1,63}$/, GRP = /^[A-Za-z0-9_.-]{1,31}$/, SSID = /^[A-Za-z0-9 _.-]{1,32}$/;
+const CH24 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], CH5 = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 149, 153, 157, 161, 165];
+const pat = (v, re, what, max) => { const x = String(v == null ? '' : v).trim(); if (!x || x.length > max || !re.test(x)) throw bad(`${what}: letters, digits${re === SSID ? ', space' : ''} _ . - only, 1-${max} characters`); return x; };
+const rid = (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > 3) throw bad('radio must be 1, 2 or 3'); return n; };
+function radioOf(out, ap, r) { const x = WP.radios(out); if (!x.parsed) throw new TaskError(409, 'the controller\'s radio list could not be read (' + x.note + ') - nothing changed'); return x.rows.find((y) => y.ap === ap && y.rid === r) || null; }
+function tplOf(out, name) { const x = WP.templates(out); if (!x.parsed) throw new TaskError(409, 'the service templates could not be read (' + x.note + ') - nothing changed'); return x.rows.find((y) => y.name === name) || null; }
+const radioTpl = (what, norm, apply, current) => ({
+  title: (p) => `${p.ap} radio ${p.radio}: ${what(p)} (H3C wireless)`, risk: 'medium',
+  norm: (b) => Object.assign({ ap: pat(b.ap, APN, 'AP name', 64), radio: rid(b.radio) }, norm(b)),
+  pre: () => ['display wlan ap all radio'],
+  plan: (p, pre) => { const r = radioOf(pre[0], p.ap, p.radio); if (!r) throw new TaskError(409, `${p.ap} radio ${p.radio} is not on the controller's radio list`); const a = apply(p, r);
+    return { commands: [`wlan ap ${p.ap}`, ` radio ${p.radio}`].concat(a.set.map((l) => '  ' + l), [' quit', 'quit']), rollback: [`wlan ap ${p.ap}`, ` radio ${p.radio}`].concat(a.back.map((l) => '  ' + l), [' quit', 'quit']) }; },
+  verify: () => ['display wlan ap all radio'],
+  check: (p, out) => { const r = radioOf(out[0], p.ap, p.radio); const ok = !!r && current(p, r); return ok ? { ok: true, detail: `${p.ap} radio ${p.radio}: ${what(p)}` } : { ok: false, detail: `${p.ap} radio ${p.radio} does not show ${what(p)}` }; },
+});
+const WLAN_TEMPLATES = {
+  'cw-wlan-radio-channel': radioTpl((p) => `channel ${p.channel}`, (b) => { const c = Number(b.channel); if (!CH24.includes(c) && !CH5.includes(c)) throw bad('channel must be a 2.4 GHz channel 1-13 or a 5 GHz channel (36-64, 100-140, 149-165)'); return { channel: c }; },
+    (p, r) => { if (r.band === '2.4 GHz' && !CH24.includes(p.channel)) throw new TaskError(409, `${p.ap} radio ${p.radio} is 2.4 GHz: channel ${p.channel} is not a 2.4 GHz channel`); if (r.band === '5 GHz' && !CH5.includes(p.channel)) throw new TaskError(409, `${p.ap} radio ${p.radio} is 5 GHz: channel ${p.channel} is not a 5 GHz channel`);
+      return { set: [`channel ${p.channel}`], back: [r.auto_channel || r.channel == null ? 'undo channel' : `channel ${r.channel}`] }; }, (p, r) => r.channel === p.channel),
+  'cw-wlan-radio-power': radioTpl((p) => `transmit power ${p.power} dBm`, (b) => { const n = Number(b.power); if (!Number.isInteger(n) || n < 1 || n > 30) throw bad('power must be 1-30 dBm'); return { power: n }; },
+    (p, r) => ({ set: [`max-power ${p.power}`], back: [r.power == null ? 'undo max-power' : `max-power ${r.power}`] }), (p, r) => r.power === p.power),
+  'cw-wlan-radio-width': radioTpl((p) => `channel width ${p.width} MHz`, (b) => { const n = Number(b.width); if (![20, 40, 80, 160].includes(n)) throw bad('width must be 20, 40, 80 or 160 MHz'); return { width: n }; },
+    (p, r) => { if (r.band === '2.4 GHz' && p.width > 40) throw new TaskError(409, '2.4 GHz radios use 20 or 40 MHz'); return { set: [`channel band-width ${p.width}`], back: [r.width == null ? 'undo channel band-width' : `channel band-width ${r.width}`] }; }, (p, r) => r.width === p.width),
+  'cw-wlan-radio-state': radioTpl((p) => (p.enabled ? 'radio on' : 'radio off'), (b) => { if (typeof b.enabled !== 'boolean') throw bad('enabled must be true or false'); return { enabled: b.enabled }; },
+    (p, r) => { if (p.enabled === (r.state === 'up')) throw new TaskError(409, `${p.ap} radio ${p.radio} is already ${p.enabled ? 'on' : 'off'}`); return { set: [p.enabled ? 'radio enable' : 'undo radio enable'], back: [p.enabled ? 'undo radio enable' : 'radio enable'] }; }, (p, r) => (r.state === 'up') === p.enabled),
+  'cw-wlan-ap-description': {
+    title: (p) => `${p.ap}: location "${p.description}" (H3C wireless)`, risk: 'low',
+    norm: (b) => { const d = text(b.description, DESC, 'description', 80); if (!d) throw bad('description is required'); return { ap: pat(b.ap, APN, 'AP name', 64), description: d }; },
+    pre: () => ['display wlan ap all'],
+    plan: (p, pre) => { const x = WP.aps(pre[0]); if (!x.parsed || !x.rows.some((a) => a.name === p.ap)) throw new TaskError(409, `${p.ap} is not on the controller's AP list`); return { commands: [`wlan ap ${p.ap}`, ` description ${p.description}`, 'quit'], rollback: [`wlan ap ${p.ap}`, ' undo description', 'quit'] }; },
+    verify: () => ['display wlan ap all'], check: (p, out) => (WP.aps(out[0]).rows.some((a) => a.name === p.ap) ? { ok: true, detail: 'description set (the AP is still listed)' } : { ok: false, detail: `${p.ap} is no longer listed` }),
+  },
+  'cw-wlan-ap-group': {
+    title: (p) => `${p.ap}: move to AP group ${p.group} (H3C wireless)`, risk: 'medium',
+    norm: (b) => ({ ap: pat(b.ap, APN, 'AP name', 64), group: pat(b.group, GRP, 'AP group', 31) }),
+    pre: () => ['display wlan ap all'],
+    plan: (p, pre) => { const x = WP.aps(pre[0]), a = x.rows.find((y) => y.name === p.ap); if (!a) throw new TaskError(409, `${p.ap} is not on the controller's AP list`);
+      if (!a.group) throw new TaskError(409, `the current AP group of ${p.ap} is not shown by display wlan ap all on this release - it could not be rolled back, so the move is refused (do it on the controller)`);
+      if (a.group === p.group) throw new TaskError(409, `${p.ap} is already in ${p.group}`);
+      return { commands: [`wlan ap-group ${p.group}`, ` ap ${p.ap}`, 'quit'], rollback: [`wlan ap-group ${a.group}`, ` ap ${p.ap}`, 'quit'] }; },
+    verify: () => ['display wlan ap all'], check: (p, out) => { const a = WP.aps(out[0]).rows.find((y) => y.name === p.ap); return a && a.group === p.group ? { ok: true, detail: `${p.ap} in ${p.group}` } : { ok: false, detail: `${p.ap} is not shown in ${p.group}` }; },
+  },
+  'cw-wlan-template': {
+    title: (p) => `Service template ${p.template}: ${[p.ssid != null ? 'SSID "' + p.ssid + '"' : '', p.vlan != null ? 'VLAN ' + p.vlan : '', p.enabled != null ? (p.enabled ? 'enable' : 'disable') : '', p.band_steering != null ? 'band steering ' + (p.band_steering ? 'on' : 'off') : ''].filter(Boolean).join(', ')} (H3C wireless)`, risk: 'high',
+    norm: (b) => { const p = { template: pat(b.template, TPL, 'service template', 63) };
+      if (b.ssid != null && b.ssid !== '') p.ssid = pat(b.ssid, SSID, 'SSID', 32);
+      if (b.vlan != null && b.vlan !== '') p.vlan = vlanId(b.vlan);
+      if (b.enabled != null) { if (typeof b.enabled !== 'boolean') throw bad('enabled must be true or false'); p.enabled = b.enabled; }
+      if (b.band_steering != null) { if (typeof b.band_steering !== 'boolean') throw bad('band_steering must be true or false'); p.band_steering = b.band_steering; }
+      if (Object.keys(p).length < 2) throw bad('nothing to change: give ssid, vlan, enabled or band_steering'); return p; },
+    pre: () => ['display wlan service-template verbose'],
+    plan: (p, pre) => { const t = tplOf(pre[0], p.template); if (!t) throw new TaskError(409, `service template ${p.template} does not exist on the controller (creating one is done on the controller)`);
+      const body = [], back = [], wasOn = t.enabled === true, willOn = p.enabled != null ? p.enabled : wasOn, needOff = (p.ssid != null || p.vlan != null) && wasOn;
+      if (needOff) body.push(' undo service-template enable');
+      if (p.ssid != null) { if (!t.ssid) throw new TaskError(409, 'the current SSID could not be read - it could not be rolled back'); body.push(` ssid ${p.ssid}`); back.push(` ssid ${t.ssid}`); }
+      if (p.vlan != null) { if (t.vlan == null) throw new TaskError(409, 'the current VLAN could not be read - it could not be rolled back'); body.push(` vlan ${p.vlan}`); back.push(` vlan ${t.vlan}`); }
+      if (p.band_steering != null) { body.push(p.band_steering ? ' band-navigation enable' : ' undo band-navigation enable'); back.push(t.band_steering ? ' band-navigation enable' : ' undo band-navigation enable'); }
+      if (willOn && (needOff || !wasOn)) body.push(' service-template enable'); else if (!willOn && wasOn && !needOff) body.push(' undo service-template enable');
+      const rb = [`wlan service-template ${p.template}`].concat(wasOn ? [' undo service-template enable'] : [], back, wasOn ? [' service-template enable'] : [], ['quit']);
+      return { commands: [`wlan service-template ${p.template}`].concat(body, ['quit']), rollback: rb }; },
+    verify: () => ['display wlan service-template verbose'],
+    check: (p, out) => { const t = tplOf(out[0], p.template); if (!t) return { ok: false, detail: 'template no longer listed' }; const bad2 = [];
+      if (p.ssid != null && t.ssid !== p.ssid) bad2.push('SSID'); if (p.vlan != null && t.vlan !== p.vlan) bad2.push('VLAN'); if (p.enabled != null && t.enabled !== p.enabled) bad2.push('state');
+      return bad2.length ? { ok: false, detail: 'not as planned: ' + bad2.join(', ') } : { ok: true, detail: `service template ${p.template} as planned` }; },
+  },
+  'cw-wlan-template-psk': {
+    title: (p) => `Service template ${p.template}: new pre-shared key (H3C wireless)`, risk: 'high',
+    norm: (b) => ({ template: pat(b.template, TPL, 'service template', 63) }),
+    pre: () => ['display wlan service-template verbose'],
+    plan: (p, pre, aux) => { const t = tplOf(pre[0], p.template); if (!t) throw new TaskError(409, `service template ${p.template} does not exist on the controller`);
+      const key = aux && aux.secret ? aux.secret('wlan_psk:' + p.template) : null;
+      if (!key || !/^[\x21-\x7e]{8,63}$/.test(key)) throw new TaskError(409, `no new key is stored for ${p.template} - an administrator enters it on H3C Wireless → service templates (8-63 characters, no spaces)`);
+      const wasOn = t.enabled === true, line = ` preshared-key pass-phrase simple ${key}`;
+      const cmds = [`wlan service-template ${p.template}`].concat(wasOn ? [' undo service-template enable'] : [], [line], wasOn ? [' service-template enable'] : [], ['quit']);
+      return { commands: cmds, shown: cmds.map((l) => (l === line ? ' preshared-key pass-phrase simple <key removed>' : l)), rollback: [] }; },
+    verify: () => ['display wlan service-template verbose'],
+    check: (p, out) => { const t = tplOf(out[0], p.template); return t ? { ok: true, detail: `key replaced on ${p.template} (the previous key cannot be restored automatically - it is never read)` } : { ok: false, detail: 'template no longer listed' }; },
+  },
+};
+Object.assign(CW_TEMPLATES, WLAN_TEMPLATES);
+
 // which templates run on which platform
 const VENDOR_TEMPLATES = { 'cisco-ios': TEMPLATES, 'h3c-comware': CW_TEMPLATES };
 const templateOf = (type) => TEMPLATES[type] || CW_TEMPLATES[type] || null;
 const BACKUP = { 'cisco-ios': 'show running-config', 'h3c-comware': 'display current-configuration' };
 
+// wireless templates run on a wireless controller (role wlc) only, switch-port / VLAN templates never on one
+function roleFits(d, type) {
+  const wl = /^cw-wlan-/.test(type), isWlc = String(d.role || '') === 'wlc';
+  if (wl && !isWlc) throw bad(`${d.name} is not a wireless controller - ${type} runs on an H3C wireless controller (role wlc)`);
+  if (!wl && isWlc && /^cw-/.test(type)) throw bad(`${d.name} is a wireless controller - switch port / VLAN tasks do not run on it`);
+}
 function createTasks({ inventory, cli, changes, config, log, runner, pam } = {}) {
   const L = log || { info() {}, warn() {} };
   const cfg = () => (config && config.netops && config.netops.tasks) || {};
   const exec = runner;
   const running = new Set();
+  // gates another module adds (h3c-wlan.js: wireless changes switched off by an administrator) - (type, device) → reason | null
+  const gates = []; let secretOf = null;
+  const gated = (type, d) => { for (const g of gates) { const r = g(type, d); if (r) return r; } return null; };
 
   function device(id) { const d = inventory.get(id); if (!d) throw new TaskError(404, 'device not found'); return d; }
   // where the write account comes from: {pam: ref} (checked out at run time) or a stored login (only when PAM is not required)
@@ -328,6 +431,7 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
     if (!VT) throw bad(`${d.name} is ${d.vendor}: approved tasks are for Cisco IOS / IOS-XE and H3C Comware`);
     const T = VT[type];
     if (!T) throw bad(`unknown task type for ${d.vendor} - one of: ` + Object.keys(VT).join(', '));
+    roleFits(d, type);
     const p = T.norm(params || {});
     const preview = T.special === 'stage'
       ? [`copy ${p.url} flash:${p.image}`, `verify /md5 flash:${p.image}   (must equal ${p.md5})`, `boot system flash:${p.image}`, 'write memory   (no reload - schedule it with an ios-reload task)']
@@ -356,9 +460,11 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
     if (!plan.task || !templateOf(plan.task.type)) throw new TaskError(400, 'this plan is not an approved task - it is applied by a person');
     if (plan.status !== 'approved') throw new TaskError(409, plan.status === 'proposed' ? 'the plan is not approved yet' : 'the plan is ' + plan.status);
     const st = status(plan.device); if (!st.enabled) throw new TaskError(409, st.reason);
+    { const gr = gated(plan.task.type, device(plan.device)); if (gr) throw new TaskError(409, gr); }
     if (running.has(plan.device)) throw new TaskError(429, 'another task is running on this device');
     const d = device(plan.device), k = cli.hostKeyFull(d.id), T = (VENDOR_TEMPLATES[d.vendor] || {})[plan.task.type];
     if (!T) throw new TaskError(409, `${d.name} is ${d.vendor}: task ${plan.task.type} is not for this platform`);   // a plan never runs on another platform's syntax
+    roleFits(d, plan.task.type);
     let w = writeLogin(d);
     const p = T.norm(plan.task.params);   // re-validated: the stored plan is never trusted blindly
     const by = (who && who.user) || '', steps = [], step = (name, ok, detail, output) => steps.push({ at: Date.now(), name, ok, detail: String(detail || '').slice(0, 600), output: output ? redact(String(output)).slice(0, 4000) : undefined });
@@ -397,10 +503,10 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
         if (!/Reload scheduled/i.test(v[0])) { step('verify', false, 'no reload scheduled', v[0]); throw new TaskError(502, 'the reload is not scheduled'); }
         step('schedule reload', true, `reload in ${p.minutes} min - cancel with "reload cancel" if needed`, v[0]);
       } else {
-        const x = T.plan(p, pre); rollback = x.rollback; step('plan', true, x.commands.join(' · '));
+        const x = T.plan(p, pre, { secret: (n) => (secretOf ? secretOf(n) : null) }); rollback = x.rollback; step('plan', true, (x.shown || x.commands).join(' · '));
         const r = await call(d, w, k, { op: 'config', lines: x.commands });
         if (!r.ok) { step('push', false, r.error || r.kind); throw Object.assign(new TaskError(502, 'push failed: ' + (r.error || r.kind)), { rollback: true }); }
-        step('push', true, `${x.commands.length} line(s) applied`, r.output);
+        step('push', true, `${x.commands.length} line(s) applied`, x.shown ? undefined : r.output);   // a line with a key: the echo is not kept
         const v = await show(d, w, k, T.verify(p)), ck = T.check(p, v);
         step('verify', ck.ok, ck.detail, v.join('\n'));
         if (!ck.ok) throw Object.assign(new TaskError(502, 'verification failed: ' + ck.detail), { rollback: true });
@@ -423,7 +529,8 @@ function createTasks({ inventory, cli, changes, config, log, runner, pam } = {})
     return changes.recordExecution(plan.id, { status: outcome, by, steps, finished: Date.now() });
   }
 
-  return { pamStatus: () => (pam ? pam.status() : { enabled: false }), catalogue: (vendor) => Object.entries(vendor ? { [vendor]: VENDOR_TEMPLATES[vendor] || {} } : VENDOR_TEMPLATES).flatMap(([v, M]) => Object.keys(M).map((k) => ({ type: k, risk: M[k].risk, vendor: v }))), build, propose, execute, status, TEMPLATES };
+  return { addGate: (fn) => { if (typeof fn === 'function') gates.push(fn); }, setSecret: (fn) => { secretOf = typeof fn === 'function' ? fn : null; }, gated,
+    pamStatus: () => (pam ? pam.status() : { enabled: false }), catalogue: (vendor) => Object.entries(vendor ? { [vendor]: VENDOR_TEMPLATES[vendor] || {} } : VENDOR_TEMPLATES).flatMap(([v, M]) => Object.keys(M).map((k) => ({ type: k, risk: M[k].risk, vendor: v }))), build, propose, execute, status, TEMPLATES };
 }
 
-module.exports = { createTasks, TEMPLATES, CW_TEMPLATES, TaskError, ifConfig, cwConfig, cwIf, expand, vtyBlocks };
+module.exports = { createTasks, TEMPLATES, CW_TEMPLATES, WLAN_TEMPLATES, TaskError, ifConfig, cwConfig, cwIf, expand, vtyBlocks };

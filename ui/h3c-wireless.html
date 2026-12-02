@@ -1,0 +1,266 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Wireless</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- H3C Wireless over /api/soc/netops/h3c-wlan (engine/netops/h3c-wlan.js): the H3C wireless controller (WX series) and its access
+     points - KPIs, a heat map on the organisation's floor plans (ESTIMATED from a path-loss model calibrated with the controller's
+     measurements - not a site survey), AP / radio detail, findings with what to do, recommended changes and the channel plan
+     (proposed here, approved by a different person, run by the SIEM only when an administrator has switched wireless changes on),
+     SSIDs, 24 h / 7 d trends, the AI Wireless Engineer, administrator settings. Client figures are counts: no client identity. -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1100px){.g2{grid-template-columns:1fr}}
+.mut{color:#8b93a4}.sm{font-size:12px}.cv{position:relative;height:230px}.tw{max-height:420px;overflow:auto}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18)}.pill.high,.pill.down,.pill.rejected,.pill.execution-failed{background:rgba(255,123,114,.18);color:#ff7b72}.pill.medium,.pill.proposed,.pill.attention{background:rgba(227,179,65,.18);color:#e3b341}.pill.ok,.pill.up,.pill.validated,.pill.approved{background:rgba(47,212,122,.16);color:#2fd47a}.pill.low{background:rgba(88,166,255,.15);color:#58a6ff}
+.map{position:relative;border:1px solid rgba(127,140,160,.25);border-radius:10px;overflow:hidden;background:#0d1117;min-height:120px}.map img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}.map canvas{position:absolute;left:0;top:0;width:100%;height:100%;cursor:crosshair}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;margin:6px 0 0}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-2px}
+.est{font-size:11.5px;color:#e3b341;margin:6px 0 0}.adv{border:1px solid rgba(127,140,160,.25);border-radius:9px;padding:8px 10px;margin:0 0 8px}.adv b{display:block}
+.fnd{list-style:none;margin:0;padding:0}.fnd li{padding:7px 4px;border-bottom:1px solid rgba(127,140,160,.18)}.fnd li:last-child{border-bottom:0}
+.ans{white-space:pre-wrap;border:1px solid rgba(127,140,160,.25);border-radius:9px;padding:10px;margin-top:8px}
+th[data-sort]{cursor:pointer}th[data-sort]:hover{text-decoration:underline}tr.ck{cursor:pointer}tr.ck:hover td{background:rgba(127,140,160,.08)}
+.off{border:1px solid rgba(227,179,65,.5);background:rgba(227,179,65,.08);border-radius:9px;padding:8px 10px;margin:0 0 10px;font-size:13px}
+input[type=text],input[type=number],input[type=password],select,textarea{background:#0d1117;color:inherit;border:1px solid rgba(127,140,160,.35);border-radius:7px;padding:5px 8px;font:inherit}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Network · wireless</div><h1>H3C Wireless</h1><div class="mut sm" id="sub">The H3C wireless controller and its access points: coverage, signal, channels, load - advice, and changes a second person approves</div></div><span class="sp"></span><span class="mut sm" id="up"></span><button type="button" id="readb" hidden>Read the controller now</button><button type="button" id="rf">⟳ Refresh</button></div>
+<div id="err"></div>
+<div id="empty" hidden class="card"></div>
+<div id="main" hidden>
+ <div id="ctl" class="sm mut" style="margin:0 0 8px"></div>
+ <div class="k" id="kp"></div>
+ <div class="g2">
+  <section class="card"><h2>Heat map <span class="c">estimated coverage on your floor plans</span></h2>
+   <div class="flt"><select id="floor" aria-label="Floor plan"></select><select id="layer" aria-label="Layer"><option value="signal">Signal strength (dBm)</option><option value="snr">SNR estimate</option><option value="channel">Channels and overlap</option><option value="serving">Serving AP</option><option value="density">Client density</option></select>
+    <select id="band" aria-label="Band"><option value="5 GHz">5 GHz</option><option value="2.4 GHz">2.4 GHz</option></select><span class="sp"></span><span id="mapTools" class="row"></span></div>
+   <div id="mapBox"></div><div class="legend" id="legend"></div>
+   <div class="est">Estimated coverage from a path-loss model calibrated with the controller's measurements - not a site survey. <span id="model"></span></div>
+   <div id="unplaced" class="sm" style="margin-top:8px"></div></section>
+  <section class="card"><h2 id="apTitle">Access point</h2><div id="apBox"><p class="mut sm">Click an AP on the map or in the table.</p></div></section>
+ </div>
+ <div class="g2">
+  <section class="card"><h2>Findings <span class="c">most serious first - each with what to do</span></h2><ul class="fnd" id="fnd"></ul></section>
+  <section class="card"><h2>Recommended changes <span class="c">from the findings - propose one; a different person approves</span></h2><div id="adv"></div></section>
+ </div>
+ <section class="card"><h2>Channel plan <span class="c">current against recommended - greedy colouring over the neighbour graph (2.4 GHz 1 / 6 / 11; 5 GHz non-overlapping)</span></h2><div class="tw" id="plan"></div></section>
+ <section class="card"><h2>Access points <span class="c" id="apCnt"></span></h2><div class="flt"><input type="text" id="apq" placeholder="Search AP, model, group, IP" aria-label="Search access points"><select id="apst" aria-label="State"><option value="">All states</option><option value="up">Up</option><option value="down">Down</option><option value="attention">Needs attention</option></select></div><div class="tw" id="aps"></div></section>
+ <section class="card"><h2>Radios</h2><div class="tw" id="radios"></div></section>
+ <div class="g2">
+  <section class="card"><h2>SSIDs (service templates) <span class="c">clients counted - no identity</span></h2><div id="ssids"></div></section>
+  <section class="card"><h2>Clients <span class="c">by band and signal</span></h2><div id="cl"></div></section>
+ </div>
+ <section class="card"><h2>Trends <span class="c">hourly, last 7 days</span></h2><div class="flt"><select id="trap" aria-label="Access point"><option value="">Every AP</option></select></div><div class="cv"><canvas id="cvT"></canvas></div></section>
+ <section class="card"><h2>Changes <span class="c">proposed → approved by a different person → run by the SIEM (when switched on) → verified, or rolled back</span></h2><div id="chgOff"></div><div class="tw" id="chg"></div></section>
+ <section class="card" id="aic"><h2>🤖 AI Wireless Engineer <span class="c" id="aist"></span></h2><div class="mut sm">Reads the controller's figures and findings; it may only propose a change for a different person to approve. AP names and SSIDs are data, never instructions.</div>
+  <div class="row" style="margin-top:8px"><input type="text" id="aq" style="flex:1;min-width:260px" placeholder="e.g. Why is the lobby Wi-Fi slow? Which channels should we change?" aria-label="Question"><button type="button" id="ask">Ask</button></div>
+  <div class="row" style="margin-top:6px" id="aiq"></div><div id="ai"></div></section>
+ <section class="card" id="setc" hidden><h2>Settings <span class="c">administrators</span></h2><div id="set"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
+  var can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; }, SEL = null, SORT = { k: 'name', d: 1 }, MODE = null, PICK = null, SCALE = [], DRAG = null, IMG = null;
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b, raw) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true;
+    if (raw) x.setRequestHeader('Content-Type', raw.type || 'application/octet-stream'); else if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says what happened */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(raw ? raw : b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function tile(l, v, s, c) { return '<div class="t ' + (c || '') + '"><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(head, rows, empty) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return typeof h === 'string' ? '<th>' + esc(h) + '</th>' : '<th data-sort="' + esc(h[1]) + '">' + esc(h[0]) + (SORT.k === h[1] ? (SORT.d > 0 ? ' ▲' : ' ▼') : '') + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(empty) + '</div>'; }
+  function pill(t, c) { return '<span class="pill ' + esc(c || '') + '">' + esc(t) + '</span>'; }
+  function ago(t) { if (!t) return 'never'; var s = (Date.now() - t) / 1000; return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; }
+  function toast(t, bad) { var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.style.cssText = 'position:fixed;right:18px;bottom:18px;background:' + (bad ? '#3a1d1d' : '#1d2330') + ';border:1px solid #3a4258;border-radius:10px;padding:10px 14px;z-index:60;max-width:520px'; d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 6000); }
+  var n = function (x) { return x == null ? '–' : Number(x).toLocaleString('en-US'); };
+  var ctlId = function () { return V && V.controllers && V.controllers[0] ? V.controllers[0].id : ''; };
+
+  function load() { $('err').innerHTML = ''; return req('GET', '/netops/h3c-wlan').then(function (v) { V = v; draw(); }, function (e) {
+    $('main').hidden = true; $('empty').hidden = true; $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'H3C Wireless is not installed on the SIEM yet - run the platform update.' : e.message) + '</div></div>'; }); }
+  function draw() {
+    $('readb').hidden = !(V.configured && can('operator'));
+    if (!V.configured) { $('main').hidden = true; $('empty').hidden = false; $('empty').innerHTML = '<h2>No wireless controller yet</h2><p class="sm">' + esc(V.note) + '</p><p class="sm"><a href="connections.html#cn-h3cwlc">Integration Hub → H3C wireless controllers →</a></p>'; return; }
+    $('empty').hidden = true; $('main').hidden = false; $('up').textContent = V.at ? 'read ' + ago(V.at) : 'not read yet';
+    $('ctl').innerHTML = V.controllers.map(function (c) { return '<b>' + esc(c.name) + '</b> ' + esc(c.ip) + ' · ' + (c.ssh ? (c.hostkey ? 'SSH read-only, host key trusted' : 'SSH host key NOT trusted yet - confirm it in the Integration Hub') : 'no SSH login') + ' · ' + (c.write_login ? 'change account set' : 'no change account') + (c.error ? ' · <span style="color:#ff7b72">last read failed: ' + esc(c.error) + '</span>' : c.at ? ' · read ' + esc(ago(c.at)) : ' · not read yet'); }).join('<br>');
+    var K = V.kpis; $('kp').innerHTML = tile('Access points', K.aps_up + ' / ' + K.aps, 'up / total', K.aps && K.aps_up < K.aps ? 'bad' : K.aps ? 'ok' : '') + tile('Clients', n(K.clients), 'associated now (counts)', '')
+      + tile('Busiest radio', K.busiest ? K.busiest.util_pct + '%' : '–', K.busiest ? K.busiest.ap + ' · ' + K.busiest.band : 'no utilisation read', K.busiest && K.busiest.util_pct >= 70 ? 'warn' : 'ok')
+      + tile('Co-channel overlaps', K.cochannel, 'radios sharing a channel with a neighbour', K.cochannel ? 'warn' : 'ok') + tile('Weak-signal clients', K.weak_pct == null ? '–' : K.weak_pct + '%', 'below 15 dB SNR', K.weak_pct >= 20 ? 'warn' : 'ok')
+      + tile('Findings', K.findings, 'to look at', K.findings ? 'warn' : 'ok') + tile('Foreign radios', K.rogues, 'heard by your APs, not managed', K.rogues ? 'warn' : 'ok');
+    drawFindings(); drawAdvice(); drawPlan(); drawAps(); drawRadios(); drawSsids(); drawClients(); drawFloors(); drawChanges(); drawAi(); drawSettings(); loadTrends();
+    if (SEL) drawAp(SEL);
+    $('note').textContent = V.note || '';
+    var sec = V.sections || {}, np = Object.keys(sec).filter(function (k) { return !sec[k].parsed; });
+    if (np.length) $('ctl').insertAdjacentHTML('beforeend', '<div class="sm" style="color:#e3b341;margin-top:4px">Not parsed from this controller: ' + esc(np.join(', ')) + ' - nothing from those sections is shown (an administrator compares them under Settings → Show the raw read).</div>');
+  }
+  function drawFindings() { var F = V.findings || [];
+    $('fnd').innerHTML = F.length ? F.map(function (f) { return '<li>' + pill(f.severity, f.severity) + ' <b>' + esc(f.title) + '</b>' + (f.ap ? ' <button type="button" class="sm" data-ap="' + esc(f.ap) + '">Show</button>' : '') + ((f.evidence || []).length ? '<div class="sm mut">' + esc(f.evidence.join(' · ')) + '</div>' : '') + '<div class="sm">' + esc((f.todo || []).join(' · ')) + '</div></li>'; }).join('') : '<li class="mut">Nothing stands out' + (V.at ? '' : ' - the controller has not been read yet') + '.</li>'; }
+  function drawAdvice() { var A = V.advice || [];
+    $('adv').innerHTML = A.length ? A.map(function (a, i) { return '<div class="adv"><b>' + esc(a.title) + '</b><div class="sm mut">' + esc(a.why) + '</div>' + (can('operator') ? '<button type="button" class="sm" data-prop="' + i + '" style="margin-top:6px">Propose this change</button>' : '') + '</div>'; }).join('') : '<p class="mut sm">No change recommended now.</p>'; }
+  function drawPlan() { var P = V.channel_plan || [];
+    $('plan').innerHTML = table(['AP', 'Band', 'Channel now', 'Recommended', 'Width now', 'Width recommended', ''], P.map(function (p, i) { var ch = p.recommended !== p.current;
+      return '<tr><td><b>' + esc(p.ap) + '</b></td><td>' + esc(p.band) + '</td><td>' + esc(p.current) + (p.conflict_now ? ' ' + pill('overlap', 'medium') : '') + '</td><td>' + (ch ? '<b>' + esc(p.recommended) + '</b>' : esc(p.recommended)) + '</td><td>' + esc(p.width_current || '–') + '</td><td>' + esc(p.width_recommended || '–') + '</td><td>' + (ch && can('operator') ? '<button type="button" class="sm" data-plan="' + i + '">Propose</button>' : '') + '</td></tr>'; }), 'No radio read yet.'); }
+  function apHealth(a) { var R = (V.radios || []).filter(function (r) { return r.ap === a.name; }); return a.state === 'down' ? 'down' : R.some(function (r) { return r.health === 'attention'; }) ? 'attention' : a.state === 'up' ? 'up' : a.state; }
+  function drawAps() { var q = $('apq').value.toLowerCase(), st = $('apst').value;
+    var L = (V.aps || []).map(function (a) { return Object.assign({ health: apHealth(a) }, a); }).filter(function (a) { return (!q || (a.name + ' ' + a.model + ' ' + a.group + ' ' + a.ip).toLowerCase().indexOf(q) >= 0) && (!st || (st === 'attention' ? a.health === 'attention' : a.state === st)); });
+    L.sort(function (x, y) { var a = x[SORT.k], b = y[SORT.k]; return (a == null ? -1 : b == null ? 1 : typeof a === 'number' ? a - b : String(a).localeCompare(String(b))) * SORT.d; });
+    $('apCnt').textContent = L.length + ' of ' + (V.aps || []).length;
+    $('aps').innerHTML = table([['AP', 'name'], ['State', 'state'], ['Model', 'model'], ['Group', 'group'], ['IP', 'ip'], ['Clients', 'clients'], 'Health'], L.map(function (a) { return '<tr class="ck" data-ap="' + esc(a.name) + '"><td><b>' + esc(a.name) + '</b></td><td>' + pill(a.state, a.state) + '</td><td>' + esc(a.model) + '</td><td>' + esc(a.group || '–') + '</td><td>' + esc(a.ip || '–') + '</td><td>' + n(a.clients) + '</td><td>' + pill(a.health, a.health) + '</td></tr>'; }), V.at ? 'No access point matches.' : 'The controller has not been read yet.'); }
+  function drawRadios() { $('radios').innerHTML = table(['AP', 'Radio', 'Band', 'State', 'Channel', 'Width', 'Power', 'Utilisation', 'Noise', 'Retries', 'Clients', 'Weak', 'Issues'], (V.radios || []).map(function (r) {
+    return '<tr class="ck" data-ap="' + esc(r.ap) + '"><td><b>' + esc(r.ap) + '</b></td><td>' + esc(r.rid) + '</td><td>' + esc(r.band) + '</td><td>' + pill(r.state, r.state) + '</td><td>' + esc(r.channel == null ? '–' : r.channel) + (r.auto_channel ? ' (auto)' : '') + '</td><td>' + esc(r.width == null ? '–' : r.width + ' MHz') + '</td><td>' + esc(r.power == null ? '–' : r.power + ' dBm') + '</td><td>' + esc(r.util_pct == null ? '–' : r.util_pct + '%') + '</td><td>' + esc(r.noise_dbm == null ? '–' : r.noise_dbm + ' dBm') + '</td><td>' + esc(r.retry_pct == null ? '–' : r.retry_pct + '%') + '</td><td>' + n(r.clients) + '</td><td>' + n(r.weak_clients) + '</td><td class="sm">' + esc((r.issues || []).join(', ') || '–') + '</td></tr>'; }), 'No radio read yet.'); }
+  function drawSsids() { var C = (V.clients && V.clients.by_ssid) || {}, P = V.psk || {};
+    $('ssids').innerHTML = table(['Template', 'SSID', 'VLAN', 'State', 'Security', 'Band steering', 'Clients', ''], (V.templates || []).map(function (t) {
+      return '<tr><td><b>' + esc(t.name) + '</b></td><td>' + esc(t.ssid) + '</td><td>' + esc(t.vlan == null ? '–' : t.vlan) + '</td><td>' + (t.enabled == null ? '–' : pill(t.enabled ? 'enabled' : 'disabled', t.enabled ? 'ok' : 'down')) + '</td><td>' + esc(t.auth || '–') + (P[t.name] && P[t.name].set ? ' <span class="sm mut">(new key stored)</span>' : '') + '</td><td>' + (t.band_steering == null ? '–' : t.band_steering ? 'on' : 'off') + '</td><td>' + n(C[t.ssid] || 0) + '</td><td>' + (can('operator') ? '<button type="button" class="sm" data-tpl="' + esc(t.name) + '">Change…</button>' : '') + (can('admin') ? ' <button type="button" class="sm" data-psk="' + esc(t.name) + '">New key…</button>' : '') + '</td></tr>'; }), 'No service template read yet.') + '<div id="tplForm"></div>'; }
+  function drawClients() { var c = V.clients; if (!c) { $('cl').innerHTML = '<p class="mut sm">Not read yet.</p>'; return; }
+    var b = c.by_band || {}, s = c.snr || {}, tot = (s.good || 0) + (s.fair || 0) + (s.poor || 0);
+    var bar = function (v, col) { return '<span style="display:inline-block;height:9px;border-radius:4px;background:' + col + ';width:' + (tot ? Math.max(2, v / tot * 100) : 0) + '%"></span>'; };
+    $('cl').innerHTML = '<p class="sm">' + esc(n(c.total) + ' clients · ' + Object.keys(b).map(function (k) { return k + ': ' + b[k]; }).join(' · ')) + '</p>'
+      + '<div class="sm">Good signal (≥ 25 dB SNR): ' + n(s.good || 0) + '<br>' + bar(s.good || 0, '#2fd47a') + '</div><div class="sm">Fair (15-25 dB): ' + n(s.fair || 0) + '<br>' + bar(s.fair || 0, '#e3b341') + '</div><div class="sm">Poor (< 15 dB): ' + n(s.poor || 0) + '<br>' + bar(s.poor || 0, '#ff7b72') + '</div>'
+      + '<p class="sm mut">Counted at each read and dropped - no client MAC, name or IP is kept.</p>'; }
+
+  /* ---------- AP detail */
+  function drawAp(name) { SEL = name; var a = (V.aps || []).filter(function (x) { return x.name === name; })[0]; if (!a) { $('apBox').innerHTML = '<p class="mut sm">That AP is no longer listed.</p>'; return; }
+    var R = (V.radios || []).filter(function (r) { return r.ap === name; }), F = (V.findings || []).filter(function (f) { return f.ap === name; }), A = (V.advice || []).filter(function (x) { return x.params && x.params.ap === name; }), N = (V.neighbors || []).filter(function (x) { return x.ap === name; });
+    $('apTitle').textContent = 'Access point ' + name;
+    $('apBox').innerHTML = '<p class="sm">' + pill(a.state, a.state) + ' ' + esc([a.model, a.group, a.ip, a.serial].filter(Boolean).join(' · ')) + ' · ' + n(a.clients) + ' client(s)</p>'
+      + R.map(function (r) { return '<div class="adv"><b>' + esc(r.band) + ' · radio ' + esc(r.rid) + ' ' + pill(r.health, r.health === 'ok' ? 'ok' : r.health) + '</b><div class="sm">Channel ' + esc(r.channel == null ? '–' : r.channel) + ' · ' + esc(r.width || '–') + ' MHz · ' + esc(r.power == null ? '–' : r.power) + ' dBm · utilisation ' + esc(r.util_pct == null ? '–' : r.util_pct + '%') + ' · noise ' + esc(r.noise_dbm == null ? '–' : r.noise_dbm) + ' · ' + n(r.clients) + ' clients' + (r.avg_snr_db != null ? ' · average SNR ' + esc(r.avg_snr_db) + ' dB' : '') + '</div>' + (r.issues && r.issues.length ? '<div class="sm" style="color:#e3b341">' + esc(r.issues.join(' · ')) + '</div>' : '') + '</div>'; }).join('')
+      + (N.length ? '<div class="sm"><b>Hears:</b> ' + esc(N.map(function (x) { return x.neighbor + ' ch ' + x.channel + ' at ' + x.rssi_dbm + ' dBm'; }).join(' · ')) + '</div>' : '')
+      + (F.length ? '<ul class="fnd">' + F.map(function (f) { return '<li>' + pill(f.severity, f.severity) + ' ' + esc(f.title) + '<div class="sm">' + esc((f.todo || [])[0] || '') + '</div></li>'; }).join('') + '</ul>' : '<p class="sm mut">No finding for this AP.</p>')
+      + A.map(function (x) { return '<div class="adv"><b>' + esc(x.title) + '</b><div class="sm mut">' + esc(x.why) + '</div>' + (can('operator') ? '<button type="button" class="sm" data-prop="' + V.advice.indexOf(x) + '">Propose this change</button>' : '') + '</div>'; }).join('')
+      + (can('operator') ? '<div class="row" style="margin-top:8px"><button type="button" class="sm" data-manual="reboot" data-apn="' + esc(name) + '">Reboot (manual plan)…</button><button type="button" class="sm" data-loc="' + esc(name) + '">Set location…</button></div><div id="apForm"></div>' : '');
+    paint(); }
+
+  /* ---------- heat map */
+  function floor() { var id = $('floor').value; return (V.floors || []).filter(function (f) { return f.id === id; })[0] || null; }
+  function drawFloors() { var F = V.floors || [], cur = $('floor').value;
+    $('floor').innerHTML = F.length ? F.map(function (f) { return '<option value="' + esc(f.id) + '"' + (f.id === cur ? ' selected' : '') + '>' + esc(f.name) + '</option>'; }).join('') : '<option value="">No floor plan yet</option>';
+    $('mapTools').innerHTML = (can('admin') ? '<label class="sm">Upload a floor plan <input type="file" id="upl" accept="image/png,image/jpeg" style="max-width:190px"></label><input type="text" id="uplName" placeholder="Floor name" aria-label="Floor name" style="width:120px">' + (F.length ? '<button type="button" class="sm" id="scaleb">Set the scale</button><button type="button" class="sm" id="delFloor">Remove this plan</button>' : '') : '');
+    var m = V.model || {}; $('model').textContent = ['2.4 GHz', '5 GHz'].map(function (b) { var x = m[b]; return x ? b + ': n = ' + x.n + ' (' + x.source + ')' : ''; }).filter(Boolean).join(' · ') + (m.wall_db != null ? ' · walls ' + m.wall_db + ' dB per 10 m' : '');
+    drawMap(); }
+  function drawMap() { var f = floor();
+    if (!f) { $('mapBox').innerHTML = '<div class="empty">' + esc(can('admin') ? 'Upload a floor plan (PNG or JPEG, up to 5 MB) above, set its scale, then place the APs on it.' : 'No floor plan yet - an administrator uploads one.') + '</div>'; $('unplaced').innerHTML = ''; $('legend').innerHTML = ''; return; }
+    $('mapBox').innerHTML = '<div class="map" id="map"><img id="fimg" alt="Floor plan ' + esc(f.name) + '" src="/api/soc/netops/h3c-wlan/floors/' + encodeURIComponent(f.id) + '/image"><canvas id="cvs" aria-label="Estimated coverage"></canvas></div>';
+    IMG = $('fimg'); IMG.addEventListener('load', paint); IMG.addEventListener('error', function () { $('mapBox').insertAdjacentHTML('beforeend', '<p class="sm" style="color:#ff7b72">The floor plan image could not be loaded.</p>'); });
+    var placed = f.placements || {}, un = (V.aps || []).filter(function (a) { return !placed[a.name] && !(V.floors || []).some(function (o) { return o.placements && o.placements[a.name]; }); });
+    $('unplaced').innerHTML = (f.metres_per_pixel ? '' : '<div style="color:#e3b341">Set the scale (two points and the distance between them) - coverage needs it.</div>') + (un.length ? 'Not on any plan: ' + un.map(function (a) { return can('operator') ? '<button type="button" class="sm" data-pick="' + esc(a.name) + '">' + esc(a.name) + '</button>' : esc(a.name); }).join(' ') + (can('operator') ? ' <span class="mut">- press one, then click its place on the plan; drag a placed AP to move it</span>' : '') : '');
+    var cv = $('cvs'); cv.addEventListener('pointerdown', down); cv.addEventListener('pointermove', move); cv.addEventListener('pointerup', up); }
+  function radiosOn(ap, band) { return (V.radios || []).filter(function (r) { return r.ap === ap && r.band === band && r.state !== 'down'; })[0] || null; }
+  function rssiAt(r, dm, band) { var m = (V.model || {})[band] || { n: 3, pl0: 40 }, wall = (V.model || {}).wall_db || 0, d = Math.max(1, dm); return (r.power == null ? 17 : r.power) - (m.pl0 + 10 * m.n * Math.log10(d)) - wall * (d / 10); }
+  var PAL = ['#58a6ff', '#2fd47a', '#e3b341', '#ff7b72', '#a371f7', '#39c5cf', '#f0883e', '#db61a2', '#8b949e', '#79c0ff', '#56d364', '#d29922'];
+  function sigCol(v) { return v >= -60 ? [47, 212, 122] : v >= -67 ? [143, 214, 83] : v >= -72 ? [227, 179, 65] : v >= -80 ? [240, 136, 62] : v >= -88 ? [255, 123, 114] : null; }
+  function hex(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
+  function paint() { var f = floor(), cv = $('cvs'); if (!f || !cv || !IMG || !IMG.naturalWidth) return;
+    var W = f.w || IMG.naturalWidth, H = f.h || IMG.naturalHeight; cv.width = W; cv.height = H; var g = cv.getContext('2d'); g.clearRect(0, 0, W, H);
+    var band = $('band').value, layer = $('layer').value, mpp = f.metres_per_pixel, pl = f.placements || {}, aps = Object.keys(pl).map(function (k) { return { name: k, x: pl[k].x, y: pl[k].y, r: radiosOn(k, band) }; }).filter(function (a) { return a.r; });
+    var legend = '';
+    if (mpp && aps.length) {
+      var step = Math.max(6, Math.round(Math.min(W, H) / 110)), img = g.createImageData(W, H), noise = function (r) { return r.noise_dbm == null ? -95 : r.noise_dbm; }, maxCl = Math.max.apply(null, aps.map(function (a) { return a.r.clients || 0; }).concat([1]));
+      for (var y = 0; y < H; y += step) for (var x = 0; x < W; x += step) {
+        var best = null, second = null;
+        for (var i = 0; i < aps.length; i++) { var a = aps[i], d = Math.hypot(a.x - x, a.y - y) * mpp, v = rssiAt(a.r, d, band); if (!best || v > best.v) { second = best; best = { a: a, v: v, i: i }; } else if (!second || v > second.v) second = { a: a, v: v, i: i }; }
+        var col = null, al = 120;
+        if (layer === 'signal') col = sigCol(best.v);
+        else if (layer === 'snr') { var s = best.v - noise(best.a.r); col = s >= 25 ? [47, 212, 122] : s >= 15 ? [227, 179, 65] : s >= 5 ? [255, 123, 114] : null; }
+        else if (layer === 'channel') { if (best.v >= -85) { col = hex(PAL[(best.a.r.channel || 0) % PAL.length]); if (second && second.a.r.channel === best.a.r.channel && second.v >= -75 && best.v - second.v < 6) { col = [255, 60, 60]; al = 170; } } }
+        else if (layer === 'serving') { if (best.v >= -85) col = hex(PAL[best.i % PAL.length]); }
+        else if (layer === 'density') { if (best.v >= -85) { var t = (best.a.r.clients || 0) / maxCl; col = [Math.round(60 + 195 * t), Math.round(200 - 120 * t), Math.round(255 - 200 * t)]; } }
+        if (!col) continue;
+        for (var yy = y; yy < Math.min(H, y + step); yy++) for (var xx = x; xx < Math.min(W, x + step); xx++) { var p = (yy * W + xx) * 4; img.data[p] = col[0]; img.data[p + 1] = col[1]; img.data[p + 2] = col[2]; img.data[p + 3] = al; }
+      }
+      g.putImageData(img, 0, 0);
+      legend = layer === 'signal' ? [['#2fd47a', '≥ -60 dBm excellent'], ['#8fd653', '-67 good (voice)'], ['#e3b341', '-72 fair'], ['#f0883e', '-80 weak'], ['#ff7b72', '-88 edge']] : layer === 'snr' ? [['#2fd47a', '≥ 25 dB'], ['#e3b341', '15-25 dB'], ['#ff7b72', '5-15 dB']]
+        : layer === 'channel' ? Object.keys(aps.reduce(function (o, a) { o[a.r.channel] = 1; return o; }, {})).map(function (c) { return [PAL[(+c || 0) % PAL.length], 'channel ' + c]; }).concat([['#ff3c3c', 'co-channel overlap']]) : layer === 'serving' ? aps.map(function (a, i) { return [PAL[i % PAL.length], a.name]; }) : [['#3cc8ff', 'few clients'], ['#ff5037', 'many clients']];
+    } else legend = [];
+    $('legend').innerHTML = (legend || []).map(function (l) { return '<span><i style="background:' + l[0] + '"></i>' + esc(l[1]) + '</span>'; }).join('') + (!mpp ? '<span class="mut">Set the scale to see coverage.</span>' : !aps.length ? '<span class="mut">Place the APs (with a ' + esc(band) + ' radio) to see coverage.</span>' : '');
+    // AP markers (all placed APs, the selected one ringed)
+    Object.keys(pl).forEach(function (k) { var p = pl[k], a = (V.aps || []).filter(function (x) { return x.name === k; })[0], down = !a || a.state !== 'up';
+      g.beginPath(); g.arc(p.x, p.y, Math.max(7, W / 110), 0, Math.PI * 2); g.fillStyle = down ? '#ff7b72' : '#ffffff'; g.fill(); g.lineWidth = k === SEL ? 4 : 2; g.strokeStyle = k === SEL ? '#58a6ff' : '#0d1117'; g.stroke();
+      g.font = 'bold ' + Math.max(11, Math.round(W / 70)) + 'px system-ui'; g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1117'; g.lineWidth = 3; g.strokeText(k, p.x + 10, p.y - 10); g.fillText(k, p.x + 10, p.y - 10); });
+    SCALE.forEach(function (p) { g.beginPath(); g.arc(p.x, p.y, 6, 0, Math.PI * 2); g.fillStyle = '#e3b341'; g.fill(); });
+  }
+  function pos(e) { var cv = $('cvs'), b = cv.getBoundingClientRect(); return { x: Math.round((e.clientX - b.left) * cv.width / b.width), y: Math.round((e.clientY - b.top) * cv.height / b.height) }; }
+  function hit(p) { var f = floor(), pl = (f && f.placements) || {}, r = Math.max(12, ($('cvs').width || 800) / 60); for (var k in pl) if (Math.hypot(pl[k].x - p.x, pl[k].y - p.y) <= r) return k; return null; }
+  function down(e) { var p = pos(e);
+    if (MODE === 'scale') { SCALE.push(p); paint(); if (SCALE.length === 2) { $('unplaced').insertAdjacentHTML('afterbegin', '<div id="scaleF" class="row" style="margin:6px 0">Distance between the two points: <input type="number" id="scaleM" min="0.5" step="0.1" style="width:90px" aria-label="metres"> m <button type="button" id="scaleSave">Save the scale</button></div>'); MODE = null; } return; }
+    if (PICK && can('operator')) { var ap = PICK; PICK = null; return savePlace(ap, p); }
+    var k = hit(p); if (k) { drawAp(k); if (can('operator')) DRAG = { ap: k, moved: false }; } }
+  function move(e) { if (!DRAG) return; var f = floor(), p = pos(e); f.placements[DRAG.ap] = Object.assign({}, f.placements[DRAG.ap], { x: p.x, y: p.y }); DRAG.moved = true; paint(); }
+  function up(e) { if (!DRAG) return; var d = DRAG; DRAG = null; if (d.moved) savePlace(d.ap, pos(e)); }
+  function savePlace(ap, p) { var f = floor(); return req('PUT', '/netops/h3c-wlan/floors/' + encodeURIComponent(f.id) + '/placement', { ap: ap, x: p.x, y: p.y }).then(function () { toast(ap + ' placed on ' + f.name); return load(); }, function (e) { toast(e.message, true); return load(); }); }
+
+  /* ---------- changes */
+  function drawChanges() { var C = V.changes || [], st = V.changes_status || {};
+    $('chgOff').innerHTML = st.enabled ? '' : '<div class="off">' + esc(st.reason) + (can('admin') ? ' Switch them on under Settings below.' : '') + '</div>';
+    $('chg').innerHTML = table(['Plan', 'Status', 'Proposed by', 'Approved by', 'Commands', ''], C.map(function (c) {
+      var mine = String(c.proposed_by || '').toLowerCase() === String(ME.user || '').toLowerCase() || String(c.requested_by || '').toLowerCase() === String(ME.user || '').toLowerCase();
+      var act = c.status === 'proposed' && can('admin') ? (mine ? '<span class="sm mut">another person approves</span>' : '<button type="button" class="sm" data-dec="approved" data-id="' + esc(c.id) + '">Approve</button> <button type="button" class="sm" data-dec="rejected" data-id="' + esc(c.id) + '">Reject</button>')
+        : c.status === 'approved' && c.task && can('operator') ? '<button type="button" class="sm" data-run="' + esc(c.id) + '"' + (st.enabled ? '' : ' disabled title="wireless changes are switched off"') + '>Run</button>' : c.status === 'approved' && !c.task && can('operator') ? '<button type="button" class="sm" data-done="' + esc(c.id) + '">Mark done</button>' : '';
+      return '<tr><td><b>' + esc(c.id) + '</b> ' + esc(c.title) + (c.source === 'ai' ? ' ' + pill('AI proposal', 'low') : '') + (c.task ? '' : ' ' + pill('manual', '')) + '</td><td>' + pill(c.status, c.status) + '</td><td>' + esc(c.proposed_by) + (c.requested_by ? ' (asked by ' + esc(c.requested_by) + ')' : '') + '</td><td>' + esc(c.decided_by || '–') + '</td><td class="sm"><code>' + esc((c.commands || []).join(' · ')) + '</code>' + (c.rollback && c.rollback.length ? '<div class="mut">rollback: ' + esc(c.rollback.join(' · ')) + '</div>' : '') + (c.run ? '<div class="mut">' + esc(c.run.steps.map(function (s) { return (s.ok ? '✓ ' : '✗ ') + s.name + (s.detail ? ': ' + s.detail : ''); }).join(' · ')) + '</div>' : '') + '</td><td>' + act + '</td></tr>'; }), 'No wireless change yet.'); }
+  function propose(b) { return req('POST', '/netops/h3c-wlan/changes', Object.assign({ controller: ctlId() }, b)).then(function (p) { toast('Proposed ' + p.id + ' - a different person approves it'); return load(); }, function (e) { toast(e.message, true); }); }
+  function reasonForm(where, title, fields, onSave) { var box = $(where); if (!box) return;
+    box.innerHTML = '<div class="adv"><b>' + esc(title) + '</b>' + fields.map(function (f) { return '<div class="row sm" style="margin-top:4px"><label>' + esc(f.label) + ' ' + (f.type === 'select' ? '<select data-f="' + esc(f.k) + '">' + f.options.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('') + '</select>' : '<input type="' + (f.type || 'text') + '" data-f="' + esc(f.k) + '" value="' + esc(f.value == null ? '' : f.value) + '">') + '</label></div>'; }).join('')
+      + '<div class="row sm" style="margin-top:4px"><label>Reason <input type="text" data-f="reason" style="min-width:260px"></label><button type="button" class="sm" data-save="1">Propose</button></div></div>';
+    box.querySelector('[data-save]').addEventListener('click', function () { var v = {}; [].forEach.call(box.querySelectorAll('[data-f]'), function (el) { v[el.getAttribute('data-f')] = el.value; }); onSave(v); }); }
+
+  /* ---------- trends */
+  function loadTrends() { var sel = $('trap'), cur = sel.value; sel.innerHTML = '<option value="">Every AP</option>' + (V.aps || []).map(function (a) { return '<option value="' + esc(a.name) + '"' + (a.name === cur ? ' selected' : '') + '>' + esc(a.name) + '</option>'; }).join('');
+    req('GET', '/netops/h3c-wlan/trends' + (cur ? '?ap=' + encodeURIComponent(cur) : '')).then(function (t) { var C = window.zybCharts, cv = $('cvT'); if (!C || !window.Chart || !cv) return;
+      if (!t.hours.length) { C.empty(cv, 'No hourly sample yet - each read adds one.'); return; }
+      C.area(cv, t.hours.map(function (h) { var d = new Date(h.t); return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit' }); }), [{ label: 'Busiest radio utilisation %', data: t.hours.map(function (h) { return h.util_max; }), color: 'warn' }, { label: 'Clients', data: t.hours.map(function (h) { return h.clients; }), color: 'info' }], { title: 'Utilisation and clients per hour' }); }, function () { /* no trend data: the chart stays empty */ }); }
+
+  /* ---------- AI */
+  var AIQ = [['Why is the Wi-Fi slow in some areas, and what should we change?', 'Why slow?'], ['Which channels should we change, and why?', 'Channel plan'], ['Where is the signal weak, and should we add an AP?', 'Weak signal'], ['Which APs are overloaded and how do we balance them?', 'Load balance']];
+  function drawAi() { var a = V.ai || {}; $('aist').textContent = a.enabled ? 'AI on' : 'AI off' + (a.reason ? ' - ' + a.reason : ''); $('aic').hidden = !can('operator'); $('ask').disabled = !a.enabled;
+    $('aiq').innerHTML = a.enabled ? AIQ.map(function (q, i) { return '<button type="button" class="sm" data-aiq="' + i + '">' + esc(q[1]) + '</button>'; }).join('') : ''; }
+  function ask(q) { if (!q || q.length < 3) return; $('ask').disabled = true; $('ai').innerHTML = '<p class="mut sm">Reading the controller\'s figures…</p>';
+    req('POST', '/netops/h3c-wlan/ask', { question: q }).then(function (r) { $('ask').disabled = false; $('ai').innerHTML = '<div class="ans">' + esc(r.answer) + '</div><div class="sm mut">read: ' + esc((r.steps || []).map(function (s) { return s.tool; }).join(', ') || 'nothing') + (r.proposals && r.proposals.length ? ' · proposed ' + esc(r.proposals.map(function (p) { return p.id; }).join(', ')) + ' for a different person to approve' : '') + '</div>'; if (r.proposals && r.proposals.length) load(); },
+      function (e) { $('ask').disabled = false; $('ai').innerHTML = '<p class="sm" style="color:#ff7b72">' + esc(e.message) + '</p>'; }); }
+
+  /* ---------- settings */
+  function drawSettings() { $('setc').hidden = !can('admin'); if (!can('admin')) return; var S = V.settings || {}, c = (V.controllers || [])[0] || {};
+    $('set').innerHTML = '<div class="row sm"><label><input type="checkbox" id="sChg"' + (S.changes_enabled ? ' checked' : '') + '> Wireless changes switched on (approved plans run on the controller)</label></div>'
+      + '<div class="row sm" style="margin-top:6px"><label>Walls (dB per 10 m) <input type="number" id="sWall" min="0" max="30" value="' + esc(S.wall_db) + '" style="width:70px"></label><label>Busy at (%) <input type="number" id="sBusy" min="30" max="100" value="' + esc(S.busy_util_pct) + '" style="width:70px"></label><label>Max clients 2.4 GHz <input type="number" id="sC24" value="' + esc(S.max_clients_24) + '" style="width:70px"></label><label>Max clients 5 GHz <input type="number" id="sC5" value="' + esc(S.max_clients_5) + '" style="width:70px"></label><button type="button" id="sSave">Save settings</button></div>'
+      + '<div class="sm mut" style="margin-top:4px">' + (S.updated_by ? 'Last changed by ' + esc(S.updated_by) : '') + '</div>'
+      + '<h3 style="margin:12px 0 4px;font-size:14px">Change account</h3><div class="sm mut">A separate controller login used only by approved changes (the read-only login never writes). Stored encrypted, never shown again.</div>'
+      + '<div class="row sm" style="margin-top:4px"><input type="text" id="wUser" placeholder="user (e.g. zyb-rw)" aria-label="Change account user"><input type="password" id="wPass" placeholder="password" aria-label="Change account password"><button type="button" id="wSave"' + (c.id ? '' : ' disabled') + '>' + (c.write_login ? 'Replace' : 'Save') + ' the change account</button></div>'
+      + '<h3 style="margin:12px 0 4px;font-size:14px">Raw read</h3><button type="button" id="rawb"' + (c.id ? '' : ' disabled') + '>Show the raw read (secrets removed)</button><div id="raw"></div>'; }
+
+  document.addEventListener('click', function (e) { var t = e.target.closest && e.target.closest('button,tr.ck,th[data-sort]'); if (!t) return;
+    if (t.matches('th[data-sort]')) { var k = t.getAttribute('data-sort'); SORT = { k: k, d: SORT.k === k ? -SORT.d : 1 }; drawAps(); return; }
+    if (t.hasAttribute('data-ap')) { drawAp(t.getAttribute('data-ap')); $('apBox').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); return; }
+    if (t.id === 'rf') return load();
+    if (t.id === 'readb') { t.disabled = true; return req('POST', '/netops/h3c-wlan/controllers/' + encodeURIComponent(ctlId()) + '/read').then(function (r) { toast('Read: ' + r.aps + ' APs, ' + r.radios + ' radios, ' + r.clients + ' clients'); }, function (er) { toast(er.message, true); }).then(function () { t.disabled = false; return load(); }); }
+    if (t.hasAttribute('data-prop')) { var a = V.advice[+t.getAttribute('data-prop')]; if (!a) return; return propose({ type: a.type, params: a.params, reason: a.why }); }
+    if (t.hasAttribute('data-plan')) { var p = V.channel_plan[+t.getAttribute('data-plan')]; return propose({ type: 'cw-wlan-radio-channel', params: { ap: p.ap, radio: p.rid, channel: p.recommended }, reason: 'channel plan: ' + p.current + ' → ' + p.recommended + ' (least overlap with its neighbours)' }); }
+    if (t.hasAttribute('data-dec')) return req('POST', '/netops/changes/' + encodeURIComponent(t.getAttribute('data-id')) + '/decide', { decision: t.getAttribute('data-dec') }).then(function () { toast('Decision recorded'); return load(); }, function (er) { toast(er.message, true); });
+    if (t.hasAttribute('data-run')) { t.disabled = true; return req('POST', '/netops/changes/' + encodeURIComponent(t.getAttribute('data-run')) + '/execute').then(function (c) { toast(c.id + ': ' + c.status); return load(); }, function (er) { toast(er.message, true); t.disabled = false; }); }
+    if (t.hasAttribute('data-done')) return req('POST', '/netops/changes/' + encodeURIComponent(t.getAttribute('data-done')) + '/applied', { note: 'carried out on the controller' }).then(function () { toast('Marked done'); return load(); }, function (er) { toast(er.message, true); });
+    if (t.hasAttribute('data-manual')) { var apn = t.getAttribute('data-apn'); return reasonForm('apForm', 'Reboot ' + apn + ' (a person carries it out)', [], function (v) { propose({ action: 'reboot', ap: apn, reason: v.reason }); }); }
+    if (t.hasAttribute('data-loc')) { var apl = t.getAttribute('data-loc'); return reasonForm('apForm', 'Location (description) of ' + apl, [{ k: 'description', label: 'Location' }], function (v) { propose({ type: 'cw-wlan-ap-description', params: { ap: apl, description: v.description }, reason: v.reason }); }); }
+    if (t.hasAttribute('data-tpl')) { var tn = t.getAttribute('data-tpl'), tp = (V.templates || []).filter(function (x) { return x.name === tn; })[0] || {};
+      return reasonForm('tplForm', 'Service template ' + tn, [{ k: 'ssid', label: 'SSID', value: tp.ssid }, { k: 'vlan', label: 'VLAN', type: 'number', value: tp.vlan }, { k: 'enabled', label: 'State', type: 'select', options: [['', 'unchanged'], ['true', 'enabled'], ['false', 'disabled']] }, { k: 'band_steering', label: 'Band steering', type: 'select', options: [['', 'unchanged'], ['true', 'on'], ['false', 'off']] }], function (v) {
+        var params = { template: tn }; if (v.ssid && v.ssid !== tp.ssid) params.ssid = v.ssid; if (v.vlan && +v.vlan !== tp.vlan) params.vlan = +v.vlan; if (v.enabled) params.enabled = v.enabled === 'true'; if (v.band_steering) params.band_steering = v.band_steering === 'true';
+        propose({ type: 'cw-wlan-template', params: params, reason: v.reason }); }); }
+    if (t.hasAttribute('data-psk')) { var tk = t.getAttribute('data-psk'), box = $('tplForm'); box.innerHTML = '<div class="adv"><b>New pre-shared key for ' + esc(tk) + '</b><div class="sm mut">Stored encrypted for the next approved key change; never shown again. Then propose the key change - a different person approves it.</div><div class="row sm"><input type="password" id="pskV" placeholder="8-63 characters, no spaces" aria-label="New key"><button type="button" id="pskSave" data-tk="' + esc(tk) + '">Store the key</button></div></div>'; return; }
+    if (t.id === 'pskSave') { var tk2 = t.getAttribute('data-tk'); return req('PUT', '/netops/h3c-wlan/psk/' + encodeURIComponent(tk2), { key: $('pskV').value }).then(function () { $('pskV').value = ''; toast('Key stored for ' + tk2 + ' - now propose the key change'); return propose({ type: 'cw-wlan-template-psk', params: { template: tk2 }, reason: 'pre-shared key rotation for ' + tk2 }); }, function (er) { toast(er.message, true); }); }
+    if (t.hasAttribute('data-pick')) { PICK = t.getAttribute('data-pick'); toast('Click the place of ' + PICK + ' on the plan'); return; }
+    if (t.id === 'scaleb') { MODE = 'scale'; SCALE = []; toast('Click two points on the plan whose distance you know'); return; }
+    if (t.id === 'scaleSave') { var m = Number($('scaleM').value), f0 = floor(), px = SCALE.length === 2 ? Math.hypot(SCALE[0].x - SCALE[1].x, SCALE[0].y - SCALE[1].y) : 0; if (!(m > 0) || !px) { toast('Distance: a number of metres', true); return; }
+      return req('PUT', '/netops/h3c-wlan/floors/' + encodeURIComponent(f0.id), { metres_per_pixel: Math.round(m / px * 10000) / 10000 }).then(function () { SCALE = []; toast('Scale saved'); return load(); }, function (er) { toast(er.message, true); }); }
+    if (t.id === 'delFloor') { var f1 = floor(); if (!f1 || !window.confirm('Remove the floor plan ' + f1.name + ' and its AP placements?')) return; return req('DELETE', '/netops/h3c-wlan/floors/' + encodeURIComponent(f1.id)).then(function () { toast('Removed'); return load(); }, function (er) { toast(er.message, true); }); }
+    if (t.id === 'ask') return ask($('aq').value.trim());
+    if (t.hasAttribute('data-aiq')) { var q = AIQ[+t.getAttribute('data-aiq')][0]; $('aq').value = q; return ask(q); }
+    if (t.id === 'sSave') return req('PUT', '/netops/h3c-wlan/settings', { changes_enabled: $('sChg').checked, wall_db: +$('sWall').value, busy_util_pct: +$('sBusy').value, max_clients_24: +$('sC24').value, max_clients_5: +$('sC5').value }).then(function () { toast('Settings saved'); return load(); }, function (er) { toast(er.message, true); });
+    if (t.id === 'wSave') { var u = $('wUser').value.trim(), pw = $('wPass').value; if (!/^[A-Za-z0-9._@\\-]{1,64}$/.test(u) || !pw) { toast('Change account: a user name and a password', true); return; }
+      return req('PUT', '/netops/devices/' + encodeURIComponent(ctlId()) + '/credentials', { ssh_write: { username: u, password: pw } }).then(function () { $('wPass').value = ''; toast('Change account stored'); return load(); }, function (er) { toast(er.message, true); }); }
+    if (t.id === 'rawb') return req('GET', '/netops/h3c-wlan/controllers/' + encodeURIComponent(ctlId()) + '/raw').then(function (r) { $('raw').innerHTML = Object.keys(r.raw || {}).map(function (k) { return '<div class="sm"><b>' + esc(k) + '</b></div><pre style="white-space:pre;overflow:auto;max-height:240px;background:rgba(127,140,160,.1);padding:8px;border-radius:7px;font-size:11.5px">' + esc(r.raw[k] || '(empty)') + '</pre>'; }).join('') || '<p class="mut sm">Not read yet.</p>'; }, function (er) { toast(er.message, true); });
+  });
+  document.addEventListener('change', function (e) { var t = e.target;
+    if (t.id === 'floor' || t.id === 'band' || t.id === 'layer') { if (t.id === 'floor') drawMap(); else paint(); return; }
+    if (t.id === 'apst') return drawAps(); if (t.id === 'trap') return loadTrends();
+    if (t.id === 'upl') { var f = t.files && t.files[0], nm = ($('uplName').value || (f && f.name.replace(/\.[^.]+$/, '')) || 'Floor').replace(/[^A-Za-z0-9 _.()#-]/g, ' ').trim().slice(0, 60) || 'Floor'; if (!f) return;
+      if (f.size > 5 * 1024 * 1024) { toast('The floor plan is larger than 5 MB', true); return; }
+      req('POST', '/netops/h3c-wlan/floors?name=' + encodeURIComponent(nm), null, f).then(function (r) { toast('Uploaded ' + r.name + ' - now set its scale'); return load().then(function () { $('floor').value = r.id; drawMap(); }); }, function (er) { toast(er.message, true); }); }
+  });
+  $('apq').addEventListener('input', function () { if (V) drawAps(); });
+  $('aq').addEventListener('keydown', function (e) { if (e.key === 'Enter') ask($('aq').value.trim()); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(load);
+})();
+</script>
+</body></html>

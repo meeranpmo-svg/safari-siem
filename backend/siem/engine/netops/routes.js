@@ -477,7 +477,7 @@ function register(api, deps) {
   api.route('POST', `${P}/netops/devices`, wrap(deps, 'admin', (ctx) => { const d = inventory.put(body(ctx), ctx.user); audit(ctx, 'netops.device.put', d.id, { vendor: d.vendor, ip: d.ip, site: d.site }); return d; }));
   api.route('DELETE', `${P}/netops/devices/:id`, wrap(deps, 'admin', (ctx) => { const r = inventory.remove(ctx.params.id, ctx.user); poller.forget(ctx.params.id); if (N.cli) try { N.cli.forgetHostKey(ctx.params.id, ctx.user); } catch (e) { /* none */ } audit(ctx, 'netops.device.remove', ctx.params.id); return r; }));
   api.route('PUT', `${P}/netops/devices/:id/credentials`, wrap(deps, 'admin', (ctx) => {
-    const b = body(ctx); const r = inventory.setCredentials(ctx.params.id, { snmp: b.snmp, api: b.api, ssh: b.ssh }, ctx.user);
+    const b = body(ctx); const r = inventory.setCredentials(ctx.params.id, { snmp: b.snmp, api: b.api, ssh: b.ssh, ssh_write: b.ssh_write }, ctx.user);   // ssh_write: the change login of approved tasks (validated in inventory.js; was dropped here, so the Network Engineer's write-login form saved nothing)
     audit(ctx, 'netops.device.credentials', ctx.params.id, { set: Object.keys(b).filter((k) => b[k]) }); return { credentials: r };
   }));
   api.route('POST', `${P}/netops/devices/seed`, wrap(deps, 'admin', (ctx) => { const r = inventory.seedFromSources(ctx.user); audit(ctx, 'netops.device.seed', '', r); return r; }));

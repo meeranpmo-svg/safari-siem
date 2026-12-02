@@ -118,6 +118,15 @@ const CATALOGUE = {
     ['display logbuffer', 'local log buffer'],
     ['display clock', 'device time'],
     ['display ntp-service status', 'NTP synchronisation'],
+    // H3C wireless controllers (WX series, Comware 7 WLAN - h3c-wlan.js): read-only "display wlan" views; client rows are only
+    // counted by h3c-wlan.js (never kept), service templates never show keys (redact() removes them anyway)
+    ['display wlan ap all', 'every access point: name, ID, state, model, serial'],
+    ['display wlan ap all address', 'every access point with its IP and MAC address'],
+    ['display wlan ap all radio', 'every radio: band, channel, bandwidth, power, clients'],
+    ['display wlan client verbose', 'associated clients with AP, radio, SSID, RSSI and rates (counted, never kept)'],
+    ['display wlan service-template verbose', 'service templates: SSID, VLAN, state, authentication mode (keys removed)'],
+    ['display wlan ap-neighbor all', 'neighbour radios each AP hears, with RSSI and channel (heat map, rogue APs)'],
+    ['display wlan rrm-history ap all', 'radio resource management history: channel and power changes'],
   ],
   'cisco-asa': [
     ['show version', 'ASA version, model, serial, uptime'],
@@ -186,6 +195,8 @@ function comware(l) {
   let hit = false, x = l;
   x = x.replace(/\b((?:password|super password(?: role \S+)?|key (?:authentication|accounting)|pre-shared-key|community (?:read|write))\s+(?:cipher|hash|simple))\s+\S+/gi, (m, a) => { hit = true; return a + ' <removed>'; });
   x = x.replace(/\b((?:authentication|privacy)-mode\s+\S+)\s+\S+/gi, (m, a) => { hit = true; return a + ' <removed>'; });
+  // WLAN: "preshared-key pass-phrase|raw-key simple|cipher <key>" in a service template - the form stays, the key goes
+  x = x.replace(/\b(preshared-key\s+(?:pass-phrase|raw-key)\s+(?:simple|cipher))\s+\S+/gi, (m, a) => { hit = true; return a + ' <removed>'; });
   return hit ? x : null;
 }
 

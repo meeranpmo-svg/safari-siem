@@ -437,8 +437,9 @@ function setupCommands({ comware, release, chassis, platformIp, acl = 2090, siem
 function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cfg, fleet: fgtFleet }) {   // fgtFleet: () => the FortiGate fleet (fmg.js) or null
   const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads'), errs = state.collection('h3c_read_errors');
   const { inventory, poller, cli, tasks, changes } = N;
-  const switches = () => inventory.list().filter((d) => d.vendor === VENDOR);
-  const sw = (id) => { const d = inventory.get(id); if (!d || d.vendor !== VENDOR) throw Object.assign(new Error('H3C switch not found'), { status: 404 }); return d; };
+  // H3C wireless controllers (role wlc) are Comware too, but they are managed on H3C Wireless (h3c-wlan.js), not as switches
+  const switches = () => inventory.list().filter((d) => d.vendor === VENDOR && d.role !== 'wlc');
+  const sw = (id) => { const d = inventory.get(id); if (!d || d.vendor !== VENDOR || d.role === 'wlc') throw Object.assign(new Error('H3C switch not found'), { status: 404 }); return d; };
   const canRead = (d) => !!(cli && inventory.credentialSummary(d.id).ssh && cli.hostKey(d.id));
   const backups = () => { try { const v = N.ncm ? N.ncm.view() : null; return new Map(((v && v.devices) || []).map((x) => [x.id, x.backup])); } catch (e) { L.warn('h3c: ncm view failed', { err: String(e.message).slice(0, 200) }); return new Map(); } };
 

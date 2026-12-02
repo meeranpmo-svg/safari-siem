@@ -111,7 +111,8 @@ function createWlcView({ inventory, poller, state, now } = {}) {
     return aps;
   }
   function view() {
-    const devs = inventory.list().filter((d) => d.role === 'wlc');
+    // H3C wireless controllers are read over SSH on H3C Wireless (h3c-wlan.js) - counted here so the page links there
+    const all = inventory.list().filter((d) => d.role === 'wlc'), devs = all.filter((d) => d.vendor !== 'h3c-comware'), h3c = all.length - devs.length;
     const controllers = devs.map((d) => {
       const snap = poller.snapshot(d.id), w = snap && snap.wlc;
       const errs = ((snap && snap.errors) || []).filter((e) => /^wlc|snmp|credentials/.test(e));
@@ -127,7 +128,7 @@ function createWlcView({ inventory, poller, state, now } = {}) {
     const ssidAgg = {}; for (const c of ok) for (const s of c.ssids) { const x = ssidAgg[s.ssid] = ssidAgg[s.ssid] || { ssid: s.ssid, controllers: 0, clients: null, enabled: false }; x.controllers++; if (s.clients != null) x.clients = (x.clients || 0) + s.clients; if (s.enabled) x.enabled = true; }
     const channels = {}; for (const c of ok) for (const [k, v] of Object.entries(c.summary.channels || {})) channels[k] = (channels[k] || 0) + v;
     const utils = ok.map((c) => c.summary.max_ch_util_pct).filter((v) => v != null);
-    return { configured: devs.length > 0, reason: devs.length ? '' : 'No device with role "wlc" in the network inventory (AI Network Engineer → devices): add the controller with SNMP polling and read-only SNMP credentials.',
+    return { h3c_controllers: h3c, configured: devs.length > 0, reason: devs.length ? '' : h3c ? 'The H3C wireless controller is managed on H3C Wireless (h3c-wireless.html).' : 'No device with role "wlc" in the network inventory (AI Network Engineer → devices): add the controller with SNMP polling and read-only SNMP credentials.',
       controllers, summary: { controllers: devs.length, reporting: ok.length, aps: tot('aps'), aps_up: tot('aps_up'), aps_down: tot('aps_down'), not_joined: tot('not_joined'), clients: tot('clients'), ssids: Object.keys(ssidAgg).length,
         radios: tot('radios'), radios_down: tot('radios_down'), busy_radios: tot('busy_radios'), max_ch_util_pct: utils.length ? Math.max(...utils) : null },
       ssids: Object.values(ssidAgg).sort((a, b) => (b.clients || 0) - (a.clients || 0)), channels: Object.entries(channels).map(([k, v]) => ({ channel: k, radios: v })).sort((a, b) => b.radios - a.radios),

@@ -54,7 +54,13 @@ CFG_OK_CW = [re.compile(x, re.I) for x in (
     r"^vlan \d{1,4}$", r"^undo vlan \d{1,4}$", r"^ name [A-Za-z0-9_.-]{1,32}$",
     r"^interface (?:" + CW_IFN + r")$",
     r"^ port access vlan \d{1,4}$", r"^ undo port access vlan$",
-    r"^ description [A-Za-z0-9 _.:/()#-]{1,80}$", r"^ undo description$", r"^ shutdown$", r"^ undo shutdown$")]
+    r"^ description [A-Za-z0-9 _.:/()#-]{1,80}$", r"^ undo description$", r"^ shutdown$", r"^ undo shutdown$",
+    # H3C wireless controllers (tasks.js cw-wlan-*): AP / radio view, AP group, service template - the values already validated there
+    r"^wlan ap [A-Za-z0-9_.-]{1,64}$", r"^ radio [1-3]$", r"^  channel \d{1,3}$", r"^  undo channel$", r"^  max-power \d{1,2}$", r"^  undo max-power$",
+    r"^  channel band-width (?:20|40|80|160)$", r"^  undo channel band-width$", r"^  radio enable$", r"^  undo radio enable$", r"^ quit$", r"^quit$",
+    r"^wlan ap-group [A-Za-z0-9_.-]{1,31}$", r"^ ap [A-Za-z0-9_.-]{1,64}$",
+    r"^wlan service-template [A-Za-z0-9_.-]{1,63}$", r"^ ssid [A-Za-z0-9 _.-]{1,32}$", r"^ vlan \d{1,4}$", r"^ service-template enable$", r"^ undo service-template enable$",
+    r"^ band-navigation enable$", r"^ undo band-navigation enable$", r"^ preshared-key pass-phrase simple [\x21-\x7e]{8,63}$")]
 CW_REFUSED = re.compile(r"^\s*% ?(?:Unrecognized|Incomplete|Wrong parameter|Too many|Ambiguous)|^\s*Error:", re.M | re.I)
 COPY_SRC = re.compile(r"^(?:tftp|ftp|http|https)://[A-Za-z0-9.-]{1,253}(?::\d{1,5})?/[A-Za-z0-9._/-]{1,200}$")
 IMAGE = re.compile(r"^[A-Za-z0-9._-]{1,120}\.bin$")

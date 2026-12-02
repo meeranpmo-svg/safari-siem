@@ -953,6 +953,46 @@
      sync:function(id){return this.read(id);},
      del:function(id){return req(this.api,'DELETE','/netops/devices/'+encodeURIComponent(id)).then(function(){return 'Removed';});} },
 
+   { id:'h3cwlc', icon:'wifi',tone:'cyan', name:'H3C wireless controllers (WX series)', group:'Network & firewalls', api:'/api/soc', detail:'h3c-wireless.html', svc:'sentra-siem', setup:'h3c-wireless.html', setupLabel:'Open H3C Wireless', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
+     // an H3C wireless controller (EWP-WX2880X and the WX family, Comware 7 WLAN): a read-only SSH login is enough - APs, radios,
+     // channels, power, utilisation, clients (counted, never kept), SSIDs, neighbour signal for the heat map; its SSH host key is
+     // confirmed here before anything is read. The change account (approved changes only) is set on H3C Wireless → Settings.
+     extras:[{act:'sshlogin',label:'Add SSH login',icon:'key',role:'admin',when:function(r){return !r.ssh;}},{act:'hostkey',label:'Confirm host key',icon:'fingerprint',role:'admin',when:function(r){return r.ssh&&!r.hostkey;}}],
+     load:function(){return req(this.api,'GET','/netops/h3c-wlan').then(function(v){if(!v||!v.configured)return [];return (v.controllers||[]).map(function(c){
+       var errs=c.error?[c.error]:!c.ssh?['no SSH login - press Add SSH login']:!c.hostkey?['SSH host key not trusted yet - press Confirm host key']:[];
+       return {id:c.id,name:c.name,ssh:!!c.ssh,hostkey:!!c.hostkey,ip:c.ip,info:'Comware WLAN · '+(c.ip||'')+(c.site?' · '+c.site:'')+' · '+(c.ssh?'SSH read-only'+(c.hostkey?' (host key trusted)':' (host key NOT trusted)'):'no SSH')+(c.write_login?' · change account set':'')+(c.at?' · '+((v.kpis||{}).aps||0)+' APs, '+((v.kpis||{}).clients||0)+' clients':''),cred:!!c.ssh,last:c.at||errs.length?{at:c.at||Date.now(),errors:errs}:null};});});},
+     form:function(cur){return [
+       {k:'name',label:'Name',placeholder:'WX2880X-HQ',required:true,value:cur?cur.name:'',hint:'the device id is made from it (letters, digits and -)'},
+       {k:'ip',label:'Management IP',placeholder:'10.20.30.2',required:true,value:cur?cur.ip:''},
+       {k:'site',label:'Site',placeholder:'HQ',value:cur?cur.site||'':''},
+       {k:'ssh_user',label:'SSH read-only user',placeholder:cur?'leave empty to keep the stored login':'zyb-ro (user-role network-operator)',hint:'only "display wlan ..." commands from a fixed list are ever sent'},{k:'ssh_password',label:'SSH password',type:'password'}];},
+     save:function(v,cur){var self=this,id=cur?cur.id:String(v.name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+       if(!/^[a-z0-9][a-z0-9-]{1,39}$/.test(id))throw new Error('Name: at least 2 letters or digits');
+       if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(v.ip||''))throw new Error('Management IP: like 10.20.30.2');
+       if(v.ssh_user&&!v.ssh_password)throw new Error('SSH password: needed with the SSH user');
+       if(!cur&&!v.ssh_user)throw new Error('SSH read-only user: needed - the controller is read over SSH');
+       return req(self.api,'POST','/netops/devices',{id:id,name:v.name,vendor:'h3c-comware',ip:v.ip,site:v.site||undefined,role:'wlc',poll:{ping:true,snmp:false,api:false}})
+         .then(function(){if(!v.ssh_user)return;return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(id)+'/credentials',{ssh:{username:v.ssh_user,password:v.ssh_password}});})
+         .then(function(){return v.ssh_user||(cur&&cur.ssh&&!cur.hostkey)?self.trust(id,v.ip):'Saved';});},
+     trust:function(id,ip){var self=this;return req(self.api,'POST','/netops/devices/'+encodeURIComponent(id)+'/ssh/hostkey').then(function(k){
+         if(!k||!k.fingerprint)return 'Saved - the SSH host key could not be read: check TCP 22 from the platform to '+ip;
+         askAfter('Trust the controller\'s SSH host key?','The controller at '+ip+' presented the SSH host key '+k.fingerprint+'. Compare it with the controller itself (display public-key local rsa public) or the fingerprint your team recorded.','Yes - it matches the controller, trust it',function(){
+           return req(self.api,'POST','/netops/devices/'+encodeURIComponent(id)+'/ssh/trust',{fingerprint:k.fingerprint}).then(function(){return self.read(id);});});
+         return 'Saved - confirm its SSH host key';},function(e){return 'Saved - SSH host key: '+e.message;});},
+     read:function(id){return req(this.api,'POST','/netops/h3c-wlan/controllers/'+encodeURIComponent(id)+'/read').then(function(r){return 'Read: '+(r.aps||0)+' APs, '+(r.radios||0)+' radios, '+(r.clients||0)+' clients';});},
+     cur:function(id){return this.load().then(function(L){return L.filter(function(x){return x.id===id;})[0]||null;});},
+     extra:function(act,id){var self=this;return self.cur(id).then(function(c){if(!c)throw new Error('controller not found');
+       if(act==='hostkey')return self.trust(id,c.ip).then(toast);
+       openForm('Add the SSH login - '+c.name,'A read-only local user on the controller (Comware 7: local-user zyb-ro class manage · service-type ssh · authorization-attribute user-role network-operator). Only "display wlan ..." commands from a fixed list are ever sent. Stored on the SIEM, encrypted, never shown again. Next, the controller\'s SSH host key is shown to you to confirm.',
+         [{k:'ssh_user',label:'SSH read-only user',placeholder:'zyb-ro',required:true},{k:'ssh_password',label:'SSH password',type:'password',required:true}],function(v){
+           if(!/^[A-Za-z0-9._@\\-]{1,64}$/.test(v.ssh_user||''))throw new Error('SSH user: letters, digits . _ @ -');if(!v.ssh_password)throw new Error('SSH password: needed');
+           return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(id)+'/credentials',{ssh:{username:v.ssh_user,password:v.ssh_password}}).then(function(){return self.trust(id,c.ip);});},null,'Save &amp; confirm the key');});},
+     add:function(){var self=this;openForm('Add an H3C wireless controller','Read-only. A read-only SSH user is enough: access points, radios, channels, power, utilisation, client counts (no client identity is kept), SSIDs and the signal between APs for the heat map. The controller\'s SSH host key is shown to you to confirm before anything is read. Changes stay off until an administrator switches them on in H3C Wireless, and each one is approved by a second person.',this.form(null),function(v){return self.save(v,null);},null,'Add');},
+     edit:function(id){var self=this;return self.cur(id).then(function(c){if(!c)throw new Error('controller not found');openForm('H3C wireless controller '+c.name,'Leave the SSH fields empty to keep the stored login.',self.form(c),function(v){return self.save(v,c);},null,'Save');});},
+     test:function(id){var self=this;return self.cur(id).then(function(c){if(c&&c.ssh&&!c.hostkey)return self.trust(id,c.ip);return self.read(id);});},
+     sync:function(id){return this.read(id);},
+     del:function(id){return req(this.api,'DELETE','/netops/devices/'+encodeURIComponent(id)).then(function(){return 'Removed';});} },
+
    { id:'net', icon:'shield-lock',tone:'red', name:'Other firewalls & network devices (Palo Alto, Cisco …)', group:'Network & firewalls', api:'/api/soc', detail:'ai-security-engineer.html', svc:'sentra-siem', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
      extras:[{act:'apikey',label:'Add API key',icon:'key',role:'admin',when:function(r){return r.vendor==='fortigate'&&!r.api;}},{act:'syslog',label:'Syslog',icon:'file-text',role:'admin',when:function(r){return r.vendor==='fortigate';}},{act:'flows',label:'Flows',icon:'chart-dots-3',role:'admin',when:function(r){return r.vendor==='fortigate';}}],
      extra:function(act,id){return req(this.api,'GET','/netops/devices').then(function(d){var x=(d.items||[]).filter(function(y){return y.id===id;})[0];if(!x)throw new Error('device not found');if(act==='apikey')return fgtApiLogin({id:x.id,name:x.name||x.id,ip:x.ip,snmp:!!(x.credentials&&x.credentials.snmp)});return fgtDialog(act==='flows'?'flows':'syslog',[{name:x.name||x.id,ip:x.ip,site:x.site}],false,x.name||x.id);});},

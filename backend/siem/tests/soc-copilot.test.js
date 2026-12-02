@@ -244,3 +244,20 @@ test('Dynamics 365 performance: the copilot reads forms, slow queries, batch and
     assert.match(w2.calls[1].messages.at(-1).content[0].content, /Monitoring and telemetry parameters/);
   } finally { w2.cleanup(); }
 });
+
+test('wireless status: the copilot reads the H3C Wireless counts and findings (no client identities); read only; says when it is not there', async () => {
+  const forAI = () => ({ at: Date.now(), kpis: { aps: 6, aps_up: 5, clients: 16, busiest: { ap: 'AP-05', band: '5 GHz', util_pct: 82 }, cochannel: 2, weak_pct: 25, rogues: 1 },
+    findings: [{ severity: 'high', title: 'AP-03 is not running on the controller', todo: 'Check its PoE switch port' }], advice: [{ title: 'AP-02 2.4 GHz: channel 6 → 1', why: 'overlaps AP-01' }], changes_enabled: false });
+  const w = world({ h3cWlan: { forAI } }); try {
+    w.set([turn([use('wl1', 'wireless_status', {})]), say('One AP down (AP-03), two radios overlap on channel 6 - move AP-02 to channel 1 (a plan a second person approves).')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'How is the Wi-Fi?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'wireless_status'));
+    const res = w.calls[1].messages.at(-1).content[0].content; assert.match(res, /AP-03 is not running/); assert.match(res, /"cochannel":2/);
+    assert.ok(r.body.steps.some((s) => s.tool === 'wireless_status' && s.ok !== false));
+  } finally { w.cleanup(); }
+  const w2 = world(); try {
+    w2.set([turn([use('wl2', 'wireless_status', {})]), say('Not available.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Wi-Fi?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /H3C Wireless is not on this SIEM/);
+  } finally { w2.cleanup(); }
+});
