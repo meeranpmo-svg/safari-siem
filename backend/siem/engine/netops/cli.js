@@ -127,6 +127,7 @@ const CATALOGUE = {
     ['display wlan service-template verbose', 'service templates: SSID, VLAN, state, authentication mode (keys removed)'],
     ['display wlan ap-neighbor all', 'neighbour radios each AP hears, with RSSI and channel (heat map, rogue APs)'],
     ['display wlan rrm-history ap all', 'radio resource management history: channel and power changes'],
+    ['display wlan ap all verbose', 'every access point in detail: model and software version (patch management)'],
   ],
   'cisco-asa': [
     ['show version', 'ASA version, model, serial, uptime'],
@@ -274,12 +275,14 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     const all = runs.all(); if (all.length > 600) all.sort((a, b) => a.at - b.at).slice(0, all.length - 500).forEach((x) => runs.remove(x.id));
   }
   // session_s: a caller that runs many long reads in one session (the wireless controller: 8 'display wlan' tables) may ask for
-  // more than the default session limit - at most 600 s
-  async function run(id, commands, { by, via, textfsm, session_s } = {}) {
+  // more than the default session limit - at most 600 s. max_cmds: such a caller's FIXED read list may hold a few more commands
+  // than the default 8 (the wireless controller's read plus its two version reads every 6 h) - at most 10, still allow-listed
+  async function run(id, commands, { by, via, textfsm, session_s, max_cmds } = {}) {
     const d = device(id);
     const list = (Array.isArray(commands) ? commands : [commands]).filter((c) => String(c || '').trim());
     if (!list.length) throw new CliError(400, 'no command');
-    if (list.length > MAX_CMDS) throw new CliError(400, `at most ${MAX_CMDS} commands per session`);
+    const cap = Math.min(10, Math.max(MAX_CMDS, Number(max_cmds) || 0));
+    if (list.length > cap) throw new CliError(400, `at most ${cap} commands per session`);
     const cmds = list.map((c) => check(d.vendor, c));
     const st = await status(); if (!st.available) throw new CliError(503, st.reason, 'missing');
     const s = login(d), k = keys.get(d.id);

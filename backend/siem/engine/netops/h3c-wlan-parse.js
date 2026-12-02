@@ -9,6 +9,9 @@
  * "key : value" blocks by key names, and returns { rows, parsed, note }: parsed = false when it did not recognise the output
  * (the page then says "not parsed" and an administrator compares it with the raw read - nothing is guessed).
  *
+ * Software versions (patch management): the controller's "display version" (Comware version and release, model) and each AP's
+ * software version from "display wlan ap all verbose" - read by phrase / key names, same rule: unrecognised → "not parsed".
+ *
  * Client rows (display wlan client verbose) are returned to the caller for COUNTING only: h3c-wlan.js aggregates them per AP,
  * radio, SSID, band and signal bucket and drops them - no client MAC, user name or IP is kept (PDPL).
  */
@@ -130,4 +133,31 @@ function neighbors(text) {
   return t;
 }
 
-module.exports = { table, blocks, aps, addresses, radios, clients, templates, neighbors, bandOf, num, clean, ERR };
+// a Comware release as one label: "7.1.064, Release 5435P03" / "Release 5435P03" / "R5435P03" → "R5435P03"; anything else → ''
+function release(v) {
+  const s = String(v == null ? '' : v).trim(), m = /Release\s+(\d{3,5})(P\d{1,3})?/i.exec(s) || /^R(\d{3,5})(P\d{1,3})?$/i.exec(s);
+  return m ? 'R' + m[1] + (m[2] ? m[2].toUpperCase() : '') : '';
+}
+/* "display version" of the controller (Comware 7): the "Comware Software, Version x, Release y" line and the "<vendor> <model>
+ * uptime is" line, read by those phrases. NOT YET VERIFIED against a real WX2880X: no such line → parsed false, nothing guessed. */
+function version(text) {
+  const raw = String(text || '');
+  if (!raw.trim()) return { parsed: false, note: 'empty output', version: '', release: '', model: '' };
+  if (ERR.test(raw)) return { parsed: false, note: 'the controller refused the command: ' + clean((ERR.exec(raw) || [''])[0], 80), version: '', release: '', model: '' };
+  const v = /Comware\s+Software,\s*Version\s+([^\r\n]+)/i.exec(raw);
+  if (!v) return { parsed: false, note: 'no "Comware Software, Version" line', version: '', release: '', model: '' };
+  const model = (/^\s*(?:H3C|HPE|HP|New H3C)\s+(\S+)\s+uptime is/im.exec(raw) || [])[1] || '';
+  return { parsed: true, note: '', version: clean(v[1], 60), release: release(v[1]), model: clean(model, 40) };
+}
+/* "display wlan ap all verbose": one "AP name : x" block per AP; its model and software version by key names (the boot and
+ * hardware versions are not the software). A block without a software-version key is left out; none at all → parsed false. */
+const SWKEYS = ['softwareversion', 'currentsoftwareversion', 'runningsoftwareversion', 'swversion', 'imageversion', 'apsoftwareversion', 'version'];
+function apVersions(text) {
+  const b = blocks(text, ['AP name', 'AP Name']);
+  if (!b.parsed) return b;
+  const rows = b.rows.map((x) => { const k = SWKEYS.find((y) => x[y]); return { name: clean(x.apname, 64), model: clean(x.model || x.apmodel, 40), version_raw: k ? clean(x[k], 60) : '', version: k ? (release(x[k]) || clean(x[k], 40)) : '' }; })
+    .filter((r) => r.name && r.version);
+  return rows.length ? { rows, parsed: true, note: '' } : { rows: [], parsed: false, note: 'no software version key in the AP blocks (keys looked for: Software version, Current software version, Version)' };
+}
+
+module.exports = { table, blocks, aps, addresses, radios, clients, templates, neighbors, version, apVersions, release, bandOf, num, clean, ERR };

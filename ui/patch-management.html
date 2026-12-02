@@ -1,74 +1,196 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unified Patch Management</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unified Patch Management</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-autorefresh.js"></script>
+<!-- Unified Patch Management over GET /api/itam/patching (backend/itam/engine/patch-hub.js): servers, desktops, H3C / Cisco switches,
+     H3C wireless controllers and APs, FortiGate firewalls and databases - KPI tiles and a compliance ring per class, status by class,
+     a site x class heat map, the age of what is behind, the patch velocity with its forecast band (from the platform's own daily
+     history; none below 14 days), the versions running per platform, the end-of-life timeline, the top-risk assets with every
+     priority point, exceptions (four-eyes), what each source measures and what to connect, the baselines, and a read-only advisor.
+     Nothing is installed or changed here: each asset links to the page where its upgrade is a four-eyes plan (never a page the
+     organisation switched off). Every chart and tile filters the asset table. Refreshed one round at a time, not while the tab is
+     hidden (zyb-autorefresh.js), with quiet requests. No inline handlers; every value escaped. -->
 <style>
-:root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-acc:#5b8def;--ok:#56d364;--warn:#f5b544;--bad:#ff8a8e;--eol:#d2a8ff}
+:root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-acc:#5b8def;--ok:#56d364;--warn:#f5b544;--bad:#ff8a8e;--eol:#d2a8ff;--nm:#8b93a4;--exc:#8db0ff}
 [hidden]{display:none!important}*{box-sizing:border-box}
-body{margin:0;background:var(--d-bg);color:var(--d-ink);font:14px/1.45 Inter,"Segoe UI",system-ui,sans-serif}
+body{margin:0;background:var(--d-bg);color:var(--d-ink);font:14px/1.45 Inter,"Segoe UI",system-ui,sans-serif;overflow-x:hidden}
 main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
-.top{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:14px}.top h1{margin:0;font-size:24px}.eb{font:600 11px ui-monospace,Consolas,monospace;letter-spacing:.09em;color:var(--d-mute);text-transform:uppercase}
+.top{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:14px}.top h1{margin:0;font-size:24px;background:linear-gradient(90deg,#8db0ff,#56d364 60%,#f5b544);-webkit-background-clip:text;background-clip:text;color:transparent}.eb{font:600 11px ui-monospace,Consolas,monospace;letter-spacing:.09em;color:var(--d-mute);text-transform:uppercase}
 .sp{flex:1}.mute{color:var(--d-mute)}.sm{font-size:12px}
 .btn{font:600 13px Inter,"Segoe UI",system-ui,sans-serif;background:var(--d-raise);color:var(--d-ink);border:1px solid var(--d-line);border-radius:9px;padding:6px 12px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;text-decoration:none}
 .btn:hover{border-color:#3a4258}.btn.pri{background:var(--d-acc);border-color:var(--d-acc);color:#fff}.btn.sm{padding:3px 9px;font-size:12px}.btn.bad{border-color:#5a2a2d;color:var(--bad)}.btn:disabled{opacity:.5}
-.kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin-bottom:14px}.kpi{background:var(--d-raise);border:1px solid var(--d-line);border-radius:12px;padding:10px 12px;cursor:pointer;text-align:left;color:inherit;font:inherit}.kpi.on{border-color:var(--d-acc)}.kpi .n{font-size:24px;font-weight:800}.kpi .l{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--d-mute)}
-.card{background:var(--d-panel);border:1px solid var(--d-line);border-radius:16px;padding:16px;min-width:0;margin-bottom:14px}
+.kpis{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.kpi{--kc:var(--d-acc);background:linear-gradient(140deg,color-mix(in srgb,var(--kc) 22%,var(--d-raise)) 0%,var(--d-raise) 70%);border:1px solid var(--d-line);border-top:3px solid var(--kc);border-radius:12px;padding:10px 12px;cursor:pointer;text-align:left;color:inherit;font:inherit;min-width:0;transition:transform .15s}
+.kpi:hover{transform:translateY(-1px)}.kpi.on{outline:2px solid var(--kc)}.kpi .n{font-size:24px;font-weight:800;color:color-mix(in srgb,var(--kc) 60%,#fff)}.kpi .l{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--d-mute)}
+.card{background:var(--d-panel);border:1px solid var(--d-line);border-radius:16px;padding:16px;min-width:0;margin-bottom:14px;box-shadow:inset 0 3px 0 0 var(--org-primary,#5b8def)}
+.card:nth-of-type(3n+2){box-shadow:inset 0 3px 0 0 #56d364}.card:nth-of-type(3n+3){box-shadow:inset 0 3px 0 0 #f5b544}
 .card h2{margin:0 0 12px;font-size:15px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.card h2 .c{color:var(--d-mute);font-weight:400;font-size:12px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px}.grid2>.card{margin-bottom:0}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:14px;margin-bottom:14px}.grid3>.card{margin-bottom:0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:12px;margin-bottom:14px}
+.tile{--kc:var(--d-acc);background:linear-gradient(160deg,color-mix(in srgb,var(--kc) 16%,var(--d-panel)) 0%,var(--d-panel) 65%);border:1px solid var(--d-line);border-radius:14px;padding:12px;min-width:0}
+.tile h3{margin:0 0 6px;font-size:14px;display:flex;gap:6px;align-items:center}.tile .ring{position:relative;height:150px}
+.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}.chip{border:1px solid var(--d-line);background:rgba(255,255,255,.04);color:var(--d-ink);border-radius:999px;padding:2px 8px;font:600 11px Inter,system-ui,sans-serif;cursor:pointer}
+.chip.c-current{border-color:#2f6b3a;color:var(--ok)}.chip.c-behind{border-color:#6b5420;color:var(--warn)}.chip.c-overdue{border-color:#6b2a2d;color:var(--bad)}.chip.c-eol{border-color:#4d3a6b;color:var(--eol)}.chip.c-not_measured{color:#aab2c2}
+.ch{position:relative;height:250px}.ch.tall{height:300px}
 .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
-.st-current{background:rgba(47,179,68,.15);color:var(--ok)}.st-behind{background:rgba(245,159,0,.18);color:var(--warn)}.st-overdue{background:rgba(229,72,77,.22);color:var(--bad)}.st-eol{background:rgba(163,113,247,.2);color:var(--eol)}.st-not_measured{background:rgba(139,147,164,.16);color:#aab2c2}.st-exc{background:rgba(91,141,239,.18);color:#8db0ff}
-table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;color:var(--d-mute);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:6px;border-bottom:1px solid var(--d-line)}td{padding:7px 6px;border-bottom:1px solid #1b2030;vertical-align:top}td.n{text-align:right;font-variant-numeric:tabular-nums}
-.inp,select.inp{background:#0b0d12;color:var(--d-ink);border:1px solid var(--d-line);border-radius:8px;padding:6px 9px;font:13px Inter,"Segoe UI",system-ui,sans-serif}
+.st-current{background:rgba(47,179,68,.15);color:var(--ok)}.st-behind{background:rgba(245,159,0,.18);color:var(--warn)}.st-overdue{background:rgba(229,72,77,.22);color:var(--bad)}.st-eol{background:rgba(163,113,247,.2);color:var(--eol)}.st-not_measured{background:rgba(139,147,164,.16);color:#aab2c2}.st-exc{background:rgba(91,141,239,.18);color:#8db0ff}.st-out{background:rgba(232,107,191,.2);color:#f3a6d8}
+.st-live{background:rgba(47,179,68,.15);color:var(--ok)}.st-partial,.st-no_data{background:rgba(245,159,0,.15);color:var(--warn)}.st-not_connected,.st-unavailable{background:rgba(229,72,77,.18);color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th{text-align:left;color:var(--d-mute);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:6px;border-bottom:1px solid var(--d-line)}td{padding:7px 6px;border-bottom:1px solid #1b2030;vertical-align:top;overflow-wrap:anywhere}td.n{text-align:right;font-variant-numeric:tabular-nums}
+tbody tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+.heat td,.heat th{text-align:center}.heat td.h{cursor:pointer;font-weight:700;border-radius:6px}.heat th:first-child,.heat td:first-child{text-align:left}
+.inp,select.inp{background:#0b0d12;color:var(--d-ink);border:1px solid var(--d-line);border-radius:8px;padding:6px 9px;font:13px Inter,"Segoe UI",system-ui,sans-serif;max-width:100%}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sig{font-size:11.5px;color:var(--d-mute)}.sig b{color:var(--d-ink);font-weight:600}
-.bar{height:8px;border-radius:5px;background:rgba(255,255,255,.07);overflow:hidden;min-width:70px;display:flex}.bar i{display:block;height:100%}
 .note{color:var(--d-mute);font-size:12.5px;padding:10px;border:1px dashed var(--d-line);border-radius:10px}
-.tw{overflow-x:auto}
+.banner{border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:13px;border:1px solid var(--d-line);background:var(--d-raise)}.banner.bad{border-color:#5a2a2d;background:rgba(229,72,77,.08)}
+.tw{overflow-x:auto;max-width:100%}
+.flt{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:4px 0 10px}.flt .chip{cursor:default}.flt .chip button{background:none;border:0;color:var(--d-mute);cursor:pointer;font:inherit;padding:0 0 0 4px}
+.why{margin:4px 0 0;padding-left:16px;font-size:11.5px;color:var(--d-mute)}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--d-mute);margin-top:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+.donuts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:12px}.donuts .ch{height:200px}.donuts h4{margin:0 0 4px;font-size:12.5px}
+.answer{white-space:pre-wrap;background:var(--d-raise);border:1px solid var(--d-line);border-radius:10px;padding:10px;font-size:13px;margin-top:10px}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2430;border:1px solid #2e3747;border-radius:10px;padding:10px 16px;z-index:9999;max-width:90vw}
 dialog{background:var(--d-panel);color:var(--d-ink);border:1px solid var(--d-line);border-radius:14px;max-width:560px;width:calc(100vw - 32px)}dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog label{display:block;font-size:12px;color:var(--d-mute);margin:10px 0 4px}dialog textarea,dialog input{width:100%}
-@media(max-width:1100px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
-@media(max-width:640px){main{padding:12px 12px 40px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.top h1{font-size:20px}}
+@media(max-width:1250px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:640px){main{padding:12px 12px 40px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.top h1{font-size:20px}.ch{height:220px}}
 </style></head><body><main>
-<div class="top"><div><div class="eb">IT Operations · SAMA CSF 3.3.13 · NCA ECC 2-3 · ISO 27001 A.8.8</div><h1>Unified Patch Management</h1><div class="sm mute">Servers, desktops and laptops, switches and routers, firewalls and databases in one view - from what the platform already reads. An asset no source measures is "not measured", never patched. Patching itself is done on each class's own page, under its own change and approval.</div></div><div class="sp"></div>
- <button class="btn" id="refresh" type="button"><i class="ti ti-refresh"></i>Refresh</button></div>
+<div class="top"><div><div class="eb">IT Operations · NCA ECC 2-3 · ISO 27001 A.8.8</div><h1>Unified Patch Management</h1><div class="sm mute">Servers, desktops, H3C switches, H3C wireless controllers and access points, FortiGate firewalls and databases in one view - from what the platform already reads. An asset no source measures is "not measured", never patched. Nothing is installed or changed here: each asset links to the page where its upgrade is a four-eyes plan.</div></div><div class="sp"></div>
+ <span id="ar"></span><button class="btn" id="refresh" type="button"><i class="ti ti-refresh"></i>Refresh</button></div>
 <div id="err" class="card" hidden></div>
 <div id="main" hidden>
+ <div id="feed"></div>
  <div class="kpis" id="kpis"></div>
- <section class="card"><h2><i class="ti ti-stack-2"></i>By asset class <span class="c">coverage = assets a source measures; patched = current among the measured</span></h2><div class="tw" id="classes"></div><div id="notes"></div></section>
- <section class="card"><h2><i class="ti ti-list-check"></i>Assets <span class="c" id="cnt"></span></h2>
-  <div class="row" style="margin-bottom:10px"><select class="inp" id="fc" aria-label="Class"><option value="">Every class</option></select><select class="inp" id="fs" aria-label="Status"><option value="">Every status</option><option value="overdue">overdue</option><option value="eol">end of life</option><option value="behind">behind</option><option value="not_measured">not measured</option><option value="current">current</option><option value="exc">excepted</option></select><input class="inp" id="q" type="search" placeholder="Name, IP, platform or version" aria-label="Search" style="flex:1;min-width:180px"></div>
+ <div class="tiles" id="tiles"></div>
+ <div class="grid2" style="margin-bottom:14px">
+  <section class="card"><h2><i class="ti ti-chart-bar"></i>Status by class <span class="c">click a bar to list those assets</span></h2><div class="ch"><canvas id="c-stack"></canvas></div></section>
+  <section class="card"><h2><i class="ti ti-grid-dots"></i>Site × class heat map <span class="c">share current of the measured; click a cell</span></h2><div class="tw" id="heat"></div><div class="legend"><span><i style="background:#2fb344"></i>80 % or more</span><span><i style="background:#f59f00"></i>50 - 79 %</span><span><i style="background:#e5484d"></i>under 50 %</span><span><i style="background:#3a4050"></i>nothing measured</span></div></section>
+ </div>
+ <div class="grid2" style="margin-bottom:14px">
+  <section class="card"><h2><i class="ti ti-hourglass"></i>How long assets have been behind <span class="c" id="agec"></span></h2><div class="ch"><canvas id="c-age"></canvas></div><div class="sm mute" id="ages"></div></section>
+  <section class="card"><h2><i class="ti ti-trending-up"></i>Patch velocity and forecast <select class="inp" id="vc" aria-label="Velocity class"></select><span class="c">share current per day, the 100 % forecast with its band</span></h2><div class="ch"><canvas id="c-vel"></canvas></div><div class="sm mute" id="vels"></div></section>
+ </div>
+ <section class="card"><h2><i class="ti ti-chart-donut"></i>Versions running per platform <span class="c">FortiOS by train, Comware by release; click a slice</span></h2><div class="donuts" id="donuts"></div></section>
+ <div class="grid2" style="margin-bottom:14px">
+  <section class="card"><h2><i class="ti ti-calendar-time"></i>End-of-life timeline <span class="c">vendor end of support by quarter (lifecycle rules); click a bar</span></h2><div class="ch"><canvas id="c-eol"></canvas></div></section>
+  <section class="card"><h2><i class="ti ti-plug-connected"></i>Per-source coverage <span class="c">what each source measures, and what to connect</span></h2><div class="tw" id="srcs"></div></section>
+ </div>
+ <section class="card" id="assets"><h2><i class="ti ti-list-check"></i>Top-risk assets <span class="c" id="cnt"></span></h2>
+  <div class="row"><select class="inp" id="fc" aria-label="Class"><option value="">Every class</option></select><select class="inp" id="fs" aria-label="Status"><option value="">Every status</option><option value="overdue">overdue</option><option value="eol">end of life</option><option value="behind">behind</option><option value="not_measured">not measured</option><option value="current">current</option><option value="exc">excepted</option></select><input class="inp" id="q" type="search" placeholder="Name, IP, platform or version" aria-label="Search" style="flex:1;min-width:160px"></div>
+  <div class="flt" id="flt"></div>
   <div class="tw" id="items"></div></section>
  <section class="card"><h2><i class="ti ti-shield-half"></i>Exceptions <span class="c">a patch that cannot be installed yet: reason, compensating control, end date (at most 180 days), approved by a different person</span></h2><div class="tw" id="exc"></div></section>
- <section class="card"><h2><i class="ti ti-adjustments"></i>Policy <span class="c">SLA for scanner findings with a vendor fix, and the baseline release per platform for what has no vendor feed here</span></h2><div id="pol"></div></section>
+ <section class="card"><h2><i class="ti ti-message-question"></i>Ask about patching <span class="c">read-only: it explains, it changes nothing</span></h2><div id="ask"></div></section>
+ <section class="card"><h2><i class="ti ti-adjustments"></i>Policy <span class="c">SLA for scanner findings with a vendor fix, and the baseline release per platform (or FortiOS train) for what has no vendor target here</span></h2><div id="pol"></div></section>
 </div>
 <dialog id="dlg"><form method="dialog" id="dform"><h3 id="dtitle" style="margin:0 0 4px;font-size:16px"></h3><div class="sm mute" id="dsub"></div><div id="dbody"></div><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" value="cancel" type="submit" formnovalidate>Cancel</button><button class="btn pri" value="ok" type="submit" id="dok">Send</button></div></form></dialog>
 </main>
 <script>
 (function(){
   'use strict';
-  var esc=window.zybDetail.esc,$=function(id){return document.getElementById(id);};
-  var ROLE='viewer',USER='',V=null,F={c:'',s:'',q:''},DLG=null;
-  var ST={current:'current',behind:'behind',overdue:'overdue',eol:'end of life',not_measured:'not measured'};
+  var esc=window.zybDetail.esc,$=function(id){return document.getElementById(id);},C=window.zybCharts;
+  var ROLE='viewer',USER='',V=null,DLG=null,F={c:'',s:'',q:'',site:'',age:'',pv:null,eolb:'',out:false},VC='all';
+  var ST={current:'current',behind:'behind',overdue:'overdue',eol:'end of life',not_measured:'not measured'},SK=['current','behind','overdue','eol','not_measured'];
+  var SCOL={current:'ok',behind:'warn',overdue:'crit',eol:'purple',not_measured:'mute'},KC={current:'#2fb344',behind:'#f59f00',overdue:'#e5484d',eol:'#a371f7',not_measured:'#8b93a4'};
+  var CICON={server:'ti-server',desktop:'ti-device-desktop',network:'ti-switch-horizontal',wireless:'ti-wifi',firewall:'ti-flame',database:'ti-database'};
+  var AGE=[[0,7,'0-7 days'],[8,30,'8-30 days'],[31,90,'31-90 days'],[91,180,'91-180 days'],[181,365,'181-365 days'],[366,1e9,'over a year']];
   function toast(t){var d=document.createElement('div');d.className='toast';d.setAttribute('role','status');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},5000);}
-  function req(m,u,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,/^\/dashboards\//.test(u)?u:'/api/itam'+u);x.withCredentials=true;x.timeout=120000;x.zybQuiet=true;if(b)x.setRequestHeader('Content-Type','application/json');
+  function req(m,u,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,/^\/dashboards\//.test(u)?u:'/api/itam'+u);x.withCredentials=true;x.timeout=m==='GET'?120000:200000;x.zybQuiet=true;if(b)x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: shown as the HTTP status */}if(x.status>=200&&x.status<300&&j)return ok(j);bad(Object.assign(new Error((j&&j.error)||('HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(Object.assign(new Error('IT Asset Management is not reachable'),{status:0}));};x.send(b?JSON.stringify(b):null);});}
   function note(t){return '<div class="note">'+esc(t)+'</div>';}
-  function pill(i){return i.exception?'<span class="pill st-exc">excepted</span> ':'';}
-  function drawKpis(){var s=V.summary;function k(f,n,l,c){return '<button type="button" class="kpi'+(F.s===f?' on':'')+'" data-kf="'+esc(f)+'"><div class="n" style="color:'+(c||'inherit')+'">'+esc(n==null?'—':n)+'</div><div class="l">'+esc(l)+'</div></button>';}
-    $('kpis').innerHTML=k('',s.pct==null?'—':s.pct+'%','patched (of measured)')+k('',s.coverage==null?'—':s.coverage+'%','coverage')+k('overdue',s.overdue,'overdue','var(--bad)')+k('eol',s.eol,'end of life','var(--eol)')+k('behind',s.behind,'behind','var(--warn)')+k('not_measured',s.not_measured,'not measured')+k('exc',s.excepted,'excepted');}
-  function drawClasses(){
-    $('classes').innerHTML='<table><thead><tr><th>Class</th><th class="n">Assets</th><th>Coverage</th><th class="n">Patched</th><th class="n">Overdue</th><th class="n">End of life</th><th class="n">Behind</th><th class="n">Not measured</th><th>Patched on</th></tr></thead><tbody>'+V.classes.map(function(c){
-      var w=function(n,col){return c.total?'<i style="width:'+(n/c.total*100).toFixed(1)+'%;background:'+col+'"></i>':'';};
-      return '<tr><td><b>'+esc(c.label)+'</b>'+(c.not_measured?'<div class="sm mute" style="max-width:420px">To measure the rest: '+esc(c.connect)+'</div>':'')+'</td><td class="n">'+esc(c.total)+'</td><td><div class="bar" title="'+esc(c.coverage==null?'no asset':c.coverage+'% measured')+'">'+w(c.current,'#2fb344')+w(c.behind,'#f59f00')+w(c.overdue,'#e5484d')+w(c.eol,'#a371f7')+'</div><div class="sm mute">'+esc(c.coverage==null?'no asset of this class':c.coverage+'% measured')+'</div></td><td class="n">'+esc(c.pct==null?'—':c.pct+'%')+'</td><td class="n">'+esc(c.overdue)+'</td><td class="n">'+esc(c.eol)+'</td><td class="n">'+esc(c.behind)+'</td><td class="n">'+esc(c.not_measured)+'</td><td><a class="btn sm" href="'+esc(c.page)+'">Open →</a></td></tr>';}).join('')+'</tbody></table>';
-    var n=Object.keys(V.notes||{});$('notes').innerHTML=n.length?'<div class="sm mute" style="margin-top:8px">'+n.map(function(k){return esc(V.notes[k]);}).join(' · ')+'</div>':'';
-    var o=$('fc');if(o.options.length===1)V.classes.forEach(function(c){var x=document.createElement('option');x.value=c.class;x.textContent=c.label;o.appendChild(x);});}
-  function drawItems(){var q=F.q.toLowerCase(),L=V.items.filter(function(i){return (!F.c||i.class===F.c)&&(!F.s||(F.s==='exc'?!!i.exception:i.status===F.s))&&(!q||(i.name+' '+i.ip+' '+i.platform+' '+i.version).toLowerCase().indexOf(q)>=0);});
+  function clsLabel(k){var c=(V.classes||[]).filter(function(x){return x.class===k;})[0];return c?c.label:k;}
+  function siteOf(i){return i.site||'No site recorded';}
+  function ageBin(d){for(var k=0;k<AGE.length;k++)if(d>=AGE[k][0]&&d<=AGE[k][1])return k;return -1;}
+  function verGroup(plat,v){if(!v)return 'not recorded';if(/^fortigate/.test(plat)){var m=/^v?(\d+)\.(\d+)\./.exec(v);return m?m[1]+'.'+m[2]+'.x':v;}if(/^h3c/.test(plat)){var r=/^R(\d{4})/.exec(v);return r?'R'+r[1]+'Pxx':v;}return v;}
+  function today(){return new Date().toISOString().slice(0,10);}
+  function eolBucket(i){if(!i.eol)return null;if(i.eol.status==='eol'||(i.eol.date&&i.eol.date<today()))return 'Past end of life';if(!i.eol.date)return null;
+    var d=new Date(i.eol.date+'T00:00:00Z'),n=new Date(),qi=(d.getUTCFullYear()-n.getUTCFullYear())*4+Math.floor(d.getUTCMonth()/3)-Math.floor(n.getUTCMonth()/3);return qi>7?'Later':'Q'+(Math.floor(d.getUTCMonth()/3)+1)+' '+d.getUTCFullYear();}
+  function eolLabels(){var out=['Past end of life'],n=new Date(),y=n.getUTCFullYear(),q=Math.floor(n.getUTCMonth()/3);for(var k=0;k<8;k++){out.push('Q'+(q+1)+' '+y);q++;if(q>3){q=0;y++;}}out.push('Later');return out;}
+  function match(i){var q=F.q.toLowerCase();
+    return (!F.c||i.class===F.c)&&(!F.s||(F.s==='exc'?!!i.exception:i.status===F.s))&&(!F.site||siteOf(i)===F.site)&&(!F.out||!!i.outlier)
+      &&(F.age===''||(i.days_behind!=null&&ageBin(i.days_behind)===Number(F.age)))&&(!F.pv||(i.class===F.pv.c&&(i.platform===F.pv.p||i.train===F.pv.p)&&verGroup(F.pv.p,i.version)===F.pv.g))
+      &&(!F.eolb||eolBucket(i)===F.eolb)&&(!q||(i.name+' '+i.ip+' '+i.platform+' '+i.version+' '+siteOf(i)).toLowerCase().indexOf(q)>=0);}
+  function setF(o){Object.keys(F).forEach(function(k){F[k]=k==='pv'?null:k==='out'?false:'';});Object.keys(o||{}).forEach(function(k){F[k]=o[k];});$('fc').value=F.c;$('fs').value=F.s;$('q').value=F.q;drawKpis();drawItems();var a=$('assets');if(a&&a.scrollIntoView&&o&&Object.keys(o).length)a.scrollIntoView({block:'start'});}
+  // ---------- feed banner, KPI tiles
+  function drawFeed(){var f=V.feed||{},n=V.notes||{},bad=f.state!=='live';
+    var parts=[];if(bad)parts.push('<b>SIEM patch feed: '+esc(f.state==='not_connected'?'not connected':f.state==='unavailable'?'unavailable':'not read')+'</b> - '+esc(f.why||'')+'. H3C switches, FortiGates and wireless are "not measured" from it until it answers.');
+    else parts.push('<b>SIEM patch feed</b> read '+esc(String(f.at||'').slice(11,16))+' (H3C switches, FortiGates, H3C wireless).');
+    ['fortiguard_psirt','wireless_parser','siem_switches','siem_fortigates','siem_wireless'].forEach(function(k){if(n[k])parts.push(esc(n[k]));});
+    $('feed').innerHTML='<div class="banner'+(bad?' bad':'')+'">'+parts.join(' · ')+'</div>';}
+  function drawKpis(){var s=V.summary;function k(f,n,l,c){var on=f==='out'?F.out:(f!==''&&F.s===f);return '<button type="button" class="kpi'+(on?' on':'')+'" style="--kc:'+c+'" data-kf="'+esc(f)+'"><div class="n">'+esc(n==null?'—':n)+'</div><div class="l">'+esc(l)+'</div></button>';}
+    $('kpis').innerHTML=k('',s.pct==null?'—':s.pct+'%','patched (of measured)','#5b8def')+k('',s.coverage==null?'—':s.coverage+'%','coverage','#2bc8b9')+k('overdue',s.overdue,'overdue',KC.overdue)+k('eol',s.eol,'end of life',KC.eol)+k('behind',s.behind,'behind',KC.behind)+k('not_measured',s.not_measured,'not measured',KC.not_measured)+k('exc',s.excepted,'excepted','#8db0ff')+k('out',s.outliers||0,'outliers (ML)','#e86bbf');}
+  // ---------- a compliance ring per class with its counts
+  function drawTiles(){
+    $('tiles').innerHTML=V.classes.map(function(c){
+      var links=(c.links||[]).map(function(l){return '<a class="btn sm" href="'+esc(l.page)+'">'+esc(l.label)+' →</a>';}).join(' ');
+      return '<div class="tile" style="--kc:'+(c.pct==null?'#8b93a4':c.pct>=80?'#2fb344':c.pct>=50?'#f59f00':'#e5484d')+'"><h3><i class="ti '+esc(CICON[c.class]||'ti-box')+'"></i>'+esc(c.label)+'<span class="sp"></span><span class="sm mute">'+esc(c.total)+'</span></h3>'
+        +'<div class="ring"><canvas id="ring-'+esc(c.class)+'" data-ring="'+esc(c.class)+'"></canvas></div>'
+        +'<div class="chips">'+SK.map(function(k){return c[k]?'<button type="button" class="chip c-'+k+'" data-cf="'+esc(c.class)+'" data-sf="'+k+'">'+esc(c[k])+' '+esc(ST[k])+'</button>':'';}).join('')+'</div>'
+        +(c.age&&c.age.n?'<div class="sm mute" style="margin-top:6px">behind for a median '+esc(c.age.median)+' d, p90 '+esc(c.age.p90)+' d</div>':'')
+        +(c.not_measured?'<div class="sm mute" style="margin-top:6px">To measure the rest: '+esc(c.connect)+'</div>':'')
+        +'<div class="row" style="margin-top:8px">'+(links||'<span class="sm mute">patched outside the platform</span>')+'</div></div>';}).join('');
+    V.classes.forEach(function(c){var cv=$('ring-'+c.class);if(!c.total){C.empty(cv,'No asset of this class yet');return;}
+      C.ring(cv,SK.map(function(k){return ST[k];}),SK.map(function(k){return c[k];}),SK.map(function(k){return SCOL[k];}),{v:c.pct==null?'—':c.pct+'%',l:c.pct==null?'not measured':'current'},{title:c.label+' compliance',onClick:function(i){setF({c:c.class,s:SK[i]});}});});}
+  function drawStack(){var L=V.classes.filter(function(c){return c.total;});if(!L.length)return C.empty($('c-stack'),'No asset on the patch list yet');
+    var ch=C.bars($('c-stack'),L.map(function(c){return c.label;}),SK.map(function(k){return {label:ST[k],data:L.map(function(c){return c[k];}),color:SCOL[k]};}),{stacked:true,horizontal:true,title:'Status by class',onClick:function(i){setF({c:L[i].class});}});
+    // the segment under the pointer gives the status too (the helper's index mode gives only the class)
+    if(ch){ch.options.onClick=function(e){var hit=ch.getElementsAtEventForMode(e.native||e,'nearest',{intersect:true},true),all=hit.length?hit:ch.getElementsAtEventForMode(e.native||e,'index',{intersect:false},true);if(!all.length)return;setF(hit.length?{c:L[hit[0].index].class,s:SK[hit[0].datasetIndex]}:{c:L[all[0].index].class});};ch.update('none');}}
+  function drawHeat(){var sites={},cls=V.classes.filter(function(c){return c.total;}).map(function(c){return c.class;});
+    V.items.forEach(function(i){var s=siteOf(i),k=s+'|'+i.class;sites[s]=1;var x=sites[k]=sites[k]||{n:0,m:0,cur:0};x.n++;if(i.status!=='not_measured'){x.m++;if(i.status==='current')x.cur++;}});
+    var S=Object.keys(sites).filter(function(k){return k.indexOf('|')<0;}).sort();if(!S.length||!cls.length){$('heat').innerHTML=note('No asset yet.');return;}
+    $('heat').innerHTML='<table class="heat"><thead><tr><th>Site</th>'+cls.map(function(k){return '<th>'+esc(clsLabel(k))+'</th>';}).join('')+'</tr></thead><tbody>'+S.map(function(s){return '<tr><td><b>'+esc(s)+'</b></td>'+cls.map(function(k){var x=sites[s+'|'+k];if(!x)return '<td class="mute">·</td>';
+      var p=x.m?Math.round(x.cur/x.m*100):null,bg=p==null?'#3a4050':p>=80?'rgba(47,179,68,.55)':p>=50?'rgba(245,159,0,.55)':'rgba(229,72,77,.6)';
+      return '<td class="h" style="background:'+bg+'" data-hs="'+esc(s)+'" data-hc="'+esc(k)+'" title="'+esc(x.n+' asset(s), '+x.m+' measured, '+x.cur+' current')+'">'+esc(p==null?'n/m':p+'%')+'<div class="sm" style="font-weight:400">'+esc(x.n)+'</div></td>';}).join('')+'</tr>';}).join('')+'</tbody></table>';}
+  function drawAge(){var L=V.items.filter(function(i){return i.days_behind!=null;}),n=AGE.map(function(){return 0;});L.forEach(function(i){var b=ageBin(i.days_behind);if(b>=0)n[b]++;});
+    $('agec').textContent=L.length?L.length+' asset(s) behind, counted from when the platform first saw each behind':'';
+    if(!L.length){C.empty($('c-age'),'No days-behind figure yet - the platform counts from the first hourly check that sees an asset behind');$('ages').textContent='';return;}
+    C.bars($('c-age'),AGE.map(function(a){return a[2];}),[{label:'Assets',data:n,colors:['ok','teal','warn','warn','crit','crit']}],{title:'Days behind',onClick:function(i){setF({age:String(i)});}});
+    $('ages').textContent=V.classes.filter(function(c){return c.age&&c.age.n;}).map(function(c){return c.label+': median '+c.age.median+' d, p90 '+c.age.p90+' d';}).join(' · ');}
+  function drawVelocity(){var sel=$('vc');if(sel.options.length===0){var o=document.createElement('option');o.value='all';o.textContent='All classes';sel.appendChild(o);V.classes.forEach(function(c){var x=document.createElement('option');x.value=c.class;x.textContent=c.label;sel.appendChild(x);});}
+    sel.value=VC;var M=V.ml||{},vel=(M.velocity||{})[VC]||{},H=(M.history||[]),cv=$('c-vel');
+    var hist=H.map(function(h){var x=VC==='all'?h.all:(h.classes||{})[VC];return {date:h.date,pct:x?x.pct:null};}).filter(function(p){return p.pct!=null;});
+    $('vels').textContent=(vel.why||'')+(vel.enough&&vel.moved_per_week!=null?' · '+vel.moved_per_week+' asset(s) moved to current a week':'')+(M.method?' · '+M.method.velocity:'');
+    if(!vel.enough){C.empty(cv,vel.why||'Not enough history yet');return;}
+    var fc=vel.series||[],labels=hist.map(function(p){return p.date;}).concat(fc.slice(1).map(function(p){return p.date;})),nh=hist.length;
+    var pad=function(a,front){var o=[];for(var k=0;k<front;k++)o.push(null);return o.concat(a);};
+    var actual=hist.map(function(p){return p.pct;}),fl=pad(fc.map(function(p){return p.pct;}),nh-1),lo=pad(fc.map(function(p){return p.lo;}),nh-1),hi=pad(fc.map(function(p){return p.hi;}),nh-1);
+    cv.hidden=false;var em=cv.parentNode.querySelector('.zyb-chart-empty');if(em)em.hidden=true;
+    cv.setAttribute('role','img');cv.setAttribute('aria-label','Share current per day for '+(VC==='all'?'all classes':clsLabel(VC))+'; '+(vel.why||''));
+    if(typeof window.Chart!=='function'){cv.parentNode.textContent=vel.why||'';return;}
+    var old=window.Chart.getChart(cv);if(old)old.destroy();
+    new window.Chart(cv.getContext('2d'),{type:'line',data:{labels:labels,datasets:[
+      {label:'Current (measured share)',data:actual,borderColor:C.color('acc'),backgroundColor:C.alpha(C.color('acc'),.15),fill:true,tension:.3,pointRadius:0,borderWidth:2},
+      {label:'Forecast',data:fl,borderColor:C.color('ok'),borderDash:[6,4],fill:false,tension:0,pointRadius:0,borderWidth:2},
+      {label:'Band (low)',data:lo,borderColor:'transparent',fill:false,pointRadius:0},
+      {label:'Band (95 %)',data:hi,borderColor:'transparent',backgroundColor:C.alpha(C.color('ok'),.18),fill:'-1',pointRadius:0}]},
+      options:{responsive:true,maintainAspectRatio:false,animation:{duration:300},interaction:{mode:'index',intersect:false},plugins:{legend:{labels:{color:C.color('ink'),boxWidth:10,filter:function(it){return it.text!=='Band (low)';}}}},
+        scales:{x:{ticks:{color:C.color('mute'),maxRotation:0,autoSkip:true,maxTicksLimit:8},grid:{color:'transparent'}},y:{min:0,max:100,ticks:{color:C.color('mute'),callback:function(v){return v+'%';}},grid:{color:C.alpha(C.color('mute'),.15)}}},
+        onClick:function(){setF(VC==='all'?{s:'behind'}:{c:VC,s:'behind'});}}});}
+  function drawVersions(){var P=(V.platforms||[]).filter(function(p){return Object.keys(p.versions).length&&!(/^fortigate \d/.test(p.platform));}).slice(0,6),host=$('donuts');
+    if(!P.length){host.innerHTML=note('No version recorded yet - versions come from the SIEM (H3C, FortiGate, wireless), Update Studio, the database inventory and the asset register.');return;}
+    host.innerHTML=P.map(function(p,k){return '<div><h4>'+esc(clsLabel(p.class))+' · '+esc(p.platform)+' <span class="mute">('+esc(p.assets)+')</span></h4><div class="ch"><canvas id="dn-'+k+'"></canvas></div></div>';}).join('');
+    P.forEach(function(p,k){var g={};Object.keys(p.versions).forEach(function(v){var x=verGroup(p.platform,v);g[x]=(g[x]||0)+p.versions[v];});var L=Object.keys(g).sort(function(a,b){return g[b]-g[a];});
+      C.ring($('dn-'+k),L,L.map(function(x){return g[x];}),null,{v:L.length,l:L.length===1?'version':'versions'},{title:p.platform+' versions',onClick:function(i){setF({pv:{c:p.class,p:p.platform,g:L[i]}});}});});}
+  function drawEol(){var lab=eolLabels(),n=lab.map(function(){return 0;});V.items.forEach(function(i){var b=eolBucket(i);if(b){var k=lab.indexOf(b);if(k>=0)n[k]++;}});
+    if(!n.some(Boolean))return C.empty($('c-eol'),'No end-of-life date matched yet - the lifecycle rules match the OS / firmware recorded on each asset');
+    C.bars($('c-eol'),lab,[{label:'Assets',data:n,colors:lab.map(function(l,k){return k===0?'crit':k<=2?'warn':k<=4?'purple':'acc';})}],{title:'End of life by quarter',onClick:function(i){setF({eolb:lab[i]});}});}
+  function drawSources(){var L=V.sources||[];
+    $('srcs').innerHTML='<table><thead><tr><th>Source</th><th class="n">Measures</th><th>State</th><th>What to connect</th></tr></thead><tbody>'+L.map(function(s){
+      var st={live:'live',partial:'mentions only',no_data:'nothing measured',not_connected:'not connected'}[s.state]||s.state;
+      return '<tr><td><b>'+esc(s.label)+'</b></td><td class="n">'+esc(s.measures)+(s.mentions>s.measures?'<div class="sm mute">'+esc(s.mentions)+' seen</div>':'')+'</td><td><span class="pill st-'+esc(s.state)+'">'+esc(st)+'</span>'+(s.why?'<div class="sm mute">'+esc(s.why)+'</div>':'')+'</td><td class="sm mute">'+(s.state==='live'?'':esc(s.connect))+'</td></tr>';}).join('')+'</tbody></table>';}
+  // ---------- the asset table: highest priority first, every point named
+  function fltChips(){var c=[];if(F.c)c.push(['c',clsLabel(F.c)]);if(F.s)c.push(['s',F.s==='exc'?'excepted':ST[F.s]]);if(F.site)c.push(['site','site '+F.site]);if(F.age!=='')c.push(['age','behind '+AGE[Number(F.age)][2]]);
+    if(F.pv)c.push(['pv',F.pv.p+' '+F.pv.g]);if(F.eolb)c.push(['eolb','end of life: '+F.eolb]);if(F.out)c.push(['out','outliers']);if(F.q)c.push(['q','"'+F.q+'"']);
+    $('flt').innerHTML=c.length?c.map(function(x){return '<span class="chip">'+esc(x[1])+'<button type="button" data-clr="'+esc(x[0])+'" aria-label="Remove filter">×</button></span>';}).join('')+'<button type="button" class="chip" data-clr="*">Clear all</button>':'';}
+  function drawItems(){var L=V.items.filter(match);fltChips();
     $('cnt').textContent=L.length+' of '+V.items.length+(L.length>300?' · first 300 shown':'');
-    $('items').innerHTML=L.length?'<table><thead><tr><th class="n">Priority</th><th>Asset</th><th>Status</th><th>Platform / version</th><th>What the sources say</th><th></th></tr></thead><tbody>'+L.slice(0,300).map(function(i){
+    $('items').innerHTML=L.length?'<table><thead><tr><th class="n">Priority</th><th>Asset</th><th>Status</th><th>Platform / version</th><th>Behind</th><th>What the sources say</th><th></th></tr></thead><tbody>'+L.slice(0,300).map(function(i){
       var sig=(i.signals||[]).map(function(s){return '<div><b>'+esc(s.source)+'</b>: '+esc(s.text)+'</div>';}).join('')||(i.reason?'<div>Not measured - '+esc(i.reason)+'</div>':'');
-      var why=(i.points||[]).map(function(p){return '+'+p.points+' '+p.text;}).join('\n');
-      return '<tr><td class="n" title="'+esc(why)+'"><b>'+esc(i.priority)+'</b></td><td><b>'+esc(i.name)+'</b><div class="sm mute">'+esc([V.classes.filter(function(c){return c.class===i.class;})[0].label,i.ip,i.site,i.criticality&&('criticality '+i.criticality),i.prod?'production':''].filter(Boolean).join(' · '))+'</div></td>'
-        +'<td>'+pill(i)+'<span class="pill st-'+esc(i.status)+'">'+esc(ST[i.status]||i.status)+'</span>'+(i.exception?'<div class="sm mute">until '+esc(String(i.exception.until).slice(0,10))+'</div>':'')+(i.plan?'<div class="sm mute">plan '+esc(i.plan.name)+' ('+esc(i.plan.status)+')</div>':'')+'</td>'
-        +'<td class="sm">'+esc(i.platform)+'<div class="mute">'+esc(i.version||'version not recorded')+'</div></td><td class="sig">'+sig+'</td>'
-        +'<td>'+(V.can_act&&!i.exception&&i.status!=='current'?'<button class="btn sm" type="button" data-exc="'+esc(i.key)+'">Exception…</button>':'')+' <a class="btn sm" href="'+esc(i.page)+'">Patch →</a></td></tr>';}).join('')+'</tbody></table>':note(V.items.length?'No asset matches the filter.':'No server, desktop, network device, firewall or database is in the asset register yet. Add them in IT Asset Management or run Asset Discovery.');}
+      var why=(i.points||[]).map(function(p){return '<li>+'+esc(p.points)+' '+esc(p.text)+'</li>';}).join('');
+      return '<tr><td class="n"><b>'+esc(i.priority)+'</b>'+(why?'<details><summary class="sm mute">why</summary><ul class="why">'+why+'</ul></details>':'')+'</td><td><b>'+esc(i.name)+'</b><div class="sm mute">'+esc([clsLabel(i.class),i.ip,i.site,i.criticality&&('criticality '+i.criticality),i.prod?'production':''].filter(Boolean).join(' · '))+'</div>'+(i.unregistered?'<div class="sm mute">in the SIEM, not in the asset register</div>':'')+'</td>'
+        +'<td>'+(i.exception?'<span class="pill st-exc">excepted</span> ':'')+'<span class="pill st-'+esc(i.status)+'">'+esc(ST[i.status]||i.status)+'</span>'+(i.outlier?' <span class="pill st-out" title="'+esc(i.outlier.why)+'">outlier</span>':'')+(i.exception?'<div class="sm mute">until '+esc(String(i.exception.until).slice(0,10))+'</div>':'')+(i.plan?'<div class="sm mute">plan '+esc(i.plan.id||'')+' '+esc(i.plan.name||'')+' ('+esc(i.plan.status)+')</div>':'')+'</td>'
+        +'<td class="sm">'+esc(i.train||i.platform)+'<div class="mute">'+esc(i.version||'version not recorded')+'</div>'+(i.parser_unverified?'<div class="mute">parser not yet verified</div>':'')+'</td>'
+        +'<td class="sm">'+(i.days_behind!=null?'<b>'+esc(i.days_behind)+' d</b>':'<span class="mute">—</span>')+(i.fix_days!=null?'<div class="mute" title="'+esc(i.fix_from||'')+'">fix known '+esc(i.fix_days)+' d</div>':'')+'</td><td class="sig">'+sig+'</td>'
+        +'<td>'+(V.can_act&&!i.exception&&i.status!=='current'?'<button class="btn sm" type="button" data-exc="'+esc(i.key)+'">Exception…</button> ':'')+(i.page?'<a class="btn sm" href="'+esc(i.page)+'" title="'+esc(i.page_label)+'">Patch →</a>':'<span class="sm mute">'+esc(i.page_label)+'</span>')+'</td></tr>';}).join('')+'</tbody></table>':note(V.items.length?'No asset matches the filter.':'No server, desktop, network device, wireless controller, firewall or database is in the asset register or the SIEM yet. Add them in IT Asset Management, run Asset Discovery, or connect the devices to the SIEM (Integration Hub).');}
   function drawExc(){var L=V.exceptions||[];
     $('exc').innerHTML=L.length?'<table><thead><tr><th>Exception</th><th>Asset</th><th>Why / compensating control</th><th>State</th><th></th></tr></thead><tbody>'+L.map(function(x){
       var st=x.state==='approved'?(x.active?'active until '+String(x.until).slice(0,10):'ended '+String(x.until).slice(0,10)):x.state;
@@ -77,20 +199,32 @@ dialog label{display:block;font-size:12px;color:var(--d-mute);margin:10px 0 4px}
         +(can?'<button class="btn sm pri" type="button" data-dec="approved" data-id="'+esc(x.id)+'">Approve</button> <button class="btn sm bad" type="button" data-dec="rejected" data-id="'+esc(x.id)+'">Reject</button> ':'')
         +(x.state==='pending'&&V.can_admin&&!can?'<span class="sm mute">another person decides</span> ':'')
         +(V.can_admin&&(x.state==='pending'||x.active)?'<button class="btn sm" type="button" data-rev="'+esc(x.id)+'">Revoke</button>':'')+'</td></tr>';}).join('')+'</tbody></table>':note('No exception. When a patch cannot be installed yet (a vendor has not certified it, a change freeze), an operator requests one from the asset row.');}
+  function drawAsk(){var a=V.ai||{};
+    if(!V.can_act){$('ask').innerHTML=note('Operators and administrators ask the patching advisor.');return;}
+    if(!a.enabled){$('ask').innerHTML=note('The advisor is off: '+(a.reason||'AI is not configured')+'.');return;}
+    if($('aq'))return;
+    $('ask').innerHTML='<div class="row"><textarea class="inp" id="aq" rows="2" maxlength="2000" style="flex:1;min-width:200px" placeholder="Which FortiGates are behind their train baseline, and which do we patch first?" aria-label="Question"></textarea><button class="btn pri" type="button" id="ago">Ask</button></div><div id="aa"></div>';}
   function drawPol(){var P=V.policy,pl=V.platforms||[];
     var sla='<div class="row sm">SLA (days, from the scanner\'s first sighting): '+['critical','high','medium','low'].map(function(k){return '<label>'+esc(k)+' <input class="inp" style="width:70px" type="number" min="1" max="365" data-sla="'+k+'" value="'+esc(P.sla[k])+'"'+(V.can_admin?'':' disabled')+'></label>';}).join(' ')+'</div>';
-    var rows=pl.filter(function(p){return ['firewall','network','database'].indexOf(p.class)>=0&&!/^cisco /.test(p.platform);});
+    var rows=pl.filter(function(p){return ['firewall','network','wireless','database'].indexOf(p.class)>=0&&!/^cisco /.test(p.platform)&&p.vendor_target<p.assets&&p.platform!=='unknown';});
     var b=(P.baselines||[]).slice();rows.forEach(function(p){if(!b.some(function(x){return x.class===p.class&&x.platform===p.platform;}))b.push({class:p.class,platform:p.platform,target:'',minimum:''});});
     var seen=function(x){var p=pl.filter(function(y){return y.class===x.class&&y.platform===x.platform;})[0];return p?Object.keys(p.versions).map(function(v){return v+' ×'+p.versions[v];}).join(', ')||'no version recorded':'no asset';};
-    $('pol').innerHTML=sla+'<table style="margin-top:12px"><thead><tr><th>Class</th><th>Platform</th><th>Versions running</th><th>Baseline (target)</th><th>Minimum</th></tr></thead><tbody id="bl">'+(b.length?b.map(function(x,i){return '<tr data-bl="'+i+'"><td>'+esc(x.class)+'<input type="hidden" data-f="class" value="'+esc(x.class)+'"></td><td>'+esc(x.platform)+'<input type="hidden" data-f="platform" value="'+esc(x.platform)+'"></td><td class="sm mute">'+esc(seen(x))+'</td><td><input class="inp" data-f="target" style="width:130px" value="'+esc(x.target||'')+'" placeholder="e.g. 7.4.5"'+(V.can_admin?'':' disabled')+' aria-label="Baseline for '+esc(x.platform)+'"></td><td><input class="inp" data-f="minimum" style="width:130px" value="'+esc(x.minimum||'')+'" placeholder="optional"'+(V.can_admin?'':' disabled')+' aria-label="Minimum for '+esc(x.platform)+'"></td></tr>';}).join(''):'<tr><td colspan="5" class="mute">No firewall, non-Cisco network device or database in the register yet.</td></tr>')+'</tbody></table>'
-      +(V.can_admin?'<div class="row" style="margin-top:10px"><button class="btn pri" type="button" id="psave">Save policy</button><span class="sm mute">Cisco devices take their target on the Cisco Update Manager page; servers and desktops are measured by Endpoint Central and the agent.</span></div>':'<div class="sm mute" style="margin-top:8px">Administrators set the policy.</div>');}
-  function draw(){drawKpis();drawClasses();drawItems();drawExc();drawPol();}
-  function load(){$('err').hidden=true;return req('GET','/patching').then(function(v){V=v;$('main').hidden=false;draw();}).catch(function(e){$('main').hidden=true;$('err').hidden=false;$('err').innerHTML=note(e.status===404?'Unified Patch Management is not installed yet - run the update (update-platform.ps1).':e.message);});}
+    $('pol').innerHTML=sla+'<div class="tw"><table style="margin-top:12px"><thead><tr><th>Class</th><th>Platform / train</th><th>Versions running</th><th>Baseline (target)</th><th>Minimum</th></tr></thead><tbody id="bl">'+(b.length?b.map(function(x,i){return '<tr data-bl="'+i+'"><td>'+esc(x.class)+'<input type="hidden" data-f="class" value="'+esc(x.class)+'"></td><td>'+esc(x.platform)+'<input type="hidden" data-f="platform" value="'+esc(x.platform)+'"></td><td class="sm mute">'+esc(seen(x))+'</td><td><input class="inp" data-f="target" style="width:130px" value="'+esc(x.target||'')+'" placeholder="e.g. 7.4.5 / R5447P03"'+(V.can_admin?'':' disabled')+' aria-label="Baseline for '+esc(x.platform)+'"></td><td><input class="inp" data-f="minimum" style="width:130px" value="'+esc(x.minimum||'')+'" placeholder="optional"'+(V.can_admin?'':' disabled')+' aria-label="Minimum for '+esc(x.platform)+'"></td></tr>';}).join(''):'<tr><td colspan="5" class="mute">No firewall, non-Cisco network device, wireless device or database yet.</td></tr>')+'</tbody></table></div>'
+      +(V.can_admin?'<div class="row" style="margin-top:10px"><button class="btn pri" type="button" id="psave">Save policy</button><span class="sm mute">A FortiOS train row ("fortigate 7.2") wins over the platform row. H3C switches take their target per model on H3C Switch Manager, FortiGates per model in FortiManager settings; a baseline here measures what has no target there.</span></div>':'<div class="sm mute" style="margin-top:8px">Administrators set the policy.</div>');}
+  function draw(){drawFeed();drawKpis();drawTiles();drawStack();drawHeat();drawAge();drawVelocity();drawVersions();drawEol();drawSources();drawItems();drawExc();drawAsk();drawPol();
+    var o=$('fc');if(o.options.length===1)V.classes.forEach(function(c){var x=document.createElement('option');x.value=c.class;x.textContent=c.label;o.appendChild(x);});}
+  function load(){$('err').hidden=true;return req('GET','/patching').then(function(v){V=v;$('main').hidden=false;draw();}).catch(function(e){if(V){toast('Not refreshed: '+e.message);return;}$('main').hidden=true;$('err').hidden=false;$('err').innerHTML=note(e.status===404?'Unified Patch Management is not installed yet - run the update (update-platform.ps1).':e.message);});}
   function ask(title,sub,html,ok){$('dtitle').textContent=title;$('dsub').textContent=sub;$('dbody').innerHTML=html;DLG=ok;$('dlg').showModal();}
   $('dform').addEventListener('submit',function(ev){if(ev.submitter&&ev.submitter.value==='ok'&&DLG){ev.preventDefault();var f=DLG;f().then(function(){$('dlg').close();DLG=null;}).catch(function(e){toast(e.message);});}});
-  document.addEventListener('click',function(ev){var el=ev.target.closest('[data-kf],[data-exc],[data-dec],[data-rev],#refresh,#psave');if(!el)return;
+  document.addEventListener('click',function(ev){var el=ev.target.closest('[data-kf],[data-cf],[data-hs],[data-clr],[data-exc],[data-dec],[data-rev],#refresh,#psave,#ago');if(!el)return;
     if(el.id==='refresh'){load();return;}
-    if(el.dataset.kf!==undefined){F.s=F.s===el.dataset.kf?'':el.dataset.kf;$('fs').value=F.s;drawKpis();drawItems();return;}
+    if(el.dataset.kf!==undefined){var kf=el.dataset.kf;if(kf==='out')setF(F.out?{}:{out:true});else setF(F.s===kf||!kf?{}:{s:kf});return;}
+    if(el.dataset.cf){setF({c:el.dataset.cf,s:el.dataset.sf||''});return;}
+    if(el.dataset.hs){setF({site:el.dataset.hs,c:el.dataset.hc});return;}
+    if(el.dataset.clr){var k=el.dataset.clr;if(k==='*')setF({});else{F[k]=k==='pv'?null:k==='out'?false:'';$('fc').value=F.c;$('fs').value=F.s;$('q').value=F.q;drawKpis();drawItems();}return;}
+    if(el.id==='ago'){var q=$('aq').value.trim();if(q.length<5){toast('Ask a question of at least 5 characters');return;}el.disabled=true;$('aa').innerHTML='<div class="answer mute">Thinking…</div>';
+      req('POST','/patching/ask',{question:q}).then(function(r){var d=document.createElement('div');d.className='answer';d.textContent=r.answer||'';$('aa').innerHTML='';$('aa').appendChild(d);
+        if((r.injection_signals||[]).length){var w=document.createElement('div');w.className='sm mute';w.textContent='Some data read for this answer looked like instructions ('+r.injection_signals.join(', ')+') - it was treated as data only.';$('aa').appendChild(w);}}).catch(function(e){$('aa').innerHTML=note(e.message);}).then(function(){el.disabled=false;});return;}
     if(el.dataset.exc){var it=V.items.filter(function(i){return i.key===el.dataset.exc;})[0],d=new Date(Date.now()+30*864e5).toISOString().slice(0,10);
       ask('Patch exception: '+it.name,'Currently '+(ST[it.status]||it.status)+'. A different person approves it; it ends on its date.','<label for="xr">Why the patch cannot be installed yet</label><textarea class="inp" id="xr" rows="3" maxlength="1000"></textarea><label for="xc">Compensating control meanwhile</label><textarea class="inp" id="xc" rows="2" maxlength="1000"></textarea><label for="xu">Until (at most 180 days)</label><input class="inp" id="xu" type="date" value="'+d+'">',
         function(){return req('POST','/patching/exceptions',{key:it.key,reason:$('xr').value.trim(),compensating:$('xc').value.trim(),until:$('xu').value}).then(function(x){toast(x.id+' requested - waiting for approval');return load();});});return;}
@@ -103,7 +237,10 @@ dialog label{display:block;font-size:12px;color:var(--d-mute);margin:10px 0 4px}
       el.disabled=true;req('POST','/patching/policy',{sla:sla,baselines:bl}).then(function(){toast('Policy saved');return load();}).catch(function(e){el.disabled=false;toast(e.message);});}});
   $('fc').addEventListener('change',function(){F.c=this.value;drawItems();});
   $('fs').addEventListener('change',function(){F.s=this.value;drawKpis();drawItems();});
+  $('vc').addEventListener('change',function(){VC=this.value;drawVelocity();});
   var tq=null;$('q').addEventListener('input',function(){var v=this.value;clearTimeout(tq);tq=setTimeout(function(){F.q=v;drawItems();},200);});
-  req('GET','/dashboards/whoami.json').then(function(w){ROLE=(w&&w.role)||'viewer';USER=(w&&w.user)||'';}).catch(function(){ROLE='viewer';/* no identity: read-only */}).then(load);
+  req('GET','/dashboards/whoami.json').then(function(w){ROLE=(w&&w.role)||'viewer';USER=(w&&w.user)||'';}).catch(function(){ROLE='viewer';/* no identity: read-only */}).then(load).then(function(){
+    // every 2 minutes, one round at a time, never while the tab is hidden or someone is typing (zyb-autorefresh.js)
+    if(window.zybAutoRefresh)window.zybAutoRefresh({load:load,every:120,into:'ar',label:'Patch view'});});
 })();
 </script></body></html>

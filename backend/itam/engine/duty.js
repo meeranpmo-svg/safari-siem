@@ -712,10 +712,11 @@ function registerDuty(srv, app, opts = {}) {
   // hypervisor reads, checked against the patch and change policy; drift, cadence, risk; a read-only AI update analyst
   const UPD = optional('./update-studio');
   if (UPD) UPD.registerUpdateStudio(srv, app, UPD.createUpdateStudio(app, { now: opts.now, noTimer: opts.noTimer, sdk: opts.usSdk || opts.iaSdk, getKey: opts.usKey || opts.iaKey, hosts: opts.usHosts, ec: opts.usEc }));
-  // Unified Patch Management (engine/patch-hub.js): servers, desktops, switches / routers, firewalls and databases in one view from
-  // Update Studio, Endpoint Central, Cisco Update Manager, the database inventory, the scanner and end of life; baselines, exceptions
+  // Unified Patch Management (engine/patch-hub.js): servers, desktops, H3C / Cisco switches, H3C wireless, FortiGate firewalls and
+  // databases in one view from Update Studio, Endpoint Central, Falcon, Cisco Update Manager, the SIEM's patch feed, the database
+  // inventory, the scanner and end of life; baselines, exceptions, patch velocity / forecast / outliers, a read-only advisor
   const PHM = optional('./patch-hub');
-  if (PHM) PHM.registerPatchHub(srv, app, PHM.createPatchHub(app, { now: opts.now }));
+  if (PHM) PHM.registerPatchHub(srv, app, PHM.createPatchHub(app, { now: opts.now, noTimer: opts.noTimer, siem: opts.patchSiem, pagesOff: opts.patchPagesOff, sdk: opts.patchSdk, getKey: opts.patchKey, feedMs: opts.patchFeedMs }));
   // Infrastructure Inventory (engine/infra-inventory.js): what sees each firewall / switch / server / VM / storage asset - discovery,
   // agent, hypervisor, SIEM logs, owner, site, criticality; peer outliers, stale and duplicate assets; read-only AI analyst
   const IIV = optional('./infra-inventory');

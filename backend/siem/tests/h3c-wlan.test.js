@@ -254,3 +254,38 @@ test('reads of one controller share one SSH session; a poll during a read stores
     assert.ok(runs.length <= 3, 'reads did not pile up: ' + runs.length);
   } finally { e.done(); }
 });
+
+test('software versions (patch management): "display version" and "display wlan ap all verbose" by phrase / key names, read in the same session every 6 h; unrecognised → not parsed, never guessed', async () => {
+  const wx = fakeWx();
+  // SYNTHETIC outputs modelled on the documented Comware 7 layout - not captured from a real WX2880X
+  const v = WP.version(wx.out('display version'));
+  assert.deepEqual([v.parsed, v.version, v.release, v.model], [true, '7.1.064, Release 5447P03', 'R5447P03', 'WX2880X']);
+  assert.equal(WP.version('% Unrecognized command found at \'^\' position.').parsed, false);
+  const g = WP.version('Some other banner\nUptime 3 days'); assert.equal(g.parsed, false); assert.match(g.note, /no "Comware Software, Version" line/); assert.equal(g.version, '', 'nothing guessed');
+  assert.equal(WP.version('HPE Comware Software, Version 7.1.070, ESS 3208\nHPE EWP-WX2880X uptime is 1 week').model, 'EWP-WX2880X');
+  const a = WP.apVersions(wx.out('display wlan ap all verbose'));
+  assert.ok(a.parsed); assert.deepEqual(a.rows.slice(0, 4).map((x) => [x.name, x.model, x.version]), [['AP-01', 'WA6320', 'E2448P02'], ['AP-02', 'WA6320', 'E2448P02'], ['AP-03', 'WA6320', 'E2448P02'], ['AP-04', 'WA6338', 'E2470P01']]);
+  assert.ok(!a.rows.some((x) => /7\.1\.064|Ver\.A/.test(x.version)), 'the boot and hardware versions are not the software version');
+  assert.equal(WP.apVersions('AP name : AP-9\nModel : WA6320\nBoot version : 7.1.064').parsed, false, 'no software version key → not parsed');
+  assert.equal(WP.release('7.1.064, Release 2448P01'), 'R2448P01'); assert.equal(WP.release('V7'), '');
+  // the read: versions in the same session on the first read, then kept for 6 h; the AP rows carry their version
+  const runs = [];
+  const e = await setup({ wrap: (fn) => async (req, ms) => { if (req.op === 'run') runs.push(req.commands.slice()); return fn(req, ms); } });
+  try {
+    const r = await e.api.call('POST', U + '/controllers/wx-syn/read', { role: 'operator', user: 'omar.syn' }); assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(runs.length, 1, 'one SSH session'); assert.deepEqual(runs[0].slice(-2), ['display version', 'display wlan ap all verbose']);
+    let x = (await e.api.call('GET', U, { role: 'viewer', user: 'vera.syn' })).body;
+    assert.equal(x.controllers[0].system.release, 'R5447P03'); assert.equal(x.aps.find((p) => p.name === 'AP-05').version, 'E2470P01');
+    assert.ok(x.sections.version.parsed && x.sections.apver.parsed);
+    await e.deps.h3cWlan.read('wx-syn');   // the 10-minute poll: no version commands, the versions kept
+    assert.equal(runs.length, 2); assert.equal(runs[1].length, W.READS.length, 'the poll within 6 h reads without the version commands');
+    x = (await e.api.call('GET', U, { role: 'viewer', user: 'vera.syn' })).body;
+    assert.equal(x.controllers[0].system.release, 'R5447P03', 'versions kept between version reads');
+    // an output the parser does not recognise: "not parsed" with its note, no version
+    e.wx.S.override['display version'] = 'garbage'; e.wx.S.override['display wlan ap all verbose'] = 'AP name : AP-01\nModel : WA6320';
+    await e.api.call('POST', U + '/controllers/wx-syn/read', { role: 'operator', user: 'omar.syn' });
+    x = (await e.api.call('GET', U, { role: 'viewer', user: 'vera.syn' })).body;
+    assert.equal(x.controllers[0].system.parsed, false); assert.equal(x.controllers[0].system.version, ''); assert.equal(x.aps[0].version, '');
+    assert.ok(x.findings.some((f) => f.id === 'parse:version') && x.findings.some((f) => f.id === 'parse:apver'), 'said as not parsed');
+  } finally { e.done(); }
+});

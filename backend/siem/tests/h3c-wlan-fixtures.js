@@ -45,6 +45,10 @@ function fakeWx(o = {}) {
     if (c === 'display wlan service-template verbose') return Object.entries(tpl).map(([n, t]) => [`Service template name     : ${n}`, `SSID                      : ${t.ssid}`, `VLAN ID                   : ${t.vlan}`, `Service template status   : ${t.on ? 'Enabled' : 'Disabled'}`, `AKM mode                  : ${t.akm}`, `Band navigation           : ${t.bn ? 'Enabled' : 'Disabled'}`, 'Pre-shared key            : cipher $c$3$SYNTHETICCIPHER=='].join('\n')).join('\n\n');
     if (c === 'display wlan ap-neighbor all') return 'AP name        RID  Neighbor AP    BSSID            Channel  RSSI  Type\n' + nbr.map((n) => [pad(n[0], 15), pad(n[1], 5), pad(n[2], 15), pad(n[3], 17), pad(n[4], 9), pad(n[5], 6), n[6]].join('')).join('\n');
     if (c === 'display wlan rrm-history ap all') return '% Unrecognized command found at \'^\' position.';
+    // software versions (patch management) - SYNTHETIC, modelled on the documented Comware 7 layout, not a captured WX2880X read
+    if (c === 'display version') return 'H3C Comware Software, Version 7.1.064, Release 5447P03\nCopyright (c) 2004-2026 New H3C Technologies Co., Ltd. All rights reserved.\nH3C WX2880X uptime is 0 weeks, 3 days, 4 hours, 12 minutes\nLast reboot reason : User reboot\n';
+    if (c === 'display wlan ap all verbose') return aps.map((a, i) => [`AP name                             : ${a[0]}`, `AP ID                               : ${i + 1}`, `AP group name                       : ${a[4]}`, `State                               : ${a[1] === 'I' ? 'Idle' : 'Run'}`,
+      `Model                               : ${a[2]}`, 'Hardware version                    : Ver.A', `Software version                    : ${a[2] === 'WA6338' ? 'E2470P01' : 'E2448P02'}`, 'Boot version                        : 7.1.064'].join('\n')).join('\n\n');
     if (c === 'display current-configuration') return '#\n sysname WX2880X-SYN\n#\nwlan service-template staff\n ssid Safari-Staff\n preshared-key pass-phrase cipher $c$3$SYNTHETICCIPHER==\n#\nreturn';
     return '';
   };

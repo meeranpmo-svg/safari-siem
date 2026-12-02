@@ -9,7 +9,8 @@
  * administrator before the first login (cli.js - no trust-on-first-use). It is read with FIXED "display wlan ..." commands
  * from the CLI allow-list (cli.js), every 10 minutes and on demand:
  *   display wlan ap all · display wlan ap all address · display wlan ap all radio · display wlan client verbose ·
- *   display wlan service-template verbose · display wlan ap-neighbor all · display wlan rrm-history ap all
+ *   display wlan service-template verbose · display wlan ap-neighbor all · display wlan rrm-history ap all ·
+ *   + every 6 h: display version · display wlan ap all verbose   (the controller's and each AP's software version - patch management)
  * The parsers (h3c-wlan-parse.js) are NOT YET VERIFIED against a real WX2880X: formats vary by release, so they read tables by
  * header names; a section they do not recognise is reported as "not parsed" with the raw read (secrets removed) for an
  * administrator to compare - never a guessed number. Clients are COUNTED per AP / radio / SSID / band / signal bucket at read
@@ -70,6 +71,9 @@ const { writeJsonAtomic } = require('../onboard/store');
 const VENDOR = 'h3c-comware';
 const READS = [['aps', 'display wlan ap all'], ['addresses', 'display wlan ap all address'], ['radios', 'display wlan ap all radio'], ['clients', 'display wlan client verbose'],
   ['templates', 'display wlan service-template verbose'], ['neighbors', 'display wlan ap-neighbor all'], ['rrm', 'display wlan rrm-history ap all']];
+// software versions for Unified Patch Management (netops/patch-feed.js): the controller's own and each AP's - in the SAME session
+// as the read above, every 6 hours (and on a person's Read now); in between the last parsed versions are kept
+const VER_READS = [['version', 'display version'], ['apver', 'display wlan ap all verbose']], VER_MS = 6 * 3600000;
 const POLL_MS = 10 * 60000, HOUR = 3600000, KEEP_MS = 8 * 86400000, RAW_MAX = 60000;
 const RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 };
 const DEFAULTS = { changes_enabled: false, wall_db: 5, busy_util_pct: 70, noise_dbm: -85, retry_pct: 20, max_clients_24: 25, max_clients_5: 40, weak_snr_db: 20 };
@@ -84,11 +88,18 @@ const median = (a) => { const s = a.filter(Number.isFinite).sort((x, y) => x - y
 const rkey = (ap, rid) => ap + '#' + rid;
 
 /* ---------------------------------------------------------------- the read → a snapshot (pure) */
-function snapshot(outputs, at) {
+function snapshot(outputs, at, prevVersions) {
   const o = (k) => outputs[k] == null ? '' : outputs[k];
   const A = WP.aps(o('aps')), AD = WP.addresses(o('addresses')), R = WP.radios(o('radios')), C = WP.clients(o('clients')), T = WP.templates(o('templates')), N = WP.neighbors(o('neighbors'));
+  // versions: parsed from this read when it carried the version commands, else the last parsed ones (null = never read yet)
+  let V = prevVersions || null;
+  if (outputs.version !== undefined || outputs.apver !== undefined) {
+    const SV = WP.version(o('version')), AV = WP.apVersions(o('apver'));
+    V = { at, system: { version: SV.version, release: SV.release, model: SV.model, parsed: SV.parsed, note: SV.note }, aps: AV.rows, apver: { parsed: AV.parsed, rows: AV.rows.length, note: AV.note } };
+  }
+  const ver = new Map(((V && V.aps) || []).map((x) => [x.name, x]));
   const ip = new Map(AD.rows.map((x) => [x.name, x]));
-  const aps = A.rows.map((a) => Object.assign({}, a, { ip: (ip.get(a.name) || {}).ip || '', mac: (ip.get(a.name) || {}).mac || '', clients: 0 }));
+  const aps = A.rows.map((a) => Object.assign({}, a, { ip: (ip.get(a.name) || {}).ip || '', mac: (ip.get(a.name) || {}).mac || '', clients: 0, version: (ver.get(a.name) || {}).version || '', version_raw: (ver.get(a.name) || {}).version_raw || '' }));
   const radios = R.rows.map((r) => Object.assign({}, r, { clients_seen: 0, weak: 0, snr_sum: 0, snr_n: 0, rate_sum: 0, rate_n: 0 }));
   const rmap = new Map(radios.map((r) => [rkey(r.ap, r.rid), r]));
   // clients: counted, then dropped (PDPL) - per AP, radio, SSID, band, signal bucket
@@ -107,7 +118,8 @@ function snapshot(outputs, at) {
   const nb = N.rows.map((x) => Object.assign({}, x, { managed: !!(x.neighbor && names.has(x.neighbor)) || /managed|friendly|internal|authori[sz]ed/.test(x.type) }));
   const rogues = nb.filter((x) => !x.managed && /rogue|unknown|interfering|external|^$/.test(x.type || '')).map((x) => ({ bssid: x.bssid, ssid: x.ssid, channel: x.channel, rssi_dbm: x.rssi_dbm, heard_by: x.ap }));
   const sections = {}; for (const [k, t] of [['aps', A], ['addresses', AD], ['radios', R], ['clients', C], ['templates', T], ['neighbors', N]]) sections[k] = { parsed: t.parsed, rows: t.rows.length, note: t.note };
-  return { at, aps, radios, templates: T.rows, neighbors: nb.filter((x) => x.managed).map((x) => ({ ap: x.ap, rid: x.rid, neighbor: x.neighbor, channel: x.channel, rssi_dbm: x.rssi_dbm })), rogues, clients: agg, sections };
+  if (V) { sections.version = { parsed: V.system.parsed, rows: V.system.parsed ? 1 : 0, note: V.system.note }; sections.apver = Object.assign({}, V.apver); }
+  return { at, system: V ? Object.assign({ at: V.at }, V.system) : null, versions: V, aps, radios, templates: T.rows, neighbors: nb.filter((x) => x.managed).map((x) => ({ ap: x.ap, rid: x.rid, neighbor: x.neighbor, channel: x.channel, rssi_dbm: x.rssi_dbm })), rogues, clients: agg, sections };
 }
 
 /* ---------------------------------------------------------------- analysis (pure) */
@@ -252,10 +264,13 @@ function createH3cWlan(deps) {
     reading.set(d.id, p); return p;
   }
   async function readOnce(d, by) {
-    const t = now(), outputs = {}, raw = {};
-    const r = await cli.run(d.id, READS.map((x) => x[1]), { by: by || 'system:h3c-wlan', via: 'h3c-wlan', session_s: 300 });
-    READS.forEach(([k, cmd], i) => { const x = r.results[i] || {}; outputs[k] = x.error ? '% Error: ' + x.error : String(x.output || ''); raw[cmd] = outputs[k].slice(0, RAW_MAX); });
-    const s = snapshot(outputs, t);
+    const t = now(), outputs = {}, last = SN.get(d.id) || null;
+    // the version reads ride in the same session: due every 6 h, or when a person presses Read now
+    const verDue = !last || !last.versions || t - (last.versions.at || 0) >= VER_MS || (by && !/^system:/.test(by)), list = verDue ? READS.concat(VER_READS) : READS;
+    const r = await cli.run(d.id, list.map((x) => x[1]), { by: by || 'system:h3c-wlan', via: 'h3c-wlan', session_s: 300, max_cmds: list.length });
+    const raw = verDue ? {} : Object.fromEntries(Object.entries((last && last.raw) || {}).filter(([c]) => VER_READS.some((x) => x[1] === c)));
+    list.forEach(([k, cmd], i) => { const x = r.results[i] || {}; outputs[k] = x.error ? '% Error: ' + x.error : String(x.output || ''); raw[cmd] = outputs[k].slice(0, RAW_MAX); });
+    const s = snapshot(outputs, t, verDue ? null : last.versions);
     SN.put(Object.assign({ id: d.id, error: '', raw }, s));
     // hourly samples per radio (the last read of each hour), kept 8 days - the ML baseline and the trends
     const hr = Math.floor(t / HOUR) * HOUR, prev = (SM.get(d.id) || { rows: [] }).rows.filter((x) => t - x.t < KEEP_MS && x.t !== hr);
@@ -275,7 +290,7 @@ function createH3cWlan(deps) {
     const S = settings(), cs = controllers();
     if (!cs.length) return { configured: false, note: 'No H3C wireless controller yet. An administrator adds it in the Integration Hub → H3C wireless controllers: its management IP and a read-only SSH user (on the WX2880X: local-user zyb-ro class manage · service-type ssh · authorization-attribute user-role network-operator), then confirms its SSH host key.', settings: publicSettings(S) };
     const list = cs.map((d) => { const s = SN.get(d.id) || null, cred = inventory.credentialSummary(d.id);
-      return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: s && s.error || '', sections: s && s.sections || null }; });
+      return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: s && s.error || '', sections: s && s.sections || null, system: s && s.system || null }; });
     // one controller is the usual case; with more, their APs are listed together (AP names are unique per controller)
     const snaps = cs.map((d) => SN.get(d.id)).filter((s) => s && s.aps);
     const merged = snaps.length ? { aps: [].concat(...snaps.map((s) => s.aps.map((a) => Object.assign({ controller: s.id }, a)))), radios: [].concat(...snaps.map((s) => s.radios.map((r) => Object.assign({ controller: s.id }, r)))),
@@ -471,4 +486,4 @@ function register(api, deps) {
   if (!deps.noTimers) { const job = guard('netops.h3cwlan.poll', () => X.pollAll()); const tick = async () => { try { await job(); } finally { const t = setTimeout(tick, POLL_MS); if (t.unref) t.unref(); } }; const t0 = setTimeout(tick, 90000); if (t0.unref) t0.unref(); }
 }
 
-module.exports = { register, createH3cWlan, snapshot, analyse, channelPlan, neighborGraph, calibrate, baselineOf, READS, TYPES, AI_TYPES, DEFAULTS };
+module.exports = { register, createH3cWlan, snapshot, analyse, channelPlan, neighborGraph, calibrate, baselineOf, READS, VER_READS, TYPES, AI_TYPES, DEFAULTS };
