@@ -139,3 +139,24 @@ test('coverage: a VM backed up under its UUID (NetBackup Nutanix AHV: "<uuid>_<c
   assert.deepEqual(v.vm_names, { by_uuid: 4, resolved: 2 });
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// performance audit: each hourly sync removed and re-wrote every object; now only what changed is written and only what is gone removed
+test('sync writes only the objects that changed (and removes only the gone ones); a failed write does not leave the platform running', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bk-'));
+  const st = fakeStore({}), w = { put: 0, remove: 0 }, col = st.collection('backup_objects'), put = col.put, rm = col.remove;
+  col.put = (o) => { w.put++; return put(o); }; col.remove = (id) => { w.remove++; return rm(id); };
+  const O = (n, h, extra) => Object.assign({ name: n, last_status: 'success', last_attempt: at(h), last_success: at(h), job: 'SYN-JOB' }, extra || {});
+  let objects = Array.from({ length: 50 }, (_, i) => O('VM-SYN-' + i, 5));
+  const B = createBackup({ store: st, config: { discovery: { vault_key_file: path.join(dir, 'k') } } }, { sources: Object.assign({}, S, { cohesity: async () => ({ ok: true, objects, jobs: [] }) }), now: () => NOW });
+  const adm = { user: 'syed.syn', role: 'admin' }, co = B.save({ kind: 'cohesity', label: 'Cohesity SYN', base_url: 'https://cohesity.syn.test', api_key: 'syn-key' }, adm).platform;
+  assert.equal((await B.sync(co.id, adm)).objects, 50); assert.deepEqual(w, { put: 50, remove: 0 }, 'first sync: every object written');
+  w.put = 0; await B.sync(co.id, adm); assert.deepEqual(w, { put: 0, remove: 0 }, 'nothing changed: nothing written');
+  objects = objects.slice(0, 48).map((o, i) => (i === 3 ? O(o.name, 1) : o)).concat([O('VM-SYN-NEW', 2)]);
+  w.put = 0; await B.sync(co.id, adm); assert.deepEqual(w, { put: 2, remove: 2 }, 'one changed, one new, two gone');
+  const all = col.all((x) => x.platform_id === co.id); assert.equal(all.length, 49);
+  assert.equal(col.get(co.id + ':vm-syn-3').last_success, at(1)); assert.equal(col.get(co.id + ':vm-syn-new').platform_label, 'Cohesity SYN'); assert.equal(col.get(co.id + ':vm-syn-49'), undefined);
+  // a write that throws after the read: the next sync still runs (it used to stay 'running' and return the old promise for good)
+  const pp = st.collection('backup_platforms'), patch = pp.patch; let boom = true; pp.patch = (id, fn) => { if (boom) { boom = false; throw new Error('disk full (synthetic)'); } return patch(id, fn); };
+  await assert.rejects(B.sync(co.id, adm), /disk full/);
+  assert.equal((await B.sync(co.id, adm)).ok, true, 'the next sync runs');
+});

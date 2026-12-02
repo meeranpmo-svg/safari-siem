@@ -124,17 +124,21 @@ function createBackup(app, opts = {}) {
         const c = cred(p); let r;
         try { r = await src[p.kind](c, { days: settings().window_days, now: now() }); } finally { wipe(c); }
         if (!r.ok) throw Object.assign(new Error(r.error || r.error_class), { cls: r.error_class });
-        for (const o of objs.all((x) => x.platform_id === p.id)) objs.remove(o.id);
-        for (const o of r.objects) objs.put(Object.assign({ id: `${p.id}:${low(o.name)}`, platform_id: p.id, platform_kind: p.kind, platform_label: p.label }, o));
+        // From the performance audit: every object was removed and written again on each hourly sync (two journal lines and a
+        // full copy per protected VM / server, most of them unchanged). Now only what changed is written, and only what is gone
+        // is removed; the stored records are the same as before.
+        const next = new Map();
+        for (const o of r.objects) { const rec = JSON.parse(JSON.stringify(Object.assign({ id: `${p.id}:${low(o.name)}`, platform_id: p.id, platform_kind: p.kind, platform_label: p.label }, o))); next.set(rec.id, rec); }
+        for (const o of objs.all((x) => x.platform_id === p.id)) if (!next.has(o.id)) objs.remove(o.id);
+        for (const [oid, rec] of next) { const cur = objs.get(oid); if (!cur || JSON.stringify(cur) !== JSON.stringify(rec)) objs.put(rec); }
         const dayAgo = new Date(now() - 24 * HOUR).toISOString();
         const failed = r.jobs.filter((j) => j.status === 'failed' && (j.end || j.start || '') >= dayAgo);
         Object.assign(out, { objects: r.objects.length, jobs: r.jobs.length, failed_24h: failed.length, failed_jobs: failed.slice(0, 200), api_version: r.api_version || null, ms: r.ms });
       } catch (e) { out.ok = false; out.error = e.cls ? `${e.cls}: ${e.message}` : e.message; }
       plat.patch(p.id, (x) => { x.last_sync = out; });
       if (who !== SYS || !out.ok) audit({ by: who.user, role: who.role, ip: who.ip, action: 'backup.platform.sync', target: p.id, detail: { ok: out.ok, objects: out.objects, failed_24h: out.failed_24h, error: out.error || null } });
-      running.delete(p.id);
       return out;
-    })();
+    })().finally(() => { running.delete(p.id); });   // a failed write above must not leave this platform 'running' for good
     running.set(p.id, job);
     return job;
   }
