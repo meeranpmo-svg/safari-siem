@@ -41,7 +41,7 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
 (function () {
   'use strict';
   var $ = function (i) { return document.getElementById(i); }, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
-  var S = null, MB = null, EU = null, LC = null, IT = null, US = null, SH = null, TAB = 'lic', F = { days: '7', kind: '', severity: '', period: '30', use: '', q: '', check: 'disabled_entra', win: '90', idle: '', dlg: '' };
+  var S = null, MB = null, EU = null, LC = null, IT = null, US = null, SH = null, TAB = (function () { var h = String(location.hash || '').replace(/^#/, ''); return ['lic', 'ad', 'mbx', 'usage', 'share', 'use'].indexOf(h) >= 0 ? h : 'lic'; })(), F = {   /* a link such as m365-ad-audit.html#share (Email & AD Command) opens that tab */ days: '7', kind: '', severity: '', period: '30', use: '', q: '', check: 'disabled_entra', win: '90', idle: '', dlg: '' };
   var KIND = { 'non-owner-access': 'Non-owner access', 'access-volume': 'Unusual access volume', permission: 'Permission change', forwarding: 'Forwarding', 'inbox-rule': 'Inbox rule', 'audit-off': 'Auditing off', purge: 'Purge / bulk delete', ediscovery: 'eDiscovery' };
   var CHECK = { disabled_entra: 'Licensed, disabled in Entra ID', disabled_ad: 'Licensed, disabled in AD', no_signin: 'Licensed, no sign-in', shared_licensed: 'Shared mailbox with a licence', overlap: 'Overlapping plans' };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -277,7 +277,7 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-go],[data-tab],[data-check],[data-exp],[data-idle],[data-dlg]'); if (!t) return;
     if (t.hasAttribute('data-go')) go(t.getAttribute('data-go'));
-    else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); pane(); }
+    else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); try { history.replaceState(null, '', '#' + TAB); } catch (x) { /* no history API (embedded view): the tab still changes */ } pane(); }
     else if (t.hasAttribute('data-check')) { F.check = t.getAttribute('data-check'); pane(); }
     else if (t.hasAttribute('data-exp')) exportCsv(t.getAttribute('data-exp'), t);
     else if (t.hasAttribute('data-idle')) { F.idle = t.getAttribute('data-idle'); pane(); }

@@ -192,6 +192,14 @@ async function engine(concealed, noTrace) {
     await p.click('#tabs [data-tab="share"]'); const se = await p.textContent('#sh-empty');
     ok(/Exchange\.ManageAsApp/.test(se) && /View-Only Recipients/.test(se) && /HR Offboarding, Exchange Online settings/.test(se), 'no Exchange Online inventory: what to set up');
     await p.close();
+    // a link to a tab (Email & AD Command links m365-ad-audit.html#share etc.) opens that tab; an unknown one opens the first; a tab clicked
+    // is kept in the address so a refresh or a shared link stays on it
+    { const q = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); q.on('pageerror', (x) => errs.push(x.message));
+      await q.goto(base + '#share'); await q.waitForSelector('#main:not([hidden])', { timeout: 15000 }); await q.waitForTimeout(400);
+      ok(await q.$eval('#tabs button[data-tab="share"]', (b) => b.classList.contains('on')), 'a #share link opens the Shared mailboxes tab');
+      await q.click('#tabs button[data-tab="usage"]'); ok(/#usage$/.test(q.url()), 'a clicked tab is kept in the address');
+      await q.goto('about:blank'); await q.goto(base + '#nope'); await q.waitForSelector('#main:not([hidden])', { timeout: 15000 });   // a fresh load (a hash-only change does not reload)
+      ok(await q.$eval('#tabs button[data-tab="lic"]', (b) => b.classList.contains('on')), 'an unknown tab opens the first'); await q.close(); }
     // not installed
     MODE = 'missing'; p = await open(); ok(/run the platform update/.test(await p.textContent('#err')), 'not installed: what to do'); await p.close(); MODE = 'ok';
     const nav = fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8');
