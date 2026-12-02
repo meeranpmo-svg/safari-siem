@@ -709,3 +709,28 @@ test('FortiGate TLS failures say what to do: pin an untrusted certificate, re-pi
   assert.equal(tlsHint('status: unable to verify the first certificate', { tls: { fingerprint256: 'ab' } }), '', 'pinned: the CA chain is not what failed');
   assert.equal(tlsHint('status: HTTP 401', {}), '', 'another error: no hint');
 });
+
+// from the field: the Integration Hub's first card waited for four ClickHouse reads in a row (one over 400 days of events) on
+// every load once a cache had expired, and a timed-out read was run again by every visitor. Now: the reads run side by side,
+// callers at once share one query, a recent answer comes back at once while it refreshes, a failure is retried after a minute
+test('availability reads: side by side, shared, a recent answer served while it refreshes, a failure not retried on every load', async () => {
+  const av = require('../engine/netops/availability');
+  const state = await createState({ dir: tmp() });
+  let t = Date.parse('2026-12-02T08:00:00Z'), fail = false, inflight = 0, maxInflight = 0; const q = [];
+  const ch = { insertRows: async () => {}, query: async (sql) => {
+    const k = /host_up/.test(sql) ? 'avail' : /agent-heartbeat/.test(sql) ? 'perf' : /INTERVAL 400 DAY/.test(sql) ? 'boot' : 'logs';
+    q.push(k); inflight++; maxInflight = Math.max(maxInflight, inflight); await new Promise((r) => setTimeout(r, k === 'boot' ? 250 : 30)); inflight--;
+    if (fail) throw new Error('clickhouse timeout (synthetic)'); return []; } };
+  const A = av.createAvailability({ state, config: { clickhouse: { database: 'siem' } }, ch, probe: async () => ({ up: true, method: 'tcp/3389' }), now: () => t });
+  A.put({ id: 'h-syn', name: 'srv-syn.example', ip: '10.9.9.9', os: 'windows' }, 'admin');
+  await Promise.all([A.view(), A.view(), A.view()]);
+  assert.equal(q.filter((k) => k === 'boot').length, 1, 'three views at once: one 400-day query'); assert.ok(maxInflight >= 2, 'the reads run side by side');
+  const n1 = q.length; t += 20 * 60000;                       // the 15-min restart cache has expired, the answer is 20 min old
+  const t0 = Date.now(); await A.view(); const ms = Date.now() - t0;
+  assert.ok(ms < 200, 'the 400-day read (250 ms here) is not waited for: its recent answer is served while it refreshes (' + ms + ' ms)');
+  await new Promise((r) => setTimeout(r, 300)); assert.ok(q.slice(n1).includes('boot'), 'and it was refreshed in the background');
+  fail = true; t += 2 * 3600000; await A.view(); await new Promise((r) => setTimeout(r, 300)); const n2 = q.length;   // the failing refresh has finished
+  t += 10000; await A.view(); t += 10000; await A.view();
+  assert.equal(q.filter((k) => k === 'boot').length, q.slice(0, n2).filter((k) => k === 'boot').length, 'a failed 400-day read is not run again on the next loads');
+  t += 61000; await A.view(); await new Promise((r) => setTimeout(r, 300)); assert.ok(q.slice(n2).includes('boot'), 'tried again after a minute');
+});

@@ -156,21 +156,37 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
   /* restore state after a restart: last recorded transition per host gives status + since */
   function restore() { const last = {}; for (const e of evCol.all()) if (!last[e.host] || e.at > last[e.host].at) last[e.host] = e; for (const [id, e] of Object.entries(last)) live.set(id, { status: e.to, since: e.at, fails: 0, restored: true }); }
 
-  /* ---------- SIEM-derived: availability % and restarts (cached) */
+  /* ---------- SIEM-derived: availability % and restarts (cached)
+   * From the field: the Integration Hub's first card (and Server Availability) waited for four ClickHouse reads in a row on every
+   * load once a cache had expired - one of them scans 400 days of events - and a read that timed out was run again by the next
+   * visitor. Each read now: answers from its last result at once and refreshes in the background when that is older than its
+   * time-to-live, as long as that result is not older than maxStale (older: the fresh read is waited for, as the first one is);
+   * callers at the same moment share one query; a failed read keeps the last result and is tried again after a minute, not on
+   * every request. */
+  function swr(box, ttl, what, run, maxStale) {
+    const t = clock();
+    if (box.at && t - box.at < ttl) return Promise.resolve(box.data);
+    if (!box.p) {
+      box.p = Promise.resolve().then(run).then((d) => { box.data = d; box.at = clock(); box.ok = true; },
+        (e) => { box.at = clock() - ttl + 60000; L.warn(what + ' query failed', { err: String((e && e.message) || e).slice(0, 200) }); })
+        .finally(() => { box.p = null; });
+    }
+    return box.ok && t - box.at < (maxStale || ttl * 6) ? Promise.resolve(box.data) : box.p.then(() => box.data);
+  }
   async function availability() {
-    if (!ch || clock() - cacheAvail.at < 300000) return cacheAvail.data;
-    try {
+    if (!ch) return cacheAvail.data;
+    return swr(cacheAvail, 300000, 'availability', async () => {   // availability %: an answer up to 1 h old is served at once
       const rows = await ch.query(`SELECT device, round(100*avgIf(value, ts >= now() - INTERVAL 1 DAY),2) AS d1, round(100*avgIf(value, ts >= now() - INTERVAL 7 DAY),2) AS d7, round(100*avg(value),2) AS d30
         FROM ${db}.net_metrics WHERE metric = 'host_up' AND ts >= now() - INTERVAL 30 DAY GROUP BY device`, {}, { readonly: true, timeout_ms: 15000 });
       const m = {}; for (const r of rows) m[r.device] = { d1: Number.isFinite(+r.d1) ? +r.d1 : null, d7: +r.d7, d30: +r.d30 };
-      cacheAvail = { at: clock(), data: m };
-    } catch (e) { L.warn('availability query failed', { err: e.message }); }
-    return cacheAvail.data;
+      return m;
+    }, 3600000);
   }
   async function restarts() {
-    if (!ch || clock() - cacheBoot.at < 900000) return cacheBoot.data;
-    const hosts = hostsCol.all(); if (!hosts.length) return {};
-    try {
+    if (!ch) return cacheBoot.data;
+    if (!hostsCol.all().length) return {};
+    return swr(cacheBoot, 900000, 'restart', async () => {   // last boot from 400 days of events: an answer up to 6 h old is served at once
+      const hosts = hostsCol.all();
       const ips = hosts.map((h) => h.ip), names = hosts.map((h) => h.name.toLowerCase()), shorts = hosts.map((h) => h.name.toLowerCase().split('.')[0]);
       const rows = await ch.query(`SELECT host_ip, lower(host) AS h,
           maxIf(ts, event_code IN ('6005','6009','12') OR match(message, '(?i)Linux version [0-9]|systemd\\\\[1\\\\]: Startup finished|kernel: Command line:')) AS boot_evt,
@@ -190,16 +206,16 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
           m[h.id] = { last_boot: Math.max(cur.last_boot, boot), unexpected_30d: cur.unexpected_30d + Number(r.unexpected || 0), last_shutdown: Math.max(cur.last_shutdown || 0, t(r.shutdown_evt)) };
         }
       }
-      cacheBoot = { at: clock(), data: m };
-    } catch (e) { L.warn('restart query failed', { err: e.message }); }
-    return cacheBoot.data;
+      return m;
+    }, 6 * 3600000);
   }
 
   /* latest CPU / memory / disk from the Windows agent heartbeat (agent 1.1+, every 5 min), matched by IP or name */
   async function perf() {
-    if (!ch || clock() - cachePerf.at < 60000) return cachePerf.data;
-    const hosts = hostsCol.all(); if (!hosts.length) return {};
-    try {
+    if (!ch) return cachePerf.data;
+    if (!hostsCol.all().length) return {};
+    return swr(cachePerf, 60000, 'resource usage', async () => {
+      const hosts = hostsCol.all();
       const ips = hosts.map((h) => h.ip), names = hosts.map((h) => h.name.toLowerCase()), shorts = hosts.map((h) => h.name.toLowerCase().split('.')[0]);
       const rows = await ch.query(`SELECT host_ip, lower(host) AS h, max(ts) AS at, argMax(fields['cpu_pct'], ts) AS cpu, argMax(fields['mem_pct'], ts) AS mem,
           argMax(fields['mem_total_gb'], ts) AS mem_gb, argMax(fields['disk_max_pct'], ts) AS disk, argMax(fields['disks'], ts) AS disks
@@ -214,9 +230,8 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
         const disks = String(r.disks || '').split(';').map((d) => d.split('|')).filter((d) => d.length === 3).map(([dev, size, free]) => ({ dev, size_gb: Number(size), free_gb: Number(free), used_pct: Number(size) > 0 ? Math.round((1 - Number(free) / Number(size)) * 1000) / 10 : null }));
         m[h.id] = { at: t(r.at), cpu_pct: n(r.cpu), mem_pct: n(r.mem), mem_gb: n(r.mem_gb), disk_max_pct: n(r.disk), disks };
       }
-      cachePerf = { at: clock(), data: m };
-    } catch (e) { L.warn('resource usage query failed', { err: e.message }); }
-    return cachePerf.data;
+      return m;
+    }, 10 * 60000);   // CPU / memory / disk: at most 10 min old, else the fresh read is waited for
   }
 
   /* is the server connected to the SIEM: its last event and the count in 24 h (matched by IP or name, as the restart and CPU columns),
@@ -238,10 +253,8 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
   }
   async function siemLogs() {
     if (!ch) return null;
-    if (clock() - cacheLogs.at < 300000) return cacheLogs.data;
-    const hosts = hostsCol.all(); if (!hosts.length) return {};
-    try { cacheLogs = { at: clock(), data: await logsFor(hosts) }; } catch (e) { L.warn('SIEM log presence query failed', { err: e.message }); return cacheLogs.data; }
-    return cacheLogs.data;
+    if (!hostsCol.all().length) return {};
+    return swr(cacheLogs, 300000, 'SIEM log presence', () => logsFor(hostsCol.all()), 30 * 60000);
   }
   // the same state for servers another page lists (Hyper-V hosts and their VMs): [{name, ip?}] → [{name, ip, state, ...}], cached 5 min
   async function presence(list) {
@@ -266,7 +279,7 @@ function createAvailability({ state, config, log, ch, evidence, discovery, probe
     return { state: 'none', why: 'no log from this server in 30 days and no log source set up for it' };
   }
   async function view() {
-    const st = settings(), hosts = hostsCol.all(), status = Object.fromEntries(live), av = await availability(), bt = await restarts(), pf = await perf(), lg = await siemLogs(), t = clock();
+    const st = settings(), hosts = hostsCol.all(), status = Object.fromEntries(live), [av, bt, pf, lg] = await Promise.all([availability(), restarts(), perf(), siemLogs()]), t = clock();
     const groups = evaluate(hosts, status, st), byHost = {};
     for (const g of groups) for (const id of g.members) byHost[id] = g;
     const siteOf = (h) => { for (const s of st.subnets || []) if (inCidr(h.ip, s.cidr)) return s; return null; };
