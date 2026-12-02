@@ -27,6 +27,15 @@ let SSOCFG = { enabled: true, provider: 'ADFS', issuer: 'https://sts.synthetic.t
 const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf(), DPOFF = false;
 // H3C Wireless through the real engine over the simulated WX controller (synthetic); null = not installed (404)
 const { wlan } = require('./wlan-stub'); let WLX = null;
+// DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404)
+let DLPV = null;
+const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 24, role: 'operator', named: true,
+  kpis: { open: 4, high: 1, medium: 2, people: 3, exposed_files: 1, proposals_waiting: 1 },
+  channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1],
+    ['usb', 'USB / removable media', 'no data', 0, 0], ['print', 'Printing', 'not connected', 0, 0], ['at_rest', 'Files at rest', 'ok', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
+    .map(([channel, name, state, findings, high]) => ({ channel, name, state, findings, high, error: null, connect: state === 'ok' ? null : 'Forward the synthetic ' + channel + ' logs <img src=x onerror=window.__xss=1>' })),
+  types: [{ type: 'card', name: 'Payment card', findings: 1, items: 3 }], trend: [], errors: {},
+  top_users: [{ user: 'omar.syn@safari.syn' }], proposals: [{ id: 'DLPA-00001', label: 'Customers.xlsx' }], note: 'Indicators, not proof.' }, o || {});
 let CONNECTED = true, WHO = { user: 'op.syn', role: 'operator' }; const POSTS = []; let FCH = [];
 const H3CFW = { kpis: { switches: 4, behind: 1, no_target: 1, open_plans: 1 }, models: [{ model: 'S5130S-28S-EI', switches: 3, releases: { R6616P01: 1, R6728: 2 }, target: 'R6728', behind: 1 }, { model: 'S6520X-30QC-EI', switches: 1, releases: { R6635: 1 }, target: null, behind: 0 }],
   plans: [{ id: 'H3FW-000001', status: 'failed', target: 'R6728', model: 'S5130S-28S-EI', names: ['SYN-ACC-A'], window: '2026-11-20T01:00', error: 'not on R6728 48 h after the upgrade: SYN-ACC-A ' + XSS }] };
@@ -49,6 +58,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/soc/usecases') { NREAD.uc++; return j(200, UCV()); }
     // browsing per firewall (synthetic): the Riyadh FortiGate lets a risky category through; Jeddah sends no web-filter log
     if (u === '/api/soc/web/browsing') return j(200, { configured: true, totals: { requests: 12000, blocked_pct: 5 }, devices: [{ device: 'fw-syn-ruh', requests: 9000, blocked: 450, risky_allowed: 30, users: 120 }, { device: 'FGT-OTHER-SYN ' + XSS, requests: 10, blocked: 0, risky_allowed: 0, users: 1 }], apps: [{ app: 'YouTube' }, { app: 'Teams' }] });
+    if (u === '/api/soc/dlp') return DLPV ? j(200, DLPV) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/dynamics/perf') return DPOFF ? j(404, { error: 'not here' }) : DPX.get(WHO.role).then((r) => j(r.status, r.body));
     if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
@@ -153,6 +163,18 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     ok(/office\s*2 \/ 3/.test(wlt) && !/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wlt) && !(await p.evaluate(() => window.__xss)), 'APs up per AP group; no client identity, no markup'); await p.close();
     WLX.cleanup(); WLX = await wlan({ configured: false }); p = await open(); await p.waitForSelector('#wlc:not([hidden])');
     ok(/No H3C wireless controller yet/.test(await p.textContent('#wl')) && !/Wi-Fi APs up/.test(await p.$eval('#kp', (e) => e.innerText)), 'wireless not connected: what to connect, no tile'); await p.close(); WLX.cleanup(); WLX = null;
+    // DLP: no engine → no card; read → the tile, the state, every channel (web uploads first-class here) with what to connect, the data
+    // types, high-risk / approvals on the list - counts only; installed but not read → what to connect, no tile
+    p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#dlc', (x) => x.hidden) && !/DLP open findings/.test(await p.$eval('#kp', (e) => e.innerText)), 'no DLP engine: no card, no tile'); await p.close();
+    DLPV = dlpView(); p = await open(); await p.waitForSelector('#dlc:not([hidden])'); await p.waitForFunction(() => /Channel/.test(document.getElementById('dl').textContent));
+    const dlt = (await p.textContent('#dl')).replace(/\s+/g, ' ');
+    ok(/DLP open findings 4 1 high risk/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && await p.$eval('#kp [data-dl]', (t) => /bad/.test(t.className)), 'the DLP tile (red: a high-risk finding)');
+    ok(/4 open finding\(s\) · 1 high risk · 2 medium · 4 of 6 channel\(s\) reading · 1 proposal\(s\) waiting for approval · web uploads: 2 finding\(s\)/.test(dlt), 'the DLP line: risk, channels reading, approvals, web uploads');
+    ok(/Web uploads \(FortiGate\)/.test(dlt) && /Forward the synthetic print logs/.test(dlt) && /Payment card 3 in 1 finding/.test(dlt) && /1 high-risk DLP finding\(s\) - Web uploads \(FortiGate\) 1/.test(dlt), 'channels with what to connect, data types, high-risk findings');
+    ok(!/omar\.syn|Customers\.xlsx/.test(dlt) && !(await p.evaluate(() => window.__xss)) && await p.$eval('#dl a[href="dlp-center.html"]', () => true).catch(() => false), 'counts only, no markup, links to DLP Detection & Response'); await p.close();
+    DLPV = dlpView({ at: null, kpis: {}, channels: dlpView().channels.map((c) => Object.assign({}, c, { state: c.channel === 'camera' ? 'off' : 'not read', findings: 0, high: 0, connect: c.channel === 'camera' ? null : 'Forward the synthetic ' + c.channel + ' logs' })) });
+    p = await open(); await p.waitForSelector('#dlc:not([hidden])');
+    ok(/DLP is installed but has not read any source yet - first: Outbound email/.test(await p.textContent('#dl')) && !/DLP open findings/.test(await p.$eval('#kp', (e) => e.innerText)), 'DLP not read yet: what to connect, no tile'); await p.close(); DLPV = null;
     const keepDyn = DYNV; DYNV = null; p = await open(); await p.waitForTimeout(800); ok(await p.$eval('#dync', (x) => x.hidden) && !/Dynamics 365/.test(await p.$eval('#kp', (e) => e.innerText)), 'no Dynamics check: no card, no tile'); await p.close(); DYNV = keepDyn;
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.waitForTimeout(600); ok(await p.$eval('#ssoc', (x) => x.hidden), 'a viewer: no sign-in card (neither is readable)'); await p.close();
     CONNECTED = false; p = await open(); ok(/Nothing connected yet/.test(await p.textContent('#none')) && /connect FortiManager/.test(await p.textContent('#none')), 'nothing connected: where to connect'); await p.close();
