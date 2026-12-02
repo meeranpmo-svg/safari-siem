@@ -799,7 +799,13 @@ window.__orgApply(on,light);})();</script>
   // may look at any team's home (?team=infra|cyber|app), everyone else sees their own
   apply('all');
   var WANT=(/[?&]team=(infra|cyber|soc|app|risk|privacy|audit|pentest|network|virt|windows|exchange|backup|all)\b/.exec(location.search)||[])[1];
-  Promise.all([get('/dashboards/whoami.json'),get('/api/itam/roles/me')]).then(function(R){
+  // who am I and my job role: ONE read each per page - the job role comes from zyb-dash.js's shared read (window.zybRolesMe /
+  // window.zybMe) when it is there, the sign-in from one read shared with the greeting below (window.__zybHomeWho)
+  var WHOP=window.__zybHomeWho=get('/dashboards/whoami.json');
+  var ROLEP=typeof window.zybRolesMe==='function'?window.zybRolesMe().then(function(r){return {s:r.status,j:r.json};},function(){return {s:0,j:null}; /* no answer: the person's own team is not known */})
+    :typeof window.zybMe==='function'?Promise.resolve(window.zybMe()).then(function(r){return r&&r.status!==undefined?{s:r.status,j:r.json}:{s:r?200:0,j:r||null};},function(){return {s:0,j:null}; /* no answer */})
+    :get('/api/itam/roles/me');
+  Promise.all([WHOP,ROLEP]).then(function(R){
     var j=R[0].j||{},gate=String(j.role||'').toLowerCase(),me=R[1].s===200?R[1].j:null,own=teamOf(me,gate);
     CAN_SWITCH=own==='all';
     apply(CAN_SWITCH&&WANT?WANT:own);
@@ -869,8 +875,10 @@ window.__orgApply(on,light);})();</script>
   tick();setInterval(tick,20000);
   function greet(name){var h=riyadh().h,g=h<12?'Good morning':h<17?'Good afternoon':'Good evening';$('greet').innerHTML='';$('greet').appendChild(document.createTextNode(g+(name?', ':'.')));if(name){var b=document.createElement('b');b.textContent=name;$('greet').appendChild(b);$('greet').appendChild(document.createTextNode('.'));}}
   greet('');
-  var x=new XMLHttpRequest();x.open('GET','/dashboards/whoami.json');x.onload=function(){try{var j=JSON.parse(x.responseText);var r=String(j.role||'').toLowerCase(),u=j.user||j.name||'';
-    if(r)$('role').textContent=(u?u+' · ':'')+r.charAt(0).toUpperCase()+r.slice(1);greet(j.name||j.user||'');}catch(e){ /* not JSON: treated as no data */ }};x.send();
+  // the sign-in read once for the page: the team script above started it (window.__zybHomeWho)
+  (window.__zybHomeWho||new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET','/dashboards/whoami.json');x.zybQuiet=true;x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }ok({s:x.status,j:j});};x.onerror=function(){ok({s:0,j:null});};x.send();}))
+    .then(function(w){var j=w&&w.j;if(!j)return;var r=String(j.role||'').toLowerCase(),u=j.user||j.name||'';
+    if(r)$('role').textContent=(u?u+' · ':'')+r.charAt(0).toUpperCase()+r.slice(1);greet(j.name||j.user||'');});
   // recently opened (this browser only — a convenience, recorded by zyb-dash.js on each page)
   try{var rec=JSON.parse(localStorage.getItem('zyb-recent')||'[]')||[],byHref={};cards.forEach(function(c){byHref[c.getAttribute('href')]=c;});
     rec=rec.filter(function(r){return byHref[r.h];}).slice(0,8);
@@ -1009,7 +1017,15 @@ window.__orgApply(on,light);})();</script>
     S.sort(function(a,b){return b.rank-a.rank;});
     $('pi-sig').querySelector('ol').innerHTML=S.length?S.slice(0,6).map(function(x){return '<li class="'+x.cls+'"><a href="'+x.href+'"><i></i><span><em>'+E(x.tag)+'</em><b>'+E(x.title)+'</b><small>'+E(x.sub)+'</small></span></a></li>';}).join(''):'<li class="l">No signal needs attention from the sources that answered.</li>';
   }
-  function load(){Promise.all([get('/api/itam/infra-intel'),get('/api/itam/duty/intel'),get('/api/soc/duty/intel'),get('/api/itam/aigov-intel'),get('/api/soc/platform/backup')]).then(function(r){if($('pi-tiles'))draw({infra:r[0],dutyI:r[1],dutyS:r[2],aigov:r[3],backup:r[4]});});}
-  load();setInterval(function(){if(!document.hidden)load();},120000);
+  // one round at a time; the next one 2 minutes after this one finished, while the tab is visible
+  var BUSY=false;
+  function load(){if(BUSY)return Promise.resolve();BUSY=true;return Promise.all([get('/api/itam/infra-intel'),get('/api/itam/duty/intel'),get('/api/soc/duty/intel'),get('/api/itam/aigov-intel'),get('/api/soc/platform/backup')]).then(function(r){if($('pi-tiles'))draw({infra:r[0],dutyI:r[1],dutyS:r[2],aigov:r[3],backup:r[4]});})
+    .then(function(){BUSY=false;},function(e){BUSY=false;if(window.console)console.error('platform intelligence',e); /* the tiles keep their last answer */});}
+  function tick(){setTimeout(function(){(document.hidden?Promise.resolve():load()).then(tick,tick);},120000);}
+  // the platform intelligence sits below the first screen: its five reads start when it scrolls near view (not with the
+  // first-screen cards, which then get the browser's connections first); without IntersectionObserver it loads at once
+  var pi=$('pi');
+  if(pi&&'IntersectionObserver' in window){var io=new IntersectionObserver(function(es){if(!es.some(function(e){return e.isIntersecting;}))return;io.disconnect();load().then(tick,tick);},{rootMargin:'200px'});io.observe(pi);}
+  else load().then(tick,tick);
 })();
 </script></body></html>

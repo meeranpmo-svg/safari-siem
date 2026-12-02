@@ -17,11 +17,13 @@ const DUTY = (src, trust, needs) => ({ source: src, engineers: [{ id: src, name:
 const AIGOV = { ring: { value: 80 }, kpis: [{ label: 'Paused', value: 1 }, { label: 'Shadow AI', value: 2 }, { label: 'High-risk agents', value: 0 }] };
 const BK = () => ({ status: MODE === 'stale' ? { last: { at: iso(40), ok: true, remote: 'ok' }, last_ok_at: iso(40), copies: 9, config: { remote: 'nas-syn:/b' } } : MODE === 'failed' ? { last: { at: iso(1), ok: false, error: 'disk full (synthetic)' }, last_ok_at: iso(30), copies: 9, config: { remote: 'nas-syn:/b' } } : { last: { at: iso(2), ok: true, remote: 'ok' }, last_ok_at: iso(2), copies: 14, config: { remote: 'nas-syn:/b' } }, queued: false });
 (async () => {
+  let INTELN = 0; const ONCE = {};
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x').pathname, json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (u === '/api/itam/roles/me' || u === '/dashboards/whoami.json') ONCE[u] = (ONCE[u] || 0) + 1;
     if (u === '/dashboards/whoami.json') return json(200, { user: 'syed.syn', role: 'admin' });
     if (MODE !== 'off') {
-      if (u === '/api/itam/infra-intel') return json(200, INFRA);
+      if (u === '/api/itam/infra-intel') { INTELN++; return json(200, INFRA); }
       if (u === '/api/itam/duty/intel') return json(200, DUTY('itam', 90, [{ id: 'DW-1', score: 12, severity: 'critical', title: 'SMB open to the internet', engineer_name: 'AI Pentester (syn)', why: 'needs a person · critical · past its 24 h SLA by 48 h' }]));
       if (u === '/api/soc/duty/intel') return json(200, DUTY('siem', 50, []));
       if (u === '/api/itam/aigov-intel') return json(200, AIGOV);
@@ -34,9 +36,12 @@ const BK = () => ({ status: MODE === 'stale' ? { last: { at: iso(40), ok: true, 
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const base = 'http://127.0.0.1:' + srv.address().port + '/dashboards/index.html?standalone=1';
   const { chromium } = require(process.env.PLAYWRIGHT || 'playwright'); const browser = await chromium.launch(), errs = [];
-  const open = async () => { const p = await browser.newPage({ viewport: { width: 1500, height: 1000 } }); p.on('pageerror', (e) => errs.push(e.message)); await p.goto(base); await p.waitForFunction(() => document.querySelectorAll('#pi-tiles a.pi-t').length === 4, null, { timeout: 20000 }); return p; };
+  const open = async () => { const p = await browser.newPage({ viewport: { width: 1500, height: 1000 } }); p.on('pageerror', (e) => errs.push(e.message)); await p.goto(base); await p.waitForTimeout(400); p.__before = INTELN; await p.$eval('#pi', (e) => e.scrollIntoView()); await p.waitForFunction(() => document.querySelectorAll('#pi-tiles a.pi-t').length === 4, null, { timeout: 20000 }); return p; };
   try {
     let p = await open();
+    // performance: the platform intelligence below the first screen is read when it scrolls into view, not with the first cards
+    ok(ONCE['/api/itam/roles/me'] === 1 && ONCE['/dashboards/whoami.json'] === 1, 'one read each of the job role and the sign-in: ' + JSON.stringify(ONCE));
+    ok(p.__before === 0, 'below the fold: the platform intelligence not read before it is scrolled to (' + p.__before + ')');
     const tiles = await p.$$eval('#pi-tiles a.pi-t', (a) => a.map((x) => ({ href: x.getAttribute('href'), t: x.innerText.replace(/\s+/g, ' ') })));
     ok(tiles.map((t) => t.href).join(',') === 'infra-ai.html,ai-team.html,ai-governance.html,platform.html', 'four tiles, each opens its page');
     ok(/Infrastructure health.*72 \/ 100.*1 capacity limit\(s\) within 14 days · 2 high-risk/.test(tiles[0].t), 'infrastructure: ' + tiles[0].t);
