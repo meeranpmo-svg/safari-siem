@@ -68,7 +68,7 @@
     $('spk').innerHTML = table(['Sender', 'Day', 'Messages', 'Why'], v.spikes.slice(0, 10).map(function (s) { return '<tr><td><b>' + esc(s.user) + '</b></td><td>' + esc(s.day) + '</td><td>' + num(s.messages) + '</td><td class="sm">' + esc(s.why) + '</td></tr>'; }), 'No sender is far above their own usual.');
     $('pers').innerHTML = table(['Sender', 'Messages', 'MB', 'To'], v.personal.slice(0, 10).map(function (p) { return '<tr><td><b>' + esc(p.user) + '</b></td><td>' + num(p.messages) + '</td><td>' + num(p.mb) + '</td><td class="sm">' + esc(p.domains.join(', ')) + '</td></tr>'; }), 'No mail to personal webmail.');
     $('lrg').innerHTML = table(['When', 'Sender', 'To', 'MB'], v.large.slice(0, 10).map(function (l) { return '<tr><td class="sm">' + esc(new Date(l.at).toLocaleString()) + '</td><td>' + esc(l.user) + '</td><td class="sm">' + esc(l.recipient) + '</td><td>' + num(l.mb) + '</td></tr>'; }), 'No large outbound mail.');
-    recent(); $('note').textContent = v.note + (v.truncated ? ' The window holds more messages than one read - the newest are shown.' : '');
+    recent(); $('note').textContent = v.note + (v.truncated ? ' ' + (v.truncated_note || 'The window holds more messages than one read - the newest are shown.') : '');
   }
   function recent() {
     var q = $('q').value.trim().toLowerCase(), fs = $('fs').value.toLowerCase(), fd = $('fd').value;

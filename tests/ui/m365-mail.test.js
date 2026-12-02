@@ -4,7 +4,8 @@
 // trace events from the real parser: tiles, four charts, the hour strip, what the AI noticed, the unusual sender, personal webmail,
 // large mail, the latest messages with the filters; an administrator pulls now (audited by the route), an analyst sees no Pull
 // button, a viewer is told the page is for analysts; hostile text stays text; POC mode draws from the illustrative data with the
-// ribbon and never asks the server; menu entry and installer.
+// ribbon and never asks the server; menu entry and installer. A window larger than one read of the event store shows the engine's
+// truncated_note (how far back the newest 100000 messages reached).
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node m365-mail.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui'), SIEM = path.resolve(__dirname, '../../backend/siem');
@@ -19,8 +20,9 @@ const H = 3600e3, DAY = 24 * H, NOW = Date.now();
   add({ senderAddress: 'syn.omar@corp.example', recipientAddress: 'home.syn@gmail.com', size: 25 * 1048576 });
   for (let i = 0; i < 3; i++) add({ senderAddress: 'bad@phish.example', status: 'Quarantined' });
   add({ senderAddress: XSS, recipientAddress: 'syn.lina@corp.example', status: 'FilteredAsSpam' });
+  let BUSY = false; const FILL = []; for (let i = 0; i < 100000; i++) FILL.push({ src_type: 'm365', host: 'exchange-mailflow', category: 'email', action: 'mail-delivered', user: 'syn.bulk@corp.example', target_user: 'syn.omar@corp.example', event_code: 'Delivered', fields: { status: 'Delivered', size: '100' }, ts: NOW - 12 * DAY + (i % 1000) * 1000 });
   const R = {}, RANK = { viewer: 1, analyst: 2, operator: 3, admin: 4 }, audits = []; let pulls = 0;
-  M.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { search: { fetchEvents: async () => L }, m365Mail: { status: () => ({ enabled: true, ready: true, missing: [], last_poll_at: new Date().toISOString() }), enabled: () => true, pullNow: async () => { pulls++; return { ok: true, records: 7 }; } }, config: {}, log: { error() {} } });
+  M.register({ route: (m, p, h) => { R[m + ' ' + p] = h; } }, { search: { fetchEvents: async (o) => { if (o.limit > 100000) throw Object.assign(new Error('limit must be 1..100000'), { status: 400 }); return BUSY ? L.concat(FILL) : L; } }, m365Mail: { status: () => ({ enabled: true, ready: true, missing: [], last_poll_at: new Date().toISOString() }), enabled: () => true, pullNow: async () => { pulls++; return { ok: true, records: 7 }; } }, config: {}, log: { error() {} } });
   let WHO = { user: 'admin.syn', role: 'admin' };
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -42,8 +44,13 @@ const H = 3600e3, DAY = 24 * H, NOW = Date.now();
     await p.selectOption('#fs', 'Quarantined'); ok((await p.$$('#rec tbody tr')).length === 3, 'filter by status');
     await p.selectOption('#fs', ''); await p.fill('#q', 'gmail'); await p.dispatchEvent('#q', 'input'); ok((await p.$$('#rec tbody tr')).length === 1, 'filter by address');
     ok(!(await p.evaluate(() => window.PWN)), 'hostile text stays text');
+    ok(!/baseline/.test(await p.textContent('#note')), 'no truncation note when everything was read');
     await p.click('#poll'); await p.waitForTimeout(700); ok(pulls === 1 && audits.some((a) => a.action === 'm365.mail.poll'), 'an administrator pulls now, audited');
     await p.close();
+    // more messages than one read: the page says how far back the newest reached
+    BUSY = true; p = await open(); await p.waitForSelector('#main:not([hidden])', { timeout: 15000 });
+    ok(/More than 100000 messages: the window is complete, the 14-day baseline before it only reaches back to /.test(await p.textContent('#note')), 'the truncation note from the engine: ' + (await p.textContent('#note')).slice(-200));
+    await p.close(); BUSY = false;
     WHO = { user: 'ana.syn', role: 'analyst' }; p = await open(); await p.waitForSelector('#main:not([hidden])', { timeout: 15000 }); ok(await p.$eval('#poll', (x) => x.hidden), 'an analyst has no Pull button'); await p.close();
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); await p.waitForSelector('#err .err', { timeout: 15000 }); ok(/analysts and above/.test(await p.textContent('#err')), 'a viewer is told it is for analysts'); await p.close();
     // POC mode: the illustrative data answers, the ribbon shows, the server is never asked

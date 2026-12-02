@@ -35,7 +35,20 @@
  *     engine/ad/identity.js the AD snapshot, the mailbox types above): licensed accounts disabled in Entra ID or in AD, licensed
  *     accounts with no sign-in for inactive_days, shared mailboxes holding a user licence, two plans where one contains the other.
  *     The full licence audit (IT Asset Management, /api/itam/m365-licences) and AD audit (ad-audit.html) are linked, not copied.
- *  4. "Ask about the audit": the AI over the three views above with read-only tools filtered by role (util/ai-guard.js).
+ *  4. "Ask about the audit": the AI over the views here with read-only tools filtered by role (util/ai-guard.js).
+ *  5. MAILBOX USAGE AUDIT, three lists of indicators for a person to review (not proof), over a window of 30 / 90 / 180 days:
+ *       internal-only    internal senders with at least internal_only_min_sent messages where EVERY recipient was in the company's
+ *                        own domains - from the Exchange Online message trace the SIEM stores (collect/m365-mailtrace.js -> parse/m365.js
+ *                        messageTrace: src_type m365, host exchange-mailflow, user = sender, target_user = recipient), AGGREGATED IN
+ *                        ClickHouse per sender (never fetchEvents: 90 days of mail is far more than the event store's 100000 cap);
+ *                        distribution-list expansion rows (mail-expanded) are left out; messages = distinct message_id, else rows.
+ *                        The coverage (earliest trace event in the window) is reported: a "90 days" claim on 20 days of trace is wrong.
+ *       licensed-silent  licensed USER mailboxes (not shared / resource) in the Graph mailbox report that sent nothing in the trace
+ *                        window AND whose Graph send count is 0 or empty - each row says which source(s) it rests on
+ *       idle             mailboxes with no activity for idle_tiers days (default 90 / 180 / 365) or never used, with the type, licence,
+ *                        size and last sign-in; the licensed ones are the money (linked to the licence audit)
+ *     Internal domains: config m365.internal_domains plus the brand domain; when none is configured, the domains of the Graph users'
+ *     sign-in names are added (and the page says to set m365.internal_domains).
  *
  * PDPL: names / addresses are shown to OPERATORS and above, and every read that shows them is audited; a viewer sees counts.
  *   GET  {P}/m365-audit/status              viewer    what is collected / read, what to enable, settings
@@ -43,7 +56,9 @@
  *   GET  {P}/m365-audit/email-use           viewer    ?period=7|30|90              counts, charts; mailboxes for operators (audited)
  *   POST {P}/m365-audit/email-use/read      operator  read the Graph reports now                                    audited
  *   GET  {P}/m365-audit/licence             viewer    cross-checks + AD summary counts; names for operators (audited)
- *   GET  {P}/m365-audit/export              operator  ?table=mailbox-findings|mailbox-baseline|email-use|licence-checks &days &period  CSV, audited
+ *   GET  {P}/m365-audit/mail-usage          viewer    ?window=30|90|180            counts; the three lists with names for operators (audited)
+ *   GET  {P}/m365-audit/export              operator  ?table=mailbox-findings|mailbox-baseline|email-use|licence-checks|internal-only|
+ *                                                     licensed-silent|idle-mailboxes &days &period &window   CSV, audited
  *   PUT  {P}/m365-audit/settings            admin     thresholds                                                       audited
  *   POST {P}/m365-audit/ask                 operator  {question} -> read-only AI answer                               audited
  * Background: the Graph reports are read through guard('m365audit.read') 120 s after a start when the last read is old, then every
@@ -58,13 +73,16 @@ const G = require('../util/ai-guard');
 const SCH = require('../util/ai-schema');
 const ZYB_ORG = require('../util/brand');
 const { parseCsv } = require('./exchange-reports');
+const { createMemo } = require('./qmemo');
 
 const H = 3600000, DAY = 24 * H, RIYADH = 3 * H, MB = 1048576;
 const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
 const SEV = { critical: 4, high: 3, medium: 2, low: 1 };
 const SEVS = ['critical', 'high', 'medium', 'low'];
 const KINDS = ['non-owner-access', 'access-volume', 'permission', 'forwarding', 'inbox-rule', 'audit-off', 'purge', 'ediscovery'];
-const DEFAULTS = { inactive_days: 90, near_quota_pct: 90, bulk_delete_items: 100, z_threshold: 3.5, min_access: 20, baseline_days: 28, keep_days: 400, read_hours: 12 };
+const DEFAULTS = { inactive_days: 90, near_quota_pct: 90, bulk_delete_items: 100, z_threshold: 3.5, min_access: 20, baseline_days: 28, keep_days: 400, read_hours: 12, internal_only_min_sent: 5, idle_tiers: [90, 180, 365] };
+const MAIL_WINDOWS = [30, 90, 180], SENDER_MAX = 20000, DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+const USAGE_TABLES = ['internal-only', 'licensed-silent', 'idle-mailboxes'];
 const LOGON = { 0: 'owner', 1: 'admin', 2: 'delegate', 3: 'transport', 4: 'system service', 6: 'delegated admin' };
 const ACCESS_OPS = /^(MailItemsAccessed|MailboxLogin|FolderBind|MessageBind|SendAs|SendOnBehalf)$/;
 const DELETE_OPS = /^(HardDelete|SoftDelete)$/;
@@ -92,7 +110,13 @@ const HOW = {
   graph: 'Connect Microsoft 365 to the SIEM (Integration Hub, Microsoft 365) with the Microsoft Graph application permission Reports.Read.All and admin consent; then Read now.',
   users: 'Grant the SIEM app User.Read.All and Organization.Read.All (or LicenseManagement.Read.All) for the licences; AuditLog.Read.All (with Entra ID P1) for the last sign-in.',
   ad: 'No Active Directory snapshot yet: an administrator sets the domain controller and the read-only account in Identity & Sign-in (AD settings).',
+  trace: 'Exchange Online message trace is not collected - connect Microsoft 365 in the Integration Hub (message trace): the SIEM\'s app registration (tenant, client ID, secret or certificate) with the Microsoft Graph application permission ExchangeMessageTrace.Read.All and admin consent, and m365.mailtrace not set to false. The SIEM keeps the trace from the day collection starts (Microsoft itself keeps 10 days).',
+  domains: 'The company\'s own mail domains are not known - set m365.internal_domains (the tenant\'s accepted domains, e.g. in Exchange admin center, Mail flow, Accepted domains) in the SIEM settings.',
 };
+const MAIL_NOTE = 'Indicators for a person to review, not proof: a role that only works inside the company, leave, a shared or delegated mailbox or a second address explains many of them. Decide with the person and their manager.';
+const CONSIDER = ['Whether this person needs to send mail outside the company at all - ask them and their manager.',
+  'If company policy is that some roles mail only internally, a transport rule (Exchange admin center, Mail flow, Rules) that restricts external sending for them - a decision for the mail owner, not this page.',
+  'Whether a lighter licence (for example an Exchange-only or frontline plan) covers what they use - see the licence audit.'];
 
 const s = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n || 200);
 const lc = (v) => String(v == null ? '' : v).trim().toLowerCase();
@@ -313,19 +337,108 @@ function licenceChecks({ users, mailboxes, ad, now, inactiveDays }) {
   return { checks: C, counts: Object.fromEntries(Object.entries(C).map(([k, v]) => [k, v.length])), licensed: lic.length, signin_known: signinKnown };
 }
 
+/* ---------------------------------------------------------------- mailbox usage audit (pure) */
+const tiersOf = (st) => { const t = (Array.isArray(st && st.idle_tiers) ? st.idle_tiers : []).map(Number).filter((x) => Number.isInteger(x) && x > 0).sort((a, b) => a - b); return t.length ? t : DEFAULTS.idle_tiers.slice(); };
+const lastOf = (m) => [m.last_activity, m.act && m.act.d90 && m.act.d90.last, m.act && m.act.d30 && m.act.d30.last].filter(Boolean).sort().pop() || null;
+// the company's own domains: configured (plus the brand domain); with none configured, the domains of the Graph users' sign-in names
+// are added. Only plain DNS names, at most 50.
+function mailDomainsOf({ configured, brand, users }) {
+  const ok = (d) => DOMAIN_RE.test(d) && d.length <= 200, conf = (configured || []).map(lc).filter(ok);
+  const set = new Set(conf.concat(brand ? [lc(brand)] : []).filter(ok));
+  let source = conf.length ? 'configured' : set.size ? 'brand' : 'none';
+  if (!conf.length) {
+    const before = set.size;
+    for (const u of users || []) { if (u.guest || /#ext#/i.test(String(u.upn || ''))) continue; const d = domainOf(u.upn); if (d && ok(d)) set.add(d); }
+    if (set.size > before) source = before ? 'brand+graph-users' : 'graph-users';
+  }
+  return { domains: [...set].slice(0, 50), source };
+}
+/*
+ * The three lists from what was read: trace = { state, note, first, n, senders: [{ sender, msgs, ext_rows, ext_domains, int_domains, last }],
+ * truncated } (aggregated in the database), rows = the Graph mailbox rows (emailUseFrom), users = the Graph users. Names are left in;
+ * the engine removes them for a viewer.
+ */
+function mailUsageFrom({ now, window, settings: st0, trace, rows, users, concealed, graphRead }) {
+  const st = Object.assign({}, DEFAULTS, st0 || {}), from = now - window * DAY, tiers = tiersOf(st), minSent = st.internal_only_min_sent;
+  const U = new Map((users || []).map((u) => [lc(u.upn), u]));
+  const person = (upn) => { const u = U.get(upn); return { upn: s(upn, 200), name: u ? s(u.name, 200) : '', dept: u ? s(u.dept, 120) : '', skus: u ? (u.skus || []).map((x) => s(x, 60)).slice(0, 20) : [], licensed: u ? (u.lic || 0) > 0 : null, last_signin: u && u.last !== undefined ? u.last || null : undefined }; };
+  const tok = !!(trace && trace.state === 'ok');
+  // coverage: the earliest trace event in the window; a later start means the counts cover fewer days than the window
+  let cov = null;
+  if (tok) {
+    const partial = trace.first > from + DAY, days = partial ? Math.max(1, Math.ceil((now - trace.first) / DAY)) : window;
+    cov = { covered_from: iso(trace.first), covered_days: days, partial,
+      note: partial ? 'The message trace reaches back only to ' + iso(trace.first).slice(0, 10) + ' - ' + days + ' of the ' + window + ' days. Counts cover those ' + days + ' days, not ' + window + '.' : null };
+  }
+  const span = cov ? (cov.partial ? cov.covered_days + ' days (trace since ' + cov.covered_from.slice(0, 10) + ')' : window + ' days') : window + ' days';
+  // 1. only mails internal addresses
+  const io = { state: tok ? 'ok' : trace ? trace.state : 'not_collected', note: tok ? null : trace && trace.note, min_sent: minSent, consider: CONSIDER, rows: [] };
+  if (tok) {
+    for (const x of trace.senders) {
+      if (x.ext_rows > 0 || x.msgs < minSent) continue;
+      const doms = (x.int_domains || []).map((d) => s(d, 200)).filter(Boolean);
+      io.rows.push(Object.assign(person(x.sender), { sent: x.msgs, window, covered_days: cov.covered_days, last_sent: iso(x.last), domains: doms,
+        reason: x.msgs + ' message' + (x.msgs === 1 ? '' : 's') + ' in ' + span + ', all to ' + (doms.join(', ') || 'the company\'s own domains') }));
+    }
+    io.rows.sort((a, b) => b.sent - a.sent || a.upn.localeCompare(b.upn));
+    if (trace.truncated) io.note = 'More than ' + SENDER_MAX + ' senders in the window: only the ' + SENDER_MAX + ' busiest were checked.';
+  }
+  // 2. licensed, but sent nothing: both sources, each row says which it rests on
+  const gkey = window >= 90 ? 'd90' : 'd30', glabel = 'Graph email activity (' + (gkey === 'd90' ? 90 : 30) + ' days)';
+  const ls = { state: 'ok', note: null, rows: [] };
+  if (!graphRead) { ls.state = 'not_read'; ls.note = 'The Graph mailbox report is not read yet - Email use, Read now (Reports.Read.All).'; }
+  else if (concealed) { ls.state = 'concealed'; ls.note = CONCEAL_HOW; }
+  else if (!U.size) { ls.state = 'no_users'; ls.note = 'Licences are not readable: ' + HOW.users; }
+  else {
+    const sent = new Map(tok ? trace.senders.map((x) => [x.sender, x.msgs]) : []);
+    for (const m of rows || []) {
+      if (!/^user/i.test(m.type || '')) continue;
+      const u = U.get(m.upn); if (!u || !((u.lic || 0) > 0)) continue;
+      const g = m.act && m.act[gkey] ? m.act[gkey].sent : null, t = tok ? sent.get(m.upn) || 0 : null;
+      if ((t != null && t > 0) || (g != null && g > 0) || (t == null && g == null)) continue;
+      const source = t != null && g != null ? 'both' : t != null ? 'trace' : 'graph';
+      const by = source === 'both' ? 'message trace (' + span + ') and ' + glabel : source === 'trace' ? 'message trace only (' + span + '); the Graph report has no send count' : glabel + ' only; the message trace is not collected';
+      ls.rows.push(Object.assign(person(m.upn), { type: s(m.type, 40), created: m.created || null, sent_trace: t, sent_graph: g, source, size_mb: m.size_mb, last_activity: lastOf(m),
+        new_mailbox: !!(m.created && Date.parse(m.created) > from), reason: 'licensed (' + (u.skus || []).join(', ') + ') and no message sent - ' + by }));
+    }
+    ls.rows.sort((a, b) => (b.skus.length - a.skus.length) || a.upn.localeCompare(b.upn));
+    if (!tok) ls.note = 'The message trace cannot be used here (' + (trace && trace.note ? trace.note : HOW.trace) + '), so this list rests on the Graph report alone.';
+  }
+  // 3. not used for a long time, by tier, and never used (a mailbox created less than the first tier ago is new, not idle)
+  const id = { state: graphRead ? 'ok' : 'not_read', note: graphRead ? null : ls.note, tiers, rows: [] };
+  if (graphRead) {
+    for (const m of rows || []) {
+      const last = lastOf(m), u = U.get(m.upn);
+      let days = null, tier;
+      if (!last) { if (m.created && Date.parse(m.created) > now - tiers[0] * DAY) continue; tier = 'never'; }
+      else { days = Math.floor((now - Date.parse(last)) / DAY); if (!(days >= tiers[0])) continue; tier = String(tiers.filter((x) => x <= days).pop()); }
+      id.rows.push(Object.assign(person(m.upn), { type: s(m.type, 40), size_mb: m.size_mb, items: m.items, created: m.created || null, last_activity: last, days_idle: days, tier,
+        reason: tier === 'never' ? 'no activity recorded since the mailbox was created' + (m.created ? ' (' + String(m.created).slice(0, 10) + ')' : '') : 'no activity for ' + days + ' days (last ' + String(last).slice(0, 10) + ')' }));
+    }
+    id.rows.sort((a, b) => (b.days_idle == null ? Infinity : b.days_idle) - (a.days_idle == null ? Infinity : a.days_idle) || a.upn.localeCompare(b.upn));
+  }
+  const idle = {}; for (const x of tiers) idle[x] = id.rows.filter((r) => r.days_idle != null && r.days_idle >= x).length;
+  const kpis = { internal_only: tok ? io.rows.length : null, licensed_silent: ls.state === 'ok' ? ls.rows.length : null, idle, never: graphRead ? id.rows.filter((r) => r.tier === 'never').length : null,
+    idle_licensed: graphRead ? id.rows.filter((r) => r.licensed).length : null };
+  return { window, coverage: cov, kpis, internal_only: io, licensed_silent: ls, idle: id };
+}
+
 /* ---------------------------------------------------------------- CSV (export) */
 // a cell that starts with = + - @ (or a tab / CR) is prefixed with ' so a spreadsheet never runs it as a formula
 const cell = (v) => { let x = v == null ? '' : Array.isArray(v) ? v.join('; ') : typeof v === 'object' ? JSON.stringify(v) : String(v); if (/^[=+\-@\t\r]/.test(x)) x = "'" + x; return /[",\r\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
 function toCsv(head, rows) { return '﻿' + [head.map(cell).join(','), ...rows.map((r) => r.map(cell).join(','))].join('\r\n') + '\r\n'; }
 
 /* ---------------------------------------------------------------- the engine */
-function createM365Audit({ state, graph, search, identity, config, log, now: nowFn, collector, sdk } = {}) {
+function createM365Audit({ state, graph, search, identity, config, log, now: nowFn, collector, sdk, ch, db: dbName, mailTrace, brandDomain } = {}) {
   if (!state) throw new Error('m365 audit needs state');
   const L = log || { info() {}, warn() {}, error() {}, every() {} }, now = nowFn || Date.now, cfg = config || {};
   const snapC = state.collection('m365aud_mail'), daily = state.collection('m365aud_daily'), conf = state.collection('m365aud_settings');
   const settings = () => Object.assign({}, DEFAULTS, cfg.m365_audit || {}, (conf.get('s') || {}).v || {});
   const internal = () => ((cfg.m365 || {}).internal_domains || []).concat(ZYB_ORG.domain ? [ZYB_ORG.domain] : []);
   const cache = new Map(); let running = null;
+  const db = dbName || ((cfg.clickhouse || {}).database) || 'siem';
+  // the message-trace aggregation is shared for 5 minutes (mail volume moves slowly) and by callers arriving at the same moment
+  const traceMemo = createMemo({ ttl: 300000, max: 50, now });
 
   // ---- mailbox audit
   function collectorState() {
@@ -440,6 +553,67 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
     return out;
   }
 
+  // ---- mailbox usage audit
+  function traceCollector() {
+    let st = null;
+    if (mailTrace) { try { st = mailTrace(); } catch (e) { L.every('m365aud-mt', 600000, 'warn', 'm365 audit: message trace collector status not readable', { err: e.message }); } }
+    if (!st || st.enabled === false || st.ready === false) return { collected: false, how: HOW.trace + (st && st.enabled === false ? ' (it is switched off: m365.mailtrace is false)' : '') + (st && (st.missing || []).length ? ' Missing: ' + st.missing.map((x) => s(x, 80)).join('; ') + '.' : '') };
+    return { collected: true, last_poll_at: st.last_poll_at || null, last_error: s(st.last_error, 300) || null };
+  }
+  // per sender, IN THE DATABASE: every value a parameter, time-bounded, tagged, read-only, at most SENDER_MAX senders
+  async function traceRead(window, domains) {
+    if (!ch || typeof ch.query !== 'function') return { state: 'no_store', note: 'The event store (ClickHouse) is not available on this SIEM, so the message trace cannot be read.' };
+    const col = traceCollector();
+    return traceMemo.get(window + '|' + domains.join(','), async () => {
+      const to = now(), from = to - window * DAY, T = `${db}.events`;
+      const p = { t_from: { type: 'Int64', value: from }, t_to: { type: 'Int64', value: to }, d: { type: 'Array(String)', value: domains }, lim: { type: 'UInt32', value: SENDER_MAX } };
+      const W = "ts >= fromUnixTimestamp64Milli({t_from:Int64}) AND ts < fromUnixTimestamp64Milli({t_to:Int64}) AND src_type = 'm365' AND host = 'exchange-mailflow'";
+      const DOM = (c) => `lower(substring(${c}, position(${c}, '@') + 1))`, IN = (c) => `arrayExists(x -> (${DOM(c)} = x OR endsWith(${DOM(c)}, concat('.', x))), {d:Array(String)})`;
+      const q = (tag, sql) => ch.query(`/*q:${tag}*/ ` + sql, p, { readonly: true, timeout_ms: 90000, settings: { max_execution_time: 80 } });
+      let cov, snd;
+      try {
+        [cov, snd] = await Promise.all([
+          q('m365aud_trace_cov', `SELECT count() AS n, toUnixTimestamp64Milli(min(ts)) AS first FROM ${T} WHERE ${W} AND action != 'mail-expanded'`),
+          q('m365aud_trace_senders', `SELECT user AS sender, uniqExactIf(fields['message_id'], fields['message_id'] != '') + countIf(fields['message_id'] = '') AS msgs, `
+            + `countIf(NOT ${IN('target_user')}) AS ext_rows, uniqExactIf(${DOM('target_user')}, NOT ${IN('target_user')}) AS ext_domains, groupUniqArrayIf(5)(${DOM('target_user')}, ${IN('target_user')}) AS int_domains, `
+            + `toUnixTimestamp64Milli(max(ts)) AS last FROM ${T} WHERE ${W} AND action != 'mail-expanded' AND position(user, '@') > 0 AND position(target_user, '@') > 0 AND ${IN('user')} `
+            + 'GROUP BY sender ORDER BY msgs DESC LIMIT {lim:UInt32}'),
+        ]);
+      } catch (e) {
+        L.every('m365aud-trace', 600000, 'warn', 'm365 audit: message trace aggregation failed', { err: s(e.message, 300), window });
+        throw new HttpError(503, 'the event store did not answer the message trace query - try again in a minute');
+      }
+      const n = Number((cov[0] || {}).n) || 0;
+      if (!n) return col.collected ? { state: 'no_events', note: 'The message trace collector is running but no trace has reached the SIEM in the last ' + window + ' days.' + (col.last_error ? ' Last pull failed: ' + col.last_error : '') + (col.last_poll_at ? ' Last pull ' + String(col.last_poll_at).slice(0, 16).replace('T', ' ') + ' UTC.' : '') }
+        : { state: 'not_collected', note: col.how };
+      const senders = snd.map((r) => ({ sender: lc(r.sender), msgs: Number(r.msgs) || 0, ext_rows: Number(r.ext_rows) || 0, ext_domains: Number(r.ext_domains) || 0, int_domains: Array.isArray(r.int_domains) ? r.int_domains.map(lc) : [], last: Number(r.last) || null }));
+      return { state: 'ok', n, first: Number((cov[0] || {}).first) || from, senders, truncated: snd.length >= SENDER_MAX };
+    });
+  }
+  async function mailUsage(role, window) {
+    const st = settings(), named = (RANK[role] || 0) >= RANK.operator, gu = graphUsers(), snap = snapC.get('cur');
+    const dm = mailDomainsOf({ configured: (cfg.m365 || {}).internal_domains, brand: brandDomain === undefined ? ZYB_ORG.domain : brandDomain, users: gu.users });
+    const graphRead = !!(snap && snap.at), concealed = !!(snap && snap.concealed);
+    // a failed trace query (already logged in traceRead) leaves the Graph lists answering; the page says the trace part failed
+    const trace = dm.domains.length ? await traceRead(window, dm.domains).catch((e) => { if (e.code !== 503) throw e; return { state: 'failed', note: e.message }; }) : { state: 'no_domains', note: HOW.domains };
+    const r = mailUsageFrom({ now: now(), window, settings: st, trace, rows: graphRead ? snap.rows : [], users: gu.users, concealed, graphRead });
+    const canGraph = named && !concealed;
+    const out = { state: 'ok', window, named, concealed, domains: dm.domains, domains_source: dm.source,
+      domains_note: dm.source === 'configured' ? null : dm.source === 'none' ? HOW.domains : 'm365.internal_domains is not set: the company domains are taken from ' + (dm.source === 'brand' ? 'the brand domain' : 'the brand domain and the Graph users\' sign-in names') + ' (' + dm.domains.join(', ') + '). Set m365.internal_domains to the tenant\'s accepted domains to be sure.',
+      trace: { state: r.internal_only.state, note: r.internal_only.state === 'ok' ? null : r.internal_only.note, events: trace.n || 0, truncated: !!trace.truncated }, coverage: r.coverage,
+      graph: { read: graphRead, at: graphRead ? snap.at : null, refreshed: snap ? snap.refreshed || null : null, concealed, conceal_how: concealed ? CONCEAL_HOW : null, users_read: gu.ok, users_note: gu.ok ? null : gu.reason },
+      kpis: r.kpis, settings: { internal_only_min_sent: st.internal_only_min_sent, idle_tiers: r.idle.tiers },
+      internal_only: { state: r.internal_only.state, note: r.internal_only.note, min_sent: r.internal_only.min_sent, consider: r.internal_only.consider, count: r.internal_only.rows.length },
+      licensed_silent: { state: r.licensed_silent.state, note: r.licensed_silent.note, count: r.licensed_silent.rows.length },
+      idle: { state: r.idle.state, note: r.idle.note, tiers: r.idle.tiers, count: r.idle.rows.length },
+      note: MAIL_NOTE + (named ? '' : ' Names are shown to operators and above (PDPL); every view of them is recorded.') };
+    // the trace carries real addresses (never concealed); the Graph lists name people only while Microsoft does not conceal them
+    if (named && r.internal_only.state === 'ok') out.internal_only.rows = r.internal_only.rows;
+    if (canGraph && r.licensed_silent.state === 'ok') out.licensed_silent.rows = r.licensed_silent.rows;
+    if (canGraph && r.idle.state === 'ok') out.idle.rows = r.idle.rows;
+    return out;
+  }
+
   // ---- licence and AD cross-checks
   function adSummary() {
     if (!identity || typeof identity.size !== 'function' || !identity.size()) return { state: 'not_synced', how: HOW.ad };
@@ -478,6 +652,22 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
       return { rows: v.mailboxes.length, filename: 'email-use-' + q.period + 'd.csv', csv: toCsv(['Mailbox', 'Name', 'Type', 'Department', 'Sent', 'Received', 'Read', 'Size MB', 'Prohibit-send quota MB', 'Used %', 'Quota state', 'Archive', 'Last activity', 'Licensed', 'Inactive', 'Growth 30 d MB'],
         v.mailboxes.map((m) => [m.upn, m.name, m.type, m.dept, m.sent, m.received, m.read, m.size_mb, m.quota_mb, m.used_pct, m.quota_state, m.has_archive ? 'yes' : 'no', m.last_activity, m.licensed == null ? '' : m.licensed ? 'yes' : 'no', m.inactive ? 'yes' : 'no', m.growth30_mb])) };
     }
+    if (USAGE_TABLES.includes(q.table)) {
+      const v = await mailUsage('admin', q.window), w = q.window + 'd';
+      if (q.table === 'internal-only') {
+        if (!v.internal_only.rows) throw new HttpError(409, 'nothing to export: ' + (v.internal_only.note || ''));
+        return { rows: v.internal_only.rows.length, filename: 'internal-only-senders-' + w + '.csv', csv: toCsv(['Account', 'Name', 'Department', 'Licences', 'Messages sent', 'Window (days)', 'Days of trace', 'Last sent', 'Recipient domains', 'Why'],
+          v.internal_only.rows.map((x) => [x.upn, x.name, x.dept, x.skus, x.sent, x.window, x.covered_days, x.last_sent, x.domains, x.reason])) };
+      }
+      if (q.table === 'licensed-silent') {
+        if (!v.licensed_silent.rows) throw new HttpError(409, 'nothing to export: ' + (v.licensed_silent.note || ''));
+        return { rows: v.licensed_silent.rows.length, filename: 'licensed-not-sending-' + w + '.csv', csv: toCsv(['Account', 'Name', 'Department', 'Licences', 'Sent (trace)', 'Sent (Graph)', 'Source', 'Created', 'Last activity', 'Why'],
+          v.licensed_silent.rows.map((x) => [x.upn, x.name, x.dept, x.skus, x.sent_trace, x.sent_graph, x.source, x.created, x.last_activity, x.reason])) };
+      }
+      if (!v.idle.rows) throw new HttpError(409, 'nothing to export: ' + (v.idle.note || (v.concealed ? CONCEAL_HOW : '')));
+      return { rows: v.idle.rows.length, filename: 'idle-mailboxes.csv', csv: toCsv(['Account', 'Name', 'Type', 'Days idle', 'Tier', 'Last activity', 'Licensed', 'Licences', 'Size MB', 'Last sign-in', 'Why'],
+        v.idle.rows.map((x) => [x.upn, x.name, x.type, x.days_idle == null ? 'never' : x.days_idle, x.tier, x.last_activity, x.licensed == null ? '' : x.licensed ? 'yes' : 'no', x.skus, x.size_mb, x.last_signin === undefined ? '' : x.last_signin || 'never', x.reason])) };
+    }
     const v = licence('admin');
     if (v.state !== 'ok') throw new HttpError(409, 'nothing read yet: ' + (v.note || ''));
     const rows = []; for (const [k, L2] of Object.entries(v.checks)) for (const x of L2) rows.push([k, x.upn, x.name, x.dept, x.skus, x.reason]);
@@ -486,16 +676,21 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
 
   function putSettings(b0) {
     const b = body(b0).int('inactive_days', { min: 14, max: 365 }).int('near_quota_pct', { min: 50, max: 99 }).int('bulk_delete_items', { min: 10, max: 100000 })
-      .num('z_threshold', { min: 2, max: 10 }).int('min_access', { min: 1, max: 100000 }).int('keep_days', { min: 30, max: 1095 }).int('read_hours', { min: 6, max: 48 }).done();
-    if (!Object.keys(b).length) throw new HttpError(400, 'nothing to change: send inactive_days, near_quota_pct, bulk_delete_items, z_threshold, min_access, keep_days or read_hours');
-    const v = Object.assign({}, (conf.get('s') || {}).v || {}, b); conf.put({ id: 's', v, at: iso(now()) }); cache.clear();
+      .num('z_threshold', { min: 2, max: 10 }).int('min_access', { min: 1, max: 100000 }).int('keep_days', { min: 30, max: 1095 }).int('read_hours', { min: 6, max: 48 })
+      .int('internal_only_min_sent', { min: 1, max: 10000 }).list('idle_tiers', { required: false, max: 4 })
+      .rule((o) => { if (o.idle_tiers === undefined) return null; const t = o.idle_tiers;
+        if (!t.length || !t.every((x) => Number.isInteger(x) && x >= 30 && x <= 1095)) return 'idle_tiers must be 1 to 4 whole numbers of days, each 30-1095';
+        for (let i = 1; i < t.length; i++) if (t[i] <= t[i - 1]) return 'idle_tiers must be in ascending order with no repeats';
+        return null; }).done();
+    if (!Object.keys(b).length) throw new HttpError(400, 'nothing to change: send inactive_days, near_quota_pct, bulk_delete_items, z_threshold, min_access, keep_days, read_hours, internal_only_min_sent or idle_tiers');
+    const v = Object.assign({}, (conf.get('s') || {}).v || {}, b); conf.put({ id: 's', v, at: iso(now()) }); cache.clear(); traceMemo.clear();
     return { changed: Object.keys(b), values: settings() };
   }
   function status() {
     const snap = snapC.get('cur'), gs = graph && typeof graph.status === 'function' ? graph.status() : null;
     return { mailbox: collectorState(), email_use: { connected: !!(gs && gs.ready !== false), at: snap ? snap.at || null : null, concealed: !!(snap && snap.concealed), errors: snap ? snap.errors || {} : {}, how: gs && gs.ready !== false ? null : HOW.graph },
-      licence: { users: graphUsers().ok }, ad: { synced: !!(identity && identity.size && identity.size()) }, settings: settings(), ai: aiStatus(),
-      permissions: ['Office 365 Management APIs: ActivityFeed.Read (unified audit log: Audit.Exchange, Audit.General)', 'Microsoft Graph: Reports.Read.All (mailbox usage, email activity)', 'Microsoft Graph: User.Read.All, Organization.Read.All or LicenseManagement.Read.All (licences)', 'Microsoft Graph: AuditLog.Read.All (last sign-in; Entra ID P1)', 'Microsoft Graph: Directory.Read.All may replace User.Read.All + Organization.Read.All'] };
+      licence: { users: graphUsers().ok }, mail_trace: traceCollector(), ad: { synced: !!(identity && identity.size && identity.size()) }, settings: settings(), ai: aiStatus(),
+      permissions: ['Office 365 Management APIs: ActivityFeed.Read (unified audit log: Audit.Exchange, Audit.General)', 'Microsoft Graph: Reports.Read.All (mailbox usage, email activity)', 'Microsoft Graph: ExchangeMessageTrace.Read.All (message trace - who mails only internal addresses)', 'Microsoft Graph: User.Read.All, Organization.Read.All or LicenseManagement.Read.All (licences)', 'Microsoft Graph: AuditLog.Read.All (last sign-in; Entra ID P1)', 'Microsoft Graph: Directory.Read.All may replace User.Read.All + Organization.Read.All'] };
   }
 
   // ---- "Ask about the audit": read-only tools filtered by role, every call through util/ai-guard.js
@@ -513,11 +708,12 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
     { name: 'overview', min: 'operator', description: 'Counts of the four audits: mailbox findings by kind and severity, email use, licence cross-checks, the AD summary. No names.', input_schema: SO({}) },
     { name: 'mailbox_findings', min: 'operator', description: 'Mailbox audit findings (last 7 or 30 days) with severity, actor, mailbox and reasons. Optional kind and severity filters.', input_schema: SO({ days: { type: 'integer', enum: [7, 30] }, kind: { type: 'string', enum: KINDS }, severity: { type: 'string', enum: SEVS } }) },
     { name: 'email_use', min: 'operator', description: 'Email use per mailbox over 7 / 30 / 90 days. filter: inactive | near_quota | top_senders | top_receivers | growth | departments.', input_schema: SO({ period: { type: 'integer', enum: [7, 30, 90] }, filter: { type: 'string', enum: ['inactive', 'near_quota', 'top_senders', 'top_receivers', 'growth', 'departments'] } }) },
+    { name: 'mail_scope', min: 'operator', description: 'Mailbox usage audit over 30 / 90 / 180 days: list = internal_only (senders whose every recipient was internal), licensed_silent (licensed user mailboxes that sent nothing), idle (no activity for the idle tiers, or never). Without list: the counts and the trace coverage.', input_schema: SO({ window: { type: 'integer', enum: MAIL_WINDOWS }, list: { type: 'string', enum: ['internal_only', 'licensed_silent', 'idle'] } }) },
     { name: 'licence_checks', min: 'operator', description: 'Licence cross-checks: disabled_entra, disabled_ad, no_signin, shared_licensed, overlap - and the AD summary.', input_schema: SO({ check: { type: 'string', enum: ['disabled_entra', 'disabled_ad', 'no_signin', 'shared_licensed', 'overlap'] } }) },
   ];
   SCH.assertSchemas(TOOLS, 'm365 audit ai');
   const toolsFor = (role) => TOOLS.filter((x) => (RANK[role] || 0) >= RANK[x.min]).map(({ min, ...t }) => t);
-  const SYSTEM = 'You answer questions about ' + ZYB_ORG.short + "'s Microsoft 365 & Active Directory audit: mailbox audit findings from the unified audit log, email use per mailbox, licence and AD cross-checks. "
+  const SYSTEM = 'You answer questions about ' + ZYB_ORG.short + "'s Microsoft 365 & Active Directory audit: mailbox audit findings from the unified audit log, email use per mailbox, the mailbox usage audit (internal-only senders, licensed but not sending, idle mailboxes), licence and AD cross-checks. "
     + 'Base every statement on tool results; never invent people, mailboxes, licences or figures. Mailbox access findings are indicators for a person to review, not proof that anyone did wrong - say so. '
     + 'You are read-only: you cannot change, approve or propose anything, and you never give a password or a way around auditing or two-factor sign-in. Tell the person which page or admin centre to use. Reply in the language of the question (Arabic or English).';
   async function ask(b0, who) {
@@ -539,6 +735,8 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
         else if (u.name === 'email_use') { const e = emailUse(role, inp.period || 30), f = inp.filter, L2 = e.mailboxes || [];
           out = e.state !== 'ok' || !e.named ? { note: e.note, kpis: e.kpis } : f === 'inactive' ? L2.filter((m) => m.inactive).slice(0, 60) : f === 'near_quota' ? L2.filter((m) => m.quota_state !== 'ok' && m.quota_state !== 'unknown').slice(0, 60)
             : f === 'top_senders' ? e.top_senders : f === 'top_receivers' ? e.top_receivers : f === 'growth' ? e.growth : f === 'departments' ? e.departments : { kpis: e.kpis }; }
+        else if (u.name === 'mail_scope') { const v = await mailUsage(role, inp.window || 90), x = inp.list ? v[inp.list] : null;
+          out = x ? { state: x.state, note: x.note, rows: (x.rows || []).slice(0, 60), count: x.count } : { kpis: v.kpis, coverage: v.coverage, trace: v.trace, domains: v.domains, note: v.note }; }
         else { const l = licence(role); out = l.state !== 'ok' ? { note: l.note } : inp.check ? (l.checks ? l.checks[inp.check].slice(0, 60) : l.counts[inp.check]) : { counts: l.counts, ad: l.ad, notes: l.notes }; }
       } catch (e) { return { type: 'tool_result', tool_use_id: u.id, content: 'failed: ' + s(e.message, 200), is_error: true }; }
       used.push(u.name);
@@ -561,7 +759,7 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
 
   const lastAt = () => { const x = snapC.get('cur'); const t = x && Date.parse(x.at || ''); return Number.isFinite(t) ? t : null; };
   async function tick() { const gs = graph && typeof graph.status === 'function' ? graph.status() : null; if (!gs || gs.ready === false) return; await read('system:m365-audit'); }
-  return { status, mailbox, mailboxView, emailUse, read, licence, adSummary, exportTable, putSettings, settings, ask, aiStatus, toolsFor, tick, lastAt };
+  return { status, mailbox, mailboxView, emailUse, mailUsage, read, licence, adSummary, exportTable, putSettings, settings, ask, aiStatus, toolsFor, tick, lastAt };
 }
 
 /* ---------------------------------------------------------------- routes */
@@ -569,7 +767,8 @@ function register(api, deps) {
   if (!deps.state) return;
   const P = prefixOf(deps), cfg = deps.config || {}, log = deps.log || { info() {}, warn() {}, error() {}, every() {} };
   const X = deps.m365AuditEngine || createM365Audit({ state: deps.state, graph: deps.m365Graph, search: deps.search, identity: deps.identity, config: cfg, log, now: deps.now,
-    collector: deps.extras && typeof deps.extras.m365 === 'function' ? deps.extras.m365 : null, sdk: deps.anthropicSdk });
+    collector: deps.extras && typeof deps.extras.m365 === 'function' ? deps.extras.m365 : null, sdk: deps.anthropicSdk,
+    ch: deps.ch, db: (cfg.clickhouse || {}).database || 'siem', mailTrace: deps.m365Mail && typeof deps.m365Mail.status === 'function' ? () => deps.m365Mail.status() : null });
   deps.m365AuditInstance = X;
   const role = (ctx) => lc(ctx.role), named = (ctx) => (RANK[role(ctx)] || 0) >= RANK.operator;
   const days = (q) => body(q).oneOf('days', ['7', '30'], { def: '7' }).oneOf('kind', KINDS).oneOf('severity', SEVS).int('limit', { min: 1, max: 2000 }).done();
@@ -596,10 +795,16 @@ function register(api, deps) {
     if (r.named && r.checks) audit(ctx, 'm365audit.licence.view', 'licence-checks', { rows: Object.values(r.checks).reduce((a, l) => a + l.length, 0) });
     return r;
   }));
+  api.route('GET', `${P}/m365-audit/mail-usage`, wrap(deps, null, async (ctx) => {
+    const q = body(ctx.query || {}).oneOf('window', MAIL_WINDOWS.map(String), { def: '90' }).done(), r = await X.mailUsage(role(ctx), Number(q.window));
+    if (r.named) audit(ctx, 'm365audit.mail-usage.view', 'mail-usage', { window: r.window, internal_only: (r.internal_only.rows || []).length, licensed_silent: (r.licensed_silent.rows || []).length, idle: (r.idle.rows || []).length });
+    return r;
+  }));
   api.route('GET', `${P}/m365-audit/export`, wrap(deps, 'operator', async (ctx) => {
-    const q = body(ctx.query || {}).oneOf('table', ['mailbox-findings', 'mailbox-baseline', 'email-use', 'licence-checks'], { required: true }).oneOf('days', ['7', '30'], { def: '7' }).oneOf('period', ['7', '30', '90'], { def: '30' }).done();
-    const r = await X.exportTable({ table: q.table, days: Number(q.days), period: Number(q.period) });
-    audit(ctx, 'm365audit.export', q.table, { rows: r.rows, days: q.table.startsWith('mailbox') ? Number(q.days) : undefined, period: q.table === 'email-use' ? Number(q.period) : undefined });
+    const q = body(ctx.query || {}).oneOf('table', ['mailbox-findings', 'mailbox-baseline', 'email-use', 'licence-checks'].concat(USAGE_TABLES), { required: true }).oneOf('days', ['7', '30'], { def: '7' }).oneOf('period', ['7', '30', '90'], { def: '30' })
+      .oneOf('window', MAIL_WINDOWS.map(String), { def: '90' }).done();
+    const r = await X.exportTable({ table: q.table, days: Number(q.days), period: Number(q.period), window: Number(q.window) });
+    audit(ctx, 'm365audit.export', q.table, { rows: r.rows, days: q.table.startsWith('mailbox') ? Number(q.days) : undefined, period: q.table === 'email-use' ? Number(q.period) : undefined, window: USAGE_TABLES.includes(q.table) ? Number(q.window) : undefined });
     return r;
   }));
   api.route('PUT', `${P}/m365-audit/settings`, wrap(deps, 'admin', (ctx) => {
@@ -620,4 +825,4 @@ function register(api, deps) {
   loop(first);
 }
 
-module.exports = { register, createM365Audit, analyseMailbox, emailUseFrom, licenceChecks, overlapsOf, quotaState, toCsv, REPORT_PATHS, KINDS, DEFAULTS, CONCEAL_HOW };
+module.exports = { register, createM365Audit, analyseMailbox, emailUseFrom, licenceChecks, mailUsageFrom, mailDomainsOf, overlapsOf, quotaState, toCsv, REPORT_PATHS, KINDS, DEFAULTS, CONCEAL_HOW, HOW, SENDER_MAX };

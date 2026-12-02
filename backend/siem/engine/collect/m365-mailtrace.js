@@ -28,6 +28,7 @@ const H = 3600000, DAY = 24 * H, MIN = 60000;
 const DEFAULT_URL = 'https://graph.microsoft.com/beta/admin/exchange/tracing/messageTraces';
 const PERM = 'ExchangeMessageTrace.Read.All';
 const MAX_IDS = 200000, OVERLAP = 30 * MIN, FIRST = DAY;
+const FETCH_MAX = 100000;   // the most the event store returns in one read (api/search.js fetchEvents)
 const PERSONAL = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'ymail.com', 'icloud.com', 'me.com', 'aol.com',
   'proton.me', 'protonmail.com', 'gmx.com', 'gmx.net', 'mail.com', 'yandex.com', 'yandex.ru', 'zoho.com', 'tutanota.com']);
 const lc = (s) => String(s == null ? '' : s).toLowerCase();
@@ -157,10 +158,19 @@ function register(api, deps) {
     const v = (ctx.query || {}).days, days = v === undefined || v === '' ? 7 : Number(v);
     if (!Number.isInteger(days) || days < 1 || days > 30) throw new HttpError(400, 'days must be a whole number 1-30');
     if (!deps.search || typeof deps.search.fetchEvents !== 'function') throw new HttpError(503, 'the event store is not available');
-    const now = (deps.now || Date.now)();
-    const evs = await deps.search.fetchEvents({ q: 'src_type:m365 AND host:exchange-mailflow', from: now - (days + 14) * DAY, to: now, limit: 300000 });
+    const now = (deps.now || Date.now)(), from = now - days * DAY;
+    // the event store answers 1..FETCH_MAX events (api/search.js fetchEvents); newest first, so on a busy tenant the cut falls on the
+    // oldest days of the 14-day baseline, not on the window the page is about
+    const evs = await deps.search.fetchEvents({ q: 'src_type:m365 AND host:exchange-mailflow', from: from - 14 * DAY, to: now, limit: FETCH_MAX, order: 'desc' });
     const r = analyse(evs, now, { days, internal: ((deps.config || {}).m365 || {}).internal_domains });
-    r.truncated = evs.length >= 300000;
+    r.truncated = evs.length >= FETCH_MAX;
+    if (r.truncated) {
+      const oldest = evs.reduce((m, e) => (Number.isFinite(e.ts) && e.ts < m ? e.ts : m), now);
+      r.covered_from = new Date(oldest).toISOString();
+      r.truncated_note = oldest > from
+        ? 'More than ' + FETCH_MAX + ' messages: only the newest reached back to ' + r.covered_from + ' - the window itself is partial; choose fewer days.'
+        : 'More than ' + FETCH_MAX + ' messages: the window is complete, the 14-day baseline before it only reaches back to ' + r.covered_from + ' (each sender is compared with that shorter history).';
+    }
     r.collector = deps.m365Mail ? deps.m365Mail.status() : { enabled: false, ready: false, missing: ['the mail trace collector is not running'] };
     audit(ctx, 'm365.mail.read', 'all', { days, messages: r.messages, spikes: r.kpis.spikes, personal_senders: r.kpis.personal_senders });
     return ctx.ok(r);
@@ -176,4 +186,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { createMailTrace, analyse, register, urlOf, PERSONAL, PERM, DEFAULT_URL };
+module.exports = { createMailTrace, analyse, register, urlOf, PERSONAL, PERM, DEFAULT_URL, FETCH_MAX };
