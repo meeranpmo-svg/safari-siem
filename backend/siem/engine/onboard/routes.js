@@ -88,9 +88,24 @@ function register(api, deps) {
     return out;
   }
 
+  // the per-source event counts (three ClickHouse reads, one of them over the last 24 h of raw events for the hosts) are shared for
+  // AGG_MS: the Integration Hub, the Use Case Library, the network pages and the AI read the sources list, often several at once,
+  // and each read ran all three queries (from the field: the hub was slow). Callers in the same moment wait on ONE query; a
+  // failed read is not kept, so the next caller asks again. The live tracker (in memory) is still read on every call.
+  const AGG_MS = Math.max(0, Number((cfg.onboard && cfg.onboard.stats_cache_ms) != null ? cfg.onboard.stats_cache_ms : 30000));
+  let aggMemo = null;
+  function sharedAgg() {
+    const t = clock();
+    if (aggMemo && (aggMemo.pending || t - aggMemo.at < AGG_MS)) return aggMemo.p;
+    const m = { at: t, pending: true };
+    m.p = collectAgg(deps.ch, db, t).then((r) => { m.pending = false; if (!r || !r.ok) { if (aggMemo === m) aggMemo = null; } else m.at = clock(); return r; },
+      (e) => { if (aggMemo === m) aggMemo = null; throw e; });
+    aggMemo = m;
+    return m.p;
+  }
   async function liveRows() {
     const live = new Map(deps.tracker && typeof deps.tracker.summary === 'function' ? deps.tracker.summary().map((s) => [s.src_id, s]) : []);
-    const { agg, ok } = await collectAgg(deps.ch, db, clock());
+    const { agg, ok } = await sharedAgg();
     const relays = new Map();
     if (deps.ingest && typeof deps.ingest.relayStats === 'function') { try { for (const r of deps.ingest.relayStats()) relays.set(r.relay_id, r); } catch { /* ignore */ } }
     // a syslog relay (a NewEvol / other collector forwarding its devices' logs): each event is credited to the ORIGINAL device's
