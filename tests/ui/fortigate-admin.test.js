@@ -20,6 +20,9 @@ const DPAPI = { none: mkDp(DPF.world(), false), forms: mkDp(DPF.world(), true), 
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-fgtadmin.js'), 'utf8'))(win);
+const LANX = require(path.resolve(__dirname, '../../backend/siem/engine/netops/fgt-admin')).createFgtAdmin({ fmg: () => null, fwAudit: () => null, config: {},
+  netops: () => ({ inventory: { list: () => [{ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2', site: 'HQ <b>x</b>' }] },
+    poller: { snapshot: () => ({ at: Date.now() - 60000, ok: true, sources: ['ping', 'api'], errors: [], system: { model: 'FortiGate 601E', version: 'v7.2.10', cpu_pct: 34, mem_pct: 41, sessions: 1200 }, tunnels: [{ name: 'to-jed', status: 'up' }], paths: [], interfaces: [{}] }) } }) });
 const FLEET = win.ZYB_POC[0].data(), DEVV = (n0) => JSON.parse(JSON.stringify(win.ZYB_POC[1].data({ pathname: '/x/' + encodeURIComponent(n0) })));
 let ACLS = [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web <b>exceptions</b>', default_action: 'block' }, { id: 'netusers', kind: 'usergroup', adom: 'Sites', target: 'INTERNET-USERS', ldap_server: 'AD-SYN', label: 'Internet users' }, { id: 'other', kind: 'address', adom: 'root', target: 'X', label: 'Other ADOM list' }]; const putAcl = [], vpnReads = [];
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [], SIEMUP = true; const siemQ = [];
@@ -32,6 +35,10 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    // MODE 'lan': no FortiManager, one FortiGate added on the LAN by its management IP - through the REAL engine (fgt-admin.js) over a
+    // synthetic inventory + poller snapshot (from the field: a LAN FortiGate did not appear here)
+    if (MODE === 'lan' && u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return json(200, Object.assign(LANX.view(), { role: WHO.role }));
+    if (MODE === 'lan' && /^\/api\/soc\/netops\/fortigate-admin\/devices\//.test(u.pathname)) { try { return json(200, LANX.device(decodeURIComponent(u.pathname.split('/').pop()), WHO.role)); } catch (e) { return json(e.code || 500, { error: e.message }); } }
     if (u.pathname === '/api/soc/netops/fortigate-admin' && req.method === 'GET') return MODE === 'off' ? json(503, { error: 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub' }) : json(200, Object.assign({}, FLEET, { role: WHO.role }, AION ? {} : { ai: { enabled: false, reason: 'AI switched off in config' } }));
     const m = /^\/api\/soc\/netops\/fortigate-admin\/devices\/(.+)$/.exec(u.pathname); if (m && req.method === 'GET') return json(200, dev(decodeURIComponent(m[1])));
     if (u.pathname === '/api/soc/fortimanager/sslvpn') { vpnReads.push(WHO.role); return WHO.role === 'viewer' ? json(403, { error: 'requires role operator' }) : json(200, { devices: [{ device: 'FGT-JED-01-POC', sessions: [{ user: 'sara.syn', mfa: 'fortitoken', remote_ip: '198.51.100.7', since: new Date(Date.now() - 3600e3).toISOString(), tunnel_ip: '10.212.134.10' }, { user: 'omar<b>x</b>', mfa: null, remote_ip: '203.0.113.9', since: null, tunnel_ip: '10.212.134.11' }], local_no_2fa: ['old.local'], tokens: [{ serial: 'FTKMOB0000000001', status: 'active', user: 'sara.syn' }, { serial: 'FTKMOB0000000003', status: 'locked', user: null }] }] }); }
@@ -66,7 +73,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     ok(/1 \/ 5/.test(await p.textContent('#siemt')) && /4 not sending logs/.test(await p.textContent('#siemt')), 'the tile');
     ok(siemQ.length >= 1 && siemQ[0].servers.length === 5, 'asked once for the fleet');
     ok(/no log for 20 h <b>x<\/b>/.test(await p.getAttribute('.fg[data-dev="FGT-JED-01-POC"] .siemp', 'title')), 'why on hover, escaped');
-    await p.click('#kp [data-f="down"]'); ok(/1 \/ 5/.test(await p.textContent('#siemt')), 'a filter redraw keeps the tile'); await p.click('#clr');
+    await p.click('#kp [data-f="down"]'); ok(await p.waitForFunction(() => /1 \/ 5/.test((document.getElementById('siemt') || {}).textContent || ''), null, { timeout: 5000 }).then(() => true, () => false), 'a filter redraw keeps the tile'); await p.click('#clr');
     // the AI Security Administrator: status and its open work across the fleet
     await p.waitForFunction(() => /FortiOS behind/.test(document.getElementById('aiw').innerText));
     ok(/AI on/.test(await p.textContent('#aistat')) && /changed outside FortiManager/.test(await p.textContent('#aiw')) && /FGT-HQ-01-POC/.test(await p.textContent('#aiw')) && duty.some((d) => d.engineer === 'fortigate' && d.status === 'open'), 'AI: status and its open work, the whole fleet');
@@ -143,6 +150,12 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     const dpt = await p.textContent('#dp');
     ok(/FGT-HQ-01-POC - CPU 93%/.test(dpt) && /FGT-JED-01-POC - memory 89%/.test(dpt) && /FGT-DMM-01-POC - SD-WAN wan2 <b>x<\/b> out of SLA/.test(dpt) && !/FGT-JUB-01-POC/.test(dpt) && /SSL deep inspection/.test(dpt) && /a second person approves/.test(dpt) && !/nora\.syn|omar\.syn|sara\.syn/.test(dpt), 'the FortiGate-side suspects (load, SD-WAN), SSL inspection to the fix page; no person, markup as text');
     await p.click('#dp [data-dpdev="FGT-HQ-01-POC"]'); ok(await p.waitForSelector('#dev:not([hidden])', { timeout: 10000 }).then(() => true, () => false), 'a suspect opens that FortiGate'); await p.close(); DPM = 'none';
+    // a LAN FortiGate with no FortiManager: listed (via LAN), its detail opens with what the poller reads and what needs FortiManager
+    MODE = 'lan'; WHO = { user: 'nora.syn', role: 'operator' }; p = await open();
+    const lc = await p.textContent('#cards'); ok(/primaryfirewall/.test(lc) && /via LAN/.test(lc) && /HQ <b>x<\/b>/.test(lc) && /FortiOS v7\.2\.10/.test(lc), 'the LAN FortiGate is listed (via LAN), markup as text: ' + lc.slice(0, 160));
+    ok(/FortiGates 1/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'counted in the tiles');
+    await p.click('#cards .fg[data-dev="primaryfirewall"]'); await p.waitForSelector('#dev:not([hidden])');
+    ok(/through FortiManager or as a standalone FortiGate/.test(await p.textContent('#tab')), 'its detail says what needs FortiManager / standalone'); await p.close(); MODE = 'ok';
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' fortigate-admin checks'); process.exit(bad ? 1 : 0);

@@ -9,6 +9,9 @@
  * traffic), retrieve the configuration, a firmware upgrade - proposed by an operator or by the AI on an operator's behalf, approved
  * by a DIFFERENT PERSON with the firewall approval scope (never the proposer, never the person who asked the AI, never a service or
  * AI identity), run with FortiManager's separate write key. The AI reads and proposes; it never approves or runs anything.
+ * The fleet is every FortiGate whichever way it is connected: through FortiManager, standalone (DDNS, fmg.js direct) and on the
+ * LAN by its management IP (the network device inventory, read by netops/poller.js with the FortiOS REST API / SNMP) - a LAN
+ * FortiGate that FortiManager or the standalone list already has is listed once (same name or address).
  *   GET  {P}/netops/fortigate-admin               viewer    the fleet: KPIs, devices with health + audit + next steps, insights
  *   GET  {P}/netops/fortigate-admin/devices/:id   viewer    one FortiGate (its rule base and failed tests for analyst and above)
  *   POST {P}/netops/fortigate-admin/ask           operator  {question} → the AI Security Administrator                   audited
@@ -24,6 +27,43 @@ const MODEL = 'claude-opus-5-5', MAX_STEPS = 7, MAX_RESULT = 50000;
 const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
 const SEV = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
+/* pure: the LAN FortiGates (network device inventory, vendor fortigate) with their last poller snapshot, in the fleet's device shape.
+ * Health from the snapshot: not read yet / no API key / not answering / partly read / CPU, memory or a tunnel / ok; old when the
+ * last read is over 30 minutes old. Nothing is guessed: a value the poll did not return stays null. */
+const STALE_MS = 30 * 60000;
+function lanFortigates(list, snapOf, now) {
+  return (list || []).filter((d) => d && d.vendor === 'fortigate').map((d) => {
+    const s = snapOf(d.id) || null, sys = (s && s.system) || {}, errs = (s && s.errors) || [], F = [];
+    const tunnels = ((s && s.tunnels) || []).map((t) => ({ name: String(t.name || ''), up: t.status === 'up', peer: t.peer || '' }));
+    const links = ((s && s.paths) || []).map((p) => ({ member: String(p.member || ''), sla: String(p.name || ''), state: p.status === 'alive' || p.status === 'up' ? 'up' : p.status === 'dead' || p.status === 'down' ? 'down' : String(p.status || 'unknown'), latency_ms: p.latency_ms, jitter_ms: p.jitter_ms, loss_pct: p.loss_pct }));
+    const nokey = errs.some((e) => /credentials are not set/.test(e)), old = s && now - s.at > STALE_MS;
+    let health, conn;
+    if (!s) { health = 'watch'; conn = 'unknown'; F.push({ severity: 'medium', code: 'not-read', title: 'Not read yet - the network poller has not reached it', fix: 'Integration Hub → the FortiGate → Test' }); }
+    else if (nokey) { health = 'attention'; conn = s.ok ? 'up' : 'down'; F.push({ severity: 'high', code: 'no-api-key', title: 'No API key - only reachability is read', fix: 'Integration Hub → the FortiGate → Add API key (a read-only REST API admin, trusted host = the SIEM)' }); }
+    else if (!s.ok) { health = 'down'; conn = 'down'; F.push({ severity: 'critical', code: 'not-answering', title: 'Not answering the platform: ' + String(errs[0] || 'no reply').slice(0, 200), fix: 'Check its management IP, the HTTPS admin port (the API port in the Integration Hub) and that the API admin trusts the SIEM' }); }
+    else {
+      conn = 'up'; health = 'ok';
+      if (errs.length) { health = 'watch'; F.push({ severity: 'low', code: 'partial', title: 'Partly read: ' + String(errs[0]).slice(0, 200) }); }
+      if (sys.cpu_pct != null && sys.cpu_pct >= 85) { health = 'attention'; F.push({ severity: 'high', code: 'cpu', title: 'CPU ' + sys.cpu_pct + ' %' }); }
+      if (sys.mem_pct != null && sys.mem_pct >= 90) { health = 'attention'; F.push({ severity: 'high', code: 'memory', title: 'Memory ' + sys.mem_pct + ' %' }); }
+      const td = tunnels.filter((t) => !t.up).length; if (td) { if (health === 'ok') health = 'watch'; F.push({ severity: 'medium', code: 'tunnel', title: td + ' IPsec tunnel(s) down' }); }
+      const ld = links.filter((l) => l.state === 'down').length; if (ld) { health = 'attention'; F.push({ severity: 'high', code: 'sdwan', title: ld + ' SD-WAN member(s) down' }); }
+    }
+    if (old) { if (health === 'ok') health = 'watch'; F.push({ severity: 'medium', code: 'stale', title: 'Last read ' + Math.round((now - s.at) / 60000) + ' min ago' }); }
+    const ha = (s && s.ha) || null;
+    return { id: 'lan:' + d.id, inv_id: d.id, serial: String(sys.serial || ''), name: String(d.name || d.id), adom: 'lan', via: 'lan', ip: d.ip || '', site: d.site || '', model: String(sys.model || '').trim(), firmware: String(sys.version || ''),
+      hostname: String(sys.name || ''), health, conn, conf: 'not managed', ha_mode: ha ? (ha.enabled ? ha.mode || 'cluster' : 'standalone') : 'unknown', ha_members: [], tunnels, links, findings: F,
+      metrics: s ? { cpu: sys.cpu_pct == null ? null : sys.cpu_pct, mem: sys.mem_pct == null ? null : sys.mem_pct, sessions: sys.sessions == null ? null : sys.sessions } : null,
+      poll: s ? { at: s.at, ok: !!s.ok, sources: s.sources || [], errors: errs.slice(0, 10), interfaces: (s.interfaces || []).length } : null, licences: (s && s.licenses && s.licenses.items) || [] };
+  });
+}
+// a LAN FortiGate that FortiManager or the standalone list already has (same name, hostname or address) is listed once - there
+function dedupLan(fleetDevices, lan) {
+  const names = new Set(), ips = new Set();
+  for (const d of fleetDevices || []) { for (const n of [d.name, d.hostname]) if (n) names.add(String(n).toLowerCase()); for (const a of [d.ip, d.host]) if (a) ips.add(String(a).toLowerCase()); }
+  return (lan || []).filter((d) => !names.has(String(d.name).toLowerCase()) && !(d.hostname && names.has(d.hostname.toLowerCase())) && !(d.ip && ips.has(String(d.ip).toLowerCase())));
+}
+
 /* pure: the fleet joined with the audit, with next steps (tested on its own) */
 function merge(fleet, audit, changes) {
   const aud = new Map(((audit && audit.devices) || []).filter((d) => d.kind === 'firewall').map((d) => [d.name, d]));
@@ -32,7 +72,8 @@ function merge(fleet, audit, changes) {
     const a = aud.get(d.name) || null, fails = a ? a.tests.filter((t) => t.result === 'fail' && !t.accepted) : [];
     const next = [];
     // what to do next, most urgent first; each a change plan or a check - the person decides
-    if (d.health === 'down') next.push({ sev: 'critical', text: d.name + ' is not connected to FortiManager - check its uplink and the FortiManager tunnel', kind: 'check' });
+    if (d.health === 'down') next.push({ sev: 'critical', text: d.via === 'lan' ? d.name + ' is not answering the platform - check its management IP, the HTTPS admin port and the API admin\'s trusted host' : d.name + ' is not connected to FortiManager - check its uplink and the FortiManager tunnel', kind: 'check' });
+    if (d.via === 'lan') for (const f of (d.findings || []).filter((x) => x.code === 'no-api-key' || x.code === 'not-read')) next.push({ sev: f.severity, text: f.title, fix: f.fix, kind: 'check' });
     if (d.conf === 'modified') next.push({ sev: 'high', text: 'Configuration changed outside FortiManager - retrieve it into FortiManager, then review the difference', kind: 'change', type: 'retrieve-config' });
     // an audit test that repeats what the poll already says (FW-52 changed outside FortiManager, FW-50 firmware) is not listed twice
     const dup = (t) => (t.id === 'FW-52' && d.conf === 'modified') || (t.id === 'FW-50' && (d.findings || []).some((f) => f.code === 'firmware'));
@@ -51,7 +92,9 @@ function merge(fleet, audit, changes) {
       changes_open: open.filter((c) => (c.devices || []).includes(d.name)).length, next: next.slice(0, 8) };
   });
   const k = (f) => devices.filter(f).length, insights = [];
-  if (k((d) => d.health === 'down')) insights.push({ sev: 'critical', text: k((d) => d.health === 'down') + ' FortiGate(s) not connected to FortiManager' });
+  if (k((d) => d.health === 'down' && d.via !== 'lan')) insights.push({ sev: 'critical', text: k((d) => d.health === 'down' && d.via !== 'lan') + ' FortiGate(s) not connected to FortiManager' });
+  if (k((d) => d.health === 'down' && d.via === 'lan')) insights.push({ sev: 'critical', text: k((d) => d.health === 'down' && d.via === 'lan') + ' LAN FortiGate(s) not answering the platform' });
+  if (k((d) => d.via === 'lan' && !d.metrics)) insights.push({ sev: 'medium', text: k((d) => d.via === 'lan' && !d.metrics) + ' LAN FortiGate(s) not read yet' });
   const crit = devices.reduce((s, d) => s + (d.audit ? d.audit.critical : 0), 0); if (crit) insights.push({ sev: 'critical', text: crit + ' critical audit finding(s) open across ' + k((d) => d.audit && d.audit.critical) + ' FortiGate(s)' });
   const anyany = devices.reduce((s, d) => s + (d.audit && d.audit.rulebase ? d.audit.rulebase.any_any : 0), 0); if (anyany) insights.push({ sev: 'critical', text: anyany + ' any-to-any accept rule(s) in the fleet' });
   if (k((d) => d.conf === 'modified')) insights.push({ sev: 'high', text: k((d) => d.conf === 'modified') + ' FortiGate(s) changed outside FortiManager' });
@@ -66,17 +109,33 @@ function merge(fleet, audit, changes) {
     devices, insights, audit_at: audit ? audit.at : null };
 }
 
-function createFgtAdmin({ fmg, fwAudit, nac, ndr, config, log, sdk }) {
+function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, config, log, sdk, now }) {
   const L = log || { info() {}, warn() {} };
   const F = () => (typeof fmg === 'function' ? fmg() : fmg), A = () => (typeof fwAudit === 'function' ? fwAudit() : fwAudit), N = () => (typeof nac === 'function' ? nac() : nac), D = () => (typeof ndr === 'function' ? ndr() : ndr);
   function last() { const a = A(); const v = a && a.view ? a.view() : null; return v && v.last ? v.last : null; }
+  const NO = () => (typeof netops === 'function' ? netops() : netops), clock = now || Date.now;
+  // the LAN FortiGates (inventory + poller), not already in the FortiManager / standalone fleet
+  function lan(fleetDevices) {
+    const n = NO(); if (!n || !n.inventory || !n.poller) return [];
+    let L = []; try { L = lanFortigates(n.inventory.list(), (id) => n.poller.snapshot(id), clock()); } catch (e) { L = []; if (log && log.warn) log.warn('fortigate admin: LAN FortiGates not read', { err: String(e.message).slice(0, 200) }); /* the FortiManager / standalone fleet still lists */ }
+    return dedupLan(fleetDevices, L);
+  }
+  const EMPTY = { status: { configured: false, fortimanager: false, standalone: 0, write_enabled: false }, devices: [], models: [] };
   function view() {
-    const f = F(); if (!f) throw new HttpError(503, 'FortiManager is not set up in the SIEM - an administrator connects it in the Integration Hub');
-    const fl = f.fleet(), m = merge(fl, last(), f.changes());
-    return Object.assign(m, { status: fl.status, models: fl.models, types: f.TYPES, policy_ops: f.POLICY_OPS, write_enabled: fl.status.write_enabled, ai: aiStatus() });
+    const f = F(), fl = f ? f.fleet() : EMPTY, L = lan(fl.devices);
+    if (!f && !L.length) throw new HttpError(503, 'No FortiGate is connected to the SIEM - an administrator adds one in the Integration Hub (Fortinet FortiGate: through FortiManager, standalone or on the LAN by its management IP)');
+    const m = merge({ devices: fl.devices.concat(L) }, last(), f ? f.changes() : []);
+    return Object.assign(m, { status: Object.assign({}, fl.status, { lan: L.length }), models: fl.models, types: f ? f.TYPES : {}, policy_ops: f ? f.POLICY_OPS : [], write_enabled: !!fl.status.write_enabled, ai: aiStatus() });
   }
   function device(id, role) {
-    const f = F(); if (!f) throw new HttpError(503, 'FortiManager is not set up in the SIEM');
+    const f = F(), all = lan(f ? f.fleet().devices : []), ld = all.find((x) => x.id === id || x.name === id || x.inv_id === id);
+    if (ld) {
+      // a LAN FortiGate: what the network poller reads; the rule base, the audit and changes need FortiManager or the standalone connection
+      const m = merge({ devices: [ld] }, last(), f ? f.changes() : []).devices[0];
+      return Object.assign(m, { tunnels_list: ld.tunnels, links: ld.links, licences: ld.licences, findings: ld.findings, poll: ld.poll, baseline: null, z: null, changes: [],
+        rules_note: 'Read on the LAN by its management IP (the network poller): health, CPU / memory / sessions, interfaces, IPsec, SD-WAN and HA. The rule base, the audit and change plans need the FortiGate added through FortiManager or as a standalone FortiGate (Integration Hub → Fortinet FortiGate → Add FortiGate).' });
+    }
+    if (!f) throw new HttpError(404, 'FortiGate not found');
     const d = f.device(id), au = last(), a = au ? (au.devices || []).find((x) => x.name === d.name && x.kind === 'firewall') : null, m = merge({ devices: [d] }, au, f.changes()).devices[0];
     const analyst = (RANK[role] || 0) >= RANK.analyst;
     return Object.assign(m, { tunnels_list: d.tunnels || [], links: d.links || [], licences: d.licences || [], findings: d.findings || [], baseline: d.baseline || null, z: d.z || null,
@@ -224,7 +283,7 @@ function createFgtAdmin({ fmg, fwAudit, nac, ndr, config, log, sdk }) {
 function register(api, deps) {
   if (!deps.state) return;
   const P = prefixOf(deps);
-  const X = deps.fgtAdmin || createFgtAdmin({ fmg: () => deps.fmgApi || null, fwAudit: () => deps.fwAudit || null, nac: () => deps.nacApi || null, ndr: () => deps.ndrApi || null, config: deps.config, log: deps.log, sdk: deps.anthropicSdk });
+  const X = deps.fgtAdmin || createFgtAdmin({ fmg: () => deps.fmgApi || null, fwAudit: () => deps.fwAudit || null, nac: () => deps.nacApi || null, ndr: () => deps.ndrApi || null, netops: () => deps.netopsInstance || null, config: deps.config, log: deps.log, sdk: deps.anthropicSdk, now: deps.now });
   api.route('GET', `${P}/netops/fortigate-admin`, wrap(deps, null, (ctx) => Object.assign(X.view(), { role: ctx.role || 'viewer' })));
   api.route('GET', `${P}/netops/fortigate-admin/devices/:id`, wrap(deps, null, (ctx) => X.device(param(String(ctx.params.id || ''), 'device'), String(ctx.role || '').toLowerCase())));
   api.route('POST', `${P}/netops/fortigate-admin/ask`, wrap(deps, 'operator', async (ctx) => {
@@ -235,4 +294,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { register, createFgtAdmin, merge };
+module.exports = { register, createFgtAdmin, merge, lanFortigates, dedupLan };

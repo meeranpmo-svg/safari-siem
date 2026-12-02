@@ -134,3 +134,43 @@ test('AI Security Administrator: tools by role, an injected rule name stays data
   assert.throws(() => F.decide(c.id, 'approved', 'cs.asker.syn'), /proposed by the AI at your request/);
   assert.ok(api.audits.some((a) => a.action === 'netops.fortigate_admin.ask' && a.detail.proposed.length === 1));
 });
+
+// LAN FortiGates (from the field: one added in the Integration Hub as "LAN (management IP)" did not appear in FortiGate
+// Administration, and with no FortiManager the page answered 503): listed from the inventory + the poller's snapshot, health
+// from the snapshot, de-duplicated against the FortiManager / standalone fleet, the 503 only when no FortiGate source exists.
+const NOWL = Date.parse('2026-12-02T08:00:00Z');
+const INV = [{ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2', site: 'HQ' }, { id: 'fgt-nokey', name: 'FGT-NOKEY-SYN', vendor: 'fortigate', ip: '10.0.100.3' },
+  { id: 'fgt-dup', name: 'FGT-HQ-01', vendor: 'fortigate', ip: '10.9.9.9' }, { id: 'pa-syn', name: 'PA-SYN', vendor: 'paloalto', ip: '10.0.100.4' }, { id: 'fgt-new', name: 'FGT-NEW-SYN', vendor: 'fortigate', ip: '10.0.100.5' }];
+const SNAP = { fortigate601: { at: NOWL - 60000, ok: true, sources: ['ping', 'api'], errors: [], system: { name: 'FGT601E', model: 'FortiGate 601E', version: 'v7.2.10', serial: 'FG6H0ETB00000001', cpu_pct: 91, mem_pct: 40, sessions: 52000 },
+  tunnels: [{ name: 'to-jed', status: 'down' }, { name: 'to-dmm', status: 'up' }], paths: [{ name: 'sla-dns', member: 'wan1', status: 'alive', latency_ms: 4 }], interfaces: [{}, {}], ha: { enabled: false } },
+  'fgt-nokey': { at: NOWL - 60000, ok: true, sources: ['ping'], errors: ['polling enabled but credentials are not set'], system: {} }, 'fgt-dup': { at: NOWL, ok: true, sources: ['api'], errors: [], system: {} } };
+test('LAN FortiGates: from the inventory + poller snapshot, health from the snapshot, only FortiGates, nothing invented', () => {
+  const L = X.lanFortigates(INV, (id) => SNAP[id], NOWL);
+  assert.deepEqual(L.map((d) => d.name), ['primaryfirewall', 'FGT-NOKEY-SYN', 'FGT-HQ-01', 'FGT-NEW-SYN'], 'only FortiGates');
+  const p = L[0]; assert.equal(p.via, 'lan'); assert.equal(p.id, 'lan:fortigate601'); assert.equal(p.health, 'attention', 'CPU 91 %'); assert.equal(p.metrics.cpu, 91); assert.equal(p.firmware, 'v7.2.10');
+  assert.equal(p.tunnels.filter((t) => !t.up).length, 1); assert.equal(p.links[0].state, 'up'); assert.ok(p.findings.some((f) => f.code === 'cpu') && p.findings.some((f) => f.code === 'tunnel'));
+  assert.equal(L[1].health, 'attention'); assert.ok(L[1].findings.some((f) => f.code === 'no-api-key' && /Add API key/.test(f.fix)), 'no key: says so with the fix');
+  assert.equal(L[3].health, 'watch'); assert.equal(L[3].metrics, null, 'not read yet: no figures'); assert.ok(L[3].findings.some((f) => f.code === 'not-read'));
+  const down = X.lanFortigates([INV[0]], () => ({ at: NOWL, ok: false, errors: ['api: connect ETIMEDOUT 10.0.100.2:443'], sources: [] }), NOWL)[0];
+  assert.equal(down.health, 'down'); assert.match(down.findings[0].title, /ETIMEDOUT/);
+  const old = X.lanFortigates([INV[0]], () => Object.assign({}, SNAP.fortigate601, { at: NOWL - 3 * 3600000, system: { cpu_pct: 10, mem_pct: 10 }, tunnels: [] }), NOWL)[0];
+  assert.equal(old.health, 'watch'); assert.ok(old.findings.some((f) => f.code === 'stale'));
+  assert.deepEqual(X.dedupLan([{ name: 'FGT-HQ-01', ip: '10.0.1.1' }, { name: 'X', ip: '10.0.100.5' }], L).map((d) => d.name), ['primaryfirewall', 'FGT-NOKEY-SYN'], 'same name or address as the fleet: listed once');
+});
+test('FortiGate Administration lists LAN FortiGates; with no FortiManager it still answers; 503 only when nothing is connected', async () => {
+  const netops = { inventory: { list: () => INV }, poller: { snapshot: (id) => SNAP[id] } };
+  const noFmg = X.createFgtAdmin({ fmg: () => null, fwAudit: () => null, netops: () => netops, config: {}, now: () => NOWL });
+  const v = noFmg.view(); assert.equal(v.devices.length, 4); assert.equal(v.status.lan, 4); assert.equal(v.kpis.devices, 4);
+  const p = v.devices.find((d) => d.name === 'primaryfirewall'); assert.equal(p.via, 'lan'); assert.ok(p.next.length >= 0);
+  assert.ok(v.insights.some((i) => /LAN FortiGate\(s\) not read yet/.test(i.text)));
+  const nk = v.devices.find((d) => d.name === 'FGT-NOKEY-SYN'); assert.ok(nk.next.some((n) => /No API key/.test(n.text)), 'the next step says to add the key');
+  const dd = noFmg.device('primaryfirewall', 'analyst'); assert.equal(dd.via, 'lan'); assert.equal(dd.tunnels_list.length, 2); assert.match(dd.rules_note, /through FortiManager or as a standalone/); assert.equal(dd.poll.interfaces, 2);
+  assert.throws(() => noFmg.device('nope', 'analyst'), (e) => (e.code || e.status) === 404);
+  const nothing = X.createFgtAdmin({ fmg: () => null, fwAudit: () => null, netops: () => ({ inventory: { list: () => [INV[3]] }, poller: { snapshot: () => null } }), config: {} });
+  assert.throws(() => nothing.view(), (e) => (e.code || e.status) === 503 && /Integration Hub/.test(e.message), 'no FortiGate source at all: 503 with what to do');
+  // with FortiManager: its fleet plus the LAN ones it does not have (FGT-HQ-01 is in both: listed once)
+  const s = await setup();
+  const both = X.createFgtAdmin({ fmg: () => s.F, fwAudit: () => null, netops: () => netops, config: {}, now: () => NOWL }).view();
+  assert.equal(both.devices.filter((d) => d.name === 'FGT-HQ-01').length, 1, 'de-duplicated'); assert.notEqual(both.devices.find((d) => d.name === 'FGT-HQ-01').via, 'lan', 'the FortiManager entry wins');
+  assert.ok(both.devices.some((d) => d.name === 'primaryfirewall' && d.via === 'lan'));
+});
