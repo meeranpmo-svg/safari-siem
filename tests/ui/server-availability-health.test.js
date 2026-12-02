@@ -17,10 +17,11 @@ const TYPES = { types: [{ type: 'servers', label: 'Servers', total: 40, up: 38, 
   { type: 'fc_switches', label: 'FC switches', total: 2, up: 1, down: 1, unknown: 0, unmonitored: 0, down_items: [{ name: '<i>SYN-FC-B</i>', ip: '10.0.7.2', why: 'snmp: timeout' }] }], note: 'SYNTHETIC note' };
 let MODE = 'ok';
 (async () => {
+  let AVN = 0, AVHOLD = false; const HELD = [];
   const srv = http.createServer((q, r) => {
     const u = q.url.split('?')[0], j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
     if (u === '/dashboards/whoami.json') return j(200, { user: 'syn.viewer', role: 'viewer' });
-    if (u === '/api/soc/netops/avail') return j(200, AV);
+    if (u === '/api/soc/netops/avail') { AVN++; if (AVHOLD) { HELD.push(() => j(200, AV)); return; } return j(200, AV); }
     const hm = /^\/api\/soc\/netops\/avail\/hosts\/([^/]+)$/.exec(u); if (hm) { const h = AV.items.find((x) => x.id === decodeURIComponent(hm[1])); return h ? j(200, { host: h, events: [], group: null }) : j(404, { error: 'not found' }); }
     if (u === '/api/soc/netops/health/types') return MODE === 'ok' ? j(200, TYPES) : MODE === 'missing' ? j(404, { error: 'not found' }) : j(503, { error: 'network operations are not running in the SIEM engine' });
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
@@ -34,6 +35,15 @@ let MODE = 'ok';
   const open = async () => { const p = await browser.newPage({ viewport: { width: 1500, height: 950 } }); p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => { errs.push('dialog ' + d.message()); d.dismiss(); }); await p.goto(base + 'server-availability.html?standalone=1'); return p; };
   const txt = (p, sel) => p.evaluate((s) => (document.querySelector(s) || {}).textContent || '', sel);
   try {
+    // performance: one availability read at a time - while one is unanswered the 30 s refresh does not start another
+    { const pc = await browser.newPage(); pc.on('pageerror', (e) => errs.push(e.message)); await pc.clock.install(); await pc.addInitScript(() => { window.__av = 0; const o = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function (m, u) { if (u === '/api/soc/netops/avail') window.__av++; return o.apply(this, arguments); }; });
+      const AVP = () => pc.evaluate(() => window.__av);
+      await pc.goto(base + 'server-availability.html?standalone=1'); await pc.waitForSelector('#srv table, #srv .err, #srv tr', { timeout: 15000 }).catch(() => null);
+      await pc.waitForTimeout(500); const n0 = await AVP(); AVHOLD = true;
+      await pc.clock.runFor(31000); await pc.waitForTimeout(500); const n1 = await AVP();
+      await pc.clock.runFor(95000); await pc.waitForTimeout(500); const n2 = await AVP();
+      ok(n1 - n0 === 1 && n2 === n1, 'no overlapping refresh: one read while the previous is unanswered (' + n0 + ' → ' + n1 + ' → ' + n2 + ')');
+      AVHOLD = false; HELD.splice(0).forEach((f) => f()); await pc.close(); }
     let p = await open(); await p.waitForSelector('#hbt-b tr[data-type]');
     const rows = await p.$$eval('#hbt-b tr[data-type]', (l) => l.map((r) => [...r.cells].slice(0, 6).map((c, i) => (i ? c.textContent : c.querySelector('b').textContent).trim()).join('|')));
     ok(JSON.stringify(rows) === JSON.stringify(['Servers|40|38|1|1|0', 'Domain controllers|4|4|0|0|0', 'Wireless LAN controllers|0|0|0|0|0', 'FC switches|2|1|1|0|0']), 'one row per type: ' + JSON.stringify(rows));

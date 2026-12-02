@@ -41,7 +41,7 @@ form.fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}form
   var API='/api/soc/netops/avail', Z=window.zybDetail, esc=Z.esc, V=null, ROLE='viewer', RANK={viewer:0,analyst:1,operator:2,admin:3};
   var $=function(id){return document.getElementById(id);}; function can(r){return RANK[ROLE]>=RANK[r];}
   var FL={'cpu-high':['CPU over 90 %','bad'],'memory-high':['Memory over 90 %','bad'],'disk-full':['Disk over 90 % full','bad'],'offline':['Offline','bad'],'reboot-overdue':['Restart overdue','warn'],'unexpected-shutdowns':['Unexpected shutdowns','warn'],'single-server':['Single point of failure','bad'],'no-dr':['No DR','warn'],'no-redundancy-now':['Running without backup','bad'],'service-down':['Service down','bad'],'dr-offline':['DR offline','warn']};
-  function req(m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,API+p);x.withCredentials=true;x.timeout=30000;if(b)x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)ok(j);else bad(new Error((j&&(j.errors&&j.errors.join('; ')||j.error))||'HTTP '+x.status));};x.onerror=x.ontimeout=function(){bad(new Error('the SIEM API is not reachable'));};x.send(b?JSON.stringify(b):null);});}
+  function req(m,p,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,API+p);x.withCredentials=true;x.timeout=30000;x.zybQuiet=true;/* every caller shows its own error */if(b)x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)ok(j);else bad(new Error((j&&(j.errors&&j.errors.join('; ')||j.error))||'HTTP '+x.status));};x.onerror=x.ontimeout=function(){bad(new Error('the SIEM API is not reachable'));};x.send(b?JSON.stringify(b):null);});}
   function toast(t,e){var d=document.createElement('div');d.className='toast'+(e?' err':'');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},4500);}
   function dur(s){if(s==null)return '–';var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+' d '+h+' h':h?h+' h '+m+' m':m+' m';}
   function dt(t){return t?new Date(t).toLocaleString([], {day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'–';}
@@ -127,7 +127,7 @@ form.fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}form
     if(x.state==='none')return b('bad','● Not connected',x.why)+' '+nologs(h);
     return b('','? Unknown',x.why||'the SIEM did not answer');}
   function nologs(h){return can('admin')?'<button type="button" class="sm" data-a="siem" data-id="'+esc(h.id)+'" title="This server sends no logs to the SIEM: connect it">🔗 Connect</button>':'';}
-  function call(m,url,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,url);x.withCredentials=true;x.timeout=60000;if(b)x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)ok(j);else bad(Object.assign(new Error((j&&(j.errors&&j.errors.join('; ')||j.error))||'HTTP '+x.status),{status:x.status}));};x.onerror=x.ontimeout=function(){bad(Object.assign(new Error('not reachable'),{status:0}));};x.send(b?JSON.stringify(b):null);});}
+  function call(m,url,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,url);x.withCredentials=true;x.timeout=m==='GET'?45000:60000;x.zybQuiet=true;/* every caller shows its own error */if(b)x.setRequestHeader('Content-Type','application/json');x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: treated as no data */ }if(x.status>=200&&x.status<300)ok(j);else bad(Object.assign(new Error((j&&(j.errors&&j.errors.join('; ')||j.error))||'HTTP '+x.status),{status:x.status}));};x.onerror=x.ontimeout=function(){bad(Object.assign(new Error('not reachable'),{status:0}));};x.send(b?JSON.stringify(b):null);});}
   var KINDS=[['windows','Windows server (SIEM agent)'],['dc','Windows domain controller (SIEM agent, AD events)'],['linux','Linux server (syslog)'],['vmware-esxi-hosts','VMware ESXi host (syslog)'],['syslog','Solaris / AIX / other device (syslog)']];
   function guessKind(h){var o=(h.os||'').toLowerCase(),n=(h.name+' '+(h.service||'')).toLowerCase(),m=h.method||'';
     if(/esx/.test(o))return 'vmware-esxi-hosts';if(/solaris|sunos|\baix\b|hp-ux/.test(o))return 'syslog';if(/linux|ubuntu|red ?hat|rhel|centos|debian|suse|unix/.test(o)||m==='tcp/22')return 'linux';
@@ -197,7 +197,9 @@ form.fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}form
     x.onerror=x.ontimeout=function(){end('The SIEM is not reachable');};x.send('{}');}
 
   var xr=new XMLHttpRequest();xr.open('GET','/dashboards/whoami.json');xr.onload=function(){try{var j=JSON.parse(xr.responseText);var rl=String(j.role||'').toLowerCase();if(RANK[rl]!=null)ROLE=rl;}catch(e){ /* not JSON: treated as no data */ }go();};xr.onerror=go;xr.send();
-  function go(){load().then(function(){var h=decodeURIComponent(location.hash.slice(1));if(h){var m=V.items.filter(function(x){return x.ip===h||x.id===h;})[0];if(m)detail(m.id);}});setInterval(function(){if(!document.hidden)load();},30000);}
+  function go(){load().then(function(){var h=decodeURIComponent(location.hash.slice(1));if(h){var m=V.items.filter(function(x){return x.ip===h||x.id===h;})[0];if(m)detail(m.id);}}).then(tick,tick);}
+  // the next check 30 s after the last one answered - a slow SIEM never gets two at once
+  function tick(){setTimeout(function(){(document.hidden?Promise.resolve():load()).then(tick,tick);},30000);}
 })();
 </script>
 <script>
@@ -213,15 +215,17 @@ form.fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}form
         +'<td>'+(t.down_items||[]).map(function(d){return '<span class="pill bad" title="'+esc((d.ip||'')+(d.why?' - '+d.why:''))+'">'+esc(d.name||d.ip||'')+'</span>';}).join('')+'</td></tr>';}).join('')+'</tbody></table>'
       +(r&&r.note?'<p class="d" style="margin-top:8px">'+esc(r.note)+'</p>':'');
   }
-  function load(){
-    var x=new XMLHttpRequest();x.open('GET','/api/soc/netops/health/types');x.withCredentials=true;x.timeout=30000;x.zybQuiet=true;
+  function load(){return new Promise(function(done){
+    var x=new XMLHttpRequest();x.open('GET','/api/soc/netops/health/types');x.withCredentials=true;x.timeout=30000;x.zybQuiet=true;x.onloadend=function(){done();};
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){ /* not JSON: shown as not available */ }
       if(x.status>=200&&x.status<300&&j)draw(j);
       else el.innerHTML='<p class="muted">'+esc(x.status===404?'Health by device type is not installed in the SIEM engine yet - run the update (update-platform.ps1).':'Health by device type is not available from the SIEM engine right now'+(j&&j.error?': '+j.error:'')+'.')+'</p>';};
     x.onerror=x.ontimeout=function(){el.innerHTML='<p class="muted">The SIEM engine is not reachable - health by device type is not shown.</p>';};
     x.send();
-  }
-  load();setInterval(function(){if(!document.hidden)load();},60000);
+  });}
+  // one read at a time: the next one 60 s after the last answered
+  function tick(){setTimeout(function(){(document.hidden?Promise.resolve():load()).then(tick,tick);},60000);}
+  load().then(tick,tick);
 })();
 </script>
 </body></html>
