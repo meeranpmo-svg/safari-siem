@@ -93,7 +93,7 @@ itam_step() { local tag="$1" rc; shift; bash "$@" 2>&1 | tee "$STEPLOG/$tag.log"
 if [ -f /opt/sentra-itam/engine/main.js ]; then itam_step itam-stability "$HERE/sentra-itam/install/itam-stability.sh"; fi
 # the shared error register first: every add-on below guards its background jobs with it (engine/errors.js)
 # (and the shared input validation / AI guard rails the add-ons require: engine/check.js, engine/ai-guard.js)
-if [ -f /opt/sentra-itam/engine/main.js ]; then for f in errors.js check.js ai-guard.js saferegex.js brand.js brand.default.json grc-policy-file.js; do [ -f "$HERE/sentra-itam/engine-all/$f" ] && install -m 644 -o root -g root "$HERE/sentra-itam/engine-all/$f" "/opt/sentra-itam/engine/$f" && echo "==> shared engine file installed: engine/$f"; done; fi
+if [ -f /opt/sentra-itam/engine/main.js ]; then for f in errors.js check.js ai-guard.js saferegex.js brand.js brand.default.json grc-policy-file.js piracy-indicators.json; do [ -f "$HERE/sentra-itam/engine-all/$f" ] && install -m 644 -o root -g root "$HERE/sentra-itam/engine-all/$f" "/opt/sentra-itam/engine/$f" && echo "==> shared engine file installed: engine/$f"; done; fi
 # the discovery engine first: add-ons such as Virtualization use parts of it (the shared sealer, the SIEM link)
 if [ -f /opt/sentra-itam/engine/discovery/runner.js ]; then itam_step itam-discovery "$HERE/sentra-itam/install/update-discovery.sh"; fi
 # IT Asset Management calls the SIEM (SharePoint, Connect to SIEM, the CISO and Operations Wall sources): discovery.siem.secret_file

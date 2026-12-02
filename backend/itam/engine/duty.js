@@ -356,6 +356,11 @@ function registerDuty(srv, app, opts = {}) {
   // software (ML), version sprawl, and the approved / blocked software policy (a person, audited)
   const SSM = optional('./software-studio');
   if (SSM) { const SS = SSM.createSoftwareStudio(app, { now: opts.now }); (app.addons = app.addons || {}).softwareStudio = SS; SSM.registerSoftwareStudio(srv, app, SS); }
+  // Pirated & unauthorised software (engine/software-piracy.js): piracy INDICATORS from installed software, the SIEM's logs (process
+  // creation, Software Protection / KMS, EDR, DNS, web filter) and Falcon / Defender alerts - an explainable score per device, licence
+  // compliance kept apart, false positive / approved with a licence, four-eyes removal proposals a person carries out and the next scan verifies
+  const SPM = optional('./software-piracy');
+  if (SPM) { const SP = SPM.createSoftwarePiracy(app, { now: opts.now, noTimer: opts.noTimer, sdk: opts.piracySdk, getKey: opts.piracyKey, siem: opts.piracySiem }); app.addons.softwarePiracy = SP; SPM.registerSoftwarePiracy(srv, app, SP); SP.start(); }
   // Renewals & Expiry (engine/expiry-hub.js): one calendar of licences, support contracts, certificates, domains, hosting, app
   // secrets, warranties and Cisco coverage, read from the owning modules; renewals claimed by a person, verified by the source;
   // lead time, risk, price change and expiry storms learned (registered after the modules it reads)

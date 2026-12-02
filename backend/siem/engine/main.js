@@ -251,6 +251,7 @@ async function main({ configPath, installSignals = true } = {}) {
   routeModules.push('soc/mailstats.js');      // mail volume: sent / received / internal / spam (Email dashboard)
   routeModules.push('soc/webtraffic.js');     // portal traffic from the web server access logs (Portal Traffic page)
   routeModules.push('soc/browsing.js');       // live browsing traffic from the web-filter logs (Browsing Traffic page)
+  routeModules.push('soc/piracy.js');         // pirated / cracked software: the log evidence (process, Software Protection / KMS, EDR, DNS, web) for ITAM's Pirated & Unauthorised Software
   routeModules.push('soc/flows.js');          // network flows from the firewalls' traffic logs (Network Flows page): summary + drill-down
   routeModules.push('soc/hostmap.js');        // host name → last IP / MAC from DC logons + firewall (ITAM discovery)
   routeModules.push('soc/console.js');       // SOC Console: agent heartbeat / version / queue health, file-integrity changes on watched paths, ingest rate

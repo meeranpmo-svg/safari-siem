@@ -279,6 +279,7 @@ itam,engine/pentest.js,live,used by itam:engine/main.js,51918
 itam,engine/people-inventory.js,live,used by itam:engine/duty.js,21128
 itam,engine/phish-sim.js,live,used by itam:engine/duty.js,27948
 itam,engine/pipeline-health.js,live,used by itam:engine/duty.js,6822
+itam,engine/piracy-indicators.json,live,used by itam:engine/software-piracy.js,5422
 itam,engine/platform-cost.js,live,used by itam:engine/duty.js,22550
 itam,engine/platform-map.js,live,used by itam:engine/duty.js,20915
 itam,engine/pricing-adequacy.js,live,used by itam:engine/duty.js,23320
@@ -326,6 +327,7 @@ itam,engine/settings-advisor.js,live,used by itam:engine/duty.js,11113
 itam,engine/settings.js,live,used by itam:engine/main.js,6837
 itam,engine/siem-ip.js,live,used by itam:engine/main.js,7168
 itam,engine/smtp.js,live,used by ops:update-platform.ps1,13480
+itam,engine/software-piracy.js,live,used by itam:engine/duty.js,60864
 itam,engine/software-studio.js,live,used by itam:engine/duty.js,11662
 itam,engine/solvency-collect.js,live,used by itam:engine/solvency.js,27902
 itam,engine/solvency.js,live,used by itam:engine/business-risk.js,45468
@@ -852,6 +854,7 @@ itam,tests/settings-advisor.test.js,test (kept),tests live code,3117
 itam,tests/siem-ip.test.js,test (kept),tests live code,3377
 itam,tests/siem-link-roles.test.js,test (kept),tests live code,1673
 itam,tests/snmp-python.test.js,test (kept),tests live code,9015
+itam,tests/software-piracy.test.js,test (kept),tests live code,27228
 itam,tests/software-studio.test.js,test (kept),tests live code,5890
 itam,tests/solvency-collect.test.js,test (kept),tests live code,12336
 itam,tests/solvency.test.js,test (kept),tests live code,22981
@@ -1311,6 +1314,7 @@ siem,engine/soc/mailnotify.js,live,used by siem:engine/main.js,5340
 siem,engine/soc/mailstats.js,live,used by siem:engine/main.js,17086
 siem,engine/soc/metrics.js,live,used by siem:engine/soc/routes.js,10249
 siem,engine/soc/overview-insights.js,live,used by siem:engine/soc/analyst.js,9617
+siem,engine/soc/piracy.js,live,used by siem:engine/main.js,19511
 siem,engine/soc/platform.js,live,used by siem:engine/main.js,9652
 siem,engine/soc/playbooks.js,live,used by siem:engine/soc/cases.js,14290
 siem,engine/soc/queue-insights.js,live,used by siem:engine/soc/analyst.js,17502
@@ -1684,6 +1688,7 @@ siem,tests/parse.test.js,test (kept),tests live code,32115
 siem,tests/perf-cache.test.js,test (kept),tests live code,3651
 siem,tests/perf-intel.test.js,test (kept),tests live code,6368
 siem,tests/pii-files.test.js,test (kept),tests live code,18051
+siem,tests/piracy.test.js,test (kept),tests live code,9508
 siem,tests/platform.test.js,test (kept),tests live code,8165
 siem,tests/printers.test.js,test (kept),tests live code,11394
 siem,tests/query.test.js,test (kept),tests live code,14912
@@ -2069,6 +2074,7 @@ ui,soc-ti.html,live,used by ui:index.html,12420
 ui,soc-tickets.html,live,used by ui:install-dashboards.sh,2971
 ui,soc-ueba.html,live,used by ui:index.html,24540
 ui,soc-xdr.html,live,used by ui:index.html,33314
+ui,software-piracy.html,live,used by ui:install-dashboards.sh,33757
 ui,software-studio.html,live,used by ui:install-dashboards.sh,20730
 ui,solaris-servers.html,live,used by ui:install-dashboards.sh,5926
 ui,solution-admin.html,live,used by ui:install-dashboards.sh,22324
@@ -2456,6 +2462,7 @@ uitest,soc-overview-insights.test.js,test (kept),tests live code,9759
 uitest,soc-performance.test.js,test (kept),tests live code,10807
 uitest,soc-ueba-ti.test.js,test (kept),tests live code,14013
 uitest,soc-xdr.test.js,test (kept),tests live code,9031
+uitest,software-piracy.test.js,test (kept),tests live code,17334
 uitest,software-studio.test.js,test (kept),tests live code,7567
 uitest,solution-admin.test.js,test (kept),tests live code,10834
 uitest,solvency-capital.test.js,test (kept),tests live code,9643

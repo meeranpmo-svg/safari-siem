@@ -1,0 +1,177 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pirated &amp; Unauthorised Software</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script>
+<!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Pirated & unauthorised software over /api/itam/software-piracy (engine/software-piracy.js; the log evidence from the SIEM's
+     engine/soc/piracy.js): piracy INDICATORS per device from installed software (activators, cracks, release tags, impersonated
+     publishers), process creation, Windows / Office activation against a foreign KMS host, EDR / Defender detections, DNS and the web
+     filter - an explainable score with every point named; licence compliance (unlicensed / over-deployed) kept apart; which evidence
+     sources are connected and what to enable; false positive / approved with a licence; removal, reimaging or a block-policy entry
+     proposed, approved by a different person, done by a person, verified by the next scan; the read-only AI that can only suggest.
+     User names and cost for operators and above; viewers see counts. Indicators for a person to review, not proof. -->
+<style>
+:root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--bad:#ff7b80;--warn:#f5b544;--ok:#5fd27a;--info:#8db0ff;--acc:#5b8def}
+[hidden]{display:none!important}*{box-sizing:border-box}
+body{margin:0;background:var(--d-bg);color:var(--d-ink);font:14px/1.45 Inter,"Segoe UI",system-ui,sans-serif}
+main{max-width:1500px;margin:0 auto;padding:18px 16px 60px}
+.top{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}.top h1{margin:0;font-size:24px}.eb{font:600 11px ui-monospace,Consolas,monospace;letter-spacing:.09em;color:var(--d-mute);text-transform:uppercase}
+.sp{flex:1}.mut{color:var(--d-mute)}.sm{font-size:12px}
+.btn{font:600 13px Inter,system-ui,sans-serif;background:var(--d-raise);color:var(--d-ink);border:1px solid var(--d-line);border-radius:9px;padding:5px 11px;cursor:pointer}.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}.btn.sm{padding:3px 8px;font-size:12px}
+.note{background:rgba(141,176,255,.08);border:1px solid rgba(141,176,255,.25);border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:13px}
+.tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}.tabs button{font:600 13px Inter,system-ui,sans-serif;background:transparent;color:var(--d-mute);border:1px solid var(--d-line);border-radius:9px;padding:6px 12px;cursor:pointer}.tabs button[aria-selected=true]{color:var(--d-ink);background:var(--d-raise)}
+.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px}
+.t{background:var(--d-panel);border:1px solid var(--d-line);border-radius:12px;padding:12px 14px}.t .l{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--d-mute)}.t .v{font-size:24px;font-weight:800}.t .s{font-size:11.5px;color:var(--d-mute)}.t.bad .v{color:var(--bad)}.t.warn .v{color:var(--warn)}.t.ok .v{color:var(--ok)}
+.card{background:var(--d-panel);border:1px solid var(--d-line);border-radius:12px;padding:14px;margin-bottom:12px}.card h2{margin:0 0 10px;font-size:15px}.card h3{margin:12px 0 6px;font-size:13.5px}
+.g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--d-line);font-size:13px;vertical-align:top}th{color:var(--d-mute);font-weight:600;font-size:11.5px;text-transform:uppercase}
+tr.sel td{background:rgba(91,141,239,.10)}tbody tr[data-dev]{cursor:pointer}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:600;background:rgba(141,176,255,.16);color:var(--info);margin:1px 2px 1px 0}.pill.bad{background:rgba(255,123,128,.16);color:var(--bad)}.pill.warn{background:rgba(245,181,68,.16);color:var(--warn)}.pill.ok{background:rgba(95,210,122,.16);color:var(--ok)}.pill.mute{background:rgba(127,140,160,.16);color:var(--d-mute)}
+.bar{height:8px;background:rgba(255,255,255,.07);border-radius:5px;overflow:hidden;min-width:70px}.bar i{display:block;height:100%}
+.inp{background:var(--d-raise);color:var(--d-ink);border:1px solid var(--d-line);border-radius:8px;padding:6px 9px;font:inherit}
+.empty{color:var(--d-mute);padding:14px;text-align:center}.err{color:var(--bad)}
+.rs{margin:4px 0;font-size:13px}.rs b{display:inline-block;min-width:44px;color:var(--warn)}
+.ans{white-space:pre-wrap;background:var(--d-raise);border:1px solid var(--d-line);border-radius:10px;padding:10px;font-size:13px;margin-top:8px}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1b2030;border:1px solid var(--d-line);border-radius:10px;padding:10px 16px;z-index:60}
+dialog{background:var(--d-panel);color:var(--d-ink);border:1px solid var(--d-line);border-radius:12px;padding:16px;max-width:520px;width:92vw}dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog label{display:block;font-size:12px;color:var(--d-mute);margin:8px 0 3px}dialog .inp{width:100%}
+a.lk{color:var(--info);text-decoration:none}
+</style></head><body><main>
+<div class="top"><div><div class="eb">IT assets · software compliance · piracy indicators</div><h1>Pirated &amp; Unauthorised Software</h1></div><span class="sp"></span><span class="mut sm" id="up"></span><button type="button" class="btn" id="scan" hidden>Scan now</button><button type="button" class="btn" id="rf" aria-label="Refresh">⟳</button></div>
+<div class="note" id="note">Indicators for a person to review, not proof: each finding names its evidence. Nothing here runs on a computer or removes software.</div>
+<div class="k" id="kp"><div class="empty">Loading…</div></div>
+<div class="tabs" role="tablist"><button type="button" role="tab" data-tab="dv" aria-selected="true">Devices</button><button type="button" role="tab" data-tab="fi" aria-selected="false">Findings</button><button type="button" role="tab" data-tab="pd" aria-selected="false">Per product</button><button type="button" role="tab" data-tab="li" aria-selected="false">Unlicensed / over-deployed</button><button type="button" role="tab" data-tab="co" aria-selected="false">Evidence sources</button><button type="button" role="tab" data-tab="pr" aria-selected="false">Proposals</button><button type="button" role="tab" data-tab="ls" aria-selected="false">Lists &amp; settings</button></div>
+<section id="dv"><div class="g2"><div class="card"><h2>Devices with piracy indicators</h2><div id="devs"></div></div><div class="card" id="detc"><h2>Device</h2><div id="det"><div class="empty">Choose a device to see its evidence per source and why it scores what it does.</div></div></div></div>
+  <div class="card" id="askc" hidden><h2>Ask about software compliance</h2><div class="sm mut">Read-only AI: it answers from this scan (no user names) and can only suggest a proposal - a person raises it and a different person approves it.</div>
+    <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><input class="inp" id="q" style="flex:1;min-width:260px" maxlength="600" placeholder="e.g. Which devices should we clean first?" aria-label="Question"><button type="button" class="btn pri" id="askb">Ask</button></div><div id="ans"></div></div></section>
+<section id="fi" hidden><div class="card"><div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap"><select class="inp" id="fk" aria-label="Kind"><option value="">All kinds</option></select><select class="inp" id="fs" aria-label="Status"><option value="open">Open</option><option value="">All</option><option value="false_positive">False positive</option><option value="approved">Approved / licensed</option></select></div><div id="finds"></div></div></section>
+<section id="pd" hidden><div class="card"><h2>Per product, tool and destination</h2><div id="prods"></div></div></section>
+<section id="li" hidden><div class="card"><h2>Unlicensed / over-deployed (licence compliance)</h2><div class="sm mut" id="linote"></div><h3>Commercial software with no licence record</h3><div id="unl"></div><h3>Licences with more installs than seats</h3><div id="over"></div></div></section>
+<section id="co" hidden><div class="card"><h2>Which evidence sources are connected</h2><div id="cov"></div><div id="unatt"></div></div></section>
+<section id="pr" hidden><div class="card"><h2>Proposals</h2><div class="sm mut" style="margin-bottom:8px">Proposed by an operator, approved by a different named person, done by a person (Endpoint Central, a software policy, reimaging), verified by the next scan.</div><div id="props"></div></div></section>
+<section id="ls" hidden><div class="g2"><div class="card"><h2>Indicator lists</h2><div class="sm mut" id="lsnote">Curated, word-bounded lists. Administrators add or remove entries (validated, audited).</div><div id="lists"></div>
+  <div id="lsedit" hidden><h3>Change a list</h3><select class="inp" id="l-list" aria-label="List"></select><label class="sm mut" for="l-add">Add (one per line)</label><textarea class="inp" id="l-add" rows="3" style="width:100%"></textarea><label class="sm mut" for="l-rm">Remove (one per line)</label><textarea class="inp" id="l-rm" rows="2" style="width:100%"></textarea><label class="sm mut" for="l-why">Reason</label><input class="inp" id="l-why" style="width:100%"><div style="margin-top:8px"><button type="button" class="btn pri" id="l-save">Save list</button> <span class="sm err" id="l-err"></span></div></div></div>
+  <div class="card"><h2>Settings</h2><div id="sett"></div><div id="setedit" hidden><label class="sm mut" for="s-kms">The organisation's own KMS host(s), comma-separated</label><input class="inp" id="s-kms" style="width:100%" placeholder="kms01.corp.example"><label class="sm mut" for="s-days">Log window (days, 1-30)</label><input class="inp" id="s-days" type="number" min="1" max="30" style="width:120px"><div style="margin-top:8px"><button type="button" class="btn pri" id="s-save">Save settings</button> <span class="sm err" id="s-err"></span></div></div>
+  <h3>How the score is built</h3><div id="wts" class="sm"></div></div></div></section>
+<dialog id="dlg"><h3 style="margin-top:0" id="dlg-h"></h3><div class="sm mut" id="dlg-t"></div><div id="dlg-f"></div><div class="sm err" id="dlg-e"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button type="button" class="btn" id="dlg-c">Cancel</button><button type="button" class="btn pri" id="dlg-ok">Save</button></div></dialog>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, DEV = null, DLG = null;
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var money = function (n) { return n == null ? '–' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 }); };
+  var when = function (t) { return t ? String(t).replace('T', ' ').slice(0, 16) : '–'; };
+  function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 3500); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, '/api/itam' + u); x.withCredentials = true; x.timeout = 120000; x.zybQuiet = true; if (b !== undefined) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON: the status says what happened */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || 'HTTP ' + x.status), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('not reachable'), { status: 0 })); }; x.send(b !== undefined ? JSON.stringify(b) : null); }); }
+  var LV = { high: 'bad', medium: 'warn', low: '', none: 'mute' }, ST = { proposed: 'warn', approved: 'ok', rejected: 'bad', done: '', verified: 'ok', not_verified: 'bad' };
+  var CS = { connected: 'ok', set: 'ok', partial: 'warn', 'no data': 'warn', 'not set': 'warn', 'not connected': 'bad' };
+  var op = function () { return V && V.named; }, adm = function () { return V && V.role === 'admin'; };
+  function tile(l, v, s, c) { return '<div class="t ' + (c || '') + '"><div class="l">' + esc(l) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s) + '</div></div>'; }
+  function load(force) { $('up').textContent = force ? 'scanning…' : ''; return (force ? req('POST', '/software-piracy/scan', {}) : req('GET', '/software-piracy')).then(function (v) { V = v; draw(); if (DEV) openDev(DEV); })
+    .catch(function (e) { $('up').textContent = ''; $('kp').innerHTML = '<div class="card" style="grid-column:1/-1"><div class="empty">' + esc(e.status === 404 ? 'The piracy scan is not on this platform yet - run the update.' : e.status === 403 ? 'Your role cannot open this page.' : 'Not reachable: ' + e.message) + '</div></div>'; }); }
+  function draw() {
+    var K = V.kpis; $('up').textContent = 'scanned ' + when(V.at) + (V.siem && !V.siem.ok ? ' · SIEM not reachable' : '');
+    $('note').textContent = V.note; $('scan').hidden = !op(); $('askc').hidden = !op(); $('lsedit').hidden = !adm(); $('setedit').hidden = !adm();
+    $('kp').innerHTML = tile('Devices with indicators', K.devices, K.high + ' high · ' + K.medium + ' medium', K.high ? 'bad' : K.devices ? 'warn' : 'ok')
+      + tile('Activators found', K.activators, 'installed, run or detected by the EDR', K.activators ? 'bad' : 'ok') + tile('Non-genuine activation', K.non_genuine, 'foreign KMS host, not genuine, failed', K.non_genuine ? 'warn' : 'ok')
+      + tile('Unlicensed installs', K.unlicensed_installs, K.unlicensed_products + ' product(s) unlicensed · ' + K.over_licences + ' licence(s) over', K.unlicensed_installs ? 'warn' : 'ok')
+      + (V.costs_visible ? tile('Cost exposure', money(K.cost_exposure), 'true-up of over-deployed licences', K.cost_exposure ? 'warn' : '') : '') + tile('Waiting for approval', K.proposals_waiting, 'proposals', K.proposals_waiting ? 'warn' : '')
+      + tile('Assets reporting software', K.assets_reporting + ' / ' + K.assets, 'installed-software coverage', K.assets && K.assets_reporting / K.assets < 0.8 ? 'warn' : '');
+    $('devs').innerHTML = V.devices.length ? '<table><thead><tr><th>Device</th><th style="width:22%">Score</th><th>Sources</th><th>Open</th><th>Last</th></tr></thead><tbody>' + V.devices.map(function (d) {
+      var col = d.level === 'high' ? '#e5484d' : d.level === 'medium' ? '#f59f00' : '#5b8def';
+      return '<tr data-dev="' + esc(d.key) + '"' + (d.key === DEV ? ' class="sel"' : '') + '><td><b>' + esc(d.name) + '</b><div class="sm mut">' + esc([d.type, d.site].filter(Boolean).join(' · ') || (d.in_register ? '' : 'not in the asset register')) + '</div></td><td><div class="bar"><i style="width:' + Math.min(100, d.score) + '%;background:' + col + '"></i></div><span class="pill ' + (LV[d.level] || '') + '">' + esc(d.level) + ' ' + d.score + '</span></td><td class="sm">' + esc(d.sources.join(', ')) + '</td><td>' + d.open + '</td><td class="sm">' + esc(when(d.last)) + '</td></tr>'; }).join('') + '</tbody></table>'
+      : '<div class="empty">' + (K.assets_reporting || (V.siem && V.siem.ok) ? 'No piracy indicator on any device.' : 'Nothing to scan yet: no computer reports its installed software and the SIEM is not connected - see Evidence sources for what to connect.') + '</div>';
+    var kinds = {}; V.findings.forEach(function (f) { kinds[f.kind] = f.label; }); var cur = $('fk').value;
+    $('fk').innerHTML = '<option value="">All kinds</option>' + Object.keys(kinds).map(function (k) { return '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(kinds[k]) + '</option>'; }).join('');
+    drawFindings(); drawProducts(); drawLicensing(); drawCoverage(); drawProposals(); drawSettings();
+  }
+  function fRow(f, withDev) {
+    var users = op() ? (f.users && f.users.length ? '<div class="sm mut">' + esc(f.users.join(', ')) + '</div>' : '') : (f.users_count ? '<div class="sm mut">' + f.users_count + ' user(s) - names for operators</div>' : '');
+    var act = op() && f.status === 'open' ? '<button type="button" class="btn sm" data-fp="' + esc(f.id) + '">False positive</button> <button type="button" class="btn sm" data-ap="' + esc(f.id) + '">Licensed</button>' : f.status !== 'open' ? '<span class="pill ' + (f.status === 'approved' ? 'ok' : 'mute') + '">' + esc(f.status.replace('_', ' ')) + '</span><div class="sm mut">' + esc(f.mark ? f.mark.reason + (f.mark.licence ? ' · licence: ' + f.mark.licence : '') + ' · ' + f.mark.by : '') + '</div>' + (op() ? ' <button type="button" class="btn sm" data-reopen="' + esc(f.id) + '">Reopen</button>' : '') : '';
+    return '<tr><td>' + (withDev ? '<b>' + esc(f.device) + '</b><div class="sm mut">' : '<div>') + '<span class="pill">' + esc(f.label) + '</span></div></td><td class="sm">' + esc(f.why) + users + '</td><td class="sm">' + esc(f.sources.join(', ')) + '<div class="mut">' + esc(when(f.last)) + '</div></td><td style="white-space:nowrap">' + act + '</td></tr>';
+  }
+  function drawFindings() {
+    var k = $('fk').value, s = $('fs').value, L = V.findings.filter(function (f) { return (!k || f.kind === k) && (!s || f.status === s); });
+    $('finds').innerHTML = L.length ? '<table><thead><tr><th>Device / kind</th><th>Evidence</th><th>Source</th><th></th></tr></thead><tbody>' + L.slice(0, 500).map(function (f) { return fRow(f, true); }).join('') + '</tbody></table>' : '<div class="empty">Nothing matches.</div>';
+  }
+  function drawProducts() {
+    $('prods').innerHTML = V.products.length ? '<table><thead><tr><th>Product / tool / destination</th><th>Evidence</th><th>Devices</th><th>Open</th><th>Last</th></tr></thead><tbody>' + V.products.map(function (p) {
+      return '<tr><td><b>' + esc(p.title) + '</b><div class="sm mut">' + esc(p.family) + '</div></td><td class="sm">' + esc(p.kinds.join(', ')) + '</td><td>' + p.devices + '<div class="sm mut">' + esc(p.device_names.join(', ')) + '</div></td><td>' + p.open + (p.closed ? '<span class="sm mut"> (+' + p.closed + ' closed)</span>' : '') + '</td><td class="sm">' + esc(when(p.last)) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No product, tool or destination with an indicator.</div>';
+  }
+  function drawLicensing() {
+    var Lc = V.licensing; $('linote').textContent = Lc.note;
+    $('unl').innerHTML = Lc.unlicensed.length ? '<table><thead><tr><th>Software</th><th>Installs</th><th>Why</th></tr></thead><tbody>' + Lc.unlicensed.map(function (x) { return '<tr><td><b>' + esc(x.product) + '</b><div class="sm mut">' + esc(x.publisher || '') + '</div></td><td>' + esc(x.installs) + '</td><td class="sm">' + esc(x.why) + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">Every commercial product installed has a licence record (or none is reported).</div>';
+    $('over').innerHTML = Lc.over.length ? '<table><thead><tr><th>Licence</th><th>Seats</th><th>Installs</th><th>Over by</th>' + (V.costs_visible ? '<th style="text-align:right">True-up</th>' : '') + '</tr></thead><tbody>' + Lc.over.map(function (l) { return '<tr><td><b>' + esc(l.product) + '</b></td><td>' + esc(l.seats) + '</td><td>' + esc(l.used) + '</td><td>' + esc(l.over_by) + '</td>' + (V.costs_visible ? '<td style="text-align:right">' + money(l.true_up) + '</td>' : '') + '</tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No licence has more installs than seats.</div>';
+  }
+  function drawCoverage() {
+    $('cov').innerHTML = '<table><thead><tr><th>Source</th><th>State</th><th>What it shows / what to enable</th></tr></thead><tbody>' + V.coverage.map(function (c) {
+      return '<tr><td><b>' + esc(c.label) + '</b></td><td><span class="pill ' + (CS[c.state] || '') + '">' + esc(c.state) + '</span></td><td class="sm">' + (c.detail ? '<div>' + esc(c.detail) + '</div>' : '') + (c.state === 'connected' || c.state === 'set' ? '' : '<div class="mut">' + esc(c.enable) + '</div>') + '</td></tr>'; }).join('') + '</tbody></table>';
+    var U = V.unattributed; $('unatt').innerHTML = U && U.hidden ? (U.count ? '<div class="sm mut" style="margin-top:8px">' + U.count + ' Microsoft Defender alert(s) name a piracy tool for a person with no device in the register - names for operators.</div>' : '')
+      : U && U.length ? '<h3>Defender alerts with no device in the register</h3><table><tbody>' + U.map(function (x) { return '<tr><td>' + esc(x.title) + '</td><td class="sm">' + esc(x.user || '') + '</td><td class="sm">' + esc(when(x.created)) + '</td></tr>'; }).join('') + '</tbody></table>' : '';
+  }
+  function drawProposals() {
+    $('props').innerHTML = V.proposals.length ? '<table><thead><tr><th>Device</th><th>Action</th><th>Status</th><th>Who</th><th></th></tr></thead><tbody>' + V.proposals.map(function (p) {
+      var btn = op() && p.can_decide ? '<button type="button" class="btn sm" data-dec="approved" data-id="' + esc(p.id) + '">Approve</button> <button type="button" class="btn sm" data-dec="rejected" data-id="' + esc(p.id) + '">Reject</button>' : p.status === 'proposed' ? '<span class="sm mut">waiting for a different person to approve</span>' : '';
+      if (op() && p.status === 'approved') btn = '<button type="button" class="btn sm" data-done="' + esc(p.id) + '">Mark done</button>';
+      return '<tr><td><b>' + esc(p.device) + '</b><div class="sm mut">' + esc(p.subjects.map(function (x) { return x.title; }).join(', ')) + '</div></td><td>' + esc(p.action_label) + '<div class="sm mut">' + esc(p.reason) + '</div></td><td><span class="pill ' + (ST[p.status] || '') + '">' + esc(p.status.replace('_', ' ')) + '</span>' + (p.verify_detail ? '<div class="sm mut">' + esc(p.verify_detail) + '</div>' : '') + '</td><td class="sm">' + esc(p.proposed_by) + (p.decided_by ? '<div class="mut">' + esc(p.status === 'rejected' ? 'rejected' : 'approved') + ' by ' + esc(p.decided_by) + '</div>' : '') + (p.done_by ? '<div class="mut">done by ' + esc(p.done_by) + '</div>' : '') + '</td><td style="white-space:nowrap">' + btn + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No proposal yet - propose from a device.</div>';
+  }
+  function drawSettings() {
+    var S = V.settings; $('sett').innerHTML = '<div class="sm">Organisation KMS host(s): <b>' + esc(S.org_kms_hosts.length ? S.org_kms_hosts.join(', ') : 'not set') + '</b> · log window ' + esc(S.window_days) + ' days</div>';
+    if (adm() && document.activeElement !== $('s-kms')) { $('s-kms').value = S.org_kms_hosts.join(', '); $('s-days').value = S.window_days; }
+    $('wts').innerHTML = Object.keys(V.weights).map(function (k) { var w = V.weights[k]; return '<div class="rs"><b>' + w.points + '</b> ' + esc(w.label) + ' <span class="mut">(' + esc(w.source) + ')</span></div>'; }).join('') + '<div class="sm mut" style="margin-top:6px">Each finding x recency (7 days 1, 30 days 0.75, older 0.5); x1.25 for two independent sources, x1.5 for three or more; +5 for software rare for its asset type; at most 100.</div>';
+  }
+  function openDev(key) {
+    DEV = key; Array.prototype.forEach.call(document.querySelectorAll('#devs tr[data-dev]'), function (r) { r.classList.toggle('sel', r.dataset.dev === key); });
+    req('GET', '/software-piracy/devices/' + encodeURIComponent(key)).then(function (r) { var d = r.device;
+      var srcs = Object.keys(r.by_source).map(function (s) { return '<h3>' + esc(s) + '</h3><table><tbody>' + r.by_source[s].map(function (f) { return fRow(f, false); }).join('') + '</tbody></table>'; }).join('');
+      $('det').innerHTML = '<div><b style="font-size:16px">' + esc(d.name) + '</b> <span class="pill ' + (LV[d.level] || '') + '">' + esc(d.level) + ' ' + d.score + '</span>' + (d.in_register ? '' : ' <span class="pill mute">not in the asset register</span>') + (r.named && d.custodian ? '<div class="sm mut">custodian: ' + esc(d.custodian) + '</div>' : '') + '</div>'
+        + '<h3>Why this score</h3>' + (d.reasons.length ? d.reasons.map(function (x) { return '<div class="rs"><b>+' + x.points + '</b> ' + esc(x.why) + ' <span class="mut sm">' + esc(x.source) + '</span></div>'; }).join('') : '<div class="sm mut">Nothing open.</div>')
+        + '<h3>Evidence per source</h3>' + srcs + (op() && d.open ? '<div style="margin-top:10px"><button type="button" class="btn pri" data-prop="' + esc(d.key) + '">Propose an action</button></div>' : '') + '<div class="sm mut" style="margin-top:8px">' + esc(r.note) + '</div>';
+    }).catch(function (e) { $('det').innerHTML = '<div class="empty">' + esc(e.status === 404 ? 'This device no longer has indicators.' : e.message) + '</div>'; });
+  }
+  // the dialog: fields [{id, label, type: text|select|area, options}], then save(values)
+  function ask(title, text, fields, save) { DLG = save; $('dlg-h').textContent = title; $('dlg-t').textContent = text || ''; $('dlg-e').textContent = '';
+    $('dlg-f').innerHTML = fields.map(function (f) { return '<label for="dlg-' + esc(f.id) + '">' + esc(f.label) + '</label>' + (f.type === 'select' ? '<select class="inp" id="dlg-' + esc(f.id) + '">' + f.options.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('') + '</select>' : f.type === 'area' ? '<textarea class="inp" rows="3" id="dlg-' + esc(f.id) + '"></textarea>' : '<input class="inp" id="dlg-' + esc(f.id) + '">'); }).join('');
+    fields.forEach(function (f) { if (f.value != null) $('dlg-' + f.id).value = f.value; }); $('dlg').showModal(); }
+  function val(id) { var e = $('dlg-' + id); return e ? e.value.trim() : ''; }
+  function proposeFor(key, action, reason) { var fs = V.findings.filter(function (f) { return f.device_key === key && f.status === 'open'; }), d = V.devices.filter(function (x) { return x.key === key; })[0];
+    ask('Propose an action - ' + (d ? d.name : key), 'A different named person approves it; then a person does it (Endpoint Central, a software policy, reimaging) and marks it done.', [{ id: 'act', label: 'Action', type: 'select', options: Object.keys(V.actions).map(function (k) { return [k, V.actions[k]]; }), value: action || 'remove' }, { id: 'why', label: 'Reason', type: 'area', value: reason || '' }],
+      function () { return req('POST', '/software-piracy/proposals', { device_key: key, action: val('act'), finding_ids: fs.map(function (f) { return f.id; }).slice(0, 50), reason: val('why') }).then(function () { toast('Proposed - waiting for a different person to approve'); }); }); }
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-dev]'); if (t && t.tagName === 'TR') { openDev(t.dataset.dev); return; }
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.fp) ask('Mark as a false positive', 'Say why this is not piracy - it leaves the score, audited.', [{ id: 'why', label: 'Reason', type: 'area' }], function () { return req('POST', '/software-piracy/findings/' + b.dataset.fp + '/mark', { status: 'false_positive', reason: val('why') }).then(function () { toast('Marked a false positive'); }); });
+    else if (b.dataset.ap) req('GET', '/licences').then(function (r) { return r.licences || []; }, function () { return []; }).then(function (L) {
+      ask('Approved / legitimately licensed', L.length ? 'Choose the licence from the licence register.' : 'No licence in the register yet - record it on Software & Licences first.', [{ id: 'lic', label: 'Licence', type: 'select', options: L.map(function (l) { return [l.id, l.product + (l.seats != null ? ' (' + l.seats + ' seats)' : '')]; }) }, { id: 'why', label: 'Reason', type: 'area' }],
+        function () { return req('POST', '/software-piracy/findings/' + b.dataset.ap + '/mark', { status: 'approved', licence_id: val('lic'), reason: val('why') }).then(function () { toast('Marked licensed'); }); }); });
+    else if (b.dataset.reopen) req('POST', '/software-piracy/findings/' + b.dataset.reopen + '/mark', { status: 'open' }).then(function () { toast('Reopened'); load(); }, function (er) { toast(er.message); });
+    else if (b.dataset.prop) proposeFor(b.dataset.prop);
+    else if (b.dataset.sug != null) { var s = (V.sug || [])[Number(b.dataset.sug)]; if (s) proposeFor(s.device_key, s.action, s.reason); }
+    else if (b.dataset.dec === 'approved') req('POST', '/software-piracy/proposals/' + b.dataset.id + '/decide', { decision: 'approved' }).then(function () { toast('Approved'); load(); }, function (er) { toast(er.message); });
+    else if (b.dataset.dec === 'rejected') ask('Reject the proposal', '', [{ id: 'why', label: 'Why', type: 'area' }], function () { return req('POST', '/software-piracy/proposals/' + b.dataset.id + '/decide', { decision: 'rejected', comment: val('why') }).then(function () { toast('Rejected'); }); });
+    else if (b.dataset.done) ask('Mark the work done', 'Say what was done and where; the next scan verifies it.', [{ id: 'why', label: 'What was done', type: 'area' }], function () { return req('POST', '/software-piracy/proposals/' + b.dataset.done + '/done', { note: val('why') }).then(function () { toast('Done - the next scan verifies it'); }); });
+  });
+  $('dlg-c').addEventListener('click', function () { $('dlg').close(); });
+  $('dlg-ok').addEventListener('click', function () { if (!DLG) return; DLG().then(function () { $('dlg').close(); load(); }, function (er) { $('dlg-e').textContent = er.status === 403 ? 'Your role cannot do this (' + er.message + ').' : er.message; }); });
+  $('askb').addEventListener('click', function () { $('ans').innerHTML = '<div class="sm mut">Asking…</div>'; var q = $('q').value.trim();
+    req('POST', '/software-piracy/ask', q ? { question: q } : {}).then(function (r) { V.sug = r.suggestions;
+      $('ans').innerHTML = '<div class="sm mut">' + esc(r.label) + '</div><div class="ans">' + esc(r.answer) + '</div>' + (r.suggestions.length ? '<h3>Suggested - a person decides</h3>' + r.suggestions.map(function (s, i) { return '<div class="rs">' + esc(s.device) + ' · ' + esc(s.action_label) + ' <span class="mut">' + esc(s.reason) + '</span> <button type="button" class="btn sm" data-sug="' + i + '">Propose…</button></div>'; }).join('') : '') + (r.ignored && r.ignored.length ? '<div class="sm mut">' + r.ignored.length + ' suggestion(s) dropped: not a device of this scan or not an allowed action.</div>' : ''); })
+      .catch(function (e) { $('ans').innerHTML = '<div class="sm err">' + esc(e.message) + '</div>'; }); });
+  $('l-save').addEventListener('click', function () { $('l-err').textContent = ''; var lines = function (id) { return $(id).value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean); };
+    var b = { list: $('l-list').value, add: lines('l-add'), remove: lines('l-rm'), reason: $('l-why').value.trim() };
+    req('PUT', '/software-piracy/lists', b).then(function () { toast('List saved'); ['l-add', 'l-rm', 'l-why'].forEach(function (i) { $(i).value = ''; }); loadLists(); load(); }, function (e) { $('l-err').textContent = e.message; }); });
+  $('s-save').addEventListener('click', function () { $('s-err').textContent = ''; var hosts = $('s-kms').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    req('PUT', '/software-piracy/settings', { org_kms_hosts: hosts, window_days: Number($('s-days').value) || 7 }).then(function () { toast('Settings saved'); load(); }, function (e) { $('s-err').textContent = e.message; }); });
+  function loadLists() { if (!op()) { $('lists').innerHTML = '<div class="empty">The lists are shown to operators and administrators.</div>'; return; }
+    req('GET', '/software-piracy/lists').then(function (r) { var cur = $('l-list').value;
+      $('l-list').innerHTML = Object.keys(r.meta).filter(function (k) { return r.meta[k].kind !== 'rule'; }).map(function (k) { return '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(r.meta[k].label) + '</option>'; }).join('');
+      $('lists').innerHTML = Object.keys(r.lists).map(function (k) { var L = r.lists[k]; return '<details><summary class="sm"><b>' + esc(r.meta[k].label) + '</b> <span class="mut">(' + L.length + ')</span></summary><div class="sm mut" style="margin:4px 0 8px">' + esc(L.map(function (x) { return typeof x === 'string' ? x : x.product + ' <- ' + x.publishers.join(' / '); }).join(' · ') || 'empty') + '</div></details>'; }).join('')
+        + (r.changes.length ? '<div class="sm mut" style="margin-top:6px">Changed by: ' + esc(r.changes.map(function (c) { return c.list + ' (' + c.by + ', ' + when(c.at) + ')'; }).join('; ')) + '</div>' : ''); })
+      .catch(function (e) { $('lists').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }); }
+  document.querySelector('.tabs').addEventListener('click', function (e) { var b = e.target.closest('[data-tab]'); if (!b) return; ['dv', 'fi', 'pd', 'li', 'co', 'pr', 'ls'].forEach(function (t) { $(t).hidden = t !== b.dataset.tab; document.querySelector('[data-tab="' + t + '"]').setAttribute('aria-selected', String(t === b.dataset.tab)); }); if (b.dataset.tab === 'ls') loadLists(); });
+  $('fk').addEventListener('change', drawFindings); $('fs').addEventListener('change', drawFindings);
+  $('rf').addEventListener('click', function () { load(false); }); $('scan').addEventListener('click', function () { load(true); });
+  load(false);
+})();
+</script></body></html>

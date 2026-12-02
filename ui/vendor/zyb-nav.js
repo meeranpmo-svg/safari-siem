@@ -3180,6 +3180,21 @@ window.ZYB_NAV = [
     "g": "Lifecycle & contracts"
    },
    {
+    "h": "software-piracy.html",
+    "s": "Pirated & Unauthorised Software",
+    "t": "Pirated & Unauthorised Software - piracy indicators per device with an explainable score, licence compliance and four-eyes removal",
+    "d": "Piracy indicators for a person to review, not proof: activation tools, cracks, keygens and release tags in the installed software, commercial products from a publisher that is not the vendor, activators run (4688 / Sysmon), Windows / Office activated against a KMS host that is not the organisation's, EDR and Defender detections, DNS lookups of public KMS and warez sites, FortiGate piracy / P2P categories and .torrent downloads - each device scored with every point explained; unlicensed and over-deployed software kept apart; which evidence sources are connected and what to enable; false positive or licensed with a licence reference; removal, reimaging or a block-policy entry approved by a different person, done by a person and verified by the next scan; a read-only AI that can only suggest.",
+    "fw": {
+     "nca": [
+      "2-1",
+      "2-3"
+     ],
+     "pdpl": []
+    },
+    "k": ["piracy", "pirated", "cracked", "crack", "keygen", "kms", "kmspico", "activator", "unlicensed", "genuine", "warez", "torrent", "software compliance"],
+    "g": "Lifecycle & contracts"
+   },
+   {
     "h": "renewals-expiry.html",
     "s": "Renewals & Expiry",
     "t": "Renewals & Expiry - licences, certificates, domains, support contracts, app secrets and warranties in one calendar",

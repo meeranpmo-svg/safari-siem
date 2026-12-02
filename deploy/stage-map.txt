@@ -40,6 +40,7 @@
 0 backend/itam/engine/storage-sources.js sentra-itam/engine/
 0 backend/itam/engine/*.js sentra-itam/engine-all/
 0 backend/itam/engine/brand.default.json sentra-itam/engine-all/
+0 backend/itam/engine/piracy-indicators.json sentra-itam/engine-all/
 0 backend/itam/engine/discovery/*.js sentra-itam/engine-all/discovery/
 0 backend/itam/engine/discovery/methods/*.js sentra-itam/engine-all/discovery/methods/
 0 backend/itam/engine/storage-sources-py.js sentra-itam/engine/
