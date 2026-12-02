@@ -109,7 +109,7 @@ td>b{white-space:nowrap}tbody tr{cursor:pointer}tbody tr:hover td{background:rgb
     old:['Older than 5 years','info','Candidate for the hardware refresh plan.']};
 
   /* ---- load ---- */
-  function get(url){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open('GET',url);x.withCredentials=true;x.timeout=30000;x.onload=function(){if(x.status>=200&&x.status<300){try{ok(JSON.parse(x.responseText));}catch(e){bad(new Error('bad response'));}}else bad(Object.assign(new Error('HTTP '+x.status),{status:x.status}));};x.onerror=x.ontimeout=function(){bad(new Error('IT Asset Management is not reachable'));};x.send();});}
+  function get(url){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open('GET',url);x.withCredentials=true;x.timeout=45000;x.zybQuiet=true;/* the page shows its own message */x.onload=function(){if(x.status>=200&&x.status<300){try{ok(JSON.parse(x.responseText));}catch(e){bad(new Error('bad response'));}}else bad(Object.assign(new Error('HTTP '+x.status),{status:x.status}));};x.onerror=x.ontimeout=function(){bad(new Error('IT Asset Management is not reachable'));};x.send();});}
   /* devices found automatically elsewhere: Asset Discovery (incl. Active Directory computers) and Microsoft Intune.
      Matched to inventory assets by name / serial; the rest are listed as "not in the inventory yet". */
   function short(n){return String(n||'').trim().toLowerCase().split('.')[0];}
@@ -138,10 +138,16 @@ td>b{white-space:nowrap}tbody tr{cursor:pointer}tbody tr:hover td{background:rgb
     return out;
   }
   var DISC_N=0,INT_N=0,INT_OK=null,EC_N=null;
+  // at most N at a time, answers in the order asked: the six asset types are read two at a time (the inventory takes one type per
+  // query) instead of six large reads at once next to the discovery, Intune and Endpoint Central reads
+  function limited(list,n,fn){var out=new Array(list.length),i=0;function worker(){if(i>=list.length)return Promise.resolve();var k=i++;return fn(list[k]).then(function(v){out[k]=v;return worker();});}
+    var w=[];for(var j=0;j<Math.min(n,list.length);j++)w.push(worker());return Promise.all(w).then(function(){return out;});}
+  var BUSY=false,AGAIN=false;   // AGAIN: a device was added while a sync ran - sync once more when it ends
   function load(){
+    if(BUSY){AGAIN=true;return Promise.resolve();}BUSY=true;
     $('msg').innerHTML='';
-    var opt=function(u){return get(u).catch(function(){return null;});};
-    Promise.all([Promise.all(TYPES.map(function(t){return get('/api/itam/assets?type='+t[0]+'&limit=5000').then(function(j){return j.assets||[];});})),
+    var opt=function(u){return get(u).catch(function(){return null; /* an optional source: the page says what is not connected */});};
+    return Promise.all([limited(TYPES,2,function(t){return get('/api/itam/assets?type='+t[0]+'&limit=5000').then(function(j){return j.assets||[];});}),
       opt('/api/itam/discovery/results?status=new&type=workstation&limit=5000'),opt('/api/itam/discovery/results?status=new&type=printer&limit=2000'),opt('/api/itam/discovery/results?status=new&type=phone&limit=2000'),opt('/api/soc/m365/graph'),opt('/api/itam/me/ec/computers')]).then(function(R){
       var lists=R[0],inv=[].concat.apply([],lists);
       var disc=[].concat(((R[1]||{}).devices)||[],((R[2]||{}).devices)||[],((R[3]||{}).devices)||[]),g=R[4]||{},intune=g.intuneOk?g.intune||[]:[];
@@ -153,7 +159,7 @@ td>b{white-space:nowrap}tbody tr{cursor:pointer}tbody tr:hover td{background:rgb
       $('msg').innerHTML=(miss?'<div class="card" style="margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-color:rgba(227,179,65,.5)"><b>'+miss+' devices found automatically are not in the inventory yet</b><span class="muted">(Asset Discovery / Active Directory'+(EC_N?', Endpoint Central':'')+(INT_OK?', Microsoft Intune':'')+')</span><span style="flex:1"></span><button type="button" data-k="flag" data-v="notinv">Show them</button>'+(ADMIN?' <button type="button" class="pri" id="addall">Add all to inventory</button>':'')+'</div>':'')+(INT_OK===false?'<div class="card muted" style="margin-bottom:12px">Microsoft Intune devices are not included yet: grant <b>DeviceManagementManagedDevices.Read.All</b> on the Microsoft 365 page.</div>':'');
       if(!ALL.length) $('msg').innerHTML+='<div class="card empty" style="margin-bottom:12px">No PCs, laptops or related devices in IT Asset Management yet. Add them there (category <b>End-user devices</b>), or let discovery / the ITAM agent find them.</div>';
       draw();
-    }).catch(function(e){$('msg').innerHTML='<div class="card err" style="margin-bottom:12px">'+(e.status===401||e.status===403?'You need to be signed in to the portal to see IT Asset Management data.':'Cannot load devices from IT Asset Management ('+esc(e.message)+').')+'</div>';$('tbl').innerHTML='';});
+    }).catch(function(e){$('msg').innerHTML='<div class="card err" style="margin-bottom:12px">'+(e.status===401||e.status===403?'You need to be signed in to the portal to see IT Asset Management data.':'Cannot load devices from IT Asset Management ('+esc(e.message)+').')+'</div>';$('tbl').innerHTML='';}).then(function(){BUSY=false;},function(e){BUSY=false;if(window.console)console.error('end-user devices',e); /* a drawing fault: the next sync tries again */}).then(function(){if(AGAIN){AGAIN=false;return load();}});
   }
 
   /* ---- filters ---- */
@@ -249,6 +255,8 @@ td>b{white-space:nowrap}tbody tr{cursor:pointer}tbody tr:hover td{background:rgb
       (function next(){if(i>=L.length){t.textContent='Done: '+ok+' added'+(bad?', '+bad+' failed':'');setTimeout(load,800);return;}t.textContent='Adding '+(i+1)+' / '+L.length+'…';addOne(L[i++]).then(function(){ok++;},function(){bad++;}).then(next);})();}
   });
   var wr=new XMLHttpRequest();wr.open('GET','/api/itam/status');wr.withCredentials=true;wr.onload=function(){try{var j=JSON.parse(wr.responseText);ADMIN=!!(j.me&&j.me.role==='admin');}catch(er){ /* not JSON: treated as no data */ }};wr.send();
-  load(); setInterval(function(){if(!document.hidden)load();},120000);
+  // the next sync 2 minutes after the last one finished - never two at once
+  function tick(){setTimeout(function(){(document.hidden?Promise.resolve():load()).then(tick,tick);},120000);}
+  load().then(tick,tick);
 })();
 </script></body></html>
