@@ -57,6 +57,7 @@ function validateCreds(c) {
   if (c.api) {
     // a token / API key, or (Cisco UCS Manager XML API, which has no keys) a read-only username and password
     const a = c.api, up = !a.token && a.username && a.password;
+    if (a.port !== undefined && a.port !== null && a.port !== '' && !(Number.isInteger(+a.port) && +a.port >= 1 && +a.port <= 65535)) throw new InvError(400, 'API port: a number from 1 to 65535 (a FortiGate\'s HTTPS admin port, often 443, 8443 or 10443)');
     if (!a.token && !up) throw new InvError(400, 'API token / key required (Cisco UCS: a read-only username and password)');
     if (up && !/^[A-Za-z0-9._@\\-]{1,64}$/.test(String(a.username))) throw new InvError(400, 'API username: letters, digits . _ @ \\ -');
     const tls = {}; if (a.fingerprint256) { const f = String(a.fingerprint256).replace(/[^0-9a-f]/gi, ''); if (f.length !== 64) throw new InvError(400, 'certificate fingerprint must be a SHA-256 fingerprint'); tls.fingerprint256 = f; }
@@ -104,7 +105,7 @@ function createInventory({ state, config, log, paths } = {}) {
     },
     sites() { const m = {}; for (const d of col.all()) (m[d.site] = m[d.site] || []).push(d.id); return m; },
     credentials: (id) => secretsAll()[id] || {},
-    credentialSummary(id) { const c = secretsAll()[id] || {}; return { snmp: c.snmp ? 'v' + c.snmp.version + (c.snmp.version === '3' ? ' ' + (c.snmp.privKey ? 'authPriv' : c.snmp.authKey ? 'authNoPriv' : 'noAuth') : '') : null, api: c.api ? 'token set' + (c.api.tls && c.api.tls.fingerprint256 ? ', certificate pinned' : c.api.tls && c.api.tls.insecure ? ', certificate NOT verified' : '') : null,
+    credentialSummary(id) { const c = secretsAll()[id] || {}; return { snmp: c.snmp ? 'v' + c.snmp.version + (c.snmp.version === '3' ? ' ' + (c.snmp.privKey ? 'authPriv' : c.snmp.authKey ? 'authNoPriv' : 'noAuth') : '') : null, api: c.api ? 'token set' + (c.api.tls && c.api.tls.fingerprint256 ? ', certificate pinned' : c.api.tls && c.api.tls.insecure ? ', certificate NOT verified' : '') : null, api_port: c.api && c.api.port ? c.api.port : null,
       ssh: c.ssh ? 'user ' + c.ssh.username + (c.ssh.secret ? ' + enable' : '') + (c.ssh.port && c.ssh.port !== 22 ? ', port ' + c.ssh.port : '') : null,
       ssh_write: c.ssh_write ? (c.ssh_write.pam ? 'from PAM: ' + c.ssh_write.pam + ' (checked out per approved task)' : 'user ' + c.ssh_write.username + (c.ssh_write.secret ? ' + enable' : '') + ' (approved tasks only, stored)') : null }; },
     setFacts(id, facts) { const d = col.get(id); if (!d) throw new InvError(404, 'device not found'); d.cli_facts = facts; col.put(d); return d; },
@@ -113,7 +114,13 @@ function createInventory({ state, config, log, paths } = {}) {
       if (creds && !col.get(id)) throw new InvError(404, 'device not found');
       let sec = {}; try { sec = SF.read(secPath) || {}; } catch (e) { if (e.code !== 'ENOENT') throw e; }
       sec.netops = sec.netops || {}; sec.netops.devices = sec.netops.devices || {};
+      let portOnly = null;
+      if (creds && creds.api && !creds.api.token && !creds.api.username && creds.api.port !== undefined) {
+        const cur = (sec.netops.devices[id] || {}).api; if (!cur) throw new InvError(400, 'API port: add the API key first (the port is kept with the key)');
+        validateCreds({ api: { token: 'x', port: creds.api.port } }); portOnly = +creds.api.port; creds = Object.assign({}, creds); delete creds.api;
+      }
       if (creds) sec.netops.devices[id] = Object.assign({}, sec.netops.devices[id] || {}, validateCreds(creds)); else delete sec.netops.devices[id];
+      if (portOnly) sec.netops.devices[id].api = Object.assign({}, sec.netops.devices[id].api, { port: portOnly });
       writeJsonAtomic(secPath, sec);
       if (config && config.secrets) { config.secrets.netops = config.secrets.netops || {}; config.secrets.netops.devices = sec.netops.devices; }
       L.info('netops credentials changed', { id, by, set: creds ? Object.keys(creds) : 'removed' });

@@ -506,6 +506,17 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     const ed = calls.filter((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'fw-syn').pop();
     ok(ed && ed[2].ip === '10.0.100.2' && ed[2].name === 'Primary firewall' && ed[2].vendor === 'fortigate' && ed[2].poll.api === true, 'saved: the new IP and name, the same id and vendor, API polling kept: ' + JSON.stringify(ed && ed[2]));
     ok(calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length === nCred, 'secrets left empty: the stored key is kept (no credentials call)');
+    // the HTTPS admin port (from the field: the FortiGate's admin is on 8443, the form had no port): out of range refused in the
+    // page, then 8443 alone sent as the API port - the stored key is kept by the engine
+    await page.reload(); await page.waitForSelector('#cn-fmg'); await wait(() => !!document.querySelector('#cn-fmg [data-act="edit"][data-id="fw-syn"]'));
+    await page.click('#cn-fmg [data-act="edit"][data-id="fw-syn"]'); await page.waitForSelector('#mf [name=api_port]');
+    ok(/HTTPS admin port \(API\)/.test(await page.textContent('#mf')), 'the edit form has the HTTPS admin port');
+    await page.fill('#mf [name=api_port]', '70000'); await page.click('#msave');
+    ok(await wait(() => /HTTPS admin port \(API\): a number from 1 to 65535/.test(document.body.innerText)) && calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length === nCred, 'an out-of-range port: refused in the page, nothing sent');
+    await page.fill('#mf [name=api_port]', '8443'); await page.click('#msave');
+    for (let i = 0; i < 50 && calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length === nCred; i++) await page.waitForTimeout(100);
+    const pc = calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).pop();
+    ok(pc && pc[2].api && pc[2].api.port === 8443 && !pc[2].api.token && !pc[2].ssh && !pc[2].snmp, 'the port alone is sent as the API port: ' + JSON.stringify(pc && pc[2]));
     await page.reload(); await page.waitForSelector('#cn-fmg'); await wait(() => /10\.0\.100\.2/.test(document.getElementById('cn-fmg').innerText));
     await page.click('#cn-fmg [data-act="x-flows"][data-id="fw-syn"]'); await page.waitForSelector('#mf select[name=allow]');
     ok(calls.some((c) => c[1] === '/api/soc/fortimanager/setup' && c[2].ip === '10.0.100.2' && !c[2].fleet), 'one FortiGate: its own source-ip (its edited IP)'); await page.click('#mcancel');

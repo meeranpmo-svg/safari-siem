@@ -26,6 +26,8 @@
   var Z=window.zybDetail||{esc:function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}};
   var esc=Z.esc,$=function(id){return document.getElementById(id);};
   // a connector's "Set up" is the address of its set-up page - only a plain page name (a connector may also carry helper functions)
+  // the API port of a device added by management IP (a FortiGate's HTTPS admin is often 8443 or 10443): 1 - 65535, empty = default / keep
+  function apiPort(v){if(v==null||v==='')return null;var n=Number(v);if(!(Math.floor(n)===n&&n>=1&&n<=65535))throw new Error('HTTPS admin port (API): a number from 1 to 65535');return n;}
   function setupHref(c){return typeof c.setup==='string'&&/^[a-z0-9-]+\.html([?#][^"'<>\s]*)?$/i.test(c.setup)?c.setup:'';}
   var RANK={viewer:0,analyst:1,operator:2,admin:3},ROLE='viewer',ROLE_RAW='';
   function can(r){return RANK[ROLE]>=RANK[r];}
@@ -1004,7 +1006,7 @@
        openForm('Edit '+(x.name||x.id),'Device id '+x.id+' · '+(x.vendor||'')+' (the id and vendor stay - delete and add again to change them). Leave a key or password empty to keep the stored one.',[
          {k:'name',label:'Name',value:x.name||x.id},{k:'ip',label:'Management IP',value:x.ip||'',required:true},
          {k:'role',label:'Role',type:'select',value:x.role||'other',options:[{v:'firewall',l:'Firewall'},{v:'core',l:'Core switch'},{v:'distribution',l:'Distribution switch'},{v:'access',l:'Access switch'},{v:'router',l:'Router'},{v:'branch-router',l:'Branch router'},{v:'wan-edge',l:'WAN edge'},{v:'other',l:'Other'}]},
-         {k:'token',label:'API token / key (FortiGate / PAN-OS)'+(cs.api?' - set; empty keeps it':''),type:'password',hint:fg?'FortiGate: System → Administrators → REST API Admin (read-only profile, trusted host = the SIEM)':''},{k:'fingerprint256',label:'API certificate SHA-256 to pin (with a new key)'},
+         {k:'token',label:'API token / key (FortiGate / PAN-OS)'+(cs.api?' - set; empty keeps it':''),type:'password',hint:fg?'FortiGate: System → Administrators → REST API Admin (read-only profile, trusted host = the SIEM)':''},{k:'fingerprint256',label:'API certificate SHA-256 to pin (with a new key)'},{k:'api_port',label:'HTTPS admin port (API)',value:cs.api_port||'',placeholder:'443',hint:'FortiGate: the admin-sport (show system global) - often 443, 8443 or 10443; empty keeps it'},
          {k:'ssh_user',label:'SSH read-only user'+(cs.ssh?' - set; empty keeps it':'')},{k:'ssh_password',label:'SSH password',type:'password'},
          {k:'snmp_user',label:'SNMPv3 user'+(cs.snmp?' - SNMP set; empty keeps it':'')},{k:'snmp_auth',label:'SNMPv3 authentication password',type:'password'},{k:'snmp_priv',label:'SNMPv3 privacy password',type:'password'},
          {k:'snmp_community',label:'SNMP v2c community (if no SNMPv3)',type:'password'}
@@ -1012,7 +1014,8 @@
          if(v.snmp_user&&(!v.snmp_auth||v.snmp_auth.length<8))throw new Error('SNMPv3 authentication password: at least 8 characters');
          if(v.ssh_user&&!v.ssh_password)throw new Error('SSH password: needed with the SSH user');
          if(v.fingerprint256&&!v.token)throw new Error('API certificate SHA-256: give it with the new API key');
-         var cred={};if(v.token){cred.api={token:v.token};if(v.fingerprint256)cred.api.fingerprint256=v.fingerprint256;}
+         var port=apiPort(v.api_port);if(port&&!v.token&&!cs.api)throw new Error('HTTPS admin port (API): add the API key first - the port is kept with the key');
+         var cred={};if(v.token){cred.api={token:v.token};if(v.fingerprint256)cred.api.fingerprint256=v.fingerprint256;if(port)cred.api.port=port;}else if(port&&port!==cs.api_port)cred.api={port:port};
          if(v.snmp_user)cred.snmp={version:'3',user:v.snmp_user,authProto:'sha',authKey:v.snmp_auth,privKey:v.snmp_priv||undefined};else if(v.snmp_community)cred.snmp={version:'2c',community:v.snmp_community};
          if(v.ssh_user)cred.ssh={username:v.ssh_user,password:v.ssh_password};
          var poll=Object.assign({ping:true},x.poll||{});if(cred.api)poll.api=true;if(cred.snmp)poll.snmp=true;
@@ -1025,7 +1028,7 @@
        {k:'vendor',label:'Vendor',type:'select',value:vend||'paloalto',options:[{v:'fortigate',l:'FortiGate'},{v:'paloalto',l:'Palo Alto'},{v:'cisco-asa',l:'Cisco ASA'},{v:'cisco-ios',l:'Cisco IOS switch or router'},{v:'other',l:'Other'}]},
        {k:'ip',label:'Management IP',placeholder:'10.0.1.1',required:true},
        {k:'role',label:'Role',type:'select',value:'firewall',options:[{v:'firewall',l:'Firewall'},{v:'core',l:'Core switch'},{v:'distribution',l:'Distribution switch'},{v:'access',l:'Access switch'},{v:'router',l:'Router'},{v:'branch-router',l:'Branch router'},{v:'wan-edge',l:'WAN edge'},{v:'other',l:'Other'}]},
-       {k:'token',label:'API token / key (FortiGate / PAN-OS)',type:'password',hint:'leave blank for switches, or to use SNMP only'},{k:'fingerprint256',label:'API certificate SHA-256 to pin (optional)'},
+       {k:'token',label:'API token / key (FortiGate / PAN-OS)',type:'password',hint:'leave blank for switches, or to use SNMP only'},{k:'fingerprint256',label:'API certificate SHA-256 to pin (optional)'},{k:'api_port',label:'HTTPS admin port (API)',placeholder:'443',hint:'FortiGate: the admin-sport (show system global) - often 443, 8443 or 10443'},
        {k:'ssh_user',label:'SSH read-only user (H3C / Cisco switches) - enough on its own',placeholder:'H3C: a user with user-role network-operator',hint:'ports, VLANs, MAC tables, neighbours, CPU and memory; only "display" / "show" commands from a fixed list are ever sent'},{k:'ssh_password',label:'SSH password',type:'password'},
        {k:'snmp_user',label:'SNMPv3 user (optional for switches)',placeholder:'leave empty to use SSH only',hint:'adds per-minute port use and errors - SHA authentication, AES privacy'},{k:'snmp_auth',label:'SNMPv3 authentication password',type:'password'},{k:'snmp_priv',label:'SNMPv3 privacy password',type:'password'},
        {k:'snmp_community',label:'SNMP v2c community (if no SNMPv3)',type:'password'}
@@ -1034,7 +1037,8 @@
          if(v.snmp_user&&(!v.snmp_auth||v.snmp_auth.length<8))throw new Error('SNMPv3 authentication password: at least 8 characters');
          if(v.ssh_user&&!v.ssh_password)throw new Error('SSH password: needed with the SSH user');
          if(sw&&!v.ssh_user&&!v.snmp_user&&!v.snmp_community)throw new Error('A switch needs a read-only SSH user (enough on its own) or an SNMP login');
-         var cred={};if(v.token){cred.api={token:v.token};if(v.fingerprint256)cred.api.fingerprint256=v.fingerprint256;}
+         var port=apiPort(v.api_port);if(port&&!v.token)throw new Error('HTTPS admin port (API): give it with the API key');
+         var cred={};if(v.token){cred.api={token:v.token};if(v.fingerprint256)cred.api.fingerprint256=v.fingerprint256;if(port)cred.api.port=port;}
          if(v.snmp_user)cred.snmp={version:'3',user:v.snmp_user,authProto:'sha',authKey:v.snmp_auth,privKey:v.snmp_priv||undefined};else if(v.snmp_community)cred.snmp={version:'2c',community:v.snmp_community};
          if(v.ssh_user)cred.ssh={username:v.ssh_user,password:v.ssh_password};
          var note='';

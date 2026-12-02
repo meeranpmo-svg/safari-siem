@@ -650,3 +650,25 @@ test('pinned clients send no header and no body to a device whose certificate do
     assert.equal(ok.status, 200); assert.equal(seen.length, 1); assert.equal(seen[0].auth, 'Bearer SYNTH-SECOPS');
   } finally { dev.close(); }
 });
+
+// the API port of a device's API credential (from the field: a FortiGate whose HTTPS admin is on 8443 was called on 443 - the
+// Integration Hub form had no port): validated 1-65535, shown in the credential summary (not a secret), and a port sent alone
+// updates the stored API credential and keeps its key; with no key yet it says to add the key first
+test('API port: validated, in the summary, a port alone keeps the stored key', () => {
+  const { createInventory } = require('../engine/netops/inventory');
+  const { createState } = require('../engine/soc/state');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-port-')), secrets = path.join(dir, 'secrets.json');
+  const config = { secrets: {}, _paths: { secrets } };
+  const inv = createInventory({ state: createState({ dir }), config, log: { info() {}, warn() {} } });
+  try {
+    inv.put({ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2', role: 'firewall' }, 'ada.syn');
+    assert.throws(() => inv.setCredentials('fortigate601', { api: { port: 8443 } }, 'ada.syn'), (e) => e.code === 400 && /add the API key first/.test(e.message), 'a port with no key: says to add the key');
+    assert.throws(() => inv.setCredentials('fortigate601', { api: { token: 'fg-key-synthetic-0123456789', port: 70000 } }, 'ada.syn'), (e) => e.code === 400 && /API port: a number from 1 to 65535/.test(e.message));
+    assert.throws(() => inv.setCredentials('fortigate601', { api: { token: 'fg-key-synthetic-0123456789', port: 'abc' } }, 'ada.syn'), (e) => e.code === 400 && /API port/.test(e.message));
+    let sum = inv.setCredentials('fortigate601', { api: { token: 'fg-key-synthetic-0123456789' } }, 'ada.syn'); assert.equal(sum.api_port, null, 'no port: the default (443) is not invented as a stored value');
+    sum = inv.setCredentials('fortigate601', { api: { port: 8443 } }, 'ada.syn'); assert.equal(sum.api_port, 8443);
+    assert.equal(inv.credentials('fortigate601').api.token, 'fg-key-synthetic-0123456789', 'the port alone keeps the stored key');
+    assert.equal(inv.credentials('fortigate601').api.port, 8443, 'the collector reads cred.api.port');
+    assert.ok(!JSON.stringify(sum).includes('fg-key-synthetic'), 'the summary never carries the key');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
