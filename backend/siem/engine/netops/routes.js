@@ -143,7 +143,7 @@ function createNetops(deps) {
   // running-config of Cisco IOS / ASA once a day for the AI auditors' CIS benchmark tests (config-audit.js, read-only)
   const configAudit = require('./config-audit').createConfigAudit({ inventory, cli, state, log });
   // Network Configuration Management (ncm.js): versions, diffs, change attribution against the change plans, golden baseline
-  const ncm = require('./ncm').createNcm({ state, configAudit, changes });
+  const ncm = require('./ncm').createNcm({ state, configAudit, changes, now: deps.now });
   // Change Log & NOC <-> SOC correlation (changecorr.js): every change carried out or recorded, with the alerts and device state after it
   const changelog = require('./changecorr').createChangeCorr({ state, inventory, poller, ncm, alerts: deps.alerts, now: deps.now });
   { const run0 = configAudit.run; configAudit.run = async (o) => { const r = await run0(o); try { r.versions_added = ncm.capture().added; } catch (e) { log && log.warn && log.warn('ncm capture failed', { err: String(e.message).slice(0, 200) }); } return r; }; }
