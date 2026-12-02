@@ -8,19 +8,43 @@ const asset = require('./model/asset');
 const merge = require('./model/merge');
 const rel = require('./model/relationship');
 const { normSoftwareEntry } = require('./model/software');
+const assetIndex = require('./model/asset-index');
 
 const newId = () => `as_${crypto.randomBytes(6).toString('hex')}`;
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const LIFECYCLE_ACTIONS = { retire: 'retired', dispose: 'disposed', repair: 'in_repair', restock: 'in_stock', activate: 'in_use', lost: 'lost', found: 'in_use' };
 
+const LIFECYCLE_MAX = 100;
+function capLifecycle(a, max = LIFECYCLE_MAX) {
+  const L = a.lifecycle; if (!Array.isArray(L) || L.length <= max) return 0;
+  let over = L.length - max;
+  const keep = L.filter((e) => { if (over > 0 && e && e.event === 'seen') { over--; return false; } return true; });
+  const drop = keep.length - max; const out = drop > 0 ? keep.slice(drop) : keep;
+  const n = L.length - out.length; a.lifecycle = out; a.lifecycle_dropped = (Number(a.lifecycle_dropped) || 0) + n; return n;
+}
+// a sighting that changed nothing but the time it was seen, within seenWriteMs of the last one, is not written again
+// (from the field: every discovery pass rewrote every asset - a full record with its lifecycle - to move last_seen by minutes)
+const SEEN_WRITE_MS = 5 * 60000;
+function onlySeenMoved(before, after, ms = SEEN_WRITE_MS) {
+  const strip = (x) => JSON.stringify(Object.assign({}, x, { last_seen: null, updated_at: null, sources: (x.sources || []).map((g) => Object.assign({}, g, { last_seen: null })) }));
+  if (strip(before) !== strip(after)) return false;
+  const b = new Map((before.sources || []).map((g, i) => [i, Date.parse(g.last_seen)]));
+  return (after.sources || []).every((g, i) => { const t0 = b.get(i), t1 = Date.parse(g.last_seen); return t0 === t1 || (Number.isFinite(t0) && Number.isFinite(t1) && Math.abs(t1 - t0) < ms); });
+}
+
 function createAssets({ store, audit }) {
   const col = store.collection('assets');
   const rels = store.collection('relationships');
+  // matching looks only at the assets that share a key (model/asset-index.js); a store without change events: every asset, as before
+  const ix = assetIndex.indexFor(store);
 
+  // From the field: up to 1,000 events per asset (mostly 'seen' from discovery) were rewritten on every sighting. Kept: the last
+  // LIFECYCLE_MAX (100); over that the oldest 'seen' events go first (a person's transitions - repair, retire, assign - stay
+  // longest), counted in lifecycle_dropped. Every merge and transition is also in the audit journal, which is never trimmed.
   function event(a, ev, by, detail) {
     a.lifecycle = Array.isArray(a.lifecycle) ? a.lifecycle : [];
     a.lifecycle.push({ event: ev, at: new Date().toISOString(), by: by || 'system', detail: detail === undefined ? null : detail });
-    if (a.lifecycle.length > 1000) a.lifecycle = a.lifecycle.slice(-1000);
+    capLifecycle(a);
   }
 
   // ---- manual / barcode add -------------------------------------------------------------------------------------
@@ -85,7 +109,7 @@ function createAssets({ store, audit }) {
     let decision = null;
     if (!target) {
       // only match against non-disposed records (a disposed asset is not re-adopted silently)
-      decision = merge.decideMatch(keys, col.all((x) => x.status !== 'disposed'));
+      decision = merge.decideMatch(keys, ix ? ix.candidates(assetIndex.matchKeys(keys)) : col.all((x) => x.status !== 'disposed'));
       target = decision.match;
     }
     if (!target) {
@@ -97,6 +121,8 @@ function createAssets({ store, audit }) {
     }
     const { asset: merged, changed } = merge.mergeInto(target, fields, source, sighting);
     if (changed.length) event(merged, 'seen', `source:${source}`, { source, changed });
+    else capLifecycle(merged);   // an older record over the cap is trimmed when it is next written
+    if (!changed.length && onlySeenMoved(target, merged)) return { assetId: merged.id, created: false, changed, ambiguous: !!(decision && decision.ambiguous), candidates: (decision && decision.candidates) || [], unchanged: true };
     col.put(merged);
     if (audit && changed.length) audit({ by: `source:${source}`, role: 'system', action: 'asset.merge', target: merged.id, detail: { source, changed, ambiguous: !!(decision && decision.ambiguous) } });
     return { assetId: merged.id, created: false, changed, ambiguous: !!(decision && decision.ambiguous), candidates: (decision && decision.candidates) || [] };
@@ -164,6 +190,8 @@ function createAssets({ store, audit }) {
   function raw(id) { return col.get(id); }
   function list(filter) { return col.all(filter).map(publicAsset); }
   function all() { return col.all(); }
+  // the existing assets that look like this discovered device (MAC / serial strong, host name weak) - merge.duplicateCandidates
+  function duplicates(f) { return merge.duplicateCandidates(f, ix ? ix.candidates(assetIndex.duplicateKeys(f)) : col.all()); }
   function byTag(tag) {
     const t = String(tag || '').trim().toLowerCase();
     if (!t) return [];
@@ -209,10 +237,10 @@ function createAssets({ store, audit }) {
 
   return {
     create, edit, upsert, setSoftware, transition, move, assign,
-    get, raw, list, all, byTag, detail, publicAsset,
+    get, raw, list, all, duplicates, byTag, detail, publicAsset,
     addRelationship, relationshipsFor, allRelationships,
     LIFECYCLE_ACTIONS,
   };
 }
 
-module.exports = { createAssets, LIFECYCLE_ACTIONS };
+module.exports = { createAssets, LIFECYCLE_ACTIONS, LIFECYCLE_MAX, capLifecycle, onlySeenMoved };

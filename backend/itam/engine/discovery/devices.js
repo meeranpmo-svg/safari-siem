@@ -136,7 +136,9 @@ function createDevices({ store, assets, ingest, audit, config }) {
   }
   function duplicates(d) {
     const f = assetFields(d);
-    return mergeModel.duplicateCandidates({ mac: f.mac, macs: f.macs, serial: f.serial, hostname: d.hostname || d.fqdn }, assets.all()).slice(0, 5);
+    const q = { mac: f.mac, macs: f.macs, serial: f.serial, hostname: d.hostname || d.fqdn };
+    // indexed (assets.duplicates): a Hyper-V report of 200 VMs no longer compares each VM with every asset
+    return (assets.duplicates ? assets.duplicates(q) : mergeModel.duplicateCandidates(q, assets.all())).slice(0, 5);
   }
   function view(d, withDup) {
     if (!d) return null;
