@@ -111,7 +111,7 @@
     var S = A.series, mx = Math.max.apply(null, S.map(function (x) { return x.events; }).concat([1]));
     $('aday').innerHTML = '<div class="d-flex align-items-end gap-1" style="height:70px" role="img" aria-label="' + esc('File events per day: ' + S.map(function (x) { return x.day + ' ' + x.events; }).join(', ')) + '">' + S.map(function (x) { return '<div title="' + esc(x.day + ': ' + x.events + ' events, ' + x.downloads + ' downloads, ' + x.shares + ' shares') + '" style="flex:1;background:#4299e1;opacity:.75;height:' + Math.max(2, 70 * x.events / mx) + 'px;border-radius:3px 3px 0 0"></div>'; }).join('') + '</div><div class="d-flex justify-content-between mut mt-1"><span>' + esc(S.length ? S[0].day : '') + '</span><span>' + esc(S.length ? S[S.length - 1].day : '') + '</span></div>';
     drawShare();
-    $('anote').textContent = A.note + (A.truncated ? ' The window held more events than one read takes: shorten it to see everything.' : '') + ' Tenant domains: ' + A.internal_domains.join(', ') + '.';
+    $('anote').textContent = A.note + (A.truncated ? ' ' + (A.truncated_note || 'The window held more events than one read takes: shorten it to see everything.') : '') + ' Tenant domains: ' + A.internal_domains.join(', ') + '.';
     $('aup').textContent = A.events + ' file events read';
   }
   function drawShare() {

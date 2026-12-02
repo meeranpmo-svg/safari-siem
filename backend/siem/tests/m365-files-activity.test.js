@@ -59,3 +59,29 @@ test('route: analyst, days validated, audited, the query parses', async () => {
   assert.equal(r.body.kpis.mass_downloads, 1); assert.equal(asked[0].from, NOW - 21 * DAY);
   assert.ok(api.audits.some((a) => a.action === 'm365.files.activity.read' && a.user === 'syn.dpo'));
 });
+
+test('route against the REAL event store: within its limit, newest first; a capped answer says how far back it reached', async () => {
+  // from the field: the route asked the store for 200000 events, the store allows 1..100000, so every call was a 400 on a real server
+  const { createSearch } = require('../engine/api/search');
+  const seen = [];
+  const rowsOf = (L) => L.map((x) => Object.assign({}, x, { ts: new Date(x.ts).toISOString(), rts: new Date(x.ts).toISOString() }));
+  let rows = world();
+  const ch = { query: async (sql, params) => { seen.push({ sql, lim: params.lim && params.lim.value }); const L = rows.slice().sort((a, b) => (/ORDER BY ts DESC/.test(sql) ? b.ts - a.ts : a.ts - b.ts)); return rowsOf(L.slice(0, params.lim.value)); } };
+  const search = createSearch({ ch, config: {}, log: { warn() {}, error() {}, info() {} } });
+  await assert.rejects(search.fetchEvents({ q: '', from: NOW - DAY, to: NOW, limit: 200000 }), /limit must be 1\.\.100000/, 'the store refuses what the route used to ask for');
+  const api = fakeApi({ realRanks: true }); A.register(api, { search, config: {}, log: { warn() {}, error() {} }, now: () => NOW });
+  let r = await api.call('GET', '/api/soc/m365/files/activity?days=7', { role: 'analyst', user: 'syn.dpo' });
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.kpis.mass_downloads, 1); assert.equal(r.body.truncated, false);
+  assert.ok(seen.length && seen.every((q) => q.lim <= 100000 && /ORDER BY ts DESC/.test(q.sql)), 'within the store limit, newest first');
+  // more events than the store returns: the window stays whole (newest first), the answer says the baseline is shorter
+  const filler = []; for (let i = 0; i < 100000; i++) filler.push(e({ user: 'syn.bulk@corp.example', event_code: 'FileAccessed', ts: NOW - 10 * DAY + (i % 1000) * 1000 }));   // in the baseline, before the 7-day window
+  rows = world().concat(filler);
+  r = await api.call('GET', '/api/soc/m365/files/activity?days=7', { role: 'analyst', user: 'syn.dpo' });
+  assert.equal(r.status, 200); assert.equal(r.body.truncated, true); assert.match(r.body.truncated_note, /window is complete, the 14-day baseline/);
+  assert.ok(Date.parse(r.body.covered_from) < NOW - 7 * DAY && Date.parse(r.body.covered_from) >= NOW - 21 * DAY, 'the cut fell in the baseline');
+  assert.equal(r.body.kpis.mass_downloads, 1, 'the window is analysed in full');
+  // the cap reached into the window itself: the answer says so, and to choose fewer days
+  rows = world().concat(filler.map((x) => Object.assign({}, x, { ts: x.ts + 5 * DAY })));
+  r = await api.call('GET', '/api/soc/m365/files/activity?days=7', { role: 'analyst', user: 'syn.dpo' });
+  assert.equal(r.body.truncated, true); assert.match(r.body.truncated_note, /the window itself is partial; choose fewer days/);
+});

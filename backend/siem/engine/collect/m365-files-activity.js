@@ -74,6 +74,10 @@ function analyse(events, now, o = {}) {
     note: 'From the Office 365 unified audit log the SIEM collects (SharePoint and OneDrive workloads). Each user is compared with their own 14 days before the window. Behavioural indicators for a person to review, not proof of wrongdoing (PDPL).' };
 }
 
+// the event store's largest answer (api/search.js fetchEvents: limit 1..100000). From the field: the route asked for 200000 and the
+// store refused every call with a 400, so the page never drew on a real server (its tests used a fake store with no limit).
+const FETCH_MAX = 100000;
+
 function register(api, deps) {
   const P = prefixOf(deps);
   api.route('GET', `${P}/m365/files/activity`, wrap(deps, 'analyst', async (ctx) => {
@@ -81,9 +85,18 @@ function register(api, deps) {
     if (!Number.isInteger(days) || days < 1 || days > 30) throw new HttpError(400, 'days must be a whole number 1-30');
     if (!deps.search || typeof deps.search.fetchEvents !== 'function') throw new HttpError(503, 'the event store is not available');
     const now = (deps.now || Date.now)();
-    const evs = await deps.search.fetchEvents({ q: 'src_type:m365 AND host:(sharepoint OR onedrive)', from: now - (days + 14) * DAY, to: now, limit: 200000 });
+    // newest first: when a busy tenant has more than FETCH_MAX events, the cut falls on the oldest days of the 14-day baseline, not on
+    // the window the page is about (oldest first kept the baseline and dropped the recent days)
+    const from = now - days * DAY, evs = await deps.search.fetchEvents({ q: 'src_type:m365 AND host:(sharepoint OR onedrive)', from: from - 14 * DAY, to: now, limit: FETCH_MAX, order: 'desc' });
     const r = analyse(evs, now, { days, internal: ((deps.config || {}).m365 || {}).internal_domains });
-    r.truncated = evs.length >= 200000;
+    r.truncated = evs.length >= FETCH_MAX;
+    if (r.truncated) {
+      const oldest = evs.reduce((m, e) => (Number.isFinite(e.ts) && e.ts < m ? e.ts : m), now);
+      r.covered_from = new Date(oldest).toISOString();
+      r.truncated_note = oldest > from
+        ? 'More than ' + FETCH_MAX + ' events: only the newest reached back to ' + r.covered_from + ' - the window itself is partial; choose fewer days.'
+        : 'More than ' + FETCH_MAX + ' events: the window is complete, the 14-day baseline before it only reaches back to ' + r.covered_from + ' (comparisons with a user\'s own history are on that shorter baseline).';
+    }
     audit(ctx, 'm365.files.activity.read', 'all', { days, events: r.events, shares: r.kpis.shares, mass_downloads: r.kpis.mass_downloads });
     return ctx.ok(r);
   }));
