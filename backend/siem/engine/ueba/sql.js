@@ -8,7 +8,10 @@
  *   entityTypeExpr(settings)                     → SQL expression classifying lower(user) → 'ai_agent'|'service_account'|'user'
  *   dailyNumericSQL({ database, settings })      → per (entity_id, day) numeric features        (params: from, to)
  *   knownValuesSQL({ database, settings })       → per entity_id distinct value arrays + hour histogram (params: from, to)
- *   recentEventsSQL({ database })                → raw events for the detector window            (params: from, to, limit, offset)
+ *   recentEventsSQL({ database })                → raw events for the detector window, one page after a (ts, id) key
+ *                                                  (params: from, to, after_ts, after_id, limit) - keyset paging: each page
+ *                                                  starts where the last ended, instead of LIMIT / OFFSET re-reading and
+ *                                                  re-sorting everything before it (from the performance audit)
  *
  * All time params are DateTime64(3,'UTC'); callers pass ISO 'YYYY-MM-DD HH:MM:SS.mmm'. Standard library only.
  */
@@ -129,8 +132,9 @@ function recentEventsSQL({ database } = {}) {
            outcome, severity, user, target_user, domain, src_ip, dst_ip, dst_port, proto, process, tags, fields
     FROM ${D}.events AS e
     WHERE e.ts >= {from:DateTime64(3,'UTC')} AND e.ts < {to:DateTime64(3,'UTC')} AND action != 'agent-heartbeat'
-    ORDER BY e.ts
-    LIMIT {limit:UInt32} OFFSET {offset:UInt32}`;
+      AND (e.ts, toString(e.id)) > ({after_ts:DateTime64(3,'UTC')}, {after_id:String})
+    ORDER BY e.ts, toString(e.id)
+    LIMIT {limit:UInt32}`;
 }
 
 module.exports = { entityTypeExpr, dailyNumericSQL, knownValuesSQL, recentEventsSQL, bytesExpr, privExpr };

@@ -253,16 +253,26 @@ function createUeba(deps = {}) {
   }
 
   // ---- public: production baselines via ClickHouse aggregation
+  // the first run after a start is skipped when a baseline was built in the last 20 h (it ran at every restart and scans 30 days)
+  let baselineFirst = true;
+  const metaCol = state && typeof state.collection === 'function' ? state.collection('ueba_meta') : null;
   async function runBaselines(atMs) {
     const t0 = atMs || now();
     if (!ch || typeof ch.query !== 'function') { log.warn('ueba runBaselines: no ClickHouse — skipped'); return { entities: 0, skipped: true }; }
+    if (baselineFirst) {
+      baselineFirst = false;
+      const m = metaCol && metaCol.get('baseline'); if (m && t0 - (m.at || 0) < 20 * 3600000) { st.last_baseline_run = m.at; return { entities: m.entities || 0, skipped: 'recent', at: m.at }; }
+    }
     const from = chTime(t0 - (settings.learning_window_days || 30) * DAY_MS);
     const to = chTime(t0);
     const params = { from: { type: "DateTime64(3,'UTC')", value: from }, to: { type: "DateTime64(3,'UTC')", value: to } };
     let numericRows = [], valueRows = [];
     try {
-      numericRows = await ch.query(sql.dailyNumericSQL({ database: ch.database, settings }), params, { readonly: true });
-      valueRows = await ch.query(sql.knownValuesSQL({ database: ch.database, settings }), params, { readonly: true });
+      // 30 days of events: a time limit of its own (the default 30 s was too short on a real store - the baseline never built),
+      // enforced by ClickHouse too so a query the engine gave up on does not keep running
+      const long = { readonly: true, timeout_ms: 600000, settings: { max_execution_time: 590 } };
+      numericRows = await ch.query(sql.dailyNumericSQL({ database: ch.database, settings }), params, long);
+      valueRows = await ch.query(sql.knownValuesSQL({ database: ch.database, settings }), params, long);
     } catch (e) { log.error('ueba runBaselines query failed', { err: e.message }); return { entities: 0, error: e.message }; }
     const baselineMap = baselineFromSql(numericRows, valueRows, settings);
     const featureRows = numericRows.map((r) => ({ entity_id: r.entity_id, type: r.entity_type, name: r.entity_name,
@@ -271,6 +281,7 @@ function createUeba(deps = {}) {
       distinct_hosts: Number(r.distinct_hosts) || 0, updated: chTime(now()) }));
     storeBaselines(baselineMap, featureRows);
     st.baseline_runs++; st.last_baseline_run = t0;
+    if (metaCol) metaCol.put({ id: 'baseline', at: t0, entities: baselineMap.size });
     return { entities: baselineMap.size };
   }
 
@@ -281,12 +292,12 @@ function createUeba(deps = {}) {
     const observed = observedWindow(events, opts);
     // group raw events per entity for the detectors
     const byEntity = new Map();
-    const domainCount = new Map();
+    const domainsOf = new Map();   // entity id -> Map(domain -> count): its most common domain is read directly, not by scanning every key
     for (const ev of events) {
       for (const ent of identifier.entitiesOf(ev)) {
         let arr = byEntity.get(ent.id); if (!arr) { arr = []; byEntity.set(ent.id, arr); }
         arr.push(ev);
-        if (ev.domain) { const dk = `${ent.id}\u0001${ev.domain}`; domainCount.set(dk, (domainCount.get(dk) || 0) + 1); }
+        if (ev.domain) { let m = domainsOf.get(ent.id); if (!m) { m = new Map(); domainsOf.set(ent.id, m); } m.set(ev.domain, (m.get(ev.domain) || 0) + 1); }
       }
     }
     const peerFor = buildPeers();
@@ -302,7 +313,7 @@ function createUeba(deps = {}) {
       let peerGroup = (e && e.peer_group) || '';
       if (!peerGroup) {
         let best = '', bestN = 0;
-        for (const [dk, n] of domainCount) if (dk.startsWith(id + '\u0001') && n > bestN) { bestN = n; best = dk.split('\u0001')[1]; }
+        for (const [d, n] of domainsOf.get(id) || []) if (n > bestN) { bestN = n; best = d; }
         peerGroup = `${(e && e.type) || (obsEnt && obsEnt.type) || 'user'}/${best || 'default'}`;
       }
       e = upsertEntity({
@@ -332,12 +343,14 @@ function createUeba(deps = {}) {
     }
     // mirror new/updated findings + entities + risk points for touched entities
     const riskRows = [], entRows = [];
+    const recentFindings = new Map();   // the findings of this window, read once and grouped by entity
+    for (const f of findingsCol.all((x) => touched.has(x.entity_id) && (t0 - (x.updated || 0)) < windowMs + 1000)) { const a = recentFindings.get(f.entity_id) || []; a.push(f); recentFindings.set(f.entity_id, a); }
     for (const id of touched) {
       const e = entitiesCol.get(id);
       if (!e) continue;
       entRows.push(entityRow(e));
       if (e.risk) riskRows.push({ entity_id: id, at: chTime(e.risk.updated || t0), score: e.risk.score, tier: e.risk.tier });
-      for (const f of findingsCol.all((x) => x.entity_id === id && (t0 - (x.updated || 0)) < windowMs + 1000)) findingRows.push(findingRow(f));
+      for (const f of recentFindings.get(id) || []) findingRows.push(findingRow(f));
     }
     mirror('ueba_entity', entRows);
     mirror('ueba_finding', findingRows);
@@ -358,14 +371,15 @@ function createUeba(deps = {}) {
   async function loadRecentEvents(t0) {
     const from = t0 - Math.max(1, (settings.detect_lookback_min || 60)) * 60000;
     if (ch && typeof ch.query === 'function') {
-      const out = []; const page = 5000; let offset = 0;
+      const out = []; const page = 5000; let afterTs = from - 1, afterId = '';
       const params = { from: { type: "DateTime64(3,'UTC')", value: chTime(from) }, to: { type: "DateTime64(3,'UTC')", value: chTime(t0) } };
       try {
         for (;;) {
-          const rows = await ch.query(sql.recentEventsSQL({ database: ch.database }), Object.assign({}, params, { limit: { type: 'UInt32', value: page }, offset: { type: 'UInt32', value: offset } }), { readonly: true });
+          // keyset paging: the next page starts after the last (ts, id) read
+          const rows = await ch.query(sql.recentEventsSQL({ database: ch.database }), Object.assign({}, params, { after_ts: { type: "DateTime64(3,'UTC')", value: chTime(afterTs) }, after_id: { type: 'String', value: afterId }, limit: { type: 'UInt32', value: page } }), { readonly: true });
           for (const r of rows) out.push(rowToEvent(r));
           if (rows.length < page) break;
-          offset += rows.length;
+          const last = rows[rows.length - 1]; afterTs = Number(last.ts); afterId = String(last.id);
           if (out.length > 500000) break;
         }
         return out;
@@ -425,6 +439,17 @@ function createUeba(deps = {}) {
     };
   }
 
+  // every entity's risk tier by kind and name in one pass (XDR scores many incidents per run: one lookup each, not a scan + sort
+  // of all entities per user / host - from the performance audit). Keys "user|name" and "user|<id suffix>", lower case.
+  function tiers() {
+    const m = new Map();
+    for (const e of entitiesCol.all()) {
+      const t = (e.risk && e.risk.tier) || 'low', k = String(e.type || '');
+      if (e.name) m.set(k + '|' + String(e.name).toLowerCase(), t);
+      const id = String(e.id || '').toLowerCase(), i = id.indexOf(':'); if (i >= 0) m.set(k + '|' + id.slice(i + 1), t);
+    }
+    return m;
+  }
   function entities(q = {}) {
     let items = entitiesCol.all();
     if (q.type) items = items.filter((e) => e.type === q.type);
@@ -570,7 +595,7 @@ function createUeba(deps = {}) {
   return {
     runBaselines, runDetectors: runDetectors_, rebuildFromEvents, detectFromEvents,
     summary, entities, entity, findings, markFinding, getSettings, setSettings, health, listTuning,
-    recomputeRisk, identifier, get settings() { return settings; }, stats: () => Object.assign({}, st),
+    recomputeRisk, identifier, tiers, get settings() { return settings; }, stats: () => Object.assign({}, st),
     stop() { /* no timers owned here; scheduler in main.js */ },
   };
 }

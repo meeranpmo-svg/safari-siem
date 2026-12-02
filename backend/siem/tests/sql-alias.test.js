@@ -81,7 +81,7 @@ for (const analyzer of [1, 0]) {
     assert.equal((await ev.deviceEvents({ ip: '10.9.0.2', minutes: 600, kind: 'config' })).length, 1);
     assert.equal((await ev.nacLookup({ ip: '10.9.5.5', hours: 24 })).length, 1);
     const sql = require('../engine/ueba/sql');
-    const ue = await ch.query(sql.recentEventsSQL({ database: 'siem' }), { from: { type: "DateTime64(3,'UTC')", value: ago(86400e3) }, to: { type: "DateTime64(3,'UTC')", value: ago(0) }, limit: { type: 'UInt32', value: 100 }, offset: { type: 'UInt32', value: 0 } });
+    const ue = await ch.query(sql.recentEventsSQL({ database: 'siem' }), { from: { type: "DateTime64(3,'UTC')", value: ago(86400e3) }, to: { type: "DateTime64(3,'UTC')", value: ago(0) }, after_ts: { type: "DateTime64(3,'UTC')", value: '1970-01-01 00:00:00.000' }, after_id: { type: 'String', value: '' }, limit: { type: 'UInt32', value: 100 } });
     assert.equal(ue.length, 5, 'every event of the last 24 h (none was read before)');
     assert.ok(ue.every((r) => typeof r.ts === 'number'));
     const hosts = await require('../engine/soc/hostmap').lookup(ch, 'siem', ['pc-syn-01'], 14);

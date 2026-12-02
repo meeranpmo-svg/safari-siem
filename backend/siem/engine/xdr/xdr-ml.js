@@ -34,8 +34,10 @@ function predictNext(chain, last, name, path) {
   const i = KILL.indexOf(last), nx = i >= 0 ? KILL.slice(i + 1).filter((t) => !done.has(t)).slice(0, 2) : [];
   return { learned: false, from: last, transitions: seen, next: nx.map((s) => ({ tactic: s, name: name(s), p: null, observed: 0 })), why: nx.length ? 'not enough history after ' + name(last) + ' (' + seen + ' transition(s)): the ATT&CK kill-chain order suggests ' + nx.map(name).join(' then ') + ' - a prior, not learned here' : 'no prediction after ' + name(last) };
 }
+// each incident's signature is built once and kept with it (similarPast is called for every open incident against every past one)
+const SIGS = new WeakMap();
 function similarPast(inc, past, verdictOf) {
-  const sig = (i) => new Set([...(i.rules || []).map((r) => 'r:' + r), ...Object.keys(i.domains || {}).map((d) => 'd:' + d), ...(i.tactics || []).map((t) => 't:' + t)]);
+  const sig = (i) => { let x = SIGS.get(i); if (!x) { x = new Set([...(i.rules || []).map((r) => 'r:' + r), ...Object.keys(i.domains || {}).map((d) => 'd:' + d), ...(i.tactics || []).map((t) => 't:' + t)]); SIGS.set(i, x); } return x; };
   const me = sig(inc);
   return past.filter((p) => p.id !== inc.id).map((p) => ({ p, j: jac(me, sig(p)) })).filter((x) => x.j >= 0.35).sort((a, b) => b.j - a.j).slice(0, 3)
     .map(({ p, j }) => Object.assign({ id: p.id, title: p.title, similarity: Math.round(j * 100), first: p.first, score: p.score }, verdictOf(p)));

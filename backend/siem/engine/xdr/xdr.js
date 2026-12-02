@@ -238,22 +238,36 @@ function createXdr(deps = {}) {
     try { const d = deps.detector; const rs = d && typeof d.rules === 'function' ? d.rules() : []; const r = (rs || []).find((x) => x.id === id); return r && r.tactic ? String(r.tactic) : ''; } catch { return ''; }
   };
   const tactics = makeTactics(catalog, ruleTactic);
-  const riskOf = (kind, v) => {
-    if (!ueba || typeof ueba.entities !== 'function') return '';
-    try { const r = ueba.entities({ type: kind, q: v, limit: 5 }); const e = (r.items || []).find((x) => String(x.name || '').toLowerCase() === v || String(x.id || '').toLowerCase().endsWith(':' + v)); return e ? e.risk_tier : ''; } catch { return ''; }
+  // the UEBA risk tier of an incident's users / hosts: ONE map per correlation run (ueba.tiers(), one pass) instead of a scan and
+  // sort of every entity per user / host. Fixed on the way: the old lookup read e.risk_tier, but the entity brief carries "tier",
+  // so the UEBA boost (+10, "UEBA rates ... high") was never applied.
+  const tierMap = () => {
+    if (!ueba) return null;
+    try {
+      if (typeof ueba.tiers === 'function') return ueba.tiers();
+      if (typeof ueba.entities !== 'function') return null;
+      const m = new Map(); for (const e of (ueba.entities({ limit: 500 }).items || [])) { const t = e.tier || e.risk_tier || 'low'; if (e.name) m.set(e.type + '|' + String(e.name).toLowerCase(), t); const id = String(e.id || '').toLowerCase(), k = id.indexOf(':'); if (k >= 0) m.set(e.type + '|' + id.slice(k + 1), t); }
+      return m;
+    } catch { return null; /* UEBA not answering: incidents are scored without its boost */ }
   };
+  const riskFrom = (m) => (m ? (kind, v) => m.get(kind + '|' + String(v || '').toLowerCase()) || '' : null);
   let cache = null;
   function run() {
     if (cache && Date.now() - cache.at < 15000) return cache.r;
     const c = cfg();
     const list = typeof alerts.all === 'function' ? alerts.all() : (alerts.list({ status: 'all', limit: 500 }).items || []);
-    const r = correlate(list, { lookbackH: c.lookback_h, linkWindowH: c.link_window_h, hubMax: c.hub_max, internalDomains: c.internal_domains, tactics, riskOf });
+    const r = correlate(list, { lookbackH: c.lookback_h, linkWindowH: c.link_window_h, hubMax: c.hub_max, internalDomains: c.internal_domains, tactics, riskOf: riskFrom(tierMap()) });
     cache = { at: Date.now(), r };
     return r;
   }
 
   // ---- machine learning over 90 days of correlated incidents (xdr-ml.js): next tactic, similar past incidents, trend
+  let intelCache = null;
   function intel() {
+    if (intelCache && Date.now() - intelCache.at < 300000) return intelCache.v;
+    const v = intelRun(); intelCache = { at: Date.now(), v }; return v;
+  }
+  function intelRun() {
     const c = cfg(), now = Date.now(), get = (id) => alerts.get(id);
     const list = typeof alerts.all === 'function' ? alerts.all() : (alerts.list({ status: 'all', limit: 500 }).items || []);
     const hist = correlate(list, { lookbackH: 90 * 24, linkWindowH: c.link_window_h, hubMax: c.hub_max, internalDomains: c.internal_domains, tactics }).incidents.filter((i) => i.alerts > 1 || i.severity >= 3);
@@ -434,7 +448,7 @@ function createXdr(deps = {}) {
     for (const i of run().incidents) if (i.alerts > 1 || i.severity >= 3) for (const id of i.alert_ids) m.set(id, { id: i.id, score: i.score, domains: Object.keys(i.domains) });
     return m;
   }
-  return { incidents, incident, intel, promote, autoTick, coverage, hunts, runHunt, beacons, leads, settings: cfg, putSettings, status, domainOf, byAlert, invalidate() { cache = null; } };
+  return { incidents, incident, intel, promote, autoTick, coverage, hunts, runHunt, beacons, leads, settings: cfg, putSettings, status, domainOf, byAlert, invalidate() { cache = null; intelCache = null; } };
 }
 
 module.exports = { createXdr, correlate, domainOf, entitiesOf, isOperational, makeTactics, HUNTS, DOMAINS, DOMAIN_NAMES };

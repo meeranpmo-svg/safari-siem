@@ -64,3 +64,31 @@ test('review: benign tunes that entity + detector and lowers the score; confirm 
   } finally { w.cleanup(); }
 });
 
+
+// from the performance audit: the detector window was read with LIMIT / OFFSET (each page re-reading and re-sorting all before
+// it), and the 30-day baseline ran at every restart with the default 30 s limit. Keyset paging; a long limit enforced by
+// ClickHouse too; the startup run skipped when a baseline was built in the last 20 h.
+test('UEBA: the detector window is read page after page by (ts, id); the baseline has its own long limit and is not redone at start', async () => {
+  const dir = tmpDir(), state = createState({ dir, log: quietLog }), t0 = Date.now(), N = 12000, calls = [];
+  const rows = Array.from({ length: N }, (_, i) => ({ ts: t0 - 3000000 + i, id: 'ev-' + String(i).padStart(6, '0'), src_type: 'windows', host: 'pc-syn', user: 'nora.syn', action: 'logon', outcome: 'success', tags: [], fields: {} }));
+  const ch = { database: 'siem', query: async (q, p, o) => {
+    calls.push({ q, p, o });
+    if (/LIMIT \{limit:UInt32\}/.test(q)) { const at = p.after_ts.value, aid = p.after_id.value, atMs = Date.parse(String(at).replace(' ', 'T') + 'Z');
+      return rows.filter((r) => r.ts > atMs || (r.ts === atMs && r.id > aid)).slice(0, p.limit.value); }
+    return [];
+  } };
+  const ueba = createUeba({ state, ch, alerts: null, config: {}, settings: {}, log: quietLog });
+  await ueba.runDetectors(t0);
+  const pages = calls.filter((c) => /LIMIT \{limit:UInt32\}/.test(c.q));
+  assert.equal(pages.length, 3, '12,000 events in pages of 5,000: 3 reads'); assert.ok(pages.every((c) => !c.p.offset && !/OFFSET/.test(c.q)), 'no OFFSET');
+  assert.equal(pages[1].p.after_id.value, 'ev-004999', 'the second page starts after the last (ts, id) of the first');
+  calls.length = 0; const r = await ueba.runBaselines(t0);
+  const b = calls.filter((c) => /UNION|GROUP BY/.test(c.q) || c.o);
+  assert.ok(calls.length >= 2 && calls.every((c) => c.o && c.o.timeout_ms >= 600000 && c.o.settings && c.o.settings.max_execution_time >= 500), 'the baseline queries have their own long limit, enforced by ClickHouse: ' + JSON.stringify(calls.map((c) => c.o)));
+  assert.ok(!r.skipped, 'the first run of this engine built it');
+  const ueba2 = createUeba({ state, ch, alerts: null, config: {}, settings: {}, log: quietLog });   // a restart
+  calls.length = 0; const r2 = await ueba2.runBaselines(t0 + 3600000);
+  assert.equal(r2.skipped, 'recent', 'built an hour ago: the startup run is skipped'); assert.equal(calls.length, 0);
+  const r3 = await ueba2.runBaselines(t0 + 3600000 + 1000); assert.ok(!r3.skipped, 'the scheduled run after that builds it'); void b;
+  fs.rmSync(dir, { recursive: true, force: true });
+});

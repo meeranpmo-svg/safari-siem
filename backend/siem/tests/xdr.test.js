@@ -224,3 +224,20 @@ test('operational: settings saved by an admin override config, validated and aud
     assert.equal(r.body.settings.auto_case_score, 0);
   } finally { s.done(); }
 });
+
+// from the performance audit: XDR scanned and sorted every UEBA entity for each incident user / host - and read e.risk_tier
+// while the entity brief carries "tier", so the UEBA boost was never applied. One tier map per run; the boost applies.
+test('XDR: the UEBA risk boost applies (high-tier user), from one tier lookup per run', () => {
+  const { createXdr } = require('../engine/xdr/xdr');
+  const list = [A({ group: { user: 'nora.syn' }, fields: { user: 'nora.syn' }, severity: 2 })];
+  let scans = 0;
+  const briefOnly = { entities: () => { scans++; return { total: 1, items: [{ id: 'user:nora.syn', type: 'user', name: 'nora.syn', tier: 'high', risk_score: 80 }] }; } };
+  const x1 = createXdr({ alerts: { all: () => list, get: () => null }, cases: {}, ueba: briefOnly });
+  const inc = x1.incidents({ scope: 'all' }).items.find((i) => i.entities.users.includes('nora.syn'));
+  assert.ok(inc, 'the incident'); assert.ok(inc.why.some((w) => /UEBA rates nora\.syn high/.test(w.reason)), 'the boost applies: ' + JSON.stringify(inc.why));
+  assert.ok(scans <= 1, 'one entity read per run, not per user / host: ' + scans);
+  let tierCalls = 0;
+  const x2 = createXdr({ alerts: { all: () => list, get: () => null }, cases: {}, ueba: { tiers: () => { tierCalls++; return new Map([['user|nora.syn', 'critical']]); }, entities: () => { throw new Error('not used when tiers() exists'); } } });
+  const i2 = x2.incidents({ scope: 'all' }).items.find((i) => i.entities.users.includes('nora.syn'));
+  assert.ok(i2.why.some((w) => /UEBA rates nora\.syn critical/.test(w.reason))); assert.equal(tierCalls, 1);
+});
