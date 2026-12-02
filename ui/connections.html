@@ -981,20 +981,27 @@
        {k:'name',label:'Name',placeholder:'WX2880X-HQ',required:true,value:cur?cur.name:'',hint:'the device id is made from it (letters, digits and -)'},
        {k:'ip',label:'Management IP',placeholder:'10.20.30.2',required:true,value:cur?cur.ip:''},
        {k:'site',label:'Site',placeholder:'HQ',value:cur?cur.site||'':''},
-       {k:'ssh_user',label:'SSH read-only user',placeholder:cur?'leave empty to keep the stored login':'zyb-ro (user-role network-operator)',hint:'only "display wlan ..." commands from a fixed list are ever sent'},{k:'ssh_password',label:'SSH password',type:'password'}];},
+       {k:'ssh_user',label:'SSH read-only user',placeholder:cur?'leave empty to keep the stored login':'zyb-ro (user-role network-operator)',hint:'only "display wlan ..." commands from a fixed list are ever sent'},{k:'ssh_password',label:'SSH password',type:'password'},
+       {k:'ssh_port',label:'SSH port',value:'22',hint:'22 unless the controller\'s SSH runs on another port (display ssh server status); saved with the login'}];},
      save:function(v,cur){var self=this,id=cur?cur.id:String(v.name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
        if(!/^[a-z0-9][a-z0-9-]{1,39}$/.test(id))throw new Error('Name: at least 2 letters or digits');
        if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(v.ip||''))throw new Error('Management IP: like 10.20.30.2');
        if(v.ssh_user&&!v.ssh_password)throw new Error('SSH password: needed with the SSH user');
        if(!cur&&!v.ssh_user)throw new Error('SSH read-only user: needed - the controller is read over SSH');
+       var sp=String(v.ssh_port||'22').trim();if(!/^\d{1,5}$/.test(sp)||+sp<1||+sp>65535)throw new Error('SSH port: a number from 1 to 65535');sp=+sp;
+       if(cur&&!v.ssh_user&&sp!==22)throw new Error('SSH port: enter the SSH user and password again with it - the port is saved with the login');
        return req(self.api,'POST','/netops/devices',{id:id,name:v.name,vendor:'h3c-comware',ip:v.ip,site:v.site||undefined,role:'wlc',poll:{ping:true,snmp:false,api:false}})
-         .then(function(){if(!v.ssh_user)return;return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(id)+'/credentials',{ssh:{username:v.ssh_user,password:v.ssh_password}});})
-         .then(function(){return v.ssh_user||(cur&&cur.ssh&&!cur.hostkey)?self.trust(id,v.ip):'Saved';});},
-     trust:function(id,ip){var self=this;return req(self.api,'POST','/netops/devices/'+encodeURIComponent(id)+'/ssh/hostkey').then(function(k){
-         if(!k||!k.fingerprint)return 'Saved - the SSH host key could not be read: check TCP 22 from the platform to '+ip;
-         askAfter('Trust the controller\'s SSH host key?','The controller at '+ip+' presented the SSH host key '+k.fingerprint+'. Compare it with the controller itself (display public-key local rsa public) or the fingerprint your team recorded.','Yes - it matches the controller, trust it',function(){
+         .then(function(){if(!v.ssh_user)return;var ssh={username:v.ssh_user,password:v.ssh_password};if(sp!==22)ssh.port=sp;return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(id)+'/credentials',{ssh:ssh});})
+         .then(function(){return v.ssh_user||(cur&&cur.ssh&&!cur.hostkey)?self.trust(id,v.ip,sp):'Saved';});},
+     // from the field: the controller's SSH did not answer (a timeout = dropped on the way: a firewall / ACL, or SSH off) and
+     // "display public-key local rsa public" prints the raw key, not a fingerprint that can be compared - say both plainly
+     trust:function(id,ip,port){var self=this,pt=port||22,cmp='ssh -o KexAlgorithms=+diffie-hellman-group14-sha1 -o HostKeyAlgorithms=+ssh-rsa -o UserKnownHostsFile=/dev/null'+(pt!==22?' -p '+pt:'')+' <user>@'+ip;
+       return req(self.api,'POST','/netops/devices/'+encodeURIComponent(id)+'/ssh/hostkey').then(function(k){
+         if(!k||!k.fingerprint)return 'Saved - the SSH host key could not be read: the SIEM cannot reach SSH on '+ip+':'+pt;
+         askAfter('Trust the controller\'s SSH host key?','The controller at '+ip+':'+pt+' presented the SSH host key '+(k.type?k.type+' ':'')+k.fingerprint+'. Compare it with a fingerprint read on its own: on the SIEM server run  '+cmp+'  - it prints "key fingerprint is SHA256:..." before asking anything; answer no. (display public-key local rsa public on the controller prints the raw key, not this fingerprint.)','Yes - it matches the controller, trust it',function(){
            return req(self.api,'POST','/netops/devices/'+encodeURIComponent(id)+'/ssh/trust',{fingerprint:k.fingerprint}).then(function(){return self.read(id);});});
-         return 'Saved - confirm its SSH host key';},function(e){return 'Saved - SSH host key: '+e.message;});},
+         return 'Saved - confirm its SSH host key';},function(e){var m=String(e.message||'');
+         return 'Saved - SSH host key not read: '+m+(/time|timed out|ETIMEDOUT/i.test(m)?' - the SIEM cannot reach SSH on '+ip+':'+pt+': packets are dropped on the way. Allow the SIEM to the controller on TCP '+pt+' in the firewall between them, check the controller\'s SSH ACL (ssh server acl) and that SSH is on (ssh server enable)':/refused|ECONNREFUSED/i.test(m)?' - nothing listens on '+ip+':'+pt+': switch SSH on (ssh server enable) or set the right SSH port':'');});},
      read:function(id){return req(this.api,'POST','/netops/h3c-wlan/controllers/'+encodeURIComponent(id)+'/read').then(function(r){return 'Read: '+(r.aps||0)+' APs, '+(r.radios||0)+' radios, '+(r.clients||0)+' clients';});},
      cur:function(id){return this.load().then(function(L){return L.filter(function(x){return x.id===id;})[0]||null;});},
      extra:function(act,id){var self=this;return self.cur(id).then(function(c){if(!c)throw new Error('controller not found');

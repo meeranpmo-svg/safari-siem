@@ -115,6 +115,7 @@ const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: fal
     if (/^\/api\/soc\/netops\/devices\/[^/]+$/.test(u) && req.method === 'GET') { const d = NET.find((x) => u.endsWith('/' + x.id)); return d ? json(200, { device: d }) : json(404, { error: 'device not found' }); }
     if (u === '/api/soc/netops/devices' && req.method === 'POST') return body((b) => { const o = NET.find((x) => x.id === b.id); NET = NET.filter((x) => x.id !== b.id).concat([Object.assign({ credentials: {} }, o || {}, b)]); json(200, b); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/credentials$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.credentials = Object.assign({}, d.credentials, b.snmp ? { snmp: 'v3' } : {}, b.ssh ? { ssh: 'user ' + b.ssh.username } : {}, b.api ? { api: 'token' } : {}); json(200, { credentials: d.credentials }); });
+    if (/^\/api\/soc\/netops\/devices\/wx-dropped\/ssh\/hostkey$/.test(u)) return body(() => json(502, { error: 'connect ETIMEDOUT 10.0.10.10:2222' }));
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/hostkey$/.test(u)) return body(() => json(200, { fingerprint: 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF', matches: null }));
     if (/^\/api\/soc\/netops\/devices\/[^/]+\/ssh\/trust$/.test(u)) return body((b) => { const d = NET.find((x) => u.includes('/' + x.id + '/')); d.ssh_hostkey = true; json(200, { fingerprint: b.fingerprint }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+$/.test(u) && req.method === 'GET') { const d = NET.find((x) => u.endsWith('/' + x.id)); return d ? json(200, { device: Object.assign({}, d, { credentials: undefined }), credentials: d.credentials || {} }) : json(404, { error: 'device not found' }); }
@@ -360,6 +361,17 @@ const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: fal
       ok(sh.length === 1 && sh[0] === 'h3c-switches.html' && /Set up on H3C Switch Manager/.test(await txt('#cn-h3c .card-footer')), 'H3C card: Set up opens h3c-switches.html: ' + JSON.stringify(sh).slice(0, 120));
       ok(await page.$$eval('.card-footer a.btn', (A) => A.every((a) => /^[a-z0-9-]+\.html([?#].*)?$/i.test(a.getAttribute('href')))), 'every card\'s Set up is a page address'); }
     ok(!!(await page.$('#cn-h3cwlc')) && (await page.$eval('#cn-h3cwlc .card-footer a.btn', (a) => a.getAttribute('href'))) === 'h3c-wireless.html' && /H3C wireless controllers/.test(await txt('#cn-h3cwlc')), 'an H3C wireless controllers card that opens H3C Wireless');
+    // the wireless controller's SSH port (from the field: SSH to the controller timed out - the form had no port, and the message
+    // pointed at "display public-key", which prints no fingerprint): the port is checked, saved with the login, and a timeout says
+    // the packets are dropped on the way and what to open
+    await page.click('#cn-h3cwlc [data-act=add]'); await page.waitForSelector('#mf [name=ssh_port]');
+    ok(await page.$eval('#mf [name=ssh_port]', (x) => x.value) === '22', 'the SSH port field, 22 by default');
+    await page.fill('#mf [name=name]', 'wx-dropped'); await page.fill('#mf [name=ip]', '10.0.10.10'); await page.fill('#mf [name=ssh_user]', 'zyb-ro'); await page.fill('#mf [name=ssh_password]', 'Synthetic-ro-1');
+    await page.fill('#mf [name=ssh_port]', '70000'); await page.click('#msave'); ok(await wait(() => /SSH port: a number from 1 to 65535/.test(document.body.innerText)) && !calls.some((c) => /wx-dropped\/credentials$/.test(c[1])), 'a bad port: refused, nothing sent');
+    await page.fill('#mf [name=ssh_port]', '2222'); await page.click('#msave');
+    ok(await wait(() => /cannot reach SSH on 10\.0\.10\.10:2222: packets are dropped on the way.*TCP 2222.*ssh server acl.*ssh server enable/.test(document.body.innerText)), 'a timeout: dropped on the way, what to open and check');
+    const wc = calls.filter((c) => /wx-dropped\/credentials$/.test(c[1])).pop(); ok(wc && wc[2].ssh.port === 2222 && wc[2].ssh.username === 'zyb-ro', 'the port saved with the login: ' + JSON.stringify(wc && Object.assign({}, wc[2].ssh, { password: wc && wc[2].ssh.password ? '(set)' : '' })));
+    await page.waitForTimeout(4800); await page.$$eval('.toast-zyb', (x) => x.forEach((e) => e.remove()));
     await page.click('#cn-h3c [data-act=add]'); await page.waitForSelector('#mf select[name=role]');
     ok(/SSH read-only user - enough on its own/.test(await page.$eval('#mf', (f) => f.innerText)) && /SNMPv3 user \(optional\)/.test(await page.$eval('#mf', (f) => f.innerText)), 'SSH first, SNMP optional');
     await page.fill('#mf [name=name]', 'SW-SYN-NONE'); await page.fill('#mf [name=ip]', '10.99.0.4'); await page.click('#msave');
