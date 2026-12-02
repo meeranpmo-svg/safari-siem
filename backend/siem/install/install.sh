@@ -163,6 +163,16 @@ if [ -d "$STAGE/agents/validation" ]; then find "$STAGE/agents/validation" -name
 if [ -d "$STAGE/agents/linux" ]; then find "$STAGE/agents/linux" -name '*.sh' -exec chmod 755 {} +; fi
 if [ -d "$APP" ]; then rm -rf "$APP.prev"; mv "$APP" "$APP.prev"; fi
 mv "$STAGE" "$APP"
+# what was installed INTO the app folder after the copy is carried over to the new one (from the field: every update threw it
+# away - "Netmiko is not installed" after each restart, and the AI engineers' "Anthropic SDK not installed"):
+#   pyenv                the Python venv with Netmiko / paramiko / pypsrp (install/netops-cli-setup.sh) - SSH to switches,
+#                        the wireless controller and firewalls; WinRM to Windows servers
+#   pyenv-status.json    its last setup result (the portal shows the reason when it is missing)
+#   vendor               the Anthropic SDK (install/netops-setup.sh)
+# moved, not copied: the venv's scripts point at $APP/pyenv, which is the same path in the new folder
+for keep in pyenv pyenv-status.json vendor; do
+  if [ -e "$APP.prev/$keep" ] && [ ! -e "$APP/$keep" ]; then mv "$APP.prev/$keep" "$APP/$keep" && say "kept $APP/$keep from the previous install"; fi
+done
 install -m 755 -o root -g root "$APP/install/sentra-siem-token" /usr/local/sbin/sentra-siem-token
 if [ -f "$APP/install/sentra-siem-validate" ]; then install -m 755 -o root -g root "$APP/install/sentra-siem-validate" /usr/local/sbin/sentra-siem-validate; fi
 

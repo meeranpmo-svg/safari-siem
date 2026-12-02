@@ -290,7 +290,7 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     const ms = Date.now() - t0;
     const entry = { id: 'cl-' + t0.toString(36) + Math.random().toString(36).slice(2, 6), at: t0, device: d.id, name: d.name, by: by || '', via: via || 'portal', commands: cmds, ok: !!r.ok, ms, error: r.ok ? '' : String(r.error || '').slice(0, 300) };
     record(entry);
-    L.info('netops cli', { device: d.id, by, via: entry.via, commands: cmds.length, ok: entry.ok, ms });
+    L.info('netops cli', Object.assign({ device: d.id, by, via: entry.via, commands: cmds.length, ok: entry.ok, ms }, entry.ok ? {} : { err: entry.error.slice(0, 200) }));   // why a session failed (the helper's message - no secret: the login is never in it)
     if (!r.ok) throw new CliError(r.kind === 'auth' || /^hostkey/.test(r.kind || '') ? 409 : r.kind === 'missing' ? 503 : 502, r.error || 'SSH session failed', r.kind);
     const results = (r.results || []).map((x) => Object.assign({ command: x.command }, x.error ? { error: x.error } : { output: redact(String(x.output || '').slice(0, 200000)) }, x.parsed ? { parsed: JSON.parse(redact(JSON.stringify(x.parsed))) } : {}));
     return { device: d.id, name: d.name, prompt: r.prompt || '', results, ms };
