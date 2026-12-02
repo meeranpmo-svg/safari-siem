@@ -25,6 +25,8 @@
   'use strict';
   var Z=window.zybDetail||{esc:function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}};
   var esc=Z.esc,$=function(id){return document.getElementById(id);};
+  // a connector's "Set up" is the address of its set-up page - only a plain page name (a connector may also carry helper functions)
+  function setupHref(c){return typeof c.setup==='string'&&/^[a-z0-9-]+\.html([?#][^"'<>\s]*)?$/i.test(c.setup)?c.setup:'';}
   var RANK={viewer:0,analyst:1,operator:2,admin:3},ROLE='viewer',ROLE_RAW='';
   function can(r){return RANK[ROLE]>=RANK[r];}
   function toast(t){var d=document.createElement('div');d.className='toast-zyb';d.setAttribute('role','status');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},4600);}
@@ -875,7 +877,7 @@
      test:function(){return req(this.api,'POST','/fortimanager/poll',{}).then(function(s){return 'Polled '+(s.devices||0)+' FortiGate(s)'+(s.last_error?' · '+s.last_error:'');});},
      sync:function(id){return this.test(id);},
      del:function(id){return req(this.api,'POST','/fortimanager/direct/'+encodeURIComponent(id)+'/remove',{}).then(function(){return 'Removed '+id;});} },
-   { id:'h3c', icon:'router',tone:'cyan', name:'H3C switches (HPE Comware)', group:'Network & firewalls', api:'/api/soc', detail:'h3c-switches.html', svc:'sentra-siem', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
+   { id:'h3c', icon:'router',tone:'cyan', name:'H3C switches (HPE Comware)', group:'Network & firewalls', api:'/api/soc', detail:'h3c-switches.html', svc:'sentra-siem', setup:'h3c-switches.html', setupLabel:'Set up on H3C Switch Manager', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-siem/install/deploy-engine.sh"',
      // every H3C / HPE Comware switch: a read-only SSH login is enough (ports, VLANs, MAC tables, neighbours, CPU, memory), SNMPv3 is
      // optional; the SSH host key is confirmed in the hub's own modal before anything is read; then the first read runs
      LAYERS:[{v:'access',l:'Access switch'},{v:'distribution',l:'Distribution switch'},{v:'core',l:'Core switch'},{v:'router',l:'Router'},{v:'branch-router',l:'Branch router'}],
@@ -915,7 +917,7 @@
          return 'Saved - confirm its SSH host key';},function(e){return 'Saved - SSH host key: '+e.message;});},
      read:function(id){return req(this.api,'POST','/netops/h3c/switches/'+encodeURIComponent(id)+'/read').then(function(r){return 'Read: '+(r.ports||0)+' ports, '+(r.vlans||0)+' VLANs'+(r.macs!=null?', '+r.macs+' MAC addresses':'');});},
      // the switch-side commands (from its Set up: its Comware version, the SIEM's address and ports filled in) and the SIEM side in one go
-     setup:function(id){return req(this.api,'GET','/netops/h3c/switches/'+encodeURIComponent(id)+'/setup').then(function(j){var x=(j.sets&&(j.sets[j.detected]||j.sets[7]))||{};return {j:j,x:x};});},
+     cmds:function(id){return req(this.api,'GET','/netops/h3c/switches/'+encodeURIComponent(id)+'/setup').then(function(j){var x=(j.sets&&(j.sets[j.detected]||j.sets[7]))||{};return {j:j,x:x};});},
      block:function(lines){return '<pre class="small p-2 mb-3" style="white-space:pre;overflow-x:auto;background:var(--tblr-bg-surface-secondary,#1b2230);border-radius:6px">'+esc((lines||[]).join('\n'))+'</pre>';},
      // the read-only SSH login of a switch that has none (e.g. it came from Asset Discovery: logins are never copied between services);
      // saved with the SNMP login it may have kept, then its host key confirmed and the first read run
@@ -925,7 +927,7 @@
            if(!/^[A-Za-z0-9._@\\-]{1,64}$/.test(v.ssh_user||''))throw new Error('SSH user: letters, digits . _ @ -');if(!v.ssh_password)throw new Error('SSH password: needed');
            return req(self.api,'PUT','/netops/devices/'+encodeURIComponent(id)+'/credentials',{ssh:{username:v.ssh_user,password:v.ssh_password}}).then(function(){return self.trust(id,c.ip);});},null,'Save &amp; confirm the key');});},
      extra:function(act,id){var self=this;if(act==='sshlogin')return self.login(id);if(act==='hostkey')return self.cur(id).then(function(c){if(!c)throw new Error('switch not found');return self.trust(id,c.ip).then(toast);});
-       return Promise.all([self.cur(id),self.setup(id),self.side()]).then(function(R){var c=R[0],x=R[1].x,S=R[2];if(!c)throw new Error('switch not found');
+       return Promise.all([self.cur(id),self.cmds(id),self.side()]).then(function(R){var c=R[0],x=R[1].x,S=R[2];if(!c)throw new Error('switch not found');
        if(act==='syslog'){var lg=self.logState(S,c.ip),sites=(S.ob&&S.ob.sites)||[];
          var html='<p class="small">'+esc(lg.text)+'</p><div class="fw-semibold small mb-1">On the switch (system view):</div>'+self.block(x.syslog)+'<ul class="small text-secondary">'+(x.syslog_notes||[]).map(function(n){return '<li>'+esc(n)+'</li>';}).join('')+'</ul><div class="fw-semibold small mb-1">Rollback:</div>'+self.block(x.rollback_syslog);
          var f=lg.src?[]:[{k:'reg',label:'Register the switch as a log source here',type:'select',value:'yes',options:[{v:'yes',l:'Yes - H3C / HPE Comware, IP '+c.ip},{v:'no',l:'No - only show the commands'}]},{k:'site',label:'Site',type:'select',value:(sites[0]||{}).id||'',options:sites.map(function(t){return {v:t.id,l:t.name||t.id};})}];
@@ -1100,7 +1102,7 @@
     var feeds=FEEDS[c.id]?'<div class="card-footer small text-secondary"><i class="ti ti-arrow-big-right-lines me-1"></i>Feeds: '+FEEDS[c.id].map(function(f){return '<a href="'+esc(f[0])+'" class="me-2">'+esc(f[1])+'</a>';}).join('')+'</div>':'';
     return '<section class="card mb-3" id="cn-'+c.id+'"><div class="card-header"><span class="avatar bg-'+(c.tone||'secondary')+'-lt me-3"><i class="ti ti-'+esc(c.icon)+' cn-ic"></i></span><div><h3 class="card-title">'+esc(c.name)+'</h3><div class="card-subtitle m-0">'+esc(c.group)+'</div></div><div class="card-actions">'+stat+'</div></div>'
       +body
-      +'<div class="card-footer d-flex align-items-center"><a href="'+esc(c.detail)+'">Open engineer &amp; posture <i class="ti ti-arrow-right"></i></a>'+(can('admin')&&!err&&c.setup?'<a class="btn '+(c.add?'':'btn-primary ')+'ms-auto" href="'+esc(c.setup)+'"><i class="ti ti-settings me-1"></i>'+esc(c.setupLabel||'Set up')+'</a>':'')+(can('admin')&&!err&&c.add?'<button type="button" class="btn btn-primary '+(c.setup?'ms-2':'ms-auto')+'" data-act="add" data-c="'+esc(c.id)+'"><i class="ti ti-'+(c.addIcon||'plus')+' me-1"></i>'+esc(c.addLabel||'Add connection')+'</button>':'')+'</div>'+feeds+'</section>';
+      +'<div class="card-footer d-flex align-items-center"><a href="'+esc(c.detail)+'">Open engineer &amp; posture <i class="ti ti-arrow-right"></i></a>'+(can('admin')&&!err&&setupHref(c)?'<a class="btn '+(c.add?'':'btn-primary ')+'ms-auto" href="'+esc(setupHref(c))+'"><i class="ti ti-settings me-1"></i>'+esc(c.setupLabel||'Set up')+'</a>':'')+(can('admin')&&!err&&c.add?'<button type="button" class="btn btn-primary '+(setupHref(c)?'ms-2':'ms-auto')+'" data-act="add" data-c="'+esc(c.id)+'"><i class="ti ti-'+(c.addIcon||'plus')+' me-1"></i>'+esc(c.addLabel||'Add connection')+'</button>':'')+'</div>'+feeds+'</section>';
   }
   // one list of what needs a person, worst first: a connection failing, then one gone stale, then a module not answering
   function drawAttention(res){var L=[];res.forEach(function(r){if(r.err&&r.why!=='missing'&&r.why!=='forbidden')L.push({w:2,c:r.c,name:r.c.name,t:r.err});(r.rows||[]).forEach(function(x){var e=x.last&&(x.last.errors||[]);if(e&&e.length)L.push({w:3,c:r.c,id:x.id,name:x.name,t:e.join('; ')});else if(x.stale)L.push({w:1,c:r.c,id:x.id,name:x.name,t:'stale - '+x.staleWhy});else if(x.state&&x.state[0]!=='ok')L.push({w:1,c:r.c,id:x.id,name:x.name,t:x.state[1]});else if(!x.last&&!x.state)L.push({w:1,c:r.c,id:x.id,name:x.name,t:r.c.test?'never read - press Test':'never read - open its set-up page'});});});

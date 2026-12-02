@@ -346,6 +346,11 @@ const calls = []; let NET = [], HW = [], OB = [], NF = { enabled: false, exporte
     ok(!(await page.$('#mf select[name=vendor] option[value="h3c-comware"]')) && /H3C switches have their own card/.test(await page.textContent('#modal')), 'the generic card points to the H3C card');
     await page.click('#mcancel');
     ok(await wait(() => !!document.getElementById('cn-h3c')) && /H3C switches/.test(await txt('#cn-h3c')), 'a separate H3C switches card');
+    // the card's "Set up" opens the H3C Switch Manager - never the text of a helper function (a bug from the field: the card's
+    // set-up-commands helper was also called "setup", so the button's address was the function's source and opening it failed)
+    { const sh = await page.$$eval('#cn-h3c .card-footer a.btn', (A) => A.map((a) => a.getAttribute('href')));
+      ok(sh.length === 1 && sh[0] === 'h3c-switches.html' && /Set up on H3C Switch Manager/.test(await txt('#cn-h3c .card-footer')), 'H3C card: Set up opens h3c-switches.html: ' + JSON.stringify(sh).slice(0, 120));
+      ok(await page.$$eval('.card-footer a.btn', (A) => A.every((a) => /^[a-z0-9-]+\.html([?#].*)?$/i.test(a.getAttribute('href')))), 'every card\'s Set up is a page address'); }
     await page.click('#cn-h3c [data-act=add]'); await page.waitForSelector('#mf select[name=role]');
     ok(/SSH read-only user - enough on its own/.test(await page.$eval('#mf', (f) => f.innerText)) && /SNMPv3 user \(optional\)/.test(await page.$eval('#mf', (f) => f.innerText)), 'SSH first, SNMP optional');
     await page.fill('#mf [name=name]', 'SW-SYN-NONE'); await page.fill('#mf [name=ip]', '10.99.0.4'); await page.click('#msave');
