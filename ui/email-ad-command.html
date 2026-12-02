@@ -1,0 +1,308 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email &amp; AD Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Email & AD Command: one colourful view of email and the directory - mail flow, DLP on email and sharing, forwarding, mailboxes,
+     the mailbox audit, AD accounts and privileged groups, MFA, risky users, Conditional Access, licences and Secure Score - with a
+     health score per area (every point explained), explainable ML (robust-z anomalies, least-squares forecasts with a band) and a
+     read-only AI brief / ask. Everything comes from GET /api/soc/email-ad/overview (engine/soc/email-ad.js), which composes the
+     modules that already read them; licence waste cost and the renewal timeline from IT Asset Management (/api/itam/m365-licences,
+     /api/itam/m365-renewals). A part that is not connected says what to connect - nothing is invented. Counts for every role;
+     names for operators (the engine decides, and records every view of them). Every tile and chart opens the page with the detail. -->
+<style>
+.ea-hero{display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr);gap:16px;align-items:center;border-radius:14px;padding:16px;margin:0 0 12px;
+  background:radial-gradient(120% 140% at 0% 0%,color-mix(in srgb,#5794f2 24%,var(--panel)) 0%,var(--panel) 55%),var(--panel);border:1px solid var(--edge)}
+@media (max-width:760px){.ea-hero{grid-template-columns:1fr}}
+.ea-ring{appearance:none;--p:0;--c:#5794f2;width:100%;max-width:200px;aspect-ratio:1;border-radius:50%;margin:auto;display:grid;place-items:center;
+  background:conic-gradient(var(--c) calc(var(--p)*1%),color-mix(in srgb,var(--mute) 22%,transparent) 0);box-shadow:0 0 34px -8px var(--c);cursor:pointer;border:0;padding:0;font:inherit;color:inherit}
+.ea-ring>div{width:80%;aspect-ratio:1;border-radius:50%;background:var(--panel);display:grid;place-items:center;text-align:center;align-content:center}
+.ea-ring b{font-size:44px;line-height:1;color:var(--title)}.ea-ring span{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--mute)}
+.ea-areas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:10px}
+.ea-area{background:var(--raise);border:1px solid var(--edge);border-radius:12px;padding:10px;text-align:center;cursor:pointer;font:inherit;color:inherit;transition:transform .12s,box-shadow .12s;border-top:3px solid var(--c,#5794f2)}
+.ea-area:hover,.ea-area:focus-visible{transform:translateY(-2px);box-shadow:0 8px 20px -10px var(--c,#5794f2)}
+.ea-area .ea-ring{max-width:92px;box-shadow:none}.ea-area .ea-ring b{font-size:22px}.ea-area .nm{font-size:12px;margin-top:6px;font-weight:600}.ea-area .sb{font-size:11px;color:var(--mute)}
+.ea-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin:0 0 12px}
+.ea-p{border-radius:12px;padding:12px 14px;min-height:250px;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--edge);border-top:3px solid var(--c,#5794f2);min-width:0}
+.ea-p h2{font-size:14.5px;margin:0 0 4px;color:var(--title);display:flex;gap:6px;align-items:center}.ea-p .cv{position:relative;height:190px;flex:1;min-height:170px}
+.ea-p .ft{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:8px;font-size:12px;color:var(--mute);flex-wrap:wrap}
+.ea-p[data-go]{cursor:pointer;transition:transform .12s,box-shadow .12s}.ea-p[data-go]:hover{transform:translateY(-2px);box-shadow:0 8px 22px -12px var(--c,#5794f2)}
+.ea-p[data-go]:focus-visible,.t[data-go]:focus-visible,.ea-area:focus-visible{outline:2px solid var(--org-accent,#26A69A);outline-offset:2px}
+.ea-sub{font-size:12px;color:var(--mute);margin:0 0 6px}.mut{color:var(--mute)}.sm{font-size:12px}
+.ea-heat{display:grid;grid-template-columns:minmax(0,92px) repeat(30,minmax(0,1fr));gap:2px;align-items:center;font-size:10.5px}
+.ea-heat i{display:block;height:16px;border-radius:3px;background:color-mix(in srgb,var(--mute) 12%,transparent)}.ea-heat .lb{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mute);padding-right:4px}
+.ea-an{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px}
+.ea-ac{background:var(--raise);border:1px solid var(--edge);border-radius:10px;padding:10px;border-left:4px solid #5794f2;min-width:0}.ea-ac.bad{border-left-color:#e5484d;background:color-mix(in srgb,#e5484d 10%,var(--raise))}.ea-ac.na{border-left-color:#8b93a4}
+.ea-ac .v{font-size:20px;font-weight:700}.ea-ac .sp{position:relative;height:54px;margin-top:4px}
+.ea-rs{list-style:none;margin:4px 0 0;padding:0}.ea-rs li{display:flex;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px dashed var(--edge);font-size:12.5px}.ea-rs li b{min-width:44px;text-align:right;color:#ff7b72;font-variant-numeric:tabular-nums}
+.ea-rs a{color:var(--org-accent,#26A69A);text-decoration:none;margin-left:auto;white-space:nowrap}
+.ea-hc{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+.ea-hc>div{background:var(--raise);border-radius:10px;padding:10px;border-top:3px solid var(--c,#5794f2);min-width:0}
+.ea-act{display:block;border-left:4px solid #5794f2;padding:7px 10px;margin:6px 0;border-radius:6px;background:color-mix(in srgb,#5794f2 8%,var(--raise));color:inherit;text-decoration:none}
+.ea-ans{white-space:pre-wrap;font-size:13px;background:color-mix(in srgb,var(--mute) 10%,transparent);border-radius:8px;padding:10px;margin-top:8px;overflow-wrap:anywhere}
+#ask-q{width:100%;min-height:58px;box-sizing:border-box}
+.ea-names{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.ea-names table{width:100%;font-size:12px;border-collapse:collapse;table-layout:fixed}.ea-names td{padding:3px 4px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+.ea-pend{display:inline-block;font-size:11px;padding:1px 8px;border-radius:10px;background:color-mix(in srgb,#b877d9 22%,transparent);color:inherit}
+main{overflow-x:hidden}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Command Center · email &amp; identity</div><h1>Email &amp; AD Command</h1></div><span class="sp"></span><span class="muted sm" id="up"></span><button type="button" class="btn" id="rf">Refresh</button></div>
+<div id="err"></div>
+<section class="ea-hero" id="hero"><div class="ea-ring" id="ov-ring" role="button" tabindex="0" data-go="#health" aria-label="overall health - how it is made"><div><b id="ov">–</b><span>overall health</span></div></div><div><div class="ea-areas" id="areas"><div class="empty">Loading…</div></div><p class="sm mut" id="ov-how" style="margin:8px 0 0"></p></div></section>
+<div class="k" id="kp"><div class="empty">Loading…</div></div>
+<section class="card" id="brief" hidden><h2>🤖 AI brief <span class="c">read-only - it summarises the counts and picks the top 3 actions; it cannot change anything</span></h2><button type="button" class="btn" id="brief-go">Write the brief</button><div id="brief-out"></div></section>
+<section class="card" id="anom"><h2>📈 Anomalies &amp; trends <span class="c" id="anom-c">robust z (median / MAD) · listed at |z| ≥ 3.5</span></h2><div class="ea-an" id="anom-b"><div class="empty">Loading…</div></div></section>
+<div class="ea-grid" id="grid">
+ <section class="ea-p" id="p-flow" data-go="m365-mail.html" tabindex="0"><h2>✉️ Mail flow · 30 days</h2><p class="ea-sub" id="s-flow"></p><div class="cv"><canvas id="c-flow"></canvas></div><div class="ft"><span id="f-flow"></span><a href="m365-mail.html">Email logs →</a></div></section>
+ <section class="ea-p" id="p-dom" data-go="m365-mail.html" tabindex="0"><h2>🌍 Top external domains</h2><p class="ea-sub" id="s-dom"></p><div class="cv"><canvas id="c-dom"></canvas></div><div class="ft"><span id="f-dom"></span><a href="m365-mail.html">Email logs →</a></div></section>
+ <section class="ea-p" id="p-dlp" data-go="dlp-center.html" tabindex="0"><h2>🛡️ DLP · email &amp; sharing</h2><p class="ea-sub" id="s-dlp"></p><div class="cv"><canvas id="c-dlp"></canvas></div><div class="ft"><span id="f-dlp"></span><a href="dlp-center.html">DLP →</a></div></section>
+ <section class="ea-p" id="p-types" data-go="m365-ad-audit.html#use" tabindex="0"><h2>📬 Mailboxes by type</h2><p class="ea-sub" id="s-types"></p><div class="cv"><canvas id="c-types"></canvas></div><div class="ft"><span id="f-types"></span><a href="m365-ad-audit.html#use">Email use →</a></div></section>
+ <section class="ea-p" id="p-storage" data-go="m365-ad-audit.html#use" tabindex="0"><h2>💾 Mailbox storage &amp; forecast</h2><p class="ea-sub" id="s-storage"></p><div class="cv"><canvas id="c-storage"></canvas></div><div class="ft"><span id="f-storage"></span><a href="m365-ad-audit.html#use">Email use →</a></div></section>
+ <section class="ea-p" id="p-quota" data-go="m365-ad-audit.html#use" tabindex="0"><h2>📦 Quota buckets</h2><p class="ea-sub" id="s-quota"></p><div class="cv"><canvas id="c-quota"></canvas></div><div class="ft"><span id="f-quota"></span><a href="m365-ad-audit.html#use">Email use →</a></div></section>
+ <section class="ea-p" id="p-usage" data-go="m365-ad-audit.html#usage" tabindex="0"><h2>💤 Mailbox usage audit</h2><p class="ea-sub" id="s-usage"></p><div class="cv"><canvas id="c-usage"></canvas></div><div class="ft"><span id="f-usage"></span><a href="m365-ad-audit.html#usage">Mailbox usage →</a></div></section>
+ <section class="ea-p" id="p-heat" data-go="m365-ad-audit.html#mbx" tabindex="0"><h2>🔥 Mailbox audit findings · kind × day</h2><p class="ea-sub" id="s-heat"></p><div id="heat"></div><div class="cv" style="min-height:120px;height:120px"><canvas id="c-sev"></canvas></div><div class="ft"><span id="f-heat"></span><a href="m365-ad-audit.html#mbx">Mailbox audit →</a></div></section>
+ <section class="ea-p" id="p-ad" data-go="ad-audit.html" tabindex="0"><h2>👥 AD account states</h2><p class="ea-sub" id="s-ad"></p><div class="cv"><canvas id="c-ad"></canvas></div><div class="ft"><span id="f-ad"></span><a href="ad-audit.html">AD audit →</a></div></section>
+ <section class="ea-p" id="p-mfa" data-go="m365-security.html#mfa" tabindex="0"><h2>🔐 MFA coverage</h2><p class="ea-sub" id="s-mfa"></p><div class="cv"><canvas id="c-mfa"></canvas></div><div class="ft"><span id="f-mfa"></span><a href="m365-security.html#mfa">MFA →</a></div></section>
+ <section class="ea-p" id="p-priv" data-go="ad-audit.html" tabindex="0"><h2>👑 Privileged groups</h2><p class="ea-sub" id="s-priv"></p><div class="cv"><canvas id="c-priv"></canvas></div><div class="ft"><span id="f-priv"></span><a href="ad-audit.html">AD audit →</a></div></section>
+ <section class="ea-p" id="p-seats" data-go="m365-licences.html" tabindex="0"><h2>🎫 Licence seats</h2><p class="ea-sub" id="s-seats"></p><div class="cv"><canvas id="c-seats"></canvas></div><div class="ft"><span id="f-seats"></span><a href="m365-licences.html">Licences →</a></div></section>
+ <section class="ea-p" id="p-renew" data-go="m365-licences.html#renewals" tabindex="0"><h2>📅 Renewals · next 12 months</h2><p class="ea-sub" id="s-renew"></p><div class="cv"><canvas id="c-renew"></canvas></div><div class="ft"><span id="f-renew"></span><a href="m365-licences.html#renewals">Renewals →</a></div></section>
+ <section class="ea-p" id="p-score" data-go="m365-security.html#plan" tabindex="0"><h2>🏆 Secure Score &amp; forecast</h2><p class="ea-sub" id="s-score"></p><div class="cv"><canvas id="c-score"></canvas></div><div class="ft"><span id="f-score"></span><a href="m365-security.html#plan">Raise it safely →</a></div></section>
+ <section class="ea-p" id="p-ca" data-go="m365-security.html#access" tabindex="0"><h2>🚦 Conditional Access &amp; risk</h2><p class="ea-sub" id="s-ca"></p><div class="cv"><canvas id="c-ca"></canvas></div><div class="ft"><span id="f-ca"></span><a href="m365-security.html#access">Conditional Access →</a></div></section>
+</div>
+<section class="card" id="health"><h2>🧮 How the health scores are made <span class="c" id="health-c"></span></h2><div class="ea-hc" id="health-b"></div></section>
+<section class="card" id="mov"><h2>🔁 What changed <span class="c">the health reasons against yesterday and last week</span></h2><div id="mov-b"><div class="empty">Loading…</div></div></section>
+<section class="card" id="names" hidden><h2>🗂️ The accounts behind the counts <span class="c">operators · every view is recorded (PDPL)</span></h2><div class="ea-names" id="names-b"></div></section>
+<section class="card" id="ask" hidden><h2>💬 Ask about email &amp; AD <span class="c">read-only AI over this overview</span></h2><form id="ask-f"><textarea id="ask-q" maxlength="2000" placeholder="Which area should we fix first, and why?"></textarea><div style="margin-top:6px"><button type="submit" class="btn" id="ask-go">Ask</button> <span class="sm mut" id="ask-st"></span></div></form><div id="ask-out"></div></section>
+<p class="sm mut" id="note"></p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var S = window.zybSoc, esc = S.esc, $ = function (i) { return document.getElementById(i); }, C = window.zybCharts;
+  // the only pages this page opens - an action id from the engine or the AI is looked up here, never taken as a link
+  var ACT = { 'mfa-admins': 'm365-security.html#mfa', 'mfa-users': 'm365-security.html#mfa', 'risky-users': 'm365-security.html#people', 'conditional-access': 'm365-security.html#access', 'secure-score': 'm365-security.html#plan',
+    forwarding: 'm365-mail-admin.html', dlp: 'dlp-center.html', 'mail-failures': 'm365-mail.html', 'mail-spikes': 'm365-mail.html', 'mailbox-findings': 'm365-ad-audit.html#mbx', 'audit-off': 'm365-ad-audit.html#mbx',
+    quota: 'm365-ad-audit.html#use', 'idle-licensed': 'm365-ad-audit.html#usage', archive: 'm365-mail-admin.html', 'ad-privileged': 'ad-audit.html', 'ad-hygiene': 'ad-audit.html', 'licence-waste': 'm365-licences.html', renewals: 'm365-licences.html#renewals', seats: 'm365-licences.html' };
+  var AREA = { email: ['Email', '#5794f2', 'm365-mail.html'], mailboxes: ['Mailboxes', '#2bc8b9', 'm365-ad-audit.html#use'], mailbox_security: ['Mailbox security', '#b877d9', 'm365-ad-audit.html#mbx'], identity: ['Identity & AD', '#ff9830', 'm365-security.html#mfa'], licences: ['Licences', '#e86bbf', 'm365-licences.html'], secure_score: ['Secure Score', '#73bf69', 'm365-security.html#plan'] };
+  var KIND = { 'non-owner-access': 'Non-owner access', 'access-volume': 'Unusual volume', permission: 'Permission', forwarding: 'Forwarding', 'inbox-rule': 'Inbox rule', 'audit-off': 'Audit off', purge: 'Purge', ediscovery: 'eDiscovery' };
+  var n = S.n, busy = false, timer = null, last = null;
+  function tone(v) { return v == null ? 'na' : v >= 80 ? 'ok' : v >= 60 ? 'warn' : 'bad'; }
+  function toneCol(v) { return v == null ? '#8b93a4' : v >= 80 ? '#2fb344' : v >= 60 ? '#f59f00' : '#e5484d'; }
+  function ok(p) { return p && p.state === 'ok'; }
+  function why(p, what) { return p && p.pending ? 'Being added - ' + (p.why || '') : (p && p.why) || ('No ' + what + ' yet.'); }
+  function itam(p) { return new Promise(function (res, bad) { var x = new XMLHttpRequest(); x.open('GET', '/api/itam' + p); x.withCredentials = true; x.timeout = 45000; x.zybQuiet = true;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says what happened */ } if (x.status >= 200 && x.status < 300 && j) res(j); else bad(Object.assign(new Error((j && j.error) || 'HTTP ' + x.status), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('IT Asset Management is not reachable'), { status: 0 })); }; x.send(); }); }
+  function settle(p) { return p.then(function (v) { return { ok: true, v: v }; }, function (e) { return { ok: false, e: e }; }); }
+  function setVars(el, o) { if (el) for (var k in o) el.style.setProperty(k, o[k]); }
+  function sub(id, t) { var e = $('s-' + id); if (e) e.textContent = t || ''; }
+  function foot(id, t) { var e = $('f-' + id); if (e) e.textContent = t || ''; }
+  function short(d) { return String(d || '').slice(5); }
+  // a line with its forecast and the 95 % band, on Chart.js directly (zybCharts has no band); destroyed before a redraw
+  function bandChart(c, hist, fc, o) {
+    o = o || {}; if (!c || typeof window.Chart !== 'function') return;
+    var old = window.Chart.getChart(c); if (old) old.destroy();
+    var em = c.parentNode && c.parentNode.querySelector('.zyb-chart-empty'); if (em) em.hidden = true; c.hidden = false;
+    var labels = hist.map(function (p) { return p.day; }).concat((fc || []).map(function (p) { return p.day; })), H = hist.length, col = C.color(o.color || 'acc'), mute = C.color('mute');
+    var pad = function (L, f, at) { var a = []; for (var i = 0; i < labels.length; i++) a.push(null); L.forEach(function (p, i) { a[at + i] = f(p); }); return a; };
+    var ds = [{ label: o.label || 'Value', data: pad(hist, function (p) { return p.v; }, 0), borderColor: col, backgroundColor: C.alpha(col, 0.16), fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2 }];
+    if (fc && fc.length) {
+      ds.push({ label: 'Band high', data: pad(fc, function (p) { return p.hi; }, H), borderColor: 'transparent', backgroundColor: C.alpha(C.color(o.band || 'purple'), 0.22), fill: '+1', pointRadius: 0 });
+      ds.push({ label: 'Band low', data: pad(fc, function (p) { return p.lo; }, H), borderColor: 'transparent', backgroundColor: 'transparent', fill: false, pointRadius: 0 });
+      ds.push({ label: 'Forecast', data: pad(fc, function (p) { return p.v; }, H), borderColor: C.color(o.band || 'purple'), borderDash: [5, 4], fill: false, pointRadius: 0, borderWidth: 2 });
+    }
+    if (o.target != null) ds.push({ label: o.targetLabel || 'Limit', data: labels.map(function () { return o.target; }), borderColor: C.color('crit'), borderDash: [2, 3], pointRadius: 0, borderWidth: 1, fill: false });
+    c.setAttribute('role', 'img'); c.setAttribute('aria-label', (o.label || 'value') + ': ' + hist.length + ' days' + (fc && fc.length ? ', forecast to ' + fc[fc.length - 1].v + ' (' + fc[fc.length - 1].lo + '-' + fc[fc.length - 1].hi + ')' : ''));
+    new window.Chart(c.getContext('2d'), { type: 'line', data: { labels: labels.map(short), datasets: ds }, options: { responsive: true, maintainAspectRatio: false, animation: { duration: 300 }, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: !o.spark, labels: { color: C.color('ink'), boxWidth: 10, usePointStyle: true, font: { size: 10.5 }, filter: function (l) { return !/^Band/.test(l.text); } } }, tooltip: { enabled: !o.spark } },
+      scales: { x: { display: !o.spark, grid: { color: 'transparent' }, ticks: { color: mute, maxRotation: 0, autoSkip: true, font: { size: 10 } } }, y: { display: !o.spark, grid: { color: C.alpha(mute, 0.15) }, ticks: { color: mute, font: { size: 10 } }, beginAtZero: !!o.zero, max: o.max } } } });
+  }
+  // a sparkline with its normal band (the usual range) behind it
+  function spark(c, pts, lo, hi, bad) {
+    if (!c || typeof window.Chart !== 'function') return; var old = window.Chart.getChart(c); if (old) old.destroy();
+    var col = C.color(bad ? 'crit' : 'acc'), band = C.color('ok');
+    c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'last ' + pts.length + ' days; usual ' + lo + '-' + hi);
+    new window.Chart(c.getContext('2d'), { type: 'line', data: { labels: pts.map(function (p) { return p.day; }), datasets: [
+      { data: pts.map(function () { return hi; }), borderColor: 'transparent', backgroundColor: C.alpha(band, 0.18), fill: '+1', pointRadius: 0 },
+      { data: pts.map(function () { return lo; }), borderColor: 'transparent', fill: false, pointRadius: 0 },
+      { data: pts.map(function (p) { return p.v; }), borderColor: col, borderWidth: 2, tension: 0.3, fill: false, pointRadius: pts.map(function (p, i) { return i === pts.length - 1 ? 3 : 0; }), pointBackgroundColor: col }] },
+      options: { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { display: false }, tooltip: { enabled: false } }, scales: { x: { display: false }, y: { display: false } } } });
+  }
+  function gauge(c, pct) {
+    if (!c || typeof window.Chart !== 'function') return; var old = window.Chart.getChart(c); if (old) old.destroy();
+    var em = c.parentNode && c.parentNode.querySelector('.zyb-chart-empty'); if (em) em.hidden = true; c.hidden = false;
+    var col = C.color(pct >= 95 ? 'ok' : pct >= 80 ? 'warn' : 'crit');
+    c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'MFA coverage ' + pct + '%');
+    new window.Chart(c.getContext('2d'), { type: 'doughnut', data: { labels: ['With MFA', 'Without MFA'], datasets: [{ data: [pct, Math.max(0, 100 - pct)], backgroundColor: [col, C.alpha(C.color('mute'), 0.25)], borderColor: 'transparent' }] },
+      options: { responsive: true, maintainAspectRatio: false, rotation: -90, circumference: 180, cutout: '74%', plugins: { legend: { display: false } } },
+      plugins: [{ id: 'g', afterDraw: function (ch) { var a = ch.chartArea, g = ch.ctx; g.save(); g.fillStyle = C.color('ink'); g.textAlign = 'center'; g.font = '700 26px Inter, system-ui, sans-serif'; g.fillText(pct + '%', (a.left + a.right) / 2, a.bottom - 18); g.fillStyle = C.color('mute'); g.font = '11px Inter, system-ui, sans-serif'; g.fillText('registered for MFA', (a.left + a.right) / 2, a.bottom - 2); g.restore(); } }] });
+  }
+
+  function tile(l, v, s, cls, go) { return '<button type="button" class="t ' + esc(cls || '') + '" data-go="' + esc(go) + '"><div class="l">' + esc(l) + '</div><div class="v">' + esc(String(v)) + '</div><div class="s">' + esc(s || '') + '</div></button>'; }
+  function draw(j, lic, ren) {
+    var H = j.health, ov = H.overall.score;
+    $('ov').textContent = ov == null ? '–' : ov; setVars($('ov-ring'), { '--p': ov == null ? 0 : ov, '--c': toneCol(ov) });
+    $('ov-how').textContent = ov == null ? 'No area can be measured yet - connect the sources named in each panel.' : 'Weighted over ' + H.overall.areas_used.length + ' of 6 areas' + (H.overall.missing.length ? ' (not measured: ' + H.overall.missing.map(function (a) { return AREA[a][0]; }).join(', ') + ')' : '') + '. Every point is explained below.';
+    $('areas').innerHTML = Object.keys(AREA).map(function (a) { var x = H.areas[a]; return '<button type="button" class="ea-area" data-area="' + a + '" data-go="' + esc(AREA[a][2]) + '"><div class="ea-ring"><div><b>' + (x.available ? esc(x.score) : '–') + '</b></div></div><div class="nm">' + esc(AREA[a][0]) + '</div><div class="sb">' + (x.available ? esc(x.reasons.length + ' reason(s) · weight ' + H.overall.weights[a]) : 'not measured') + '</div></button>'; }).join('');
+    [].forEach.call(document.querySelectorAll('.ea-area'), function (b) { var a = b.getAttribute('data-area'), x = H.areas[a]; setVars(b, { '--c': AREA[a][1] }); setVars(b.querySelector('.ea-ring'), { '--p': x.available ? x.score : 0, '--c': AREA[a][1] }); });
+    // ---- KPI tiles, coloured by status; each opens its page
+    var E = j.email, M = j.mailboxes, B = j.mailbox_security, I = j.identity, Lc = j.licences, SC = j.secure_score, T = [];
+    var fl = E.flow, dl = E.dlp, fw = E.forwarding, use = M.use, mb = B.audit, ad = I.ad, en = I.entra, st = Lc.seats, sc = SC.score;
+    if (ok(fl)) { T.push(tile('Messages · 30 d', n(fl.kpis.messages), n(fl.kpis.inbound) + ' in · ' + n(fl.kpis.outbound) + ' out · ' + (fl.kpis.internal == null ? '–' : n(fl.kpis.internal)) + ' internal', '', 'm365-mail.html'));
+      if (fl.kpis.failed != null) T.push(tile('Delivery failures', n(fl.kpis.failed), fl.kpis.blocked == null ? '' : n(fl.kpis.blocked) + ' blocked inbound', fl.kpis.failed > 50 ? 'warn' : 'ok', 'm365-mail.html')); }
+    else T.push(tile('Mail flow', '–', 'not connected', 'na', 'm365-mail.html'));
+    var fwd = (ok(fw) ? fw.inbox_rules : 0) + (ok(M.sharing) ? M.sharing.counts.forwarding_external : 0);
+    T.push(ok(fw) || ok(M.sharing) ? tile('Forwarding outside', n(fwd), ok(fw) ? n(fw.rules_scanned) + ' mailbox(es) checked' : 'from the Exchange inventory', fwd ? 'bad' : 'ok', 'm365-mail-admin.html') : tile('Forwarding outside', '–', 'not read', 'na', 'm365-mail-admin.html'));
+    if (ok(dl)) { var dh = dl.email.high + dl.sharing.high; T.push(tile('DLP · email & sharing', n(dl.email.findings + dl.sharing.findings), dh + ' high risk', dh ? 'bad' : (dl.email.findings + dl.sharing.findings) ? 'warn' : 'ok', 'dlp-center.html')); }
+    if (ok(use)) { T.push(tile('Mailboxes', n(use.kpis.mailboxes), n(use.kpis.storage_gb) + ' GB · ' + n(use.kpis.shared) + ' shared', '', 'm365-ad-audit.html#use'));
+      T.push(tile('At / near quota', n(use.kpis.near_quota), n(use.kpis.prohibit_send) + ' cannot send', use.kpis.prohibit_send ? 'bad' : use.kpis.near_quota ? 'warn' : 'ok', 'm365-ad-audit.html#use'));
+      T.push(tile('Idle & licensed', n(use.kpis.inactive_licensed), n(use.kpis.inactive) + ' inactive in all', use.kpis.inactive_licensed ? 'warn' : 'ok', 'm365-ad-audit.html#usage')); }
+    if (ok(mb)) { var ch = (mb.by_severity.critical || 0) + (mb.by_severity.high || 0); T.push(tile('Mailbox audit · 30 d', n(mb.total), n(mb.by_severity.critical || 0) + ' critical · ' + n(mb.by_severity.high || 0) + ' high', mb.by_severity.critical ? 'bad' : ch ? 'warn' : 'ok', 'm365-ad-audit.html#mbx')); }
+    if (ok(en) && en.mfa) { T.push(tile('MFA coverage', en.mfa.pct + '%', n(en.mfa.not_registered) + ' without MFA', en.mfa.pct >= 95 ? 'ok' : en.mfa.pct >= 80 ? 'warn' : 'bad', 'm365-security.html#mfa'));
+      T.push(tile('Admins without MFA', n(en.mfa.admins_no_mfa), 'the highest-impact gap', en.mfa.admins_no_mfa ? 'bad' : 'ok', 'm365-security.html#mfa')); }
+    if (ok(en) && en.risky) T.push(tile('Risky users', n(en.risky.total), n(en.risky.high) + ' high', en.risky.high ? 'bad' : en.risky.total ? 'warn' : 'ok', 'm365-security.html#people'));
+    if (ok(ad)) T.push(tile('Stale AD accounts', n(ad.counts.stale), n(ad.counts.enabled) + ' enabled · ' + n(ad.counts.never_logon) + ' never logged on', ad.counts.stale ? 'warn' : 'ok', 'ad-audit.html'));
+    else T.push(tile('Active Directory', '–', 'not synced', 'na', 'ad-audit.html'));
+    if (ok(st)) { T.push(tile('Licence seats free', n(st.totals.free), n(st.totals.assigned) + ' of ' + n(st.totals.bought) + ' assigned', st.full_skus ? 'warn' : 'ok', 'm365-licences.html'));
+      T.push(tile('Renewals · 30 d', n(st.renew_30), n(st.renew_90) + ' in 90 days', st.renew_30 ? 'warn' : 'ok', 'm365-licences.html#renewals')); }
+    if (ok(sc)) T.push(tile('Secure Score', sc.pct + '%', sc.per_week == null ? 'trend after 3 days' : (sc.per_week >= 0 ? '+' : '') + sc.per_week + ' % a week', sc.pct >= 70 ? 'ok' : sc.pct >= 50 ? 'warn' : 'bad', 'm365-security.html#plan'));
+    $('kp').innerHTML = T.join('');
+    // ---- charts: each draws or says what to connect
+    if (ok(fl) && fl.series.length) { C.area($('c-flow'), fl.series.map(function (d) { return short(d.day); }), [{ label: 'Inbound', data: fl.series.map(function (d) { return d.inbound; }), color: 'acc' }, { label: 'Outbound', data: fl.series.map(function (d) { return d.outbound; }), color: 'purple' }, { label: 'Internal', data: fl.series.map(function (d) { return d.internal; }), color: 'teal' }], { stacked: true });
+      sub('flow', 'From ' + fl.source_label + (fl.truncated ? ' (the newest 100 000 messages)' : '')); foot('flow', n(fl.kpis.blocked) + ' blocked · ' + n(fl.kpis.failed) + ' failed · ' + n(fl.kpis.external_domains) + ' external domains'); }
+    else { C.empty($('c-flow'), why(fl, 'mail flow')); sub('flow', ''); foot('flow', ''); }
+    if (ok(fl) && fl.top_domains.length) { C.bars($('c-dom'), fl.top_domains.map(function (d) { return d.domain; }), [{ label: 'Messages', data: fl.top_domains.map(function (d) { return d.messages; }), colors: fl.top_domains.map(function (d) { return d.personal ? 'warn' : 'indigo'; }) }], { horizontal: true });
+      sub('dom', 'Where outbound mail goes (orange = personal webmail)'); foot('dom', fl.kpis.personal_senders != null ? n(fl.kpis.personal_senders) + ' sender(s) to personal webmail · ' + n(fl.kpis.spikes) + ' unusual sender(s)' : ''); }
+    else { C.empty($('c-dom'), ok(fl) ? 'No outbound external mail in the window.' : why(fl, 'mail flow')); foot('dom', ''); }
+    if (ok(dl)) { C.bars($('c-dlp'), ['Email', 'Sharing'], [{ label: 'High risk', data: [dl.email.high, dl.sharing.high], color: 'crit' }, { label: 'Other findings', data: [dl.email.findings - dl.email.high, dl.sharing.findings - dl.sharing.high], color: 'acc' }], { stacked: true });
+      sub('dlp', 'Open findings per channel'); foot('dlp', 'email: ' + dl.email.state + ' · sharing: ' + dl.sharing.state + ' · ' + n(dl.proposals_waiting) + ' proposal(s) waiting'); }
+    else { C.empty($('c-dlp'), why(dl, 'DLP reading')); foot('dlp', ''); }
+    if (ok(use) && use.by_type.length) { C.ring($('c-types'), use.by_type.map(function (t) { return t.type; }), use.by_type.map(function (t) { return t.n; }), ['acc', 'teal', 'purple', 'pink', 'indigo', 'yellow'], { v: n(use.kpis.mailboxes), l: 'mailboxes' });
+      sub('types', use.concealed ? 'Microsoft conceals the names in its reports' : 'From the Microsoft 365 usage report'); foot('types', n(use.kpis.archive) + ' with an archive · ' + n(use.kpis.large_no_archive) + ' large without'); }
+    else { C.empty($('c-types'), why(use, 'mailbox report')); foot('types', ''); }
+    var sf = j.ml.forecasts.storage;
+    if (sf.state === 'ok') { bandChart($('c-storage'), sf.points, sf.forecast, { label: 'Total GB', color: 'teal', band: 'purple' }); sub('storage', 'Least squares over ' + sf.days_used + ' days, 95 % band, 30 days ahead'); }
+    else if (ok(use) && use.storage_trend.length) { bandChart($('c-storage'), use.storage_trend, null, { label: 'Total GB', color: 'teal' }); sub('storage', 'Forecast: ' + sf.why); }
+    else { C.empty($('c-storage'), sf.why || why(use, 'storage history')); sub('storage', ''); }
+    var mf = j.ml.forecasts.mailbox_fill; foot('storage', mf && mf.state === 'ok' ? n(mf.fill_30) + ' mailbox(es) full within 30 days · ' + n(mf.fill_90) + ' within 90' : mf && mf.why ? 'Per mailbox: ' + mf.why : '');
+    if (ok(use) && use.quota_buckets.length) { C.bars($('c-quota'), use.quota_buckets.map(function (b) { return b.label; }), [{ label: 'Mailboxes', data: use.quota_buckets.map(function (b) { return b.n; }), colors: ['ok', 'teal', 'warn', 'pink', 'crit'] }]); sub('quota', 'Mailboxes by how full they are'); foot('quota', n(use.kpis.warning) + ' past the warning · ' + n(use.kpis.prohibit_send) + ' cannot send'); }
+    else { C.empty($('c-quota'), why(use, 'mailbox report')); foot('quota', ''); }
+    var us = M.usage;
+    if (ok(us)) { var k = us.kpis || {}, idle = k.idle && typeof k.idle === 'object' ? Object.keys(k.idle).map(function (t) { return ['Idle ' + t + ' d', k.idle[t]]; }) : [];
+      var rows = [['Internal-only senders', k.internal_only], ['Licensed, not sending', k.licensed_silent]].concat(idle).concat([['Never used', k.never]]).filter(function (r) { return r[1] != null; });
+      if (rows.length) C.bars($('c-usage'), rows.map(function (r) { return r[0]; }), [{ label: 'Mailboxes', data: rows.map(function (r) { return r[1]; }), colors: ['indigo', 'pink', 'warn', 'crit', 'purple', 'mute'] }], { horizontal: true }); else C.empty($('c-usage'), (us.notes || [])[0] || 'Nothing measured yet.');
+      sub('usage', 'Over ' + us.window + ' days'); foot('usage', (us.notes || [])[0] || ''); }
+    else { C.empty($('c-usage'), why(us, 'usage audit')); sub('usage', us && us.pending ? '' : ''); foot('usage', ''); $('s-usage').innerHTML = us && us.pending ? '<span class="ea-pend">being added</span>' : ''; }
+    // heat strip (kind x day) + severity bars
+    if (ok(mb)) { var mx = 0; mb.heat.cells.forEach(function (r) { r.forEach(function (v) { if (v > mx) mx = v; }); });
+      $('heat').innerHTML = '<div class="ea-heat" role="img" aria-label="mailbox audit findings by kind and day, last 30 days">' + mb.heat.kinds.map(function (kd, i) { return '<span class="lb">' + esc(KIND[kd] || kd) + '</span>' + mb.heat.cells[i].map(function (v, d) { return '<i data-v="' + v + '" title="' + esc(KIND[kd] + ' · ' + mb.heat.days[d] + ': ' + v) + '"></i>'; }).join(''); }).join('') + '</div>';
+      [].forEach.call(document.querySelectorAll('#heat i'), function (c) { var v = +c.getAttribute('data-v'); if (v) setVars(c, { background: 'color-mix(in srgb, #e5484d ' + Math.round(25 + 75 * v / (mx || 1)) + '%, #f59f00)' }); });
+      C.bars($('c-sev'), ['critical', 'high', 'medium', 'low'], [{ label: 'Findings', data: ['critical', 'high', 'medium', 'low'].map(function (x) { return mb.by_severity[x] || 0; }), colors: ['crit', 'warn', 'yellow', 'acc'] }]);
+      sub('heat', 'By the day of each finding\'s latest event'); foot('heat', n(mb.total) + ' finding(s) in 30 days' + (B.delegation && ok(B.delegation) ? ' · ' + n(B.delegation.counts.delegation_flagged) + ' delegation flag(s)' : '')); }
+    else { $('heat').innerHTML = ''; C.empty($('c-sev'), why(mb, 'mailbox audit')); foot('heat', ''); }
+    if (B.delegation && B.delegation.pending) $('s-heat').innerHTML = esc($('s-heat').textContent) + ' <span class="ea-pend">delegation: being added</span>';
+    if (ok(ad)) { var c0 = ad.counts, active = Math.max(0, c0.enabled - c0.stale - c0.never_logon);
+      C.ring($('c-ad'), ['Enabled, in use', 'Stale', 'Never logged on', 'Disabled'], [active, c0.stale, c0.never_logon, c0.disabled], ['ok', 'warn', 'pink', 'mute'], { v: n(c0.users), l: 'accounts' });
+      sub('ad', 'Synced ' + S.ago(ad.synced) + ' · stale = not used for ' + ad.dormant_days + ' days'); foot('ad', n(c0.pwd_never_expires) + ' password never expires · ' + n(c0.pwd_not_required) + ' no password required'); }
+    else { C.empty($('c-ad'), why(ad, 'AD snapshot')); foot('ad', ''); }
+    if (ok(en) && en.mfa) { gauge($('c-mfa'), en.mfa.pct); sub('mfa', n(en.mfa.registered) + ' of ' + n(en.mfa.users) + ' users'); foot('mfa', n(en.mfa.admins_no_mfa) + ' administrator(s) without MFA'); }
+    else { C.empty($('c-mfa'), ok(en) ? 'Graph gave no MFA registration data - grant UserAuthenticationMethod.Read.All.' : why(en, 'Entra ID data')); foot('mfa', ''); }
+    if (ok(ad) && ad.privileged_groups.length) { C.bars($('c-priv'), ad.privileged_groups.map(function (g) { return g.name; }), [{ label: 'Direct', data: ad.privileged_groups.map(function (g) { return g.members - (g.nested || 0); }), color: 'warn' }, { label: 'Nested', data: ad.privileged_groups.map(function (g) { return g.nested || 0; }), color: 'purple' }], { stacked: true, horizontal: true });
+      sub('priv', n(ad.counts.privileged_enabled) + ' enabled privileged account(s)'); foot('priv', n(ad.counts.privileged_pwd_never_expires) + ' with a password that never expires · ' + n(ad.counts.dormant_privileged) + ' dormant'); }
+    else { C.empty($('c-priv'), ok(ad) ? 'No privileged group in the snapshot.' : why(ad, 'AD snapshot')); foot('priv', ''); }
+    if (ok(st) && st.skus.length) { C.bars($('c-seats'), st.skus.map(function (x) { return x.sku; }), [{ label: 'Assigned', data: st.skus.map(function (x) { return x.consumed - (x.reclaimable || 0); }), color: 'acc' }, { label: 'Reclaimable', data: st.skus.map(function (x) { return x.reclaimable || 0; }), color: 'warn' }, { label: 'Free', data: st.skus.map(function (x) { return x.free; }), color: 'ok' }], { stacked: true, horizontal: true });
+      var lf = j.ml.forecasts.licences; sub('seats', n(st.totals.bought) + ' bought · ' + n(st.totals.assigned) + ' assigned · ' + n(st.totals.reclaimable) + ' reclaimable');
+      foot('seats', lf.state === 'ok' ? (lf.days_until != null ? 'Seats run out in about ' + lf.days_until + ' day(s) (least squares, ' + lf.days_used + ' days)' : 'Seats are not forecast to run out (' + lf.days_used + ' days of history)') : 'Forecast: ' + lf.why); }
+    else { C.empty($('c-seats'), why(st, 'licence data')); foot('seats', ''); }
+    // licence waste and its cost from IT Asset Management (the cost for operators)
+    if (lic && lic.ok && lic.v && lic.v.waste) { var w = lic.v.waste, br = w.by_reason || {}, tot = Object.keys(br).reduce(function (a, k2) { return a + (br[k2] || 0); }, 0);
+      $('f-seats').textContent += ' · waste: ' + n(tot) + ' licence(s)' + (S.can('operator') && w.monthly != null ? ' ≈ ' + n(w.monthly) + ' ' + (w.currency || '') + ' a month' : ''); }
+    // renewals: IT Asset Management's 12-month timeline; else the days to renewal Graph gave the SIEM
+    var tl = ren && ren.ok && ren.v && Array.isArray(ren.v.timeline) && ren.v.timeline.some(function (m) { return m.items.length; }) ? ren.v.timeline : null;
+    if (tl) { C.bars($('c-renew'), tl.map(function (m) { return m.month; }), [{ label: 'Subscriptions renewing', data: tl.map(function (m) { return m.items.length; }), colors: tl.map(function (m, i) { return i === 0 ? 'crit' : i < 3 ? 'warn' : 'acc'; }) }]); sub('renew', 'From IT Asset Management (subscription dates)'); foot('renew', ren.v.kpis ? n(ren.v.kpis.renew_30) + ' in 30 days · ' + n(ren.v.kpis.renew_90) + ' in 90' : ''); }
+    else if (ok(st) && st.skus.some(function (x) { return x.days != null && x.days >= 0; })) { var by = {}, months = []; for (var i = 0; i < 12; i++) { var d0 = new Date(); d0.setUTCDate(1); d0.setUTCMonth(d0.getUTCMonth() + i); months.push(d0.toISOString().slice(0, 7)); }
+      st.skus.forEach(function (x) { if (x.days == null || x.days < 0) return; var m = new Date(Date.now() + x.days * 86400000).toISOString().slice(0, 7); by[m] = (by[m] || 0) + 1; });
+      C.bars($('c-renew'), months, [{ label: 'Subscriptions renewing', data: months.map(function (m) { return by[m] || 0; }), color: 'pink' }]); sub('renew', 'From the subscription dates Graph gave the SIEM'); foot('renew', n(st.renew_30) + ' in 30 days · ' + n(st.renew_90) + ' in 90'); }
+    else { C.empty($('c-renew'), ren && !ren.ok && ren.e && ren.e.status === 404 ? 'Renewal dates come from IT Asset Management (Microsoft licence renewals) - not installed there yet.' : 'No renewal date yet: Microsoft Graph gives none for these subscriptions - an administrator enters them in Microsoft 365 Licences, Renewals.'); foot('renew', ''); }
+    var sfc = j.ml.forecasts.secure_score;
+    if (sfc.state === 'ok') { bandChart($('c-score'), sfc.points, sfc.forecast, { label: 'Secure Score %', color: 'ok', band: 'indigo', max: 100 }); sub('score', 'Least squares over ' + sfc.days_used + ' days, 95 % band'); }
+    else if (ok(sc) && sc.history.length) { bandChart($('c-score'), sc.history, null, { label: 'Secure Score %', color: 'ok', max: 100 }); sub('score', 'Forecast: ' + sfc.why); }
+    else { C.empty($('c-score'), ok(sc) ? sfc.why : why(sc, 'Secure Score')); sub('score', ''); }
+    foot('score', ok(sc) ? sc.current + ' of ' + sc.max + ' points' + (sc.plan && sc.plan.state === 'ok' ? ' · ' + sc.plan.points_safe + ' points safe to take now (' + sc.plan.safe_controls + ' controls)' : '') : '');
+    if (ok(en) && (en.ca || en.risky)) {
+      C.bars($('c-ca'), en.ca ? ['Enforced', 'Report-only', 'Off'] : ['High', 'Medium', 'Low'], en.ca ? [{ label: 'Conditional Access policies', data: [en.ca.enabled, en.ca.report_only, en.ca.disabled], colors: ['ok', 'warn', 'mute'] }] : [{ label: 'Risky users', data: [en.risky.high, en.risky.medium, en.risky.low], colors: ['crit', 'warn', 'acc'] }]);
+      sub('ca', en.ca ? n(en.ca.baseline_missing) + ' baseline protection(s) not found by name' : 'Users by Entra ID risk'); foot('ca', en.risky ? n(en.risky.high) + ' high · ' + n(en.risky.medium) + ' medium · ' + n(en.risky.low) + ' low risk user(s)' : ''); }
+    else { C.empty($('c-ca'), why(en, 'Entra ID data')); foot('ca', ''); }
+    drawAnomalies(j.ml); drawHealth(H); drawMoves(j.movements); drawNames(j);
+    $('note').textContent = (j.note || '') + (j.names_note ? ' ' + j.names_note : '');
+    $('up').textContent = 'updated ' + S.ago(j.generated_at) + ' · refreshes every 2 min';
+    $('brief').hidden = !(S.can('operator') && j.ai && j.ai.enabled); $('ask').hidden = !(j.ai && j.ai.enabled);
+  }
+  function drawAnomalies(ml) {
+    var W = ml.watched || [], A = ml.anomalies || [];
+    $('anom-c').textContent = (A.length ? A.length + ' unusual now' : 'nothing unusual now') + ' · robust z (median / MAD) · listed at |z| ≥ ' + ml.z_threshold + ' · needs ' + ml.min_days.anomaly + ' days';
+    $('anom-b').innerHTML = W.map(function (w, i) { var bad = A.some(function (a) { return a.metric === w.metric; });
+      return '<div class="ea-ac ' + (w.state !== 'ok' ? 'na' : bad ? 'bad' : '') + '" data-metric="' + esc(w.metric) + '"><div class="sm mut">' + esc(w.label) + '</div>'
+        + (w.state === 'ok' ? '<div class="v">' + esc(w.value) + ' <span class="sm mut">z ' + esc(w.z) + '</span></div><div class="sm mut">usual ' + esc(w.usual[0]) + '–' + esc(w.usual[1]) + ' · ' + esc(w.days) + ' days</div><div class="sp"><canvas id="sp-' + i + '"></canvas></div>' + (bad ? '<div class="sm">' + esc(w.why) + '</div>' : '')
+          : '<div class="sm">' + esc(w.why) + '</div>') + '</div>'; }).join('') || '<div class="empty">No metric to watch yet.</div>';
+    W.forEach(function (w, i) { if (w.state === 'ok') spark($('sp-' + i), w.spark || [], w.usual[0], w.usual[1], A.some(function (a) { return a.metric === w.metric; })); });
+  }
+  function drawHealth(H) {
+    $('health-c').textContent = 'weights: ' + Object.keys(AREA).map(function (a) { return AREA[a][0] + ' ' + H.overall.weights[a]; }).join(' · ');
+    $('health-b').innerHTML = Object.keys(AREA).map(function (a) { var x = H.areas[a];
+      return '<div data-area="' + a + '"><b>' + esc(AREA[a][0]) + '</b> <span class="pill ' + tone(x.score) + '">' + (x.available ? esc(x.score) + ' / 100' : 'not measured') + '</span>'
+        + (x.available ? (x.reasons.length ? '<ul class="ea-rs">' + x.reasons.map(function (r) { return '<li><b>' + esc(r.points) + '</b><span>' + esc(r.text) + '</span>' + (ACT[r.action] ? '<a href="' + esc(ACT[r.action]) + '">fix →</a>' : '') + '</li>'; }).join('') + '</ul>' : '<p class="sm mut">No point lost.</p>')
+          + (x.unknown.length ? '<p class="sm mut">Not measured (no data): ' + esc(x.unknown.join(', ')) + '</p>' : '') : '<p class="sm mut">' + esc(x.why) + '</p>') + '</div>'; }).join('');
+    [].forEach.call(document.querySelectorAll('#health-b>div'), function (d) { setVars(d, { '--c': AREA[d.getAttribute('data-area')][1] }); });
+  }
+  function drawMoves(M) {
+    $('mov-b').innerHTML = (M || []).map(function (m) {
+      if (m.state !== 'ok') return '<p class="sm"><b>Since ' + esc(m.since) + ':</b> <span class="mut">' + esc(m.why) + '</span></p>';
+      return '<p class="sm"><b>Since ' + esc(m.since) + '</b> (' + esc(m.base_day) + '): overall ' + esc(m.overall_from == null ? '–' : m.overall_from) + ' → ' + esc(m.overall_to == null ? '–' : m.overall_to) + '</p>'
+        + (m.areas.length ? '<ul class="ea-rs">' + m.areas.map(function (a) { return '<li><b>' + (a.delta > 0 ? '+' : '') + esc(a.delta) + '</b><span>' + esc(a.label) + ' ' + esc(a.from) + ' → ' + esc(a.to) + (a.changed.length ? ': ' + esc(a.changed.slice(0, 3).map(function (c) { return c.text + ' (' + (c.delta > 0 ? '+' : '') + c.delta + ')'; }).join('; ')) : '') + '</span></li>'; }).join('') + '</ul>' : '<p class="sm mut">No change.</p>');
+    }).join('');
+  }
+  function list(title, rows, cols) { if (!rows || !rows.length) return ''; return '<div><b class="sm">' + esc(title) + ' (' + rows.length + ')</b><table><tbody>' + rows.slice(0, 25).map(function (r) { return '<tr>' + cols.map(function (c) { var v = typeof c === 'function' ? c(r) : r[c]; return '<td>' + esc(Array.isArray(v) ? v.join(', ') : v == null ? '' : v) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>'; }
+  function drawNames(j) {
+    if (!j.named) { $('names').hidden = true; $('names-b').innerHTML = ''; return; }
+    var g = function (sec, p, k) { return (((j[sec] || {})[p] || {}).names || {})[k] || []; };
+    var h = list('Inbox rules forwarding outside', g('email', 'forwarding', 'rules'), ['mailbox', 'rule', 'to']) + list('Forwarding (Exchange inventory)', g('mailboxes', 'sharing', 'forwarding'), ['mailbox', 'to'])
+      + list('Mailbox audit findings', g('mailbox_security', 'audit', 'findings'), ['severity', 'kind', 'actor', 'mailbox']) + list('Administrators without MFA', g('identity', 'entra', 'admins_no_mfa'), ['upn', 'name'])
+      + list('Users at high risk', g('identity', 'entra', 'risky'), ['upn', 'name', 'score']) + list('Privileged AD accounts flagged', g('identity', 'ad', 'privileged_flagged'), ['account', 'name', 'flags'])
+      + list('Mailboxes filling within 90 days', g('mailboxes', 'use', 'fill_soon'), ['upn', function (r) { return r.days_to_full + ' d'; }]) + list('Unusual outbound senders', g('email', 'flow', 'spikes'), ['user', 'day', 'messages'])
+      + list('Idle mailboxes', g('mailboxes', 'usage', 'idle'), ['upn', 'days_idle']) + list('Internal-only senders', g('mailboxes', 'usage', 'internal_only'), ['upn', 'name']);
+    $('names').hidden = !h; $('names-b').innerHTML = h;
+  }
+  function load() {
+    if (busy) return; busy = true; clearTimeout(timer);
+    var want = [settle(S.req('GET', '/email-ad/overview')), settle(itam('/m365-licences')), settle(itam('/m365-renewals'))];
+    Promise.all(want).then(function (r) {
+      if (!r[0].ok) { $('err').innerHTML = S.errHtml(r[0].e, 'Email & AD Command'); if (!last) { $('kp').innerHTML = ''; $('areas').innerHTML = '<div class="empty">Not loaded.</div>'; } return; }
+      $('err').innerHTML = ''; last = r[0].v;
+      try { draw(r[0].v, r[1], r[2]); } catch (e) { $('err').innerHTML = '<p class="err">' + esc('The page could not draw the overview: ' + e.message) + '</p>'; if (window.console) console.error(e); }
+    }).then(function () { busy = false; schedule(); }, function () { busy = false; schedule(); });
+  }
+  function schedule() { clearTimeout(timer); timer = setTimeout(function () { if (document.hidden) return; load(); }, 120000); }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && !busy && last && Date.now() - Date.parse(last.generated_at) > 120000) load(); else if (!document.hidden && !busy) schedule(); });
+  // every tile, ring and panel opens its page (a link inside a panel keeps its own target); Enter on a focused panel too
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a'); if (a) return;
+    var g = e.target.closest && e.target.closest('[data-go]'); if (!g) return;
+    var to = g.getAttribute('data-go'); if (to.charAt(0) === '#') { var el = document.querySelector(to); if (el) el.scrollIntoView({ behavior: 'smooth' }); return; }
+    location.href = to;
+  });
+  document.addEventListener('keydown', function (e) { if (e.key !== 'Enter') return; var g = e.target && e.target.matches && e.target.matches('[data-go][tabindex]') ? e.target : null; if (!g) return; var to = g.getAttribute('data-go'); if (to.charAt(0) === '#') { var el = document.querySelector(to); if (el) el.scrollIntoView({ behavior: 'smooth' }); } else location.href = to; });
+  $('rf').addEventListener('click', function () { load(); });
+  $('brief-go').addEventListener('click', function () {
+    var b = $('brief-go'); b.disabled = true; $('brief-out').innerHTML = '<p class="sm mut">Writing…</p>';
+    S.req('POST', '/email-ad/brief', {}).then(function (r) {
+      $('brief-out').innerHTML = '<div class="ea-ans"></div>' + r.actions.map(function (a) { var to = ACT[a.id]; return to ? '<a class="ea-act" href="' + esc(to) + '"><b>' + esc(a.label) + '</b><div class="sm mut">' + esc(a.why || '') + '</div></a>' : ''; }).join('')
+        + '<p class="sm mut">' + esc((r.injection_signals && r.injection_signals.length ? 'Text in the data looked like an instruction to the AI - it was ignored and recorded. ' : '') + 'The actions come from the health score; the AI only ordered them.') + '</p>';
+      $('brief-out').querySelector('.ea-ans').textContent = r.summary;
+    }, function (e) { $('brief-out').innerHTML = S.errHtml(e, 'the AI brief'); }).then(function () { b.disabled = false; });
+  });
+  $('ask-f').addEventListener('submit', function (e) {
+    e.preventDefault(); var q = $('ask-q').value.trim(); if (q.length < 3) { $('ask-st').textContent = 'Ask a question (3 characters or more).'; return; }
+    $('ask-go').disabled = true; $('ask-st').textContent = 'Thinking…';
+    S.req('POST', '/email-ad/ask', { question: q }).then(function (r) { $('ask-out').innerHTML = '<div class="ea-ans"></div>'; $('ask-out').querySelector('.ea-ans').textContent = r.answer; $('ask-st').textContent = r.tools.length ? 'read: ' + r.tools.join(', ') : ''; },
+      function (er) { $('ask-out').innerHTML = S.errHtml(er, 'the AI'); $('ask-st').textContent = ''; }).then(function () { $('ask-go').disabled = false; });
+  });
+  S.ready(load);
+})();
+</script></body></html>
