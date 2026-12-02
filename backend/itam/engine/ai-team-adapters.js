@@ -20,7 +20,9 @@ const investigateFrom = (it, summary) => ({ summary: summary || it.title, checks
 
 function adapters(app) {
   const A = () => app.addons || {};
-  const verifyBy = (find) => async (it) => { const f = await find(); if (f === null) return { present: true, note: 'source not readable now - kept open' }; return { present: f.some((x) => x.key === it.key), note: 'checked against the latest data' }; };
+  // ctx.findings: the patrol's own findings, read moments ago (duty-core followChanges) - used instead of building the whole module
+  // view again for every item checked (from the field: verify recomputed Hyper-V / CUCM / Azure ... views per item)
+  const verifyBy = (find) => async (it, ctx) => { const f = ctx && Array.isArray(ctx.findings) ? ctx.findings : await find(); if (f === null) return { present: true, note: 'source not readable now - kept open' }; return { present: f.some((x) => x.key === it.key), note: 'checked against the latest data' }; };
 
   const cucmFind = async () => {
     const X = A().cucm; if (!X) return null; const v = X.view(); if (!v.polled) return null;

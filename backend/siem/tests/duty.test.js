@@ -241,3 +241,40 @@ test('duty list: shared while nothing changes, fresh after any write, callers at
   assert.equal(c.items[0].id, id);
   await D.listAuto({ engineer: 'nac' }); assert.ok(reads > 2, 'another filter: its own read');
 });
+
+// from the field (IT Asset Management audit): the 60 s duty tick could overlap itself; verify rebuilt the engineer's whole view
+// for every item it checked; /duty/kpis and /duty/engineers started a duty_rules.py process per engineer on every page load;
+// and any number of duty_rules.py processes could run at once
+test('duty tick never overlaps; verify gets the patrol\'s own findings; engineers / KPIs shared until a change', async () => {
+  let t = Date.UTC(2026, 9, 15, 6, 0); const E = fakeEngineer(), st = await store();
+  let release, calls = 0; const gate = new Promise((r) => { release = r; });
+  E.adapter.findings = async () => { calls++; if (calls === 1) await gate; return E.list; };
+  const seen = []; E.adapter.verify = async (it, ctx) => { seen.push(ctx && ctx.findings ? ctx.findings.length : 'none'); return { present: false, note: 'gone' }; };
+  const D = createDuty({ store: st, engineers: [E.adapter], now: () => t });
+  E.list = [F()];
+  const first = D.tick(); await new Promise((r) => setImmediate(r));
+  const second = await D.tick(); assert.equal(second && second.skipped, true, 'a tick while one runs is skipped');
+  release(); await first;
+  // a change applied: the next patrol verifies with the findings it read itself
+  const it = D.list({ engineer: 'network' }).items[0]; assert.ok(it, 'an item');
+  E.changes['NCHG-000001'] = { status: 'applied' }; t += 3600000; await D.patrol('network');
+  assert.ok(seen.length >= 1 && seen.every((x) => x === 1), 'verify received the patrol findings: ' + JSON.stringify(seen));
+  // engineers / KPIs shared while nothing changes, recomputed after a write
+  const k1 = await D.kpisAuto('network', { days: 30 }), k2 = await D.kpisAuto('network', { days: 30 });
+  assert.equal(k1, k2, 'the same KPI answer object while nothing changed');
+  const e1 = await D.engineersAuto(), e2 = await D.engineersAuto(); assert.equal(e1, e2, 'the same engineers answer');
+  await D.noteAuto(it.id, 'synthetic note', 'omar.syn');
+  const k3 = await D.kpisAuto('network', { days: 30 }); assert.notEqual(k3, k1, 'a write: KPIs computed again');
+  const e3 = await D.engineersAuto(); assert.notEqual(e3, e1, 'a write: engineers computed again');
+  await assert.rejects(() => D.kpisAuto('nobody'), (e) => (e.status || e.code) === 404);
+});
+
+test('duty_rules.py: at most 2 processes at once, the rest wait their turn', async () => {
+  const dir = tmp(), log = path.join(dir, 'log'), py = path.join(dir, 'fake-python');
+  fs.writeFileSync(py, '#!/bin/sh\ncat >/dev/null\necho s >> "' + log + '"\nsleep 0.25\necho e >> "' + log + '"\necho \'{"ok": false}\'\n', { mode: 0o755 });
+  const E = fakeEngineer(), D = createDuty({ store: await store(), engineers: [E.adapter], python: py });
+  await Promise.all(['a', 'b', 'c', 'd', 'e'].map((x) => D.listAuto({ engineer: 'network', q: x })));
+  let cur = 0, max = 0; for (const l of fs.readFileSync(log, 'utf8').trim().split('\n')) { cur += l === 's' ? 1 : -1; max = Math.max(max, cur); }
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').filter((l) => l === 's').length, 5, 'five calls ran');
+  assert.ok(max <= 2, 'at most 2 at once: ' + max);
+});

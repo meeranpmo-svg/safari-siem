@@ -97,8 +97,11 @@ test('duty readiness: each engineer says ready / partial / blocked with the exac
   const nd = r.json.engineers.find((x) => x.id === 'ndmo'); assert.notEqual(nd.status, 'ready', 'no Chief Data Officer yet'); assert.ok(nd.to_fix.some((f) => /Chief Data Officer/.test(f.fix)));
   const pd = r.json.engineers.find((x) => x.id === 'pdpl'); assert.equal(pd.status, 'blocked', 'no PDPL profile yet'); assert.ok(pd.to_fix.some((f) => /Profile/.test(f.fix)));
   e.app.assets.create({ name: 'SRV1', type: 'server', status: 'in_use', mgmt_ip: '10.0.0.5' }, ADM);
-  const r2 = await e.req('GET', '/duty/readiness');
-  assert.notEqual(r2.json.engineers.find((x) => x.id === 'pentest').status, 'blocked', 'with an asset the pentest engineer can work');
+  const r1 = await e.req('GET', '/duty/readiness');
+  assert.equal(r1.json.engineers.find((x) => x.id === 'pentest').status, 'blocked', 'within 60 s: the kept answer (not computed again on every request)');
+  const r2 = await e.req('GET', '/duty/readiness?fresh=1');
+  assert.notEqual(r2.json.engineers.find((x) => x.id === 'pentest').status, 'blocked', 'fresh=1: computed now - with an asset the pentest engineer can work');
+  assert.equal((await e.req('GET', '/duty/readiness?fresh=yes')).status, 400, 'fresh: 0 or 1');
 });
 
 test('duty readiness answers within its budget when a source is slow (the update check waits 8 s): computing, then the kept result', async (t) => {

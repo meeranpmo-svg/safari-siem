@@ -71,9 +71,14 @@ const histOf = (x) => x.history || [];
 const RULES_PY = nodePath.join(__dirname, 'duty_rules.py');
 
 // one call to duty_rules.py: ONE JSON request on stdin, ONE JSON answer on stdout, a time limit; null = use Node.js
-function pyRules(python, timeoutMs) {
-  let missingUntil = 0;
-  return (op, body) => new Promise((resolve) => {
+function pyRules(python, timeoutMs, maxProcs) {
+  let missingUntil = 0, active = 0; const waiting = [], cap = maxProcs || 2;
+  // at most `cap` duty_rules.py processes at once: a patrol of every engineer, the reports and every page asking at the same
+  // time each started their own (from the field: the server's CPU and the event loop stalled); the others wait their turn
+  const slot = () => new Promise((go) => { if (active < cap) { active++; go(); } else waiting.push(go); });
+  const free = () => { const n = waiting.shift(); if (n) n(); else active--; };
+  return (op, body) => slot().then(() => one(op, body)).then((v) => { free(); return v; }, (e) => { free(); throw e; });
+  function one(op, body) { return new Promise((resolve) => {
     if (!python || Date.now() < missingUntil || !nodeFs.existsSync(RULES_PY)) return resolve(null);
     let p; try { p = spawn(python, ['-I', RULES_PY], { stdio: ['pipe', 'pipe', 'pipe'], env: Object.assign({ PATH: process.env.PATH || '/usr/bin:/bin', PYTHONDONTWRITEBYTECODE: '1', LANG: 'C.UTF-8' }, process.env.TZ ? { TZ: process.env.TZ } : {}) }); } catch (e) { missingUntil = Date.now() + 600000; return resolve(null); }
     let out = '', done = false;
@@ -85,7 +90,7 @@ function pyRules(python, timeoutMs) {
     p.on('close', () => { let v = null; try { v = JSON.parse(out); } catch (e) { v = null; } fin(v && v.ok !== false ? v : null); });
     p.stdin.on('error', () => { /* answered by close */ });
     p.stdin.end(JSON.stringify(Object.assign({ op }, body || {})));
-  });
+  }); }
 }
 
 function fromFinding(f) {
@@ -289,10 +294,23 @@ function reportCore(inp) {
 }
 
 function createDuty({ store, log, now, engineers, ticketer, audit, policyDefaults, python } = {}) {
-  const itemsCol = store.collection('duty_items'), meta = store.collection('duty_meta'), reports = store.collection('duty_reports');
-  // every write to the items goes through here: rev changes, so a cached list is never served after a change (listAuto below)
+  const itemsCol = store.collection('duty_items'), metaCol = store.collection('duty_meta'), reports = store.collection('duty_reports');
+  // every write to the items and to the duty state (engineer state, policy, counters, AI use) goes through here: rev changes, so
+  // a cached list / engineers / KPI answer is never served after a change (shared() below)
   let rev = 0;
   const items = { all: (f) => itemsCol.all(f), get: (id) => itemsCol.get(id), put: (x) => { rev++; return itemsCol.put(x); } };
+  const meta = { get: (id) => metaCol.get(id), put: (x) => { rev++; return metaCol.put(x); } };
+  // an answer computed from the items / state (often by a duty_rules.py process) shared for 15 s while nothing changed; callers
+  // at the same moment share one computation; a failure is not kept
+  const memo = new Map();
+  function shared(key, fn) {
+    const c = memo.get(key), t = Date.now();
+    if (c && c.rev === rev && (c.p || t - c.at < 15000)) return c.p || Promise.resolve(c.v);
+    const m = { rev, at: t };
+    m.p = Promise.resolve().then(fn).then((v) => { m.v = v; m.at = Date.now(); m.p = null; return v; }, (e) => { if (memo.get(key) === m) memo.delete(key); throw e; });
+    memo.set(key, m); if (memo.size > 300) memo.delete(memo.keys().next().value);
+    return m.p;
+  }
   const T = typeof now === 'function' ? now : () => Date.now();
   const L = log || { info() {}, warn() {}, error() {} };
   const AUD = typeof audit === 'function' ? audit : () => {};
@@ -395,7 +413,7 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
       }
       // 5: follow change plans, verify applied fixes
       for (const it of items.all((x) => x.engineer === engId && !TERMINAL.has(x.status) && (x.changes || []).length)) {
-        try { if (await followChanges(it)) out.verified++; } catch (e) { out.errors.push(it.id + ' change: ' + e.message); }
+        try { if (await followChanges(it, Array.isArray(fs) ? fs : null)) out.verified++; } catch (e) { out.errors.push(it.id + ' change: ' + e.message); }
       }
       // 7: tickets
       if (ticketer && P.ticket_min_severity !== 'off') {
@@ -461,7 +479,9 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
     return it;
   }
 
-  async function followChanges(it) {
+  // findings: the patrol's own findings (read moments ago) - an adapter's verify(item, {findings}) may use them instead of building
+  // its whole view again for every item it checks (from the field: verify recomputed the module view per item)
+  async function followChanges(it, findings) {
     const eng = ENG[it.engineer]; if (!eng.changeStatus) return false;
     const st = (it.changes || []).map((c) => ({ id: c, s: eng.changeStatus(c) })).filter((x) => x.s);
     if (!st.length) return false;
@@ -476,7 +496,7 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
       it.status = next; hist(it, 'duty', next, why); save(it);
     }
     if (it.status === 'fix-applied' && eng.verify && T() - (it.verify_at || 0) >= policy().verify_every_min * 60000) {
-      const r = await eng.verify(it); const x = must(it.id); x.verify_at = T(); verified = true;
+      const r = await eng.verify(it, findings ? { findings } : undefined); const x = must(it.id); x.verify_at = T(); verified = true;
       if (r && r.present === false) { x.status = 'resolved'; x.resolved_at = T(); x.resolution = 'verified-fixed'; hist(x, 'duty', 'verified-fixed', clip(r.note, 500) || 'a fresh re-check no longer shows the problem'); }
       else if (r && r.present === true) { x.verify_fail = (x.verify_fail || 0) + 1; if (x.verify_fail >= 2) { x.status = 'needs-human'; hist(x, 'duty', 'still-present', 'the problem is still there after the change: ' + clip(r.note, 400)); } }
       save(x);
@@ -545,15 +565,8 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
   // from the field: each GET /duty/items started a Python process with the whole item list, and pages ask for it several times at
   // once (the Integration Hub: three engineers on load). The answer for one filter is shared for 15 s while nothing changed
   // (rev: any write drops it); callers at the same moment share one Python call.
-  const listMemo = new Map();
   async function listAuto(f = {}) {
-    const k = JSON.stringify(f || {}), c = listMemo.get(k), t = Date.now();
-    if (c && c.rev === rev && (c.p || t - c.at < 15000)) return c.p || c.v;
-    const r0 = rev, m = { rev: r0, at: t };
-    m.p = (async () => { const inp = listIn(f); return (await viaRules('duty.list', inp, (r) => Array.isArray(r.items))) || listCore(inp); })()
-      .then((v) => { m.v = v; m.at = Date.now(); m.p = null; return v; }, (e) => { if (listMemo.get(k) === m) listMemo.delete(k); throw e; });
-    listMemo.set(k, m); if (listMemo.size > 200) listMemo.delete(listMemo.keys().next().value);
-    return m.p;
+    return shared('list:' + JSON.stringify(f || {}), async () => { const inp = listIn(f); return (await viaRules('duty.list', inp, (r) => Array.isArray(r.items))) || listCore(inp); });
   }
   function get(id) { return must(id); }
   function engIn() {
@@ -561,7 +574,9 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
       engineers: Object.values(ENG).map((e) => ({ id: e.id, name: e.name, st: engState(e.id), ai: aiStatusOf(e), used_today: aiUsedToday(e.id) })) };
   }
   function engineersView() { return engineersCore(engIn()); }
-  async function engineersAuto() { const inp = engIn(), r = await viaRules('duty.engineers', inp, (x) => Array.isArray(x.engineers)); return r ? r.engineers : engineersCore(inp); }
+  // from the field: the engineers' page and the KPI page started a duty_rules.py process per request (KPIs: one per engineer,
+  // one after another, on every load) - shared while nothing changed, like the list
+  async function engineersAuto() { return shared('engineers', async () => { const inp = engIn(), r = await viaRules('duty.engineers', inp, (x) => Array.isArray(x.engineers)); return r ? r.engineers : engineersCore(inp); }); }
   function kpiTargets(engId) { return Object.assign({}, KPI_DEFAULTS, ((policy().kpi_targets || {})[engId]) || {}); }
   function kpiIn(engId, opts) {
     const eng = ENG[engId]; if (!eng) throw err(404, 'unknown engineer');
@@ -572,7 +587,10 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
     return { engineer: engId, name: eng.name, now: T(), days: (opts || {}).days, policy: policy(), targets: kpiTargets(engId), st: engState(engId), items: mine, domain };
   }
   function kpis(engId, opts = {}) { return kpisCore(kpiIn(engId, opts)); }
-  async function kpisAuto(engId, opts = {}) { const inp = kpiIn(engId, opts); return (await viaRules('duty.kpis', inp, (r) => Array.isArray(r.kpis))) || kpisCore(inp); }
+  async function kpisAuto(engId, opts = {}) {
+    if (!ENG[engId]) throw err(404, 'unknown engineer');
+    return shared('kpis:' + engId + ':' + JSON.stringify(opts || {}), async () => { const inp = kpiIn(engId, opts); return (await viaRules('duty.kpis', inp, (r) => Array.isArray(r.kpis))) || kpisCore(inp); });
+  }
 
   /* ---- shift handover */
   function reportIn(engId, sinceMs) {
@@ -587,8 +605,15 @@ function createDuty({ store, log, now, engineers, ticketer, audit, policyDefault
   function listReports(engId, limit) { return reports.all((r) => !engId || r.engineer === engId).sort((a, b) => b.at - a.at).slice(0, Math.min(Number(limit) || 30, 200)); }
 
   /* ---- the clock */
-  let timer = null;
+  let timer = null, ticking = false;
+  // one tick at a time: a tick over every engineer can take longer than the 60 s interval, and two overlapping ticks doubled the
+  // work (from the field). A tick asked for while one runs is skipped - the running one covers it.
   async function tick() {
+    if (ticking) return { skipped: true, reason: 'a duty tick is already running' };
+    ticking = true;
+    try { return await tickOnce(); } finally { ticking = false; }
+  }
+  async function tickOnce() {
     const P = policy(); if (!P.enabled) return;
     const t = T();
     for (const id of Object.keys(ENG)) {

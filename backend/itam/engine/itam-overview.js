@@ -76,6 +76,18 @@ function createItamOverview(app, opts = {}) {
         .map(([k, label, href]) => ({ key: k, label, href, state: P[k] ? 'ok' : errors.some((e) => e.module === k) ? 'error' : k === 'purchasing' && role === 'viewer' && AD().purchasing ? 'operators' : 'not installed' })).concat([{ key: 'cmdb', label: 'CMDB & Dependencies', href: 'cmdb-deps.html', state: 'link' }, { key: 'discovery', label: 'Discovery', href: 'discovery-studio.html', state: 'link' }, { key: 'settings', label: 'ITAM Settings', href: 'itam-settings.html', state: 'link' }]),
       note: 'Every figure comes from the module that owns it; open the module for the detail. A part with no data is shown as not measured, never as good.' };
   }
+  // from the field (slow pages): the overview rebuilt seven module analyses on every request. Per role: an answer younger than
+  // ttl (60 s) at once; up to 10 min old at once while a fresh one is computed in the background; callers at the same moment
+  // share one computation; a failure is not kept.
+  const cache = new Map();
+  function cachedView(role, fresh) {
+    role = role || 'viewer';
+    const ttl = opts.cacheMs || 60000, c = cache.get(role) || {}, age = c.at && !fresh ? now() - c.at : Infinity;
+    const refresh = () => { if (!c.p) { c.p = view(role).then((v) => { c.v = v; c.at = now(); return v; }).finally(() => { c.p = null; }); cache.set(role, c); } return c.p; };
+    if (age < ttl) return Promise.resolve(c.v);
+    if (age < 10 * 60000) { refresh().catch((e) => { if (app.log && app.log.every) app.log.every('itam.overview.refresh', 600000, 'warn', 'IT overview refresh failed', { error: e.message }); }); return Promise.resolve(c.v); }
+    return refresh();
+  }
   async function snapshot() {
     const v = await view('viewer'), day = new Date(now()).toISOString().slice(0, 10);
     SNAP.put({ id: day, day, score: v.health.score, measured: v.health.measured, at: new Date(now()).toISOString() });
@@ -90,11 +102,14 @@ function createItamOverview(app, opts = {}) {
     timer = setTimeout(loop, 10 * 60000); if (timer.unref) timer.unref();
   }
   function stop() { if (timer) clearTimeout(timer); timer = null; }
-  return { view, snapshot, start, stop };
+  return { view, cachedView, snapshot, start, stop };
 }
 
 function registerItamOverview(srv, app, O) {
-  srv.route('GET', '/itam/overview', (ctx) => { ctx.need('viewer'); return O.view(ctx.role || (ctx.who && ctx.who.role)); });
+  // ?fresh=1: computed now (a person pressed Refresh) - still one computation for everyone asking at that moment
+  srv.route('GET', '/itam/overview', (ctx) => { ctx.need('viewer'); const q = ctx.query || {};
+    if (q.fresh !== undefined && !['0', '1'].includes(String(q.fresh))) throw Object.assign(new Error('fresh: 0 or 1'), { status: 400 });
+    const role = ctx.role || (ctx.who && ctx.who.role); return O.cachedView ? O.cachedView(role, String(q.fresh) === '1') : O.view(role); });
 }
 
 module.exports = { createItamOverview, registerItamOverview };

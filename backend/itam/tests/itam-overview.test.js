@@ -51,10 +51,22 @@ test('with data: weighted score, itemised, actions ranked with links, errors nam
   assert.equal(v.tiles.assets, 5); assert.equal(v.modules.find((x) => x.key === 'purchasing').state, 'ok', 'admin gets purchasing');
   // a module that throws is named, the rest still answer
   const orig = e.app.addons.softwareStudio.analyse; e.app.addons.softwareStudio.analyse = () => { throw new Error('synthetic failure'); };
-  const v2 = (await call('GET', '/itam/overview', undefined, ADM)).json; e.app.addons.softwareStudio.analyse = orig;
+  const v2 = (await call('GET', '/itam/overview?fresh=1', undefined, ADM)).json; e.app.addons.softwareStudio.analyse = orig;   // fresh: not the 60 s cached answer
   assert.deepEqual(v2.errors, [{ module: 'software', error: 'synthetic failure' }]); assert.equal(v2.modules.find((x) => x.key === 'software').state, 'error'); assert.equal(v2.tiles.assets, 5);
   // trend
   const s = await e.app.addons.itamOverview.snapshot(); assert.equal(s.score, v.health.score);
   const v3 = (await call('GET', '/itam/overview', undefined, VW)).json; assert.equal(v3.trend.length, 1); assert.equal(v3.trend[0].score, v.health.score);
   assert.equal((await e.req('GET', '/itam/overview', { user: '', role: '' })).status >= 400, true, 'needs a signed-in role');
+});
+
+// from the field (slow pages): the overview rebuilt seven module analyses on every request - it is now shared for 60 s per role,
+// callers at the same moment share one computation, and ?fresh=1 computes now
+test('overview shared: two loads compute once, callers at once share, fresh=1 recomputes, bad fresh refused', async (t) => {
+  const { e, call } = await setup(t);
+  let n = 0; const inv = e.app.addons.inventoryIntel, orig = inv.view.bind(inv); inv.view = (q) => { n++; return orig(q); };
+  await Promise.all([call('GET', '/itam/overview', undefined, VW), call('GET', '/itam/overview', undefined, VW)]);
+  assert.equal(n, 1, 'two callers at once: one computation');
+  await call('GET', '/itam/overview', undefined, VW); assert.equal(n, 1, 'within 60 s: the kept answer');
+  await call('GET', '/itam/overview?fresh=1', undefined, VW); assert.equal(n, 2, 'fresh=1: computed now');
+  assert.equal((await call('GET', '/itam/overview?fresh=2', undefined, VW)).status, 400);
 });

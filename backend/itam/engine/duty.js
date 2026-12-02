@@ -1016,11 +1016,20 @@ function registerDuty(srv, app, opts = {}) {
   // warm it once after start, so the update's first check (and the first visitor) finds a result rather than "computing"
   if (!opts.noTimer) { const warm = require('./errors').guardOf(app, 'duty.readiness.warm', async () => { if (!RD.inflight) RD.inflight = readinessNow().then((v) => { RD.val = v; RD.at = Date.now(); return { v }; }, (e) => ({ e })).finally(() => { RD.inflight = null; }); const r = await RD.inflight; if (r && r.e) throw r.e; });   // a failure is recorded by the guard
     const wt = setTimeout(warm, opts.readinessWarmMs || 3000); if (wt.unref) wt.unref(); }
+  // from the field (the home page timed out): readiness - pentest assessment, desk status, CISO overview, every engineer - was
+  // computed again on every request. A result younger than readinessTtlMs (60 s) is answered at once; one up to 10 min old is
+  // answered at once while a fresh one is computed in the background; older, the request waits (6 s at most) as before.
   srv.route('GET', '/duty/readiness', async (ctx) => { ctx.need('viewer');
-    if (!RD.inflight) RD.inflight = readinessNow().then((v) => { RD.val = v; RD.at = Date.now(); return { v }; }, (e) => {
+    const q = ctx.query || {}; if (q.fresh !== undefined && !['0', '1'].includes(String(q.fresh))) throw Object.assign(new Error('fresh: 0 or 1'), { status: 400 });
+    // ?fresh=1 (a person pressed Refresh, or just changed something): computed now - still one computation for everyone asking
+    const age = RD.val && String(q.fresh) !== '1' ? Date.now() - RD.at : Infinity, ttl = opts.readinessTtlMs || 60000;
+    const refresh = () => { if (!RD.inflight) RD.inflight = readinessNow().then((v) => { RD.val = v; RD.at = Date.now(); return { v }; }, (e) => {
       if (app.log && app.log.every) app.log.every('duty:readiness', 600000, 'warn', 'duty readiness failed', { error: e.message });
       return { e };   // handed to the waiting request below; kept as a value so a late failure is never an unhandled rejection
-    }).finally(() => { RD.inflight = null; });
+    }).finally(() => { RD.inflight = null; }); };
+    if (age < ttl) return RD.val;
+    if (age < 10 * 60000) { refresh(); return RD.val; }
+    refresh();
     let t = null; const r = await Promise.race([RD.inflight, new Promise((x) => { t = setTimeout(() => x(null), opts.readinessMs || 6000); })]); clearTimeout(t);
     if (r && r.e) throw r.e;
     if (r) return r.v;
@@ -1044,7 +1053,13 @@ function registerDuty(srv, app, opts = {}) {
   srv.route('POST', '/duty/patrol', async (ctx) => { ctx.need('operator'); const e = b(ctx).engineer; if (e) return D.patrol(e); const out = []; for (const x of D.engineers()) out.push(await D.patrol(x.id)); return { results: out }; });
   srv.route('GET', '/duty/reports', (ctx) => void ctx.need('viewer') || ({ reports: D.listReports((ctx.query || {}).engineer, (ctx.query || {}).limit) }));
   srv.route('POST', '/duty/reports', async (ctx) => { ctx.need('operator'); const e = b(ctx).engineer; return e ? { report: await D.makeReportAuto(e) } : { reports: await D.saveReportsAuto() }; });
-  srv.route('GET', '/duty/kpis', async (ctx) => { ctx.need('viewer'); const q = ctx.query || {}, out = []; for (const e of (q.engineer ? [q.engineer] : Object.keys(D.ENG))) out.push(await D.kpisAuto(e, { days: q.days })); return { defaults: D.KPI_DEFAULTS, engineers: out }; });
+  // every engineer asked at once (the rules processes are capped at 2 in duty-core, and each answer is shared while nothing changes)
+  // instead of one after another - from the field: one process per engineer per page load, in series
+  srv.route('GET', '/duty/kpis', async (ctx) => { ctx.need('viewer'); const q = ctx.query || {};
+    if (q.engineer !== undefined && !D.ENG[String(q.engineer)]) throw Object.assign(new Error('engineer: unknown engineer'), { status: 400 });
+    if (q.days !== undefined && !(Number(q.days) >= 1 && Number(q.days) <= 365)) throw Object.assign(new Error('days: a number from 1 to 365'), { status: 400 });
+    const out = await Promise.all((q.engineer ? [String(q.engineer)] : Object.keys(D.ENG)).map((e) => D.kpisAuto(e, { days: q.days })));
+    return { defaults: D.KPI_DEFAULTS, engineers: out }; });
   srv.route('GET', '/duty/policy', (ctx) => void ctx.need('viewer') || D.policy());
   srv.route('PUT', '/duty/policy', (ctx) => { ctx.need('admin'); return D.setPolicyAuto(b(ctx), ctx.who.user); });
   return D;
