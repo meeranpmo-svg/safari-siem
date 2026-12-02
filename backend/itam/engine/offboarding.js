@@ -1809,7 +1809,7 @@ function createOffboarding(app, opts = {}) {
     refreshReclaim, decideReclaim, manualReclaim, reclaimTick, decideMailbox, retryMailbox, manualMailbox, mailboxTick, checkForwarding, decideForwarding, retryForwarding, manualForwarding, forwardingTick,
     decideOneDrive, extendOneDrive, endOneDriveNow, retryOneDrive, manualOneDrive, onedriveTick, decideTeams, retryTeams, manualTeams, teamsTick,
     checkCalendar, decideCalendar, retryCalendar, manualCalendar, calendarTick, requestLegal, decideLegal, retryLegal, requestRelease, decideRelease, legalTick,
-    decideDevices, retryDevices, manualDevice, devicesTick, listApps, putApp, retireApp, decideApps, confirmApp, retryApps, appsTick, mdm: MDM, exo: EXO, REASONS };
+    decideDevices, retryDevices, manualDevice, devicesTick, listApps, putApp, retireApp, decideApps, confirmApp, retryApps, appsTick, mdm: MDM, exo: EXO, REASONS, now, noTimer: !!opts.noTimer };
 }
 
 // exo.js is loaded like duty.js's optional(): a file the update did not copy turns the mailbox step off (and says so) instead
@@ -1818,6 +1818,16 @@ function loadExo(app) {
   try { return require('./exo'); } catch (e) {
     if (e.code === 'MODULE_NOT_FOUND' && String(e.message).split('\n')[0].indexOf("'./exo'") >= 0) {   // exo.js itself, not something it needs
       if (app.log && app.log.every) app.log.every('offboarding:exo-missing', 3600000, 'warn', 'offboarding: engine/exo.js is not installed - mailbox conversion is off until the update is re-run', {});
+      return null;
+    }
+    throw e;
+  }
+}
+// the same for the inventory module: a file the update missed leaves its routes out (the SIEM page says it is not installed)
+function loadOptional(app, name) {
+  try { return require('./' + name); } catch (e) {
+    if (e.code === 'MODULE_NOT_FOUND' && String(e.message).split('\n')[0].indexOf("'./" + name + "'") >= 0) {
+      if (app.log && app.log.every) app.log.every('offboarding:' + name + '-missing', 3600000, 'warn', 'offboarding: engine/' + name + '.js is not installed - re-run the update', {});
       return null;
     }
     throw e;
@@ -1838,6 +1848,8 @@ function registerOffboarding(srv, app, O) {
     srv.route('POST', '/offboarding/exo', (ctx) => { ctx.need('admin'); throw httpErr(409, EXO_MISSING); });
     srv.route('POST', '/offboarding/exo/test', (ctx) => { ctx.need('admin'); throw httpErr(409, EXO_MISSING); });
   }
+  // the read-only Exchange Online inventory for the Microsoft 365 & AD Audit (engine/exo-inventory.js), on the same runner
+  if (EXM) { const INV = loadOptional(app, 'exo-inventory'); if (INV) { O.inventory = INV.createExoInventory(app, { exo: O.exo, now: O.now, noTimer: O.noTimer }); INV.registerExoInventory(srv, app, O.inventory); } }
   if (O.mdm) require('./mdm').registerMdmRoutes(srv, app, O.mdm);   // literal paths before /offboarding/:id
   srv.route('GET', '/offboarding/apps', (ctx) => { ctx.need('operator'); return O.listApps(); });
   srv.route('POST', '/offboarding/apps', (ctx) => { ctx.need('admin'); return O.putApp(ctx.body, ctx.who); });

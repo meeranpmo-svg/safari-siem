@@ -502,3 +502,126 @@ test('usage audit routes: viewer counts only, operator names and an audit record
   r = await api.call('GET', '/api/soc/m365-audit/mail-usage', { role: 'viewer' }); assert.equal(r.body.kpis.internal_only, 0, 'the new minimum applies at once'); assert.deepEqual(Object.keys(r.body.kpis.idle), ['60', '120', '400']);
   r = await api.call('GET', '/api/soc/m365-audit/status', { role: 'viewer' }); assert.ok(r.body.permissions.some((p) => /ExchangeMessageTrace\.Read\.All/.test(p))); assert.equal(r.body.mail_trace.collected, false); assert.equal(r.body.settings.internal_only_min_sent, 10);
 });
+
+/* ---------------------------------------------------------------- shared mailboxes, forwarding & delegation */
+// The current state IT Asset Management reads from Exchange Online (engine/exo-inventory.js there) arrives as a SYNTHETIC inventory and
+// is read against SYNTHETIC Graph users, the AD snapshot, the Graph mailbox report and the audit log's inbox-rule findings.
+const SYSINV = { role: 'admin', user: 'system:itam-exo-inventory' };
+const mb = (address, o = {}) => Object.assign({ upn: address, address, name: address.split('@')[0], type: 'UserMailbox', fwd_smtp: '', fwd: null, keep_copy: false, send_on_behalf: [], hidden: false, audit: true, created: '2024-01-01T00:00:00Z', archive: 'None', disabled: null }, o);
+function inventory(at, o = {}) {
+  return { state: 'ok', at, by: 'syn.op', scope: 'shared+forwarding', partial: !!o.partial, perm_read: o.partial ? 3 : 5, perm_total: 5, capped: false, account_disabled_read: true,
+    mailboxes: [
+      mb('finance@' + D, { type: 'SharedMailbox', name: 'Finance (shared)', send_on_behalf: [{ address: 'syn.gone@' + D, raw: 'Syn Gone', type: 'UserMailbox' }] }),
+      mb('hr-shared@' + D, { type: 'SharedMailbox', name: 'HR (shared)' }),
+      mb('syn.ceo@' + D, { name: 'Syn CEO' }),
+      mb('syn.omar@' + D, { fwd_smtp: 'omar.home@gmail.example' }),
+      mb('syn.lina@' + D, { fwd: { address: 'syn.gone@' + D, type: 'UserMailbox', raw: 'Syn Gone' }, keep_copy: true }),
+      mb('syn.x@' + D, { fwd: { address: '', type: 'not-found', raw: 'Old Contact' } }),
+      mb('syn.int@' + D, { fwd_smtp: 'syn.lina@' + DM, keep_copy: true }),
+    ],
+    permissions: [
+      { mailbox: 'finance@' + D, user: 'syn.lina@' + D, right: 'FullAccess' }, { mailbox: 'finance@' + D, user: 'syn.left@' + D, right: 'SendAs' },
+      { mailbox: 'syn.ceo@' + D, user: 'syn.temp@' + D, right: 'SendAs' },
+      { mailbox: 'finance@' + D, user: 'syn.many@' + D, right: 'FullAccess' }, { mailbox: 'syn.ceo@' + D, user: 'syn.many@' + D, right: 'FullAccess' },
+    ].concat(o.extra || []),
+    tenant: { remote_domains: [{ domain: '*', auto_forward: true }], outbound_policies: [{ name: 'Default', mode: 'On', default: true }] }, errors: {} };
+}
+const USERS3 = [
+  { name: 'Finance (shared)', upn: 'finance@' + D, lic: 1, skus: ['EXCHANGESTANDARD'], enabled: true },
+  { name: 'HR (shared)', upn: 'hr-shared@' + D, lic: 0, skus: [], enabled: false },
+  { name: 'Syn CEO', upn: 'syn.ceo@' + D, lic: 1, skus: ['SPE_E5'], enabled: true }, { name: 'Syn Omar', upn: 'syn.omar@' + D, lic: 1, skus: ['SPE_E3'], enabled: true },
+  { name: 'Syn Lina', upn: 'syn.lina@' + D, lic: 1, skus: ['SPE_E3'], enabled: true }, { name: 'Syn Gone', upn: 'syn.gone@' + D, lic: 1, skus: ['SPE_E3'], enabled: false },
+  { name: 'Syn Temp', upn: 'syn.temp@' + D, lic: 1, skus: ['SPE_E3'], enabled: true }, { name: 'Syn Many', upn: 'syn.many@' + D, lic: 1, skus: ['SPE_E3'], enabled: true },
+  { name: 'Syn X', upn: 'syn.x@' + D, lic: 1, enabled: true }, { name: 'Syn Int', upn: 'syn.int@' + D, lic: 1, enabled: true },
+];
+async function sharingSetup(o = {}) {
+  const state = await createState({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-m365share-')) });
+  const usage = U2([['finance@' + D, 'Finance (shared)', '2026-01-02', '', 2, 'Shared'], ['hr-shared@' + D, 'HR (shared)', '2026-11-16', '', 60, 'Shared']]);
+  const graph = { status: () => ({ ready: true }), data: () => ({ configured: true, users: { list: USERS3 }, blocks: { users: { ok: true } } }), graphContent: async (u) => Buffer.from(/getMailboxUsageDetail/.test(u) ? usage : ACT2(90)) };
+  const ev = [cmdlet('syn.cfo@' + D, 'New-InboxRule', { Mailbox: 'syn.cfo@' + D, Name: 'to home', ForwardTo: 'cfo.home@freemail.example' }, NOW - 5 * DAY)];
+  const X = M.createM365Audit({ state, graph, search: { fetchEvents: async () => ev }, identity: o.identity || null, config: { m365: { internal_domains: [D], protected_accounts: ['SYN.CEO@' + D] }, m365_audit: { delegate_many: 2 } }, now: () => NOW, collector: () => COL, brandDomain: '' });
+  await X.read('syn.setup');
+  const api = fakeApi({ realRanks: true }); M.register(api, { state, config: {}, m365AuditEngine: X, log: { warn() {}, error() {}, info() {}, every() {} } });
+  return { X, api };
+}
+
+test('sharing: shared mailboxes - sign-in enabled, licensed, no delegate, orphaned delegates, inactive', async () => {
+  const { X } = await sharingSetup();
+  X.receiveInventory(inventory(new Date(NOW - H).toISOString()));
+  const v = await X.sharing('operator'), by = Object.fromEntries(v.shared.map((x) => [x.mailbox, x]));
+  const fin = by['finance@' + D], hr = by['hr-shared@' + D];
+  assert.deepEqual(fin.flags.sort(), ['inactive', 'licensed', 'orphaned', 'sign-in'].sort(), JSON.stringify(fin.flags));
+  assert.equal(fin.sign_in, true); assert.match(fin.reasons.join(' '), /can sign in - block sign-in/); assert.match(fin.reasons.join(' '), /does not need/);
+  assert.match(fin.reasons.join(' '), /2 delegate\(s\) disabled or gone: /); assert.deepEqual(fin.full_access.sort(), ['syn.lina@' + D, 'syn.many@' + D]); assert.deepEqual(fin.send_as, ['syn.left@' + D]); assert.deepEqual(fin.send_on_behalf, ['syn.gone@' + D]);
+  assert.equal(fin.severity, 'high'); assert.match(fin.reasons.join(' '), /no activity since 2026-01-02/);
+  assert.deepEqual(hr.flags.sort(), ['needs-licence', 'no-delegate'].sort(), 'sign-in blocked; 60 GB without a licence; nobody reads it'); assert.equal(hr.sign_in, false);
+  assert.equal(v.kpis.shared, 2); assert.equal(v.kpis.shared_sign_in, 1); assert.equal(v.kpis.shared_licensed, 1); assert.equal(v.kpis.shared_no_delegate, 1); assert.equal(v.kpis.shared_inactive, 1);
+  assert.match(v.note, /not proof/); assert.match(v.note, /HR Offboarding/); assert.equal(v.links.mail_admin, 'm365-mail-admin.html');
+});
+
+test('sharing: forwarding (current state) - external high, to a disabled account, to no recipient, internal; the tenant policy; inbox rules from the audit log', async () => {
+  const { X } = await sharingSetup();
+  X.receiveInventory(inventory(new Date(NOW - H).toISOString()));
+  const v = await X.sharing('operator'), by = Object.fromEntries(v.forwarding.map((x) => [x.mailbox, x]));
+  assert.equal(by['syn.omar@' + D].external, true); assert.equal(by['syn.omar@' + D].severity, 'high'); assert.match(by['syn.omar@' + D].reasons.join(' '), /outside the company to omar\.home@gmail\.example.*no copy kept/);
+  assert.deepEqual(by['syn.lina@' + D].flags, ['disabled-target']); assert.match(by['syn.lina@' + D].reasons.join(' '), /forwards to syn\.gone@corp\.example, disabled in Entra ID.*a copy stays/);
+  assert.deepEqual(by['syn.x@' + D].flags, ['no-recipient']); assert.match(by['syn.x@' + D].reasons[0], /does not exist \(Old Contact\)/);
+  assert.equal(by['syn.int@' + D].external, false, 'a sub-domain is internal'); assert.equal(by['syn.int@' + D].severity, 'low');
+  assert.equal(v.forwarding[0].mailbox, 'syn.omar@' + D, 'external first');
+  assert.equal(v.kpis.forwarding, 4); assert.equal(v.kpis.forwarding_external, 1); assert.equal(v.kpis.forwarding_bad_target, 2);
+  assert.equal(v.policy.read, true); assert.equal(v.policy.outbound_mode, 'On'); assert.equal(v.policy.remote_default_auto_forward, true); assert.match(v.policy.note, /forwarding outside the company is delivered/);
+  assert.equal(v.rule_forwarding.length, 1); assert.equal(v.rule_forwarding[0].source, 'seen in the audit log'); assert.deepEqual(v.rule_forwarding[0].to, ['cfo.home@freemail.example']);
+});
+
+test('sharing: delegation - many mailboxes, orphaned, SendAs on a protected mailbox, new since the last snapshot and removed', async () => {
+  const { X } = await sharingSetup();
+  X.receiveInventory(inventory(new Date(NOW - DAY - H).toISOString()));
+  let v = await X.sharing('operator'); assert.equal(v.kpis.new_grants, null, 'no earlier snapshot: nothing called new'); assert.equal(v.compared_with, null);
+  const today = inventory(new Date(NOW - H).toISOString(), { extra: [{ mailbox: 'syn.ceo@' + D, user: 'syn.lina@' + D, right: 'FullAccess' }] });
+  today.permissions = today.permissions.filter((g) => !(g.user === 'syn.left@' + D));
+  X.receiveInventory(today); v = await X.sharing('operator');
+  const g = (mbx, u, r) => v.delegation.find((x) => x.mailbox === mbx && x.user === u && x.right === r);
+  assert.ok(g('syn.ceo@' + D, 'syn.temp@' + D, 'SendAs').flags.includes('protected-sendas')); assert.equal(g('syn.ceo@' + D, 'syn.temp@' + D, 'SendAs').severity, 'high');
+  assert.ok(g('finance@' + D, 'syn.many@' + D, 'FullAccess').flags.includes('many')); assert.match(g('finance@' + D, 'syn.many@' + D, 'FullAccess').reasons.join(' '), /access to 2 mailboxes \(threshold 2\)/);
+  assert.ok(g('finance@' + D, 'syn.gone@' + D, 'SendOnBehalf').flags.includes('orphaned'));
+  const nw = g('syn.ceo@' + D, 'syn.lina@' + D, 'FullAccess'); assert.ok(nw.flags.includes('new')); assert.match(nw.reasons.join(' '), /new since the last snapshot \(2026-11-17\)/); assert.equal(nw.first_seen, '2026-11-18');
+  assert.equal(g('syn.ceo@' + D, 'syn.temp@' + D, 'SendAs').first_seen, '2026-11-17');
+  assert.equal(v.kpis.new_grants, 1); assert.deepEqual(v.removed, [{ mailbox: 'finance@' + D, user: 'syn.left@' + D, right: 'SendAs', last_seen: '2026-11-17' }]); assert.equal(v.kpis.removed_grants, 1);
+  assert.equal(v.kpis.protected_sendas, 1); assert.equal(v.kpis.many, 2, 'syn.many and syn.lina (her new grant)'); assert.equal(v.delegation[0].severity, 'high');
+  // a partial permission read is said, and a shared mailbox with no delegate is not called unread
+  X.receiveInventory(inventory(new Date(NOW - H).toISOString(), { partial: true })); v = await X.sharing('operator');
+  assert.ok(v.partial && v.notes.some((n) => /^3 of 5 mailboxes' permissions read/.test(n))); assert.match(v.shared.find((x) => x.mailbox === 'hr-shared@' + D).reasons.join(' '), /no delegate read \(the permission read was partial\)/);
+});
+
+test('sharing routes: only IT Asset Management sends; validation naming the entry; viewer counts, operator names audited; CSV; settings; empty states', async () => {
+  const { api } = await sharingSetup();
+  let r = await api.call('GET', '/api/soc/m365-audit/sharing', { role: 'viewer' }); assert.equal(r.status, 200); assert.equal(r.body.state, 'not_received');
+  assert.match(r.body.how, /Exchange\.ManageAsApp/); assert.match(r.body.how, /View-Only Recipients/); assert.match(r.body.how, /HR Offboarding, Exchange Online settings/);
+  r = await api.call('POST', '/api/soc/m365-audit/exo-inventory', { role: 'admin', user: 'syn.admin', body: inventory(new Date(NOW).toISOString()) }); assert.equal(r.status, 403, 'a person cannot post an inventory');
+  r = await api.call('POST', '/api/soc/m365-audit/exo-inventory', Object.assign({ body: inventory(new Date(NOW).toISOString()) }, { role: 'operator', user: SYSINV.user })); assert.equal(r.status, 403);
+  r = await api.call('POST', '/api/soc/m365-audit/exo-inventory', Object.assign({ body: { state: 'not_configured', at: new Date(NOW).toISOString(), how: 'set it up (synthetic)' } }, SYSINV)); assert.equal(r.status, 200);
+  r = await api.call('GET', '/api/soc/m365-audit/sharing', { role: 'viewer' }); assert.equal(r.body.state, 'not_configured'); assert.equal(r.body.how, 'set it up (synthetic)');
+  const bad = inventory(new Date(NOW).toISOString()); bad.mailboxes[2] = mb('not an address');
+  r = await api.call('POST', '/api/soc/m365-audit/exo-inventory', Object.assign({ body: bad }, SYSINV)); assert.equal(r.status, 400); assert.match(r.body.error, /^mailboxes\[2\]\.address must be a mail address/);
+  const bad2 = inventory(new Date(NOW).toISOString()); bad2.permissions[0].right = 'Owner';
+  r = await api.call('POST', '/api/soc/m365-audit/exo-inventory', Object.assign({ body: bad2 }, SYSINV)); assert.equal(r.status, 400); assert.match(r.body.error, /^permissions\[0\]\.right must be FullAccess or SendAs/);
+  r = await api.call('POST', '/api/soc/m365-audit/exo-inventory', Object.assign({ body: Object.assign(inventory('yesterday'), {}) }, SYSINV)); assert.equal(r.status, 400); assert.match(r.body.error, /^at must be a time/);
+  r = await api.call('POST', '/api/soc/m365-audit/exo-inventory', Object.assign({ body: inventory(new Date(NOW - H).toISOString()) }, SYSINV)); assert.equal(r.status, 200); assert.equal(r.body.stored, true);
+  assert.ok(api.audits.some((a) => a.action === 'm365audit.exo-inventory.received' && a.user === SYSINV.user && a.detail.mailboxes === 7));
+  r = await api.call('GET', '/api/soc/m365-audit/sharing', { role: 'viewer', user: 'syn.viewer' });
+  assert.equal(r.body.state, 'ok'); assert.equal(r.body.kpis.forwarding_external, 1); assert.equal(r.body.shared, undefined); assert.equal(r.body.delegation, undefined);
+  assert.ok(!JSON.stringify(r.body).includes('syn.'), 'a viewer: counts only'); assert.ok(!api.audits.some((a) => a.action === 'm365audit.sharing.view'));
+  r = await api.call('GET', '/api/soc/m365-audit/sharing', { role: 'operator', user: 'syn.op' }); assert.ok(r.body.shared.length && r.body.forwarding.length && r.body.delegation.length);
+  assert.ok(api.audits.some((a) => a.action === 'm365audit.sharing.view' && a.user === 'syn.op' && a.detail.grants === r.body.delegation.length));
+  for (const tb of ['shared-mailboxes', 'forwarding', 'delegation']) {
+    r = await api.call('GET', '/api/soc/m365-audit/export?table=' + tb, { role: 'analyst' }); assert.equal(r.status, 403, tb);
+    r = await api.call('GET', '/api/soc/m365-audit/export?table=' + tb, { role: 'operator', user: 'syn.exp' }); assert.equal(r.status, 200, tb + JSON.stringify(r.body)); assert.ok(r.body.rows > 0);
+    assert.ok(api.audits.some((a) => a.action === 'm365audit.export' && a.target === tb && a.user === 'syn.exp'), tb);
+  }
+  r = await api.call('GET', '/api/soc/m365-audit/export?table=forwarding', { role: 'operator' }); assert.match(r.body.csv, /inbox rule \(seen in the audit log\)/);
+  r = await api.call('PUT', '/api/soc/m365-audit/settings', { role: 'admin', body: { delegate_many: 1 } }); assert.equal(r.status, 400); assert.match(r.body.error, /^delegate_many must be at least 2/);
+  r = await api.call('PUT', '/api/soc/m365-audit/settings', { role: 'admin', body: { delegate_many: 25 } }); assert.equal(r.status, 200);
+  r = await api.call('GET', '/api/soc/m365-audit/sharing', { role: 'operator' }); assert.equal(r.body.kpis.many, 0); assert.equal(r.body.settings.delegate_many, 25);
+  r = await api.call('GET', '/api/soc/m365-audit/sharing?names=1', { role: 'viewer' }); assert.equal(r.body.delegation, undefined, 'an undeclared field changes nothing');
+  r = await api.call('GET', '/api/soc/m365-audit/status', { role: 'viewer' }); assert.equal(r.body.exchange_inventory.state, 'ok'); assert.ok(r.body.permissions.some((p) => /View-Only Recipients/.test(p)));
+});

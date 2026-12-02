@@ -101,6 +101,7 @@
 0 backend/itam/engine/ad-writer.js sentra-itam/engine/
 0 backend/itam/engine/offboarding.js sentra-itam/engine/
 0 backend/itam/engine/exo.js sentra-itam/engine/
+0 backend/itam/engine/exo-inventory.js sentra-itam/engine/
 0 backend/itam/engine/mdm.js sentra-itam/engine/
 0 backend/itam/engine/exo/exo-run.ps1 sentra-itam/engine/exo/
 0 backend/itam/engine/exo/spo-run.ps1 sentra-itam/engine/exo/

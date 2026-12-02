@@ -9,6 +9,9 @@
 // trace records (real parser) answered by a fake ClickHouse that aggregates them the way the engine's SQL asks: only-internal senders
 // (a hostile sender address stays text), licensed but sending nothing with its source, idle / never-used mailboxes with the licensed ones
 // highlighted and linked, the trace coverage note, the window switch, CSV export audited, viewer counts only, the not-collected state.
+// "Shared mailboxes, forwarding & delegation" over a SYNTHETIC Exchange Online inventory received by the real engine: the flags, the
+// tenant policy, the links to the four-eyes paths, the delegation filters, a hostile mailbox name as text, export audited, viewer
+// counts only, and the empty state that says what to set up.
 // Run: node tools/brand/apply-brand.js --all-modules && (cd tests/ui && PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node m365-ad-audit.test.js); node tools/brand/apply-brand.js
 const http = require('http'), fs = require('fs'), os = require('os'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui'), ENG = path.resolve(__dirname, '../../backend/siem');
@@ -41,7 +44,12 @@ const ITAM = { connected: true, read: { at: new Date(NOW).toISOString(), errors:
 const identity = { size: () => 3, lookup: (u) => (u === 'syn.cfo@' + D ? { sam: 'syn.cfo', disabled: false } : null),
   summary: () => ({ synced: new Date(NOW).toISOString(), dormant_days: 90, counts: { users: 140, enabled: 120, disabled: 20, privileged: 6, privileged_enabled: 5, dormant: 9, dormant_privileged: 1, never_logon: 4, pwd_never_expires: 7, privileged_pwd_never_expires: 1, pwd_not_required: 0, no_preauth: 1, delegation: 0, old_pwd: 12, admin_count_orphans: 2 }, privileged_groups: [{ name: 'Domain Admins', members: 4, nested_members: 1 }] }) };
 
-const XSA = '<img src=x onerror=window.PWN=2>@' + D;
+const XSA = '<img src=x onerror=window.PWN=2>@' + D, XSN = '<img src=x onerror=window.PWN=3>';
+const mbx = (address, o) => Object.assign({ upn: address, address, name: address.split('@')[0], type: 'UserMailbox', fwd_smtp: '', fwd: null, keep_copy: false, send_on_behalf: [], hidden: false, audit: true, created: '2024-01-01T00:00:00Z', archive: 'None', disabled: null }, o || {});
+const INVENTORY = () => ({ state: 'ok', at: new Date(NOW - H).toISOString(), by: 'syn.op', scope: 'shared+forwarding', partial: false, perm_read: 2, perm_total: 2, capped: false,
+  mailboxes: [mbx('syn.shared@' + D, { type: 'SharedMailbox', name: XSN }), mbx('syn.ceo@' + D, { name: 'Syn CEO' }), mbx('syn.cfo@' + D, { name: 'Syn CFO', fwd_smtp: 'cfo.home@freemail.example' })],
+  permissions: [{ mailbox: 'syn.shared@' + D, user: 'syn.gone@' + D, right: 'FullAccess' }, { mailbox: 'syn.shared@' + D, user: 'syn.cfo@' + D, right: 'SendAs' }, { mailbox: 'syn.ceo@' + D, user: 'syn.cfo@' + D, right: 'SendAs' }],
+  tenant: { remote_domains: [{ domain: '*', auto_forward: false }], outbound_policies: [{ name: 'Default', mode: 'Off', default: true }] }, errors: {} });
 let mi = 0; const mt = (from, to, ts) => parser.parse('', { obj: { id: 'mt' + (++mi), senderAddress: from, recipientAddress: to, receivedDateTime: new Date(ts).toISOString(), status: 'Delivered', size: 9000, messageId: '<u' + mi + '@syn>' } });
 function trace() {   // collected for the last 20 days only: a 90-day window is only partly covered
   const L = [];
@@ -64,9 +72,10 @@ let WHO = { user: 'nora.syn', role: 'operator' }, MODE = 'ok'; const seen = [];
 async function engine(concealed, noTrace) {
   const state = await createState({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'zyb-m365aud-ui-')) });
   const graph = { status: () => ({ ready: true, missing: [] }), data: () => ({ configured: true, updated: new Date(NOW).toISOString(), users: { list: USERS }, blocks: { users: { ok: true } } }), graphContent: async (u) => Buffer.from(/getMailboxUsageDetail/.test(u) ? USAGE(concealed) : ACT) };
-  const X = M.createM365Audit({ state, graph, identity, search: { fetchEvents: async () => events() }, config: { m365: { internal_domains: [D] } }, collector: () => ({ enabled: true, types: { 'Audit.Exchange': { subscribed: true }, 'Audit.General': { subscribed: true } } }),
+  const X = M.createM365Audit({ state, graph, identity, search: { fetchEvents: async () => events() }, config: { m365: { internal_domains: [D], protected_accounts: ['syn.ceo@' + D] } }, collector: () => ({ enabled: true, types: { 'Audit.Exchange': { subscribed: true }, 'Audit.General': { subscribed: true } } }),
     ch: fakeCh(noTrace ? [] : trace()), mailTrace: () => (noTrace ? { enabled: true, ready: false, missing: ['client secret missing'] } : { enabled: true, ready: true, missing: [] }) });
   await X.read('syn.setup');
+  if (!noTrace) X.receiveInventory(INVENTORY());
   const api = fakeApi({ realRanks: true }); M.register(api, { state, config: {}, m365AuditEngine: X, log: { warn() {}, error() {}, info() {}, every() {} } });
   return api;
 }
@@ -136,6 +145,18 @@ async function engine(concealed, noTrace) {
     ok(/^internal-only-senders-90d\.csv$/.test(dl2.suggestedFilename()) && E.ok.audits.some((a) => a.action === 'm365audit.export' && a.target === 'internal-only'), 'the only-internal list exports, audited');
     ok(E.ok.audits.some((a) => a.action === 'm365audit.mail-usage.view' && a.user === 'nora.syn'), 'the named view is audited by the engine');
     await p.selectOption('#f-win', '30'); await p.waitForTimeout(500); ok(seen.some((x) => /mail-usage\?window=30/.test(x.url)) && await p.$eval('#f-win', (e) => e.value) === '30', 'the 30-day window');
+    // shared mailboxes, forwarding & delegation
+    await p.click('#tabs [data-tab="share"]'); await p.waitForTimeout(200); pane = await p.textContent('#pane');
+    const sk = (await p.$eval('#pane .k', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/Shared, can sign in 1/.test(sk) && /Forwarding 1/.test(sk) && /1 external/.test(sk) && /Delegates disabled \/ gone 1/.test(sk) && /SendAs on a VIP 1/.test(sk), 'sharing KPI tiles: ' + sk);
+    ok(/not proof/.test(pane) && (await p.$$('#pane a[href="hr-offboarding.html"]')).length >= 1 && (await p.$$('#pane a[href="m365-mail-admin.html"]')).length >= 1, 'indicators, and the four-eyes paths linked');
+    ok(/OFF in the outbound spam filter policy/.test(pane), 'the tenant forwarding policy');
+    const shs = await p.textContent('#sh-shared'); ok(/can sign in/.test(shs) && /delegate disabled \/ gone/.test(shs) && /syn\.gone@/.test(shs) && shs.includes('<img src=x') && !(await p.evaluate(() => window.PWN)), 'shared mailbox flags; a hostile name stays text');
+    ok(/EXTERNAL/.test(await p.textContent('#sh-fwd')) && /cfo\.home@freemail\.example/.test(await p.textContent('#sh-fwd')) && /New-InboxRule|to home|pay@freemail/.test(await p.textContent('#sh-fwd')), 'forwarding: external, and the inbox rule seen in the audit log');
+    await p.click('[data-dlg="protected-sendas"]'); ok((await p.$$('#sh-dlg tbody tr')).length === 1 && /syn\.ceo@/.test(await p.textContent('#sh-dlg')), 'the VIP SendAs filter');
+    await p.click('[data-dlg=""]'); ok((await p.$$('#sh-dlg tbody tr')).length === 3, 'every grant');
+    const [dl3] = await Promise.all([p.waitForEvent('download'), p.click('[data-exp="delegation"]')]);
+    ok(dl3.suggestedFilename() === 'mailbox-delegation.csv' && E.ok.audits.some((a) => a.action === 'm365audit.export' && a.target === 'delegation') && E.ok.audits.some((a) => a.action === 'm365audit.sharing.view' && a.user === 'nora.syn'), 'delegation export and the named view audited');
     // the AI answer is text
     ok(!(await p.$eval('#askc', (e) => e.hidden)), 'the question box for an operator');
     ok(/AI not available/.test(await p.textContent('#aist')), 'AI status says why it is off');
@@ -151,6 +172,8 @@ async function engine(concealed, noTrace) {
     ok(/operators and above see them/.test(await p.textContent('#pane')), 'the names note');
     await p.click('#tabs [data-tab="usage"]'); pane = await p.textContent('#pane');
     ok(/Mails only internally/.test(pane) && /operators and above see them/.test(pane) && !/syn\.|Syn CFO|<img/.test(pane) && !(await p.$('[data-exp]')), 'usage audit for a viewer: counts, no names, no export');
+    await p.click('#tabs [data-tab="share"]'); pane = await p.textContent('#pane');
+    ok(/Shared, can sign in/.test(pane) && /operators and above see them/.test(pane) && !/syn\.|<img/.test(pane) && !(await p.$('[data-exp]')), 'sharing for a viewer: counts, no names, no export');
     await p.click('#tabs [data-tab="mbx"]'); ok(/Forwarding/.test(await p.textContent('#pane')) && /operators and above/.test(await p.textContent('#pane')), 'mailbox audit counts for a viewer');
     await p.close();
     // concealed names
@@ -161,10 +184,13 @@ async function engine(concealed, noTrace) {
     ok(!(await p.$eval('#setc', (e) => e.hidden)), 'settings for an administrator');
     await p.fill('#sf [name="idle_tiers"]', '60, 120'); await p.fill('#sf [name="internal_only_min_sent"]', '3');
     await p.fill('#sf [name="z_threshold"]', '4'); await p.click('#sf button[type="submit"]'); await p.waitForTimeout(400);
+    ok(await p.$('#sf [name="delegate_many"]'), 'the many-mailboxes threshold is a setting');
     ok(seen.some((x) => x.m === 'PUT' && /settings$/.test(x.url) && x.body.z_threshold === 4 && x.body.internal_only_min_sent === 3 && JSON.stringify(x.body.idle_tiers) === '[60,120]'), 'settings saved, the usage thresholds included'); await p.close(); MODE = 'ok';
     // no message trace: the empty state says what to connect
     MODE = 'notrace'; WHO = { user: 'nora.syn', role: 'operator' }; p = await open(); await p.click('#tabs [data-tab="usage"]');
     ok(/Exchange Online message trace is not collected - connect Microsoft 365 in the Integration Hub \(message trace\)/.test(await p.textContent('#u-io')) && /client secret missing/.test(await p.textContent('#u-io')), 'trace not collected: what to connect');
+    await p.click('#tabs [data-tab="share"]'); const se = await p.textContent('#sh-empty');
+    ok(/Exchange\.ManageAsApp/.test(se) && /View-Only Recipients/.test(se) && /HR Offboarding, Exchange Online settings/.test(se), 'no Exchange Online inventory: what to set up');
     await p.close();
     // not installed
     MODE = 'missing'; p = await open(); ok(/run the platform update/.test(await p.textContent('#err')), 'not installed: what to do'); await p.close(); MODE = 'ok';

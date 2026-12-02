@@ -80,9 +80,9 @@ const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
 const SEV = { critical: 4, high: 3, medium: 2, low: 1 };
 const SEVS = ['critical', 'high', 'medium', 'low'];
 const KINDS = ['non-owner-access', 'access-volume', 'permission', 'forwarding', 'inbox-rule', 'audit-off', 'purge', 'ediscovery'];
-const DEFAULTS = { inactive_days: 90, near_quota_pct: 90, bulk_delete_items: 100, z_threshold: 3.5, min_access: 20, baseline_days: 28, keep_days: 400, read_hours: 12, internal_only_min_sent: 5, idle_tiers: [90, 180, 365] };
+const DEFAULTS = { inactive_days: 90, near_quota_pct: 90, bulk_delete_items: 100, z_threshold: 3.5, min_access: 20, baseline_days: 28, keep_days: 400, read_hours: 12, internal_only_min_sent: 5, idle_tiers: [90, 180, 365], delegate_many: 10 };
 const MAIL_WINDOWS = [30, 90, 180], SENDER_MAX = 20000, DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
-const USAGE_TABLES = ['internal-only', 'licensed-silent', 'idle-mailboxes'];
+const USAGE_TABLES = ['internal-only', 'licensed-silent', 'idle-mailboxes'], SHARING_TABLES = ['shared-mailboxes', 'forwarding', 'delegation'];
 const LOGON = { 0: 'owner', 1: 'admin', 2: 'delegate', 3: 'transport', 4: 'system service', 6: 'delegated admin' };
 const ACCESS_OPS = /^(MailItemsAccessed|MailboxLogin|FolderBind|MessageBind|SendAs|SendOnBehalf)$/;
 const DELETE_OPS = /^(HardDelete|SoftDelete)$/;
@@ -423,6 +423,127 @@ function mailUsageFrom({ now, window, settings: st0, trace, rows, users, conceal
   return { window, coverage: cov, kpis, internal_only: io, licensed_silent: ls, idle: id };
 }
 
+/* ---------------------------------------------------------------- shared mailboxes, forwarding & delegation (pure) */
+const ADDR_RE = /^[a-z0-9._%+'-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/;
+const RIGHTS = ['FullAccess', 'SendAs', 'SendOnBehalf'];
+const EXO_HOW = 'No Exchange Online inventory has reached the SIEM. Set up Exchange Online PowerShell in IT Asset Management (HR Offboarding, Exchange Online settings): '
+  + 'an Entra ID app registration with the Office 365 Exchange Online application permission Exchange.ManageAsApp (admin consent), an Exchange role for its service principal - '
+  + 'a read-only role is enough here: "View-Only Recipients" and "View-Only Configuration" - its certificate (.pfx) on the platform server, PowerShell 7 (pwsh) and the ExchangeOnlineManagement module 3.x. '
+  + 'IT Asset Management then reads the mailboxes, permissions and forwarding daily (or Read now there) and sends them here.';
+// the inventory IT Asset Management sends (engine/exo-inventory.js there): every list bounded, every entry checked, a bad entry is a
+// 400 naming it; fields not declared are dropped
+function checkInventory(b0) {
+  const b = body(b0).oneOf('state', ['ok', 'not_configured'], { required: true }).str('at', { required: true, max: 40 }).str('by', { max: 120 }).str('how', { max: 2000 }).str('scope', { max: 40 })
+    .list('mailboxes', { max: 50000 }).list('permissions', { max: 200000 }).int('perm_read', { min: 0, max: 50000 }).int('perm_total', { min: 0, max: 50000 }).int('perm_failed', { min: 0, max: 50000 })
+    .bool('partial').bool('capped').bool('account_disabled_read').int('took_s', { min: 0, max: 100000 }).done();
+  if (Number.isNaN(Date.parse(b.at))) throw new HttpError(400, 'at must be a time');
+  const t = b0.tenant && typeof b0.tenant === 'object' ? b0.tenant : {}, e = b0.errors && typeof b0.errors === 'object' ? b0.errors : {};
+  const addr = (v, f) => { const a = lc(v); if (a && !ADDR_RE.test(a)) throw new HttpError(400, f + ' must be a mail address'); return a; };
+  const mailboxes = (b.mailboxes || []).map((m, i) => {
+    if (!m || typeof m !== 'object') throw new HttpError(400, 'mailboxes[' + i + '] must be an object');
+    const f = 'mailboxes[' + i + ']', address = addr(m.address, f + '.address'), upn = addr(m.upn, f + '.upn');
+    if (!address && !upn) throw new HttpError(400, f + ' needs an address or a upn');
+    const fwd = m.fwd && typeof m.fwd === 'object' ? { address: addr(m.fwd.address, f + '.fwd.address'), type: s(m.fwd.type, 60), raw: s(m.fwd.raw, 200) } : null;
+    return { upn, address, name: s(m.name, 200), type: s(m.type, 60), fwd_smtp: addr(m.fwd_smtp, f + '.fwd_smtp'), fwd, keep_copy: m.keep_copy === true,
+      send_on_behalf: (Array.isArray(m.send_on_behalf) ? m.send_on_behalf : []).slice(0, 50).map((x, j) => ({ address: addr(x && x.address, f + '.send_on_behalf[' + j + '].address'), raw: s(x && x.raw, 200), type: s(x && x.type, 60) })),
+      hidden: m.hidden === true, audit: m.audit !== false, created: m.created && !Number.isNaN(Date.parse(m.created)) ? iso(Date.parse(m.created)) : null, archive: s(m.archive, 40), disabled: typeof m.disabled === 'boolean' ? m.disabled : null };
+  });
+  const permissions = (b.permissions || []).map((x, i) => {
+    if (!x || typeof x !== 'object' || !['FullAccess', 'SendAs'].includes(x.right)) throw new HttpError(400, 'permissions[' + i + '].right must be FullAccess or SendAs');
+    const mbx = addr(x.mailbox, 'permissions[' + i + '].mailbox'), user = s(lc(x.user), 320);
+    if (!mbx || !user) throw new HttpError(400, 'permissions[' + i + '] needs a mailbox and a user');
+    return { mailbox: mbx, user, right: x.right };
+  });
+  const tenant = { remote_domains: Array.isArray(t.remote_domains) ? t.remote_domains.slice(0, 200).map((x) => ({ domain: s(x && x.domain, 200), auto_forward: !!(x && x.auto_forward) })) : null,
+    outbound_policies: Array.isArray(t.outbound_policies) ? t.outbound_policies.slice(0, 100).map((x) => ({ name: s(x && x.name, 200), mode: s(x && x.mode, 40), default: !!(x && x.default) })) : null };
+  const errors = {}; for (const k of ['permissions', 'tenant']) if (e[k]) errors[k] = s(e[k], 300);
+  return Object.assign(b, { mailboxes, permissions, tenant, errors });
+}
+const grantKey = (g) => g.mailbox + '|' + g.user + '|' + g.right;
+/*
+ * The three lists from the inventory and what the SIEM already reads: users = Graph users ({upn, name, enabled, lic, skus}), ad(upn) the
+ * AD snapshot, rows = the Graph mailbox report rows (size, archive, last activity), rules = inbox-rule findings from the audit log,
+ * history = [{id: day, keys}] the daily grant lists (oldest first, today's included), protectedSet = config m365.protected_accounts.
+ */
+function sharingFrom({ inv, users, ad, rows, rules, domains, protectedSet, history, now, st }) {
+  const U = new Map((users || []).map((u) => [lc(u.upn), u])), R = new Map((rows || []).map((m) => [m.upn, m]));
+  const M = new Map(); for (const m of inv.mailboxes) { if (m.address) M.set(m.address, m); if (m.upn) M.set(m.upn, m); }
+  const internal = (a) => { const d = domainOf(a); return !!d && domains.some((x) => d === x || d.endsWith('.' + x)); };
+  const cut = new Date(now - st.inactive_days * DAY).toISOString().slice(0, 10), usersRead = U.size > 0;
+  // who a delegate / target is: a Graph user (enabled or not), disabled in AD, a mailbox in the inventory, or not found at all
+  const stateOf = (who) => {
+    const a = lc(who), u = U.get(a), x = ad ? ad(a) : null, m = M.get(a);
+    if (u && u.enabled === false) return { state: 'disabled', why: 'disabled in Entra ID' };
+    if (x && x.disabled) return { state: 'disabled', why: 'disabled in Active Directory' };
+    if (u || m) return { state: 'ok', why: '' };
+    if (!ADDR_RE.test(a)) return { state: 'unresolved', why: 'not a mail address (a group or an old name) - check it in Exchange' };
+    return usersRead ? { state: 'missing', why: 'no such user or mailbox (deleted or left?)' } : { state: 'unknown', why: '' };
+  };
+  // the grants: FullAccess / SendAs read from the permissions, SendOnBehalf from the mailboxes
+  const grants = inv.permissions.map((g) => ({ mailbox: g.mailbox, user: g.user, right: g.right }));
+  for (const m of inv.mailboxes) for (const x of m.send_on_behalf) grants.push({ mailbox: m.address || m.upn, user: x.address || lc(x.raw), right: 'SendOnBehalf' });
+  const keys = new Set(grants.map(grantKey)), prior = (history || []).filter((h) => h.id < riyadhDay(Date.parse(inv.at)));
+  const prev = prior.length ? new Set(prior[prior.length - 1].keys) : null, firstSeen = new Map();
+  for (const h of history || []) for (const k of h.keys) if (!firstSeen.has(k)) firstSeen.set(k, h.id);
+  const perUser = new Map(); for (const g of grants) { const x = perUser.get(g.user) || perUser.set(g.user, new Set()).get(g.user); x.add(g.mailbox); }
+  const protectedOf = (mbx) => { const m = M.get(mbx); return protectedSet.has(mbx) || (m && (protectedSet.has(m.upn) || protectedSet.has(m.address))); };
+  const delegation = grants.map((g) => {
+    const ds = stateOf(g.user), m = M.get(g.mailbox), many = (perUser.get(g.user) || new Set()).size, flags = [], reasons = [];
+    if (ds.state === 'disabled' || ds.state === 'missing') { flags.push('orphaned'); reasons.push(g.user + ' holds ' + g.right + ' on ' + g.mailbox + ' but is ' + ds.why); }
+    if (ds.state === 'unresolved') reasons.push(ds.why);
+    if (many >= st.delegate_many) { flags.push('many'); reasons.push(g.user + ' has access to ' + many + ' mailboxes (threshold ' + st.delegate_many + ')'); }
+    if (g.right === 'SendAs' && protectedOf(g.mailbox)) { flags.push('protected-sendas'); reasons.push('SendAs on a protected (executive / VIP) mailbox: mail from ' + g.mailbox + ' can be sent by ' + g.user); }
+    const fs0 = firstSeen.get(grantKey(g)) || null;
+    if (prev && !prev.has(grantKey(g))) { flags.push('new'); reasons.push('new since the last snapshot (' + prior[prior.length - 1].id + ')'); }
+    const sev = flags.includes('protected-sendas') || flags.includes('orphaned') ? 'high' : flags.length ? 'medium' : 'low';
+    return { mailbox: g.mailbox, mailbox_name: m ? m.name : '', mailbox_type: m ? m.type : '', user: g.user, user_name: (U.get(g.user) || {}).name || '', right: g.right, delegate_state: ds.state, mailboxes_for_user: many, first_seen: fs0, flags, severity: sev, reasons };
+  }).sort((a, b) => SEV[b.severity] - SEV[a.severity] || a.mailbox.localeCompare(b.mailbox) || a.user.localeCompare(b.user));
+  const removed = prev ? [...prev].filter((k) => !keys.has(k)).map((k) => { const [mailbox, user, right] = k.split('|'); return { mailbox, user, right, last_seen: prior[prior.length - 1].id }; }) : [];
+  // shared mailboxes
+  const shared = inv.mailboxes.filter((m) => /^SharedMailbox$/i.test(m.type)).map((m) => {
+    const id = m.address || m.upn, u = U.get(m.upn) || U.get(m.address), r = R.get(m.upn) || R.get(m.address), flags = [], reasons = [];
+    const ds = delegation.filter((g) => g.mailbox === id), orphans = ds.filter((g) => g.flags.includes('orphaned'));
+    const signIn = u ? u.enabled !== false : m.disabled === false ? true : null;
+    if (signIn) { flags.push('sign-in'); reasons.push('its account can sign in - block sign-in for a shared mailbox (Microsoft 365 admin center, the user, Block sign-in)'); }
+    const lic = u ? (u.lic || 0) > 0 : null, size = r ? r.size_mb : null, arch = (r && r.has_archive) || /^active$/i.test(m.archive), needs = (size || 0) > 50 * 1024 || arch;
+    if (lic) { flags.push('licensed'); reasons.push(needs ? 'holds a licence - needed here (' + (arch ? 'archive on' : 'over 50 GB') + ')' : 'holds a licence it does not need (under 50 GB, no archive) - see the licence cross-check'); }
+    else if (needs && lic === false) { flags.push('needs-licence'); reasons.push('over 50 GB or with an archive but no licence'); }
+    if (!ds.length) { flags.push('no-delegate'); reasons.push(inv.partial ? 'no delegate read (the permission read was partial)' : 'nobody has FullAccess, SendAs or SendOnBehalf - who reads it?'); }
+    if (orphans.length) { flags.push('orphaned'); reasons.push(orphans.length + ' delegate(s) disabled or gone: ' + orphans.map((g) => g.user).slice(0, 5).join(', ')); }
+    const last = r ? lastOf(r) : null;
+    if (r && (!last || last < cut)) { flags.push('inactive'); reasons.push(last ? 'no activity since ' + String(last).slice(0, 10) : 'no activity recorded'); }
+    return { mailbox: id, name: m.name, sign_in: signIn, licensed: lic, skus: u ? (u.skus || []).slice(0, 20) : [], size_mb: size, archive: !!arch, last_activity: last, hidden: m.hidden,
+      full_access: ds.filter((g) => g.right === 'FullAccess').map((g) => g.user), send_as: ds.filter((g) => g.right === 'SendAs').map((g) => g.user), send_on_behalf: ds.filter((g) => g.right === 'SendOnBehalf').map((g) => g.user),
+      flags, severity: flags.includes('sign-in') || flags.includes('orphaned') ? 'high' : flags.length ? 'medium' : 'low', reasons };
+  }).sort((a, b) => SEV[b.severity] - SEV[a.severity] || a.mailbox.localeCompare(b.mailbox));
+  // forwarding, current state
+  const forwarding = inv.mailboxes.filter((m) => m.fwd_smtp || m.fwd).map((m) => {
+    const target = m.fwd_smtp || (m.fwd && m.fwd.address) || '', how = m.fwd_smtp ? 'ForwardingSmtpAddress' : 'ForwardingAddress', flags = [], reasons = [];
+    const ext = !!target && !internal(target), gone = m.fwd && !m.fwd_smtp && (/^not-found$/i.test(m.fwd.type) || !m.fwd.address);
+    if (ext) { flags.push('external'); reasons.push('forwards outside the company to ' + target); }
+    if (gone) { flags.push('no-recipient'); reasons.push('forwards to a recipient that does not exist (' + (m.fwd.raw || '?') + ')'); }
+    else if (target && !ext) { const ts = stateOf(target); if (ts.state === 'disabled') { flags.push('disabled-target'); reasons.push('forwards to ' + target + ', ' + ts.why); } }
+    reasons.push(m.keep_copy ? 'a copy stays in the mailbox' : 'no copy kept in the mailbox (the owner may not see the mail)');
+    return { mailbox: m.address || m.upn, name: m.name, type: m.type, target: target || (m.fwd && m.fwd.raw) || '', how, external: ext, keep_copy: m.keep_copy, flags,
+      severity: ext ? 'high' : flags.length ? 'medium' : 'low', reasons };
+  }).sort((a, b) => SEV[b.severity] - SEV[a.severity] || a.mailbox.localeCompare(b.mailbox));
+  // the tenant-wide answer to "is forwarding outside allowed at all?"
+  const T = inv.tenant || {}, star = (T.remote_domains || []).find((d) => d.domain === '*'), pol = (T.outbound_policies || []).find((p) => p.default) || (T.outbound_policies || [])[0];
+  const policy = !T.remote_domains && !T.outbound_policies ? { read: false, note: 'The tenant forwarding policy was not read (the Exchange role needs "View-Only Configuration").' }
+    : { read: true, remote_default_auto_forward: star ? star.auto_forward : null, outbound_mode: pol ? pol.mode : null, policies: T.outbound_policies, remote_domains: T.remote_domains,
+      note: pol && /^off$/i.test(pol.mode) ? 'Automatic external forwarding is OFF in the outbound spam filter policy: external forwarding set on a mailbox is blocked at send time (still a sign of intent).'
+        : pol && /^on$/i.test(pol.mode) ? 'Automatic external forwarding is ON in the outbound spam filter policy: forwarding outside the company is delivered.'
+          : pol ? 'Outbound spam filter policy: AutoForwardingMode ' + pol.mode + ' (Automatic means Microsoft blocks automatic external forwarding by default).' : null };
+  const ruleFwd = (rules || []).filter((f) => f.kind === 'inbox-rule' && f.detail && Array.isArray(f.detail.to) && f.detail.to.length)
+    .map((f) => ({ mailbox: f.mailbox, actor: f.actor, to: f.detail.to, external: f.detail.external || [], rule: f.detail.rule || null, last: f.last, severity: f.severity, source: 'seen in the audit log' }));
+  const kpis = { shared: shared.length, shared_sign_in: shared.filter((x) => x.flags.includes('sign-in')).length, shared_licensed: shared.filter((x) => x.flags.includes('licensed')).length,
+    shared_no_delegate: shared.filter((x) => x.flags.includes('no-delegate')).length, shared_inactive: shared.filter((x) => x.flags.includes('inactive')).length,
+    forwarding: forwarding.length, forwarding_external: forwarding.filter((x) => x.external).length, forwarding_bad_target: forwarding.filter((x) => x.flags.includes('no-recipient') || x.flags.includes('disabled-target')).length,
+    rule_forwarding: ruleFwd.length, grants: delegation.length, orphaned: delegation.filter((g) => g.flags.includes('orphaned')).length, many: new Set(delegation.filter((g) => g.flags.includes('many')).map((g) => g.user)).size,
+    protected_sendas: delegation.filter((g) => g.flags.includes('protected-sendas')).length, new_grants: prev ? delegation.filter((g) => g.flags.includes('new')).length : null, removed_grants: prev ? removed.length : null };
+  return { kpis, shared, forwarding, rule_forwarding: ruleFwd, policy, delegation, removed, compared_with: prior.length ? prior[prior.length - 1].id : null };
+}
+
 /* ---------------------------------------------------------------- CSV (export) */
 // a cell that starts with = + - @ (or a tab / CR) is prefixed with ' so a spreadsheet never runs it as a formula
 const cell = (v) => { let x = v == null ? '' : Array.isArray(v) ? v.join('; ') : typeof v === 'object' ? JSON.stringify(v) : String(v); if (/^[=+\-@\t\r]/.test(x)) x = "'" + x; return /[",\r\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
@@ -437,6 +558,7 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
   const internal = () => ((cfg.m365 || {}).internal_domains || []).concat(ZYB_ORG.domain ? [ZYB_ORG.domain] : []);
   const cache = new Map(); let running = null;
   const db = dbName || ((cfg.clickhouse || {}).database) || 'siem';
+  const exoC = state.collection('m365aud_exo'), grantsC = state.collection('m365aud_grants');
   // the message-trace aggregation is shared for 5 minutes (mail volume moves slowly) and by callers arriving at the same moment
   const traceMemo = createMemo({ ttl: 300000, max: 50, now });
 
@@ -614,6 +736,49 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
     return out;
   }
 
+  // ---- shared mailboxes, forwarding & delegation (the inventory IT Asset Management reads from Exchange Online)
+  function receiveInventory(b0) {
+    const b = checkInventory(b0), t = now();
+    if (b.state !== 'ok') { exoC.put(Object.assign({}, exoC.get('cur') || {}, { id: 'cur', status: { state: b.state, at: b.at, how: b.how ? s(b.how, 2000) : null, received: iso(t) } })); return { stored: false, state: b.state }; }
+    exoC.put({ id: 'cur', inv: b, received: iso(t), status: { state: 'ok', at: b.at, received: iso(t) } });
+    // the day's grant list: "new since yesterday" and "removed" from one snapshot to the next (changes outside the audit window too)
+    const g = b.permissions.map(grantKey); for (const m of b.mailboxes) for (const x of m.send_on_behalf) g.push(grantKey({ mailbox: m.address || m.upn, user: x.address || lc(x.raw), right: 'SendOnBehalf' }));
+    grantsC.put({ id: riyadhDay(Date.parse(b.at)), keys: [...new Set(g)], at: b.at });
+    const keep = riyadhDay(t - 120 * DAY); for (const d of grantsC.all()) if (d.id < keep) grantsC.remove(d.id);
+    return { stored: true, mailboxes: b.mailboxes.length, grants: g.length };
+  }
+  async function sharing(role) {
+    const st = settings(), named = (RANK[role] || 0) >= RANK.operator, cur = exoC.get('cur');
+    const base = { named, note: 'Indicators for a person to review, not proof: a delegate may be expected, a forward may be agreed. Nothing is changed here - remove access or forwarding through HR Offboarding (clear forwarding) or the Microsoft 365 mail administration proposals (four-eyes).' + (named ? '' : ' Names are shown to operators and above (PDPL); every view of them is recorded.'),
+      links: { offboarding: 'hr-offboarding.html', mail_admin: 'm365-mail-admin.html', licences: 'm365-licences.html' }, settings: { delegate_many: st.delegate_many, inactive_days: st.inactive_days } };
+    if (!cur || !cur.inv) {
+      const sx = cur && cur.status;
+      return Object.assign(base, { state: sx && sx.state === 'not_configured' ? 'not_configured' : 'not_received', how: sx && sx.how ? sx.how : EXO_HOW, last_report: sx ? sx.at : null });
+    }
+    const inv = cur.inv, gu = graphUsers(), snap = snapC.get('cur');
+    const dm = mailDomainsOf({ configured: (cfg.m365 || {}).internal_domains, brand: brandDomain === undefined ? ZYB_ORG.domain : brandDomain, users: gu.users });
+    const adLook = identity && typeof identity.lookup === 'function' && identity.size && identity.size() ? (upn) => identity.lookup(upn, '') : null;
+    let rules = [], rulesNote = null;
+    try { rules = (await mailbox(30)).findings; } catch (e) { rulesNote = 'Inbox-rule forwarding from the audit log is not available: ' + s(e.message, 200); L.every('m365aud-rules', 600000, 'warn', 'm365 audit: inbox-rule findings not read for the sharing view', { err: s(e.message, 200) }); }
+    const prot = new Set((((cfg.m365 || {}).protected_accounts) || []).map(lc).filter((x) => ADDR_RE.test(x)));
+    const r = sharingFrom({ inv, users: gu.users, ad: adLook, rows: snap && !snap.concealed ? snap.rows : [], rules, domains: dm.domains, protectedSet: prot,
+      history: grantsC.all().sort((a, b) => a.id.localeCompare(b.id)), now: now(), st });
+    const notes = [];
+    if (inv.partial) notes.push(inv.perm_read + ' of ' + inv.perm_total + ' mailboxes\' permissions read (the read stops at its time limit) - delegates of the rest are not listed.');
+    if (inv.capped) notes.push('The mailbox read stopped at its size limit: not every mailbox is listed.');
+    if (inv.scope !== 'all') notes.push('Permissions are read for shared mailboxes and mailboxes that forward; an administrator can widen this to every mailbox in IT Asset Management (perm_scope all).');
+    if (!gu.ok) notes.push('Microsoft Graph users are not read, so sign-in, licences and disabled delegates cannot be checked: ' + gu.reason);
+    if (!adLook) notes.push('Without the Active Directory snapshot, accounts disabled only on-premises are not seen. ' + HOW.ad);
+    if (!prot.size) notes.push('No protected (executive / VIP) accounts are set: add m365.protected_accounts to flag SendAs on them.');
+    if (inv.errors && inv.errors.permissions) notes.push('Permissions not read: ' + inv.errors.permissions);
+    if (rulesNote) notes.push(rulesNote);
+    if (dm.source !== 'configured') notes.push('m365.internal_domains is not set: internal / external forwarding is judged by ' + dm.domains.join(', ') + '.');
+    const out = Object.assign(base, { state: 'ok', at: inv.at, received: cur.received, scope: inv.scope, perm_read: inv.perm_read, perm_total: inv.perm_total, partial: !!inv.partial, mailboxes: inv.mailboxes.length,
+      kpis: r.kpis, policy: r.policy, compared_with: r.compared_with, notes, domains: dm.domains, protected_set: prot.size > 0 });
+    if (named) Object.assign(out, { shared: r.shared, forwarding: r.forwarding, rule_forwarding: r.rule_forwarding, delegation: r.delegation, removed: r.removed });
+    return out;
+  }
+
   // ---- licence and AD cross-checks
   function adSummary() {
     if (!identity || typeof identity.size !== 'function' || !identity.size()) return { state: 'not_synced', how: HOW.ad };
@@ -652,6 +817,17 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
       return { rows: v.mailboxes.length, filename: 'email-use-' + q.period + 'd.csv', csv: toCsv(['Mailbox', 'Name', 'Type', 'Department', 'Sent', 'Received', 'Read', 'Size MB', 'Prohibit-send quota MB', 'Used %', 'Quota state', 'Archive', 'Last activity', 'Licensed', 'Inactive', 'Growth 30 d MB'],
         v.mailboxes.map((m) => [m.upn, m.name, m.type, m.dept, m.sent, m.received, m.read, m.size_mb, m.quota_mb, m.used_pct, m.quota_state, m.has_archive ? 'yes' : 'no', m.last_activity, m.licensed == null ? '' : m.licensed ? 'yes' : 'no', m.inactive ? 'yes' : 'no', m.growth30_mb])) };
     }
+    if (SHARING_TABLES.includes(q.table)) {
+      const v = await sharing('admin');
+      if (v.state !== 'ok') throw new HttpError(409, 'nothing to export: ' + v.how);
+      if (q.table === 'shared-mailboxes') return { rows: v.shared.length, filename: 'shared-mailboxes.csv', csv: toCsv(['Mailbox', 'Name', 'Severity', 'Flags', 'Can sign in', 'Licensed', 'Licences', 'Size MB', 'Archive', 'Last activity', 'FullAccess', 'SendAs', 'SendOnBehalf', 'Why'],
+        v.shared.map((x) => [x.mailbox, x.name, x.severity, x.flags, x.sign_in == null ? '' : x.sign_in ? 'yes' : 'no', x.licensed == null ? '' : x.licensed ? 'yes' : 'no', x.skus, x.size_mb, x.archive ? 'yes' : 'no', x.last_activity, x.full_access, x.send_as, x.send_on_behalf, x.reasons])) };
+      if (q.table === 'forwarding') return { rows: v.forwarding.length + v.rule_forwarding.length, filename: 'mailbox-forwarding.csv', csv: toCsv(['Mailbox', 'Name', 'Severity', 'Source', 'Forwards to', 'External', 'Keeps a copy', 'Why'],
+        v.forwarding.map((x) => [x.mailbox, x.name, x.severity, x.how, x.target, x.external ? 'yes' : 'no', x.keep_copy ? 'yes' : 'no', x.reasons])
+          .concat(v.rule_forwarding.map((x) => [x.mailbox, '', x.severity, 'inbox rule (seen in the audit log)', x.to, x.external.length ? 'yes' : 'no', '', x.rule ? 'rule ' + x.rule : '']))) };
+      return { rows: v.delegation.length, filename: 'mailbox-delegation.csv', csv: toCsv(['Mailbox', 'Mailbox type', 'Delegate', 'Right', 'Delegate state', 'Mailboxes this delegate can open', 'First seen', 'Severity', 'Flags', 'Why'],
+        v.delegation.map((x) => [x.mailbox, x.mailbox_type, x.user, x.right, x.delegate_state, x.mailboxes_for_user, x.first_seen, x.severity, x.flags, x.reasons])) };
+    }
     if (USAGE_TABLES.includes(q.table)) {
       const v = await mailUsage('admin', q.window), w = q.window + 'd';
       if (q.table === 'internal-only') {
@@ -677,20 +853,20 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
   function putSettings(b0) {
     const b = body(b0).int('inactive_days', { min: 14, max: 365 }).int('near_quota_pct', { min: 50, max: 99 }).int('bulk_delete_items', { min: 10, max: 100000 })
       .num('z_threshold', { min: 2, max: 10 }).int('min_access', { min: 1, max: 100000 }).int('keep_days', { min: 30, max: 1095 }).int('read_hours', { min: 6, max: 48 })
-      .int('internal_only_min_sent', { min: 1, max: 10000 }).list('idle_tiers', { required: false, max: 4 })
+      .int('internal_only_min_sent', { min: 1, max: 10000 }).int('delegate_many', { min: 2, max: 1000 }).list('idle_tiers', { required: false, max: 4 })
       .rule((o) => { if (o.idle_tiers === undefined) return null; const t = o.idle_tiers;
         if (!t.length || !t.every((x) => Number.isInteger(x) && x >= 30 && x <= 1095)) return 'idle_tiers must be 1 to 4 whole numbers of days, each 30-1095';
         for (let i = 1; i < t.length; i++) if (t[i] <= t[i - 1]) return 'idle_tiers must be in ascending order with no repeats';
         return null; }).done();
-    if (!Object.keys(b).length) throw new HttpError(400, 'nothing to change: send inactive_days, near_quota_pct, bulk_delete_items, z_threshold, min_access, keep_days, read_hours, internal_only_min_sent or idle_tiers');
+    if (!Object.keys(b).length) throw new HttpError(400, 'nothing to change: send inactive_days, near_quota_pct, bulk_delete_items, z_threshold, min_access, keep_days, read_hours, internal_only_min_sent, idle_tiers or delegate_many');
     const v = Object.assign({}, (conf.get('s') || {}).v || {}, b); conf.put({ id: 's', v, at: iso(now()) }); cache.clear(); traceMemo.clear();
     return { changed: Object.keys(b), values: settings() };
   }
   function status() {
     const snap = snapC.get('cur'), gs = graph && typeof graph.status === 'function' ? graph.status() : null;
     return { mailbox: collectorState(), email_use: { connected: !!(gs && gs.ready !== false), at: snap ? snap.at || null : null, concealed: !!(snap && snap.concealed), errors: snap ? snap.errors || {} : {}, how: gs && gs.ready !== false ? null : HOW.graph },
-      licence: { users: graphUsers().ok }, mail_trace: traceCollector(), ad: { synced: !!(identity && identity.size && identity.size()) }, settings: settings(), ai: aiStatus(),
-      permissions: ['Office 365 Management APIs: ActivityFeed.Read (unified audit log: Audit.Exchange, Audit.General)', 'Microsoft Graph: Reports.Read.All (mailbox usage, email activity)', 'Microsoft Graph: ExchangeMessageTrace.Read.All (message trace - who mails only internal addresses)', 'Microsoft Graph: User.Read.All, Organization.Read.All or LicenseManagement.Read.All (licences)', 'Microsoft Graph: AuditLog.Read.All (last sign-in; Entra ID P1)', 'Microsoft Graph: Directory.Read.All may replace User.Read.All + Organization.Read.All'] };
+      licence: { users: graphUsers().ok }, mail_trace: traceCollector(), exchange_inventory: (exoC.get('cur') || {}).status || { state: 'not_received' }, ad: { synced: !!(identity && identity.size && identity.size()) }, settings: settings(), ai: aiStatus(),
+      permissions: ['Office 365 Management APIs: ActivityFeed.Read (unified audit log: Audit.Exchange, Audit.General)', 'Microsoft Graph: Reports.Read.All (mailbox usage, email activity)', 'Microsoft Graph: ExchangeMessageTrace.Read.All (message trace - who mails only internal addresses)', 'Exchange Online PowerShell (IT Asset Management): Exchange.ManageAsApp with a read-only role - View-Only Recipients + View-Only Configuration (shared mailboxes, forwarding, delegation)', 'Microsoft Graph: User.Read.All, Organization.Read.All or LicenseManagement.Read.All (licences)', 'Microsoft Graph: AuditLog.Read.All (last sign-in; Entra ID P1)', 'Microsoft Graph: Directory.Read.All may replace User.Read.All + Organization.Read.All'] };
   }
 
   // ---- "Ask about the audit": read-only tools filtered by role, every call through util/ai-guard.js
@@ -759,7 +935,7 @@ function createM365Audit({ state, graph, search, identity, config, log, now: now
 
   const lastAt = () => { const x = snapC.get('cur'); const t = x && Date.parse(x.at || ''); return Number.isFinite(t) ? t : null; };
   async function tick() { const gs = graph && typeof graph.status === 'function' ? graph.status() : null; if (!gs || gs.ready === false) return; await read('system:m365-audit'); }
-  return { status, mailbox, mailboxView, emailUse, mailUsage, read, licence, adSummary, exportTable, putSettings, settings, ask, aiStatus, toolsFor, tick, lastAt };
+  return { status, mailbox, mailboxView, emailUse, mailUsage, receiveInventory, sharing, read, licence, adSummary, exportTable, putSettings, settings, ask, aiStatus, toolsFor, tick, lastAt };
 }
 
 /* ---------------------------------------------------------------- routes */
@@ -800,8 +976,19 @@ function register(api, deps) {
     if (r.named) audit(ctx, 'm365audit.mail-usage.view', 'mail-usage', { window: r.window, internal_only: (r.internal_only.rows || []).length, licensed_silent: (r.licensed_silent.rows || []).length, idle: (r.idle.rows || []).length });
     return r;
   }));
+  // IT Asset Management sends the Exchange Online inventory (engine/exo-inventory.js there) - only its own service identity
+  api.route('POST', `${P}/m365-audit/exo-inventory`, wrap(deps, 'admin', (ctx) => {
+    if (String(ctx.user || '') !== 'system:itam-exo-inventory') throw new HttpError(403, 'only IT Asset Management (Exchange Online inventory) sends this');
+    const r = X.receiveInventory(ctx.body); audit(ctx, 'm365audit.exo-inventory.received', 'exchange-online', r); return r;
+  }), { maxBody: 64 * 1048576 });
+  api.route('GET', `${P}/m365-audit/sharing`, wrap(deps, null, async (ctx) => {
+    body(ctx.query || {}).done();
+    const r = await X.sharing(role(ctx));
+    if (r.named && r.state === 'ok') audit(ctx, 'm365audit.sharing.view', 'sharing', { shared: r.shared.length, forwarding: r.forwarding.length, grants: r.delegation.length });
+    return r;
+  }));
   api.route('GET', `${P}/m365-audit/export`, wrap(deps, 'operator', async (ctx) => {
-    const q = body(ctx.query || {}).oneOf('table', ['mailbox-findings', 'mailbox-baseline', 'email-use', 'licence-checks'].concat(USAGE_TABLES), { required: true }).oneOf('days', ['7', '30'], { def: '7' }).oneOf('period', ['7', '30', '90'], { def: '30' })
+    const q = body(ctx.query || {}).oneOf('table', ['mailbox-findings', 'mailbox-baseline', 'email-use', 'licence-checks'].concat(USAGE_TABLES, SHARING_TABLES), { required: true }).oneOf('days', ['7', '30'], { def: '7' }).oneOf('period', ['7', '30', '90'], { def: '30' })
       .oneOf('window', MAIL_WINDOWS.map(String), { def: '90' }).done();
     const r = await X.exportTable({ table: q.table, days: Number(q.days), period: Number(q.period), window: Number(q.window) });
     audit(ctx, 'm365audit.export', q.table, { rows: r.rows, days: q.table.startsWith('mailbox') ? Number(q.days) : undefined, period: q.table === 'email-use' ? Number(q.period) : undefined, window: USAGE_TABLES.includes(q.table) ? Number(q.window) : undefined });
@@ -825,4 +1012,4 @@ function register(api, deps) {
   loop(first);
 }
 
-module.exports = { register, createM365Audit, analyseMailbox, emailUseFrom, licenceChecks, mailUsageFrom, mailDomainsOf, overlapsOf, quotaState, toCsv, REPORT_PATHS, KINDS, DEFAULTS, CONCEAL_HOW, HOW, SENDER_MAX };
+module.exports = { register, createM365Audit, analyseMailbox, emailUseFrom, licenceChecks, mailUsageFrom, mailDomainsOf, sharingFrom, checkInventory, EXO_HOW, overlapsOf, quotaState, toCsv, REPORT_PATHS, KINDS, DEFAULTS, CONCEAL_HOW, HOW, SENDER_MAX };

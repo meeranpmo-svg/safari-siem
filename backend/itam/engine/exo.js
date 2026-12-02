@@ -17,8 +17,14 @@ const { createSealer } = require('./discovery/vault');
  * SharePoint Online (the leaver's OneDrive given to the manager) runs engine/exo/spo-run.ps1 with PnP.PowerShell and the SAME
  * app and certificate; it is on when spo_admin_url (https://<tenant>-admin.sharepoint.com) is set.
  *   POST /offboarding/exo/test     admin     sign in and read the organisation name (read-only)                             audited
+ * READ-ONLY inventory operations for the Microsoft 365 & AD Audit (engine/exo-inventory.js): inv-mailboxes {max}, inv-permissions
+ * {identities[], seconds} and inv-tenant {} - Get-* cmdlets only; a read-only Exchange role ("View-Only Recipients" plus
+ * "View-Only Configuration") is enough for them. Their answer may be up to 32 MB and take as long as their own deadline.
  */
-const OPS = ['test', 'get-mailbox', 'convert-shared', 'add-fullaccess', 'set-autoreply', 'get-forwarding', 'clear-forwarding', 'disable-inbox-rule'];
+const OPS = ['test', 'get-mailbox', 'convert-shared', 'add-fullaccess', 'set-autoreply', 'get-forwarding', 'clear-forwarding', 'disable-inbox-rule', 'inv-mailboxes', 'inv-permissions', 'inv-tenant'];
+// READ-ONLY inventory operations (engine/exo-inventory.js): Get-* cmdlets only, no identity; bounded size and run time
+const INV_OPS = ['inv-mailboxes', 'inv-permissions', 'inv-tenant'];
+const INV_MAX_MAILBOXES = 50000, INV_MAX_IDENTITIES = 20000;
 const SPO_OPS = ['spo-test', 'get-onedrive', 'add-site-admin', 'remove-site-admin'];
 const ONEDRIVE = /^https:\/\/[a-z0-9-]{1,63}-my\.sharepoint\.com\/personal\/[A-Za-z0-9_]{1,200}\/?$/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,7 +59,7 @@ function createExo(app, opts = {}) {
     return { enabled: !!c.enabled, ready: enabled(), organization: c.organization || '', app_id: c.app_id || '', cert_path: c.cert_path || '', cert_password_set: !!c.pass_enc, pwsh: c.pwsh, spo_admin_url: c.spo_admin_url || '', onedrive_days: onedriveDays(), sharepoint_ready: spoEnabled(),
       autoreply_template: c.autoreply_template, last_test: c.last_test || null, updated_by: c.updated_by || null, updated_at: c.updated_at || null,
       vault: sealer.available() ? 'available' : 'unavailable: ' + sealer.unavailableReason(),
-      requirements: 'PowerShell 7 (pwsh) and the ExchangeOnlineManagement module (3.x) on the platform server; an app registration with Exchange.ManageAsApp and an Exchange role allowing Get-EXOMailbox, Set-Mailbox, Add-MailboxPermission, Set-MailboxAutoReplyConfiguration, Get-InboxRule, Disable-InboxRule and Get-AcceptedDomain; its certificate as a .pfx on the server. OneDrive for leavers: the PnP.PowerShell module (2.x, PowerShell 7.4) and the SharePoint application permission Sites.FullControl.All on the same app' };
+      requirements: 'PowerShell 7 (pwsh) and the ExchangeOnlineManagement module (3.x) on the platform server; an app registration with Exchange.ManageAsApp and an Exchange role allowing Get-EXOMailbox, Set-Mailbox, Add-MailboxPermission, Set-MailboxAutoReplyConfiguration, Get-InboxRule, Disable-InboxRule and Get-AcceptedDomain; its certificate as a .pfx on the server. The Exchange Online inventory for the Microsoft 365 & AD Audit reads only (Get-* cmdlets): a read-only role (View-Only Recipients + View-Only Configuration) is enough for it. OneDrive for leavers: the PnP.PowerShell module (2.x, PowerShell 7.4) and the SharePoint application permission Sites.FullControl.All on the same app' };
   }
   function configure(input, who) {
     if (/^(duty|system|core|ai|svc|service|agent|bot)[:._-]/i.test(String(who.user || ''))) throw httpErr(403, 'a service or AI identity cannot change these settings');
@@ -82,7 +88,14 @@ function createExo(app, opts = {}) {
     const p = params || {};
     if (spo && !cfg().spo_admin_url) return Promise.resolve({ ok: false, error: 'SharePoint is not set up - add the SharePoint admin address in Exchange Online settings' });
     if ((op === 'add-site-admin' || op === 'remove-site-admin') && (!ONEDRIVE.test(String(p.site || '')) || !ADDR.test(String(p.user || '')))) return Promise.resolve({ ok: false, error: 'site must be a OneDrive address and user a user address' });
-    if (!spo && op !== 'test' && !ADDR.test(String(p.identity || ''))) return Promise.resolve({ ok: false, error: 'identity must be a mailbox address' });
+    const inv = INV_OPS.includes(op);
+    if (op === 'inv-mailboxes' && !(Number.isInteger(p.max) && p.max >= 1 && p.max <= INV_MAX_MAILBOXES)) return Promise.resolve({ ok: false, error: 'max must be a whole number 1-' + INV_MAX_MAILBOXES });
+    if (op === 'inv-permissions') {
+      if (!Array.isArray(p.identities) || p.identities.length > INV_MAX_IDENTITIES || !p.identities.every((x) => ADDR.test(String(x)))) return Promise.resolve({ ok: false, error: 'identities must be a list of at most ' + INV_MAX_IDENTITIES + ' mailbox addresses' });
+      if (!(Number.isInteger(p.seconds) && p.seconds >= 30 && p.seconds <= 1800)) return Promise.resolve({ ok: false, error: 'seconds must be a whole number 30-1800' });
+    }
+    if (inv && Object.keys(p).some((k) => !({ 'inv-mailboxes': ['max'], 'inv-permissions': ['identities', 'seconds'], 'inv-tenant': [] }[op]).includes(k))) return Promise.resolve({ ok: false, error: 'unexpected parameter for ' + op });
+    if (!spo && !inv && op !== 'test' && !ADDR.test(String(p.identity || ''))) return Promise.resolve({ ok: false, error: 'identity must be a mailbox address' });
     if (op === 'get-onedrive' && !ADDR.test(String(p.identity || ''))) return Promise.resolve({ ok: false, error: 'identity must be a user address' });
     if (op === 'add-fullaccess' && !ADDR.test(String(p.user || ''))) return Promise.resolve({ ok: false, error: 'user must be a mailbox address' });
     if (op === 'disable-inbox-rule' && !/^\d{1,20}$/.test(String(p.rule || ''))) return Promise.resolve({ ok: false, error: 'rule must be the inbox rule id (digits)' });
@@ -98,9 +111,11 @@ function createExo(app, opts = {}) {
       let child;
       try { child = spawn(c.pwsh, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'exo', spo ? 'spo-run.ps1' : 'exo-run.ps1')], { stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch (e) { return fin({ ok: false, error: 'PowerShell 7 could not be started (' + c.pwsh + '): ' + e.code }); }
-      const t = setTimeout(() => { child.kill('SIGKILL'); fin({ ok: false, error: 'Exchange Online did not answer within 3 minutes' }); }, opts.timeoutMs || 180000);
+      // an inventory read may take as long as its own deadline plus sign-in; everything else 3 minutes
+      const limitMs = opts.timeoutMs || (inv ? ((p.seconds || 600) + 300) * 1000 : 180000), cap = inv ? 32 * 1048576 : 65536;
+      const t = setTimeout(() => { child.kill('SIGKILL'); fin({ ok: false, error: 'Exchange Online did not answer within ' + Math.round(limitMs / 60000) + ' minutes' }); }, limitMs);
       child.on('error', (e) => { clearTimeout(t); fin({ ok: false, error: e.code === 'ENOENT' ? 'PowerShell 7 (pwsh) is not installed on the platform server' : 'PowerShell could not be started: ' + e.code }); });
-      child.stdout.on('data', (d) => { out += d; if (out.length > 65536) child.kill('SIGKILL'); });
+      child.stdout.on('data', (d) => { out += d; if (out.length > cap) { child.kill('SIGKILL'); fin({ ok: false, error: 'the Exchange Online answer was larger than ' + Math.round(cap / 1048576 * 10) / 10 + ' MB' }); } });
       child.stderr.on('data', (d) => { err += d; if (err.length > 8192) err = err.slice(-8192); });
       child.on('close', () => {
         clearTimeout(t);
@@ -129,4 +144,4 @@ function registerExoRoutes(srv, app, X) {
   srv.route('POST', '/offboarding/exo/test', (ctx) => { ctx.need('admin'); body(ctx.body).done(); if (/^(duty|system|core|ai|svc|service|agent|bot)[:._-]/i.test(String(ctx.who.user || ''))) throw httpErr(403, 'a person does this'); return X.test(ctx.who); });
 }
 
-module.exports = { createExo, registerExoRoutes, trustedProgram, OPS, SPO_OPS, ONEDRIVE };
+module.exports = { createExo, registerExoRoutes, trustedProgram, OPS, SPO_OPS, INV_OPS, INV_MAX_MAILBOXES, INV_MAX_IDENTITIES, ONEDRIVE };

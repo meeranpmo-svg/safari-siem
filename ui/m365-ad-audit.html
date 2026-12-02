@@ -6,7 +6,9 @@
      unified audit log (non-owner access with its explainable baseline, permissions, forwarding, inbox rules, auditing off, purges,
      eDiscovery), email use per mailbox (Graph reports) and the mailbox usage audit (/m365-audit/mail-usage: senders who mail only
      internal addresses from the message trace, licensed mailboxes that send nothing, mailboxes idle 90 / 180 / 365+ days or never
-     used). READ-ONLY. Names for operators and above, every named read audited by the
+     used) and "Shared mailboxes, forwarding & delegation" (/m365-audit/sharing: the current state IT Asset Management reads from
+     Exchange Online PowerShell - shared mailboxes and their delegates, forwarding, every FullAccess / SendAs / SendOnBehalf grant,
+     new and removed since the last snapshot). READ-ONLY: changes go through HR Offboarding and the mail administration proposals. Names for operators and above, every named read audited by the
      engine; viewers see counts. CSV export for operators (audited). "Ask about the audit" for operators (read-only AI). -->
 <style>
 .mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-go]{cursor:pointer}.k .t[data-go]:hover{outline:2px solid rgba(88,166,255,.55)}
@@ -27,7 +29,7 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
 <div id="err"></div>
 <div id="main" hidden>
  <div class="k" id="kp"></div>
- <div class="tabs" id="tabs" role="tablist"><button type="button" data-tab="lic" class="on">Licence audit</button><button type="button" data-tab="ad">Active Directory audit</button><button type="button" data-tab="mbx">Mailbox audit</button><button type="button" data-tab="use">Email use by mailbox</button><button type="button" data-tab="usage">Mailbox usage audit</button></div>
+ <div class="tabs" id="tabs" role="tablist"><button type="button" data-tab="lic" class="on">Licence audit</button><button type="button" data-tab="ad">Active Directory audit</button><button type="button" data-tab="mbx">Mailbox audit</button><button type="button" data-tab="use">Email use by mailbox</button><button type="button" data-tab="usage">Mailbox usage audit</button><button type="button" data-tab="share">Shared mailboxes, forwarding &amp; delegation</button></div>
  <div id="pane"></div>
  <section class="card" id="askc" hidden><h2>Ask about the audit <span class="c">AI · read-only</span></h2><textarea id="q" aria-label="Question" placeholder="Who opened someone else's mailbox this week? Which mailboxes still hold a licence but are not used?"></textarea>
   <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Read-only tools over the four audits; it cannot change, approve or forward anything.</span></div><div id="ans"></div></section>
@@ -39,7 +41,7 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
 (function () {
   'use strict';
   var $ = function (i) { return document.getElementById(i); }, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
-  var S = null, MB = null, EU = null, LC = null, IT = null, US = null, TAB = 'lic', F = { days: '7', kind: '', severity: '', period: '30', use: '', q: '', check: 'disabled_entra', win: '90', idle: '' };
+  var S = null, MB = null, EU = null, LC = null, IT = null, US = null, SH = null, TAB = 'lic', F = { days: '7', kind: '', severity: '', period: '30', use: '', q: '', check: 'disabled_entra', win: '90', idle: '', dlg: '' };
   var KIND = { 'non-owner-access': 'Non-owner access', 'access-volume': 'Unusual access volume', permission: 'Permission change', forwarding: 'Forwarding', 'inbox-rule': 'Inbox rule', 'audit-off': 'Auditing off', purge: 'Purge / bulk delete', ediscovery: 'eDiscovery' };
   var CHECK = { disabled_entra: 'Licensed, disabled in Entra ID', disabled_ad: 'Licensed, disabled in AD', no_signin: 'Licensed, no sign-in', shared_licensed: 'Shared mailbox with a licence', overlap: 'Overlapping plans' };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -201,9 +203,44 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
     h += card('Not used for a long time', 'idle ' + T.join(' / ') + '+ days or never used · Microsoft Graph mailbox report · licensed ones highlighted', (id.rows ? '<div class="flt">' + expBtn('idle-mailboxes') + '<span class="sm mut">Licensed rows are money: <a href="m365-licences.html">open the licence audit</a> to reclaim.</span></div>' : '') + '<div class="tw" id="u-idle">' + b3 + '</div>');
     return h;
   }
+  /* ---- Shared mailboxes, forwarding & delegation */
+  var FLAG = { 'sign-in': ['can sign in', 'bad'], licensed: ['licensed', 'warn'], 'needs-licence': ['needs a licence', 'warn'], 'no-delegate': ['no delegate', 'warn'], orphaned: ['delegate disabled / gone', 'bad'], inactive: ['inactive', 'warn'],
+    external: ['EXTERNAL', 'bad'], 'no-recipient': ['no such recipient', 'warn'], 'disabled-target': ['to a disabled account', 'warn'], many: ['many mailboxes', 'warn'], 'protected-sendas': ['SendAs on a VIP', 'bad'], 'new': ['new', 'info'] };
+  function flags(L) { return (L || []).map(function (f) { var x = FLAG[f] || [f, '']; return pill(x[0], x[1]); }).join(''); }
+  function names(L) { return L && L.length ? esc(L.join(', ')) : '<span class="mut">–</span>'; }
+  function why(L) { return '<ul class="why">' + (L || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>'; }
+  function paneShare() {
+    if (!SH || SH._err) return card('Shared mailboxes, forwarding & delegation', '', failed(SH) || '<div class="empty">Loading…</div>');
+    var r = SH, h = '<p class="note"><b>Indicators for a person to review, not proof.</b> ' + esc(r.note) + ' <a href="' + esc(r.links.offboarding) + '">HR Offboarding</a> · <a href="' + esc(r.links.mail_admin) + '">Microsoft 365 mail administration</a></p>';
+    if (r.state !== 'ok') return h + card('Shared mailboxes, forwarding & delegation', r.state === 'not_configured' ? 'Exchange Online PowerShell is not set up' : 'no inventory yet', '<div class="empty" id="sh-empty">' + esc(r.how) + '</div>');
+    var k = r.kpis;
+    (r.notes || []).forEach(function (n) { h += '<p class="note info">' + esc(n) + '</p>'; });
+    h += '<div class="k">' + tile('Shared mailboxes', num(k.shared), num(k.shared_no_delegate) + ' with no delegate') + tile('Shared, can sign in', num(k.shared_sign_in), 'sign-in should be blocked', k.shared_sign_in ? 'bad' : 'ok')
+      + tile('Shared, licensed', num(k.shared_licensed), 'see the licence cross-check', k.shared_licensed ? 'warn' : '', 'lic:check:shared_licensed') + tile('Forwarding', num(k.forwarding), num(k.forwarding_external) + ' external', k.forwarding_external ? 'bad' : k.forwarding ? 'warn' : 'ok')
+      + tile('Forwarding to nowhere / disabled', num(k.forwarding_bad_target), '', k.forwarding_bad_target ? 'warn' : 'ok') + tile('Grants', num(k.grants), 'FullAccess · SendAs · SendOnBehalf')
+      + tile('Delegates disabled / gone', num(k.orphaned), '', k.orphaned ? 'bad' : 'ok') + tile('Access to many mailboxes', num(k.many), 'people at ' + r.settings.delegate_many + '+', k.many ? 'warn' : '')
+      + tile('SendAs on a VIP', r.protected_set ? num(k.protected_sendas) : '–', r.protected_set ? 'protected accounts' : 'none set', k.protected_sendas ? 'bad' : '')
+      + tile('New since last snapshot', num(k.new_grants), k.removed_grants == null ? 'from the second day' : num(k.removed_grants) + ' removed', k.new_grants ? 'warn' : '') + '</div>';
+    var P = r.policy, pol = !P.read ? '<div class="empty">' + esc(P.note) + '</div>' : '<p class="sm">Outbound spam filter policy: <b>' + esc(P.outbound_mode || 'not read') + '</b> · default remote domain (*) automatic forwarding: <b>' + esc(P.remote_default_auto_forward == null ? 'not read' : P.remote_default_auto_forward ? 'allowed' : 'blocked') + '</b></p>' + (P.note ? '<p class="note info">' + esc(P.note) + '</p>' : '');
+    h += card('Is forwarding outside the company allowed?', 'tenant-wide, Exchange Online', pol);
+    var hd = 'read ' + String(r.at || '').slice(0, 16).replace('T', ' ') + ' UTC · ' + num(r.mailboxes) + ' mailboxes · permissions ' + num(r.perm_read) + ' of ' + num(r.perm_total);
+    if (!r.named) return h + card('Shared mailboxes', hd, namesNote('The mailboxes and delegates behind these counts')) + card('Forwarding', '', namesNote('The mailboxes and forwarding targets')) + card('Delegation', '', namesNote('Who can open or send as whom'));
+    h += card('Shared mailboxes', hd, '<div class="flt">' + expBtn('shared-mailboxes') + '</div><div class="tw" id="sh-shared">' + table(['Mailbox', 'Flags', 'FullAccess', 'SendAs', 'Send on behalf', 'Licence', 'Last activity', 'Why'], r.shared.map(function (x) {
+      return '<tr' + (x.severity === 'high' ? ' class="lic"' : '') + '><td><b>' + esc(x.name || x.mailbox) + '</b><div class="sm mut">' + esc(x.mailbox) + '</div></td><td>' + flags(x.flags) + '</td><td class="sm">' + names(x.full_access) + '</td><td class="sm">' + names(x.send_as) + '</td><td class="sm">' + names(x.send_on_behalf) + '</td><td class="sm">'
+        + (x.licensed ? '<a href="m365-licences.html">' + esc((x.skus || []).join(', ') || 'licensed') + '</a>' : x.licensed === false ? 'none' : '–') + '</td><td class="sm">' + esc(x.last_activity || '–') + '</td><td>' + why(x.reasons) + '</td></tr>'; }), 'No shared mailbox in the inventory.') + '</div>');
+    h += card('Forwarding (current state)', 'set on the mailbox · and inbox rules seen in the audit log', '<div class="flt">' + expBtn('forwarding') + '<span class="sm mut">To remove: <a href="' + esc(r.links.offboarding) + '">HR Offboarding (clear forwarding)</a> or <a href="' + esc(r.links.mail_admin) + '">a mail administration proposal</a> - a second person approves.</span></div><div class="tw" id="sh-fwd">'
+      + table(['Mailbox', 'Severity', 'Forwards to', 'Flags', 'Copy kept', 'Why'], r.forwarding.map(function (x) { return '<tr><td><b>' + esc(x.name || x.mailbox) + '</b><div class="sm mut">' + esc(x.mailbox) + '</div></td><td>' + pill(x.severity, x.severity) + '</td><td class="sm">' + esc(x.target) + '<div class="mut">' + esc(x.how) + '</div></td><td>' + flags(x.flags) + '</td><td>' + (x.keep_copy ? 'yes' : pill('no', 'warn')) + '</td><td>' + why(x.reasons) + '</td></tr>'; }), 'No mailbox forwards.')
+      + (r.rule_forwarding.length ? '<h3 class="sm" style="margin:10px 0 4px">Inbox rules that forward - seen in the audit log (30 days)</h3>' + table(['Mailbox', 'Rule', 'Forwards to', 'Set by', 'Last seen'], r.rule_forwarding.map(function (x) { return '<tr><td class="sm">' + esc(x.mailbox) + '</td><td class="sm">' + esc(x.rule || '–') + '</td><td class="sm">' + esc((x.to || []).join(', ')) + (x.external.length ? ' ' + pill('external', 'bad') : '') + '</td><td class="sm">' + esc(x.actor || '–') + '</td><td class="sm">' + esc(String(x.last || '').slice(0, 10)) + '</td></tr>'; }), '') : '') + '</div>');
+    var chips = '<div class="chips">' + [['', 'All grants'], ['flagged', 'Flagged'], ['new', 'New'], ['orphaned', 'Disabled / gone'], ['many', 'Many mailboxes'], ['protected-sendas', 'SendAs on a VIP']].map(function (c) { return '<button type="button" data-dlg="' + esc(c[0]) + '" aria-pressed="' + (F.dlg === c[0]) + '">' + esc(c[1]) + '</button>'; }).join('') + '</div>';
+    var D = r.delegation.filter(function (g) { return !F.dlg || (F.dlg === 'flagged' ? g.flags.length : g.flags.indexOf(F.dlg) >= 0); });
+    h += card('Delegation', 'FullAccess · SendAs · SendOnBehalf' + (r.compared_with ? ' · compared with ' + r.compared_with : ''), '<div class="flt">' + expBtn('delegation') + '</div>' + chips + '<div class="tw" id="sh-dlg">' + table(['Mailbox', 'Delegate', 'Right', 'Flags', 'First seen', 'Why'], D.slice(0, 2000).map(function (g) {
+      return '<tr><td class="sm">' + esc(g.mailbox_name || g.mailbox) + '<div class="mut">' + esc(g.mailbox) + '</div></td><td class="sm">' + esc(g.user_name || g.user) + '<div class="mut">' + esc(g.user) + '</div></td><td>' + esc(g.right) + '</td><td>' + flags(g.flags) + '</td><td class="sm">' + esc(g.first_seen || '–') + '</td><td>' + why(g.reasons) + '</td></tr>'; }), 'No grant matches.')
+      + (r.removed.length ? '<h3 class="sm" style="margin:10px 0 4px">Removed since the last snapshot</h3>' + table(['Mailbox', 'Delegate', 'Right', 'Last seen'], r.removed.map(function (g) { return '<tr><td class="sm">' + esc(g.mailbox) + '</td><td class="sm">' + esc(g.user) + '</td><td>' + esc(g.right) + '</td><td class="sm">' + esc(g.last_seen) + '</td></tr>'; }), '') : '') + '</div>');
+    return h;
+  }
   function pane() {
     document.querySelectorAll('#tabs button').forEach(function (b) { var on = b.getAttribute('data-tab') === TAB; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
-    $('pane').innerHTML = TAB === 'lic' ? paneLic() : TAB === 'ad' ? paneAd() : TAB === 'mbx' ? paneMbx() : TAB === 'usage' ? paneUsage() : paneUse();
+    $('pane').innerHTML = TAB === 'lic' ? paneLic() : TAB === 'ad' ? paneAd() : TAB === 'mbx' ? paneMbx() : TAB === 'usage' ? paneUsage() : TAB === 'share' ? paneShare() : paneUse();
     if ($('f-win')) $('f-win').value = F.win; if ($('f-days')) $('f-days').value = F.days; if ($('f-kind')) $('f-kind').value = F.kind; if ($('f-sev')) $('f-sev').value = F.severity; if ($('f-period')) $('f-period').value = F.period; if ($('f-use')) $('f-use').value = F.use;
   }
   function draw() { kpis(); pane(); misc(); }
@@ -216,15 +253,16 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
     if (!can('admin') || !S) { $('setc').hidden = true; return; } $('setc').hidden = false; var st = S.settings;
     $('set').innerHTML = '<form id="sf" class="frm"><label>Inactive after (days)<input name="inactive_days" type="number" min="14" max="365" value="' + esc(st.inactive_days) + '"></label><label>Near quota (%)<input name="near_quota_pct" type="number" min="50" max="99" value="' + esc(st.near_quota_pct) + '"></label>'
       + '<label>Bulk delete (items / hour)<input name="bulk_delete_items" type="number" min="10" value="' + esc(st.bulk_delete_items) + '"></label><label>Unusual access (robust z)<input name="z_threshold" type="number" step="0.5" min="2" max="10" value="' + esc(st.z_threshold) + '"></label><label>…and at least (accesses)<input name="min_access" type="number" min="1" value="' + esc(st.min_access) + '"></label>'
-      + '<label>Only-internal: at least (messages)<input name="internal_only_min_sent" type="number" min="1" max="10000" value="' + esc(st.internal_only_min_sent) + '"></label><label>Idle tiers (days, ascending)<input name="idle_tiers" value="' + esc((st.idle_tiers || []).join(', ')) + '"></label>'
+      + '<label>Only-internal: at least (messages)<input name="internal_only_min_sent" type="number" min="1" max="10000" value="' + esc(st.internal_only_min_sent) + '"></label><label>Idle tiers (days, ascending)<input name="idle_tiers" value="' + esc((st.idle_tiers || []).join(', ')) + '"></label><label>Access to many mailboxes at<input name="delegate_many" type="number" min="2" max="1000" value="' + esc(st.delegate_many) + '"></label>'
       + '<div><button type="submit">Save</button> <span class="sm mut" id="sfm"></span></div></form>';
   }
-  var BAD = function (k) { return function (e) { if (k === 'IT') IT = { _err: e.status === 404 ? 'The licence audit is not installed in IT Asset Management yet - run the update.' : e.message }; else if (k === 'MB') MB = { _err: e.status === 404 ? 'Microsoft 365 & AD Audit is not on this SIEM yet - run the platform update.' : e.message }; else if (k === 'EU') EU = { _err: e.message }; else if (k === 'US') US = { _err: e.status === 404 ? 'The mailbox usage audit is not on this SIEM yet - run the platform update.' : e.message }; else if (k === 'LC') LC = { _err: e.message }; }; };
+  var BAD = function (k) { return function (e) { if (k === 'IT') IT = { _err: e.status === 404 ? 'The licence audit is not installed in IT Asset Management yet - run the update.' : e.message }; else if (k === 'MB') MB = { _err: e.status === 404 ? 'Microsoft 365 & AD Audit is not on this SIEM yet - run the platform update.' : e.message }; else if (k === 'EU') EU = { _err: e.message }; else if (k === 'SH') SH = { _err: e.status === 404 ? 'Shared mailboxes, forwarding & delegation is not on this SIEM yet - run the platform update.' : e.message }; else if (k === 'US') US = { _err: e.status === 404 ? 'The mailbox usage audit is not on this SIEM yet - run the platform update.' : e.message }; else if (k === 'LC') LC = { _err: e.message }; }; };
   function loadMbx() { return req('GET', '/m365-audit/mailbox?days=' + F.days).then(function (j) { MB = j; }, BAD('MB')); }
   function loadUse() { return req('GET', '/m365-audit/email-use?period=' + F.period).then(function (j) { EU = j; }, BAD('EU')); }
+  function loadShare() { return req('GET', '/m365-audit/sharing').then(function (j) { SH = j; }, BAD('SH')); }
   function loadUsage() { return req('GET', '/m365-audit/mail-usage?window=' + F.win).then(function (j) { US = j; }, BAD('US')); }
   function load() {
-    return Promise.all([req('GET', '/m365-audit/status').then(function (j) { S = j; }, function () { S = null; /* the other parts say what is wrong */ }), loadMbx(), loadUse(), loadUsage(),
+    return Promise.all([req('GET', '/m365-audit/status').then(function (j) { S = j; }, function () { S = null; /* the other parts say what is wrong */ }), loadMbx(), loadUse(), loadUsage(), loadShare(),
       req('GET', '/m365-audit/licence').then(function (j) { LC = j; }, BAD('LC')), req('GET', '/api/itam/m365-licences').then(function (j) { IT = j; }, BAD('IT'))])
       .then(function () { $('main').hidden = false; if (MB && MB._err && EU && EU._err && LC && LC._err) flash(MB._err, true); draw(); });
   }
@@ -237,12 +275,13 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
   }
   function go(g) { var p = g.split(':'); TAB = p[0]; if (p[1] === 'sev') { F.severity = p[2]; F.kind = ''; } if (p[1] === 'kind') { F.kind = p[2]; F.severity = ''; } if (p[1] === 'use') F.use = p[2]; if (p[1] === 'check') F.check = p[2]; if (p[1] === 'idle') F.idle = p[2] || ''; pane(); $('tabs').scrollIntoView({ block: 'nearest' }); }
   document.addEventListener('click', function (e) {
-    var t = e.target.closest && e.target.closest('[data-go],[data-tab],[data-check],[data-exp],[data-idle]'); if (!t) return;
+    var t = e.target.closest && e.target.closest('[data-go],[data-tab],[data-check],[data-exp],[data-idle],[data-dlg]'); if (!t) return;
     if (t.hasAttribute('data-go')) go(t.getAttribute('data-go'));
     else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); pane(); }
     else if (t.hasAttribute('data-check')) { F.check = t.getAttribute('data-check'); pane(); }
     else if (t.hasAttribute('data-exp')) exportCsv(t.getAttribute('data-exp'), t);
     else if (t.hasAttribute('data-idle')) { F.idle = t.getAttribute('data-idle'); pane(); }
+    else if (t.hasAttribute('data-dlg')) { F.dlg = t.getAttribute('data-dlg'); pane(); }
   });
   document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-go]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
   document.addEventListener('change', function (e) { var t = e.target; if (!t) return;
@@ -252,9 +291,9 @@ tr.lic td{background:rgba(240,136,62,.07)}tr.lic td:first-child{box-shadow:inset
     else if (t.id === 'f-kind') { F.kind = t.value; pane(); } else if (t.id === 'f-sev') { F.severity = t.value; pane(); } else if (t.id === 'f-use') { F.use = t.value; pane(); } });
   document.addEventListener('input', function (e) { if (e.target && e.target.id === 'f-q') { F.q = e.target.value; pane(); var n = $('f-q'); n.focus(); n.setSelectionRange(F.q.length, F.q.length); } });
   document.addEventListener('submit', function (e) { if (!e.target || e.target.id !== 'sf') return; e.preventDefault(); var f = e.target, b = {};
-    ['inactive_days', 'near_quota_pct', 'bulk_delete_items', 'min_access', 'internal_only_min_sent'].forEach(function (k) { if (f[k].value !== '') b[k] = parseInt(f[k].value, 10); }); if (f.z_threshold.value !== '') b.z_threshold = Number(f.z_threshold.value);
+    ['inactive_days', 'near_quota_pct', 'bulk_delete_items', 'min_access', 'internal_only_min_sent', 'delegate_many'].forEach(function (k) { if (f[k].value !== '') b[k] = parseInt(f[k].value, 10); }); if (f.z_threshold.value !== '') b.z_threshold = Number(f.z_threshold.value);
     if (f.idle_tiers.value.trim() !== '') b.idle_tiers = f.idle_tiers.value.split(/[\s,]+/).filter(Boolean).map(function (x) { return /^\d+$/.test(x) ? parseInt(x, 10) : x; });   // the engine validates and names the field
-    req('PUT', '/m365-audit/settings', b).then(function (r) { S.settings = r.values; flash('Settings saved.'); return Promise.all([loadMbx(), loadUse(), loadUsage()]).then(draw); }, function (er) { $('sfm').textContent = er.message; }); });
+    req('PUT', '/m365-audit/settings', b).then(function (r) { S.settings = r.values; flash('Settings saved.'); return Promise.all([loadMbx(), loadUse(), loadUsage(), loadShare()]).then(draw); }, function (er) { $('sfm').textContent = er.message; }); });
   $('readb').addEventListener('click', function () { var b = $('readb'); b.disabled = true; req('POST', '/m365-audit/email-use/read').then(function (r) { flash('Read ' + r.mailboxes + ' mailboxes from the Microsoft Graph reports' + (r.concealed ? ' - names are concealed by Microsoft 365.' : '.')); return load(); }, function (e) { flash(e.message, true); }).then(function () { b.disabled = false; }); });
   $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
     req('POST', '/m365-audit/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div><p class="sm mut">Indicators for a person to review, not proof. The AI only read the audit; nothing was changed.</p>'; }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
