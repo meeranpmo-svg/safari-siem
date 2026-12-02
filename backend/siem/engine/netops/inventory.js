@@ -114,13 +114,17 @@ function createInventory({ state, config, log, paths } = {}) {
       if (creds && !col.get(id)) throw new InvError(404, 'device not found');
       let sec = {}; try { sec = SF.read(secPath) || {}; } catch (e) { if (e.code !== 'ENOENT') throw e; }
       sec.netops = sec.netops || {}; sec.netops.devices = sec.netops.devices || {};
-      let portOnly = null;
-      if (creds && creds.api && !creds.api.token && !creds.api.username && creds.api.port !== undefined) {
-        const cur = (sec.netops.devices[id] || {}).api; if (!cur) throw new InvError(400, 'API port: add the API key first (the port is kept with the key)');
-        validateCreds({ api: { token: 'x', port: creds.api.port } }); portOnly = +creds.api.port; creds = Object.assign({}, creds); delete creds.api;
+      // the API port and / or the certificate pin changed on their own - a moved HTTPS admin port, a RENEWED certificate: the stored
+      // key is kept (re-pinning must not mean generating a new API key); both are checked as with a key
+      let apiPatch = null;
+      if (creds && creds.api && !creds.api.token && !creds.api.username && (creds.api.port !== undefined || creds.api.fingerprint256 !== undefined)) {
+        const cur = (sec.netops.devices[id] || {}).api; if (!cur) throw new InvError(400, (creds.api.fingerprint256 !== undefined ? 'API certificate' : 'API port') + ': add the API key first (it is kept with the key)');
+        const v = validateCreds({ api: { token: 'x', port: creds.api.port, fingerprint256: creds.api.fingerprint256 } }).api;
+        apiPatch = {}; if (creds.api.port !== undefined) apiPatch.port = v.port; if (creds.api.fingerprint256 !== undefined) { if (!v.tls.fingerprint256) throw new InvError(400, 'certificate fingerprint must be a SHA-256 fingerprint'); apiPatch.fingerprint256 = v.tls.fingerprint256; }
+        creds = Object.assign({}, creds); delete creds.api;
       }
       if (creds) sec.netops.devices[id] = Object.assign({}, sec.netops.devices[id] || {}, validateCreds(creds)); else delete sec.netops.devices[id];
-      if (portOnly) sec.netops.devices[id].api = Object.assign({}, sec.netops.devices[id].api, { port: portOnly });
+      if (apiPatch) { const a = Object.assign({}, sec.netops.devices[id].api); if (apiPatch.port !== undefined) a.port = apiPatch.port; if (apiPatch.fingerprint256) a.tls = Object.assign({}, a.tls, { fingerprint256: apiPatch.fingerprint256, insecure: undefined }); sec.netops.devices[id].api = a; }
       writeJsonAtomic(secPath, sec);
       if (config && config.secrets) { config.secrets.netops = config.secrets.netops || {}; config.secrets.netops.devices = sec.netops.devices; }
       L.info('netops credentials changed', { id, by, set: creds ? Object.keys(creds) : 'removed' });

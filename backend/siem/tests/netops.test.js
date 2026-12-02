@@ -672,3 +672,29 @@ test('API port: validated, in the summary, a port alone keeps the stored key', (
     assert.ok(!JSON.stringify(sum).includes('fg-key-synthetic'), 'the summary never carries the key');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// a RENEWED FortiGate certificate (from the field: "we updated the Fortinet certificate"): the new pin alone is stored and the API
+// key, port and VDOM are kept - re-pinning must not mean generating a new API key; a bad fingerprint is refused; with no key yet it
+// says to add the key first
+test('API certificate pin alone: kept with the stored key (a renewed certificate), checked, refused without a key', () => {
+  const { createInventory } = require('../engine/netops/inventory');
+  const { createState } = require('../engine/soc/state');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-pin-')), secrets = path.join(dir, 'secrets.json');
+  const inv = createInventory({ state: createState({ dir }), config: { secrets: {}, _paths: { secrets } }, log: { info() {}, warn() {} } });
+  const OLD = 'AA:'.repeat(31) + 'AA', NEW = 'bb'.repeat(32);
+  try {
+    inv.put({ id: 'fortigate601', name: 'primaryfirewall', vendor: 'fortigate', ip: '10.0.100.2', role: 'firewall' }, 'ada.syn');
+    assert.throws(() => inv.setCredentials('fortigate601', { api: { fingerprint256: NEW } }, 'ada.syn'), (e) => e.code === 400 && /API certificate: add the API key first/.test(e.message), 'a pin with no key: says to add the key');
+    inv.setCredentials('fortigate601', { api: { token: 'fg-key-synthetic-0123456789', fingerprint256: OLD, port: 8443, vdom: 'root' } }, 'ada.syn');
+    const before = inv.credentials('fortigate601').api.tls.fingerprint256;
+    assert.throws(() => inv.setCredentials('fortigate601', { api: { fingerprint256: 'not-a-fingerprint' } }, 'ada.syn'), (e) => e.code === 400 && /SHA-256 fingerprint/.test(e.message), 'a bad fingerprint: refused');
+    assert.ok(before && inv.credentials('fortigate601').api.tls.fingerprint256 === before, 'the refused pin changed nothing');
+    const sum = inv.setCredentials('fortigate601', { api: { fingerprint256: NEW } }, 'ada.syn');
+    const c = inv.credentials('fortigate601').api;
+    assert.equal(c.tls.fingerprint256.toLowerCase(), NEW, 'the new certificate is pinned');
+    assert.deepEqual([c.token, c.port, c.vdom], ['fg-key-synthetic-0123456789', 8443, 'root'], 'the key, port and VDOM are kept');
+    assert.match(sum.api, /certificate pinned/); assert.ok(!JSON.stringify(sum).includes('fg-key-synthetic'), 'the summary never carries the key');
+    inv.setCredentials('fortigate601', { api: { port: 10443, fingerprint256: OLD } }, 'ada.syn');
+    assert.deepEqual([inv.credentials('fortigate601').api.port, inv.credentials('fortigate601').api.token], [10443, 'fg-key-synthetic-0123456789'], 'port and pin together, key kept');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

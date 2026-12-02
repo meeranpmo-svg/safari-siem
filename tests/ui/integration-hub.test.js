@@ -497,6 +497,19 @@ const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: fal
     for (let i = 0; i < 50 && !calls.some((c) => /fw-syn\/poll$/.test(c[1])); i++) await page.waitForTimeout(100);
     const ak = calls.find((c) => /fw-syn\/credentials$/.test(c[1])); ok(ak && ak[2].api.token === 'SyntheticFortiKey0123456789ab' && ak[2].api.fingerprint256 === 'EF:'.repeat(31) + 'EF' && !ak[2].ssh, 'the key saved with the certificate pinned');
     ok(calls.some((c) => c[1] === '/api/soc/netops/devices' && c[0] === 'POST' && c[2].id === 'fw-syn' && c[2].poll.api === true) && calls.some((c) => /fw-syn\/poll$/.test(c[1])), 'API polling on, polled');
+    // Re-pin certificate (from the field: "we updated the Fortinet certificate"): the certificate the FortiGate presents now is read
+    // on its API port and shown to confirm; only the new pin is sent - no key, the stored key is kept; then it is read again
+    await page.reload(); await page.waitForSelector('#cn-fmg');
+    ok(await wait(() => !!document.querySelector('#cn-fmg [data-act="x-repin"][data-id="fw-syn"]')), 'a LAN FortiGate with a key offers Re-pin certificate');
+    const nPeek = calls.filter((c) => /fw-syn\/tls\/peek$/.test(c[1])).length, nCr = calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length;
+    await page.click('#cn-fmg [data-act="x-repin"][data-id="fw-syn"]');
+    ok(await wait(() => /now presents FGT-SYN \(self-signed\)/.test((document.getElementById('modal') || {}).innerText || '') && /The API key is kept/.test(document.getElementById('modal').innerText)), 'the certificate it presents now, shown to confirm');
+    ok(calls.filter((c) => /fw-syn\/tls\/peek$/.test(c[1])).length === nPeek + 1 && calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length === nCr, 'read (a handshake), nothing saved before the confirmation');
+    await page.selectOption('#mf [name=ok]', 'yes'); await page.click('#msave');
+    for (let i = 0; i < 50 && calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).length === nCr; i++) await page.waitForTimeout(100);
+    const rp = calls.filter((c) => /fw-syn\/credentials$/.test(c[1])).pop();
+    ok(rp && rp[2].api && rp[2].api.fingerprint256 === 'EF:'.repeat(31) + 'EF' && !rp[2].api.token && Object.keys(rp[2]).join() === 'api', 'only the new pin is sent - no key (the stored key is kept): ' + JSON.stringify(rp && rp[2]));
+    ok(await wait(() => /New certificate pinned/.test(document.body.innerText)), 'pinned and read again');
     // Edit a LAN FortiGate (from the field: the merged FortiGate card had no Edit for it): name, IP, role change; secrets left
     // empty keep the stored ones - no credentials call; the id and vendor stay; then it is read again
     await page.reload(); await page.waitForSelector('#cn-fmg');
