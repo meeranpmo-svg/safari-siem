@@ -253,3 +253,61 @@ test('Falcon Data Protection: policies per platform and their classifications re
   assert.match(v2.findings.find((f) => f.kind === 'dp-scope').fix, /Data Protection: Read/);
   assert.equal(F.analyse({ snap: null, now: NOW }).data_protection, null, 'not connected: nothing claimed');
 });
+
+// ---- performance audit (slow pages): what is stored, page size, one sync at a time, the cached view, the host cap ----
+test('perf: the stored snapshot keeps only the fields the analysis reads; host pages are 1,000 (5,000 came back over the 16 MB cap)', async () => {
+  const S = snap(), big = 'x'.repeat(5000), pages = [];
+  const fat = S.hosts.map((h) => Object.assign({}, h, { bios_manufacturer: 'Synthetic', meta: { blob: big }, policies: [{ big }], device_policies: Object.assign({}, h.device_policies, { firewall: { big } }) }));
+  const ids = Array.from({ length: 2500 }, (_, i) => D(1000 + i));
+  const request = async (url, o) => { const p = url.replace(/^https:\/\/api\.eu-1\.crowdstrike\.com/, '');
+    if (p === '/oauth2/token') return { status: 201, json: { access_token: 'tok-syn' } };
+    if (/devices\/queries/.test(p)) return { status: 200, json: { resources: fat.map((h) => h.device_id).concat(ids), meta: { pagination: { total: fat.length + ids.length } } } };
+    if (/devices\/entities/.test(p)) { const want = JSON.parse(o.body).ids; pages.push(want.length); return { status: 200, json: { resources: fat.filter((h) => want.includes(h.device_id)) } }; }
+    if (/alerts\/queries/.test(p)) return { status: 200, json: { resources: S.alerts.map((a) => a.composite_id) } };
+    if (/alerts\/entities/.test(p)) return { status: 200, json: { resources: S.alerts.map((a) => Object.assign({}, a, { raw_blob: big, parent_details: { big } })) } };
+    if (/prevention/.test(p)) return { status: 200, json: { resources: S.prevention } }; if (/sensor-update/.test(p)) return { status: 200, json: { resources: S.sensorUpdate } };
+    return { status: 404, json: {} }; };
+  const r = await F.readFalcon({ cloud: 'eu-1' }, { client_id: '0123456789abcdef0123456789abcdef', client_secret: 'Synthetic-secret-0001-abcdef' }, { request, now: NOW });
+  assert.ok(pages.length >= 3 && pages.every((n) => n <= 1000), 'host entity pages of at most 1,000: ' + pages);
+  assert.equal(r.hosts.length, 7);
+  const j = JSON.stringify(r.hosts) + JSON.stringify(r.alerts);
+  assert.ok(!j.includes(big) && !j.includes('bios_manufacturer'), 'fields the analysis does not read are not stored');
+  assert.deepEqual(r.hosts[0].device_policies, { prevention: { policy_id: 'p-std', applied: true }, sensor_update: { policy_id: 'u-std', applied: true } });
+  const v = F.analyse({ snap: Object.assign({}, S, { hosts: r.hosts, alerts: r.alerts }), assets: ASSETS, now: NOW, role: 'operator' }), v0 = F.analyse({ snap: S, assets: ASSETS, now: NOW, role: 'operator' });
+  assert.deepEqual(v.kpis, v0.kpis, 'the analysis of the slim snapshot is the same'); assert.deepEqual(v.findings, v0.findings);
+  assert.equal(F.slimAlert({ description: 'd'.repeat(900), cmdline: 'c'.repeat(2000) }).cmdline.length, 600);
+});
+
+test('perf: one Falcon sync at a time - a tick or Read now during a sync shares it (and a person joining is audited)', async (t) => {
+  let reads = 0, release; const gate = new Promise((r) => { release = r; });
+  const w = await world(t, { read: async () => { reads++; await gate; return snap(); } });
+  await w.call('PUT', '/falcon/connection', ADM, RO);
+  const a = w.X.sync(), b = w.X.sync(), c = w.call('POST', '/falcon/sync', OP);
+  await new Promise((r) => setTimeout(r, 30)); release();
+  const [ra, rb, rc] = await Promise.all([a, b, c]);
+  assert.equal(reads, 1, 'one read for three callers'); assert.equal(ra, rb); assert.equal(rc.status, 200, rc.text); assert.equal(rc.json.hosts, 7);
+  const joined = w.e.app.store.auditTail(500).filter((x) => x.action === 'falcon.sync');
+  assert.equal(joined.length, 1); assert.equal(joined[0].by, OP.user); assert.equal(joined[0].detail.joined, true);
+  await w.X.sync(); assert.equal(reads, 2, 'after it ends the next sync reads again');
+});
+
+test('perf: GET /falcon reuses the analysis until a sync, a registration or a licence change; at most 5,000 hosts returned', async (t) => {
+  let S = snap(); const w = await world(t, { read: async () => S });
+  await w.call('PUT', '/falcon/connection', ADM, RO); await w.call('POST', '/falcon/sync', OP);
+  const real = w.X, h1 = (await w.call('GET', '/falcon', OP)).json, v1 = real.view('operator'), v2 = real.view('operator');
+  assert.equal(v1.hosts, v2.hosts, 'the same analysis is served again (not recomputed)'); assert.equal(h1.kpis.hosts, 7);
+  assert.notEqual(real.view('viewer').alerts, v1.alerts, 'per role');
+  S = Object.assign(snap(), { at: new Date(NOW + 60000).toISOString() }); S.hosts = S.hosts.slice(0, 5);
+  await w.call('POST', '/falcon/sync', OP);
+  assert.equal((await w.call('GET', '/falcon', OP)).json.kpis.hosts, 5, 'a sync drops the cached analysis');
+  const before = real.view('operator');
+  assert.equal((await w.call('PUT', '/falcon/licences', ADM, { purchased: 50 })).status, 200);
+  const after = real.view('operator'); assert.notEqual(after.hosts, before.hosts, 'a licence change drops the cached analysis');
+  assert.equal((await w.call('POST', '/falcon/register', ADM, { ids: [D(1)] })).status < 500, true);
+  assert.notEqual(real.view('operator').hosts, after.hosts, 'an asset registration drops the cached analysis');
+  // the host cap
+  const many = Array.from({ length: 5200 }, (_, i) => Object.assign({}, snap().hosts[0], { device_id: D(10000 + i), hostname: 'BULK-SYN-' + i }));
+  S = Object.assign(snap(), { at: new Date(NOW + 120000).toISOString(), hosts: many }); await w.call('POST', '/falcon/sync', OP);
+  const r = await w.call('GET', '/falcon', VW);
+  assert.equal(r.status, 200); assert.equal(r.json.hosts.length, F.HOSTS_MAX); assert.equal(r.json.hosts_total, 5200); assert.equal(r.json.hosts_truncated, true); assert.equal(r.json.kpis.hosts, 5200, 'the counts cover every host');
+});

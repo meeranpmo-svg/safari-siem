@@ -91,6 +91,26 @@ function client(conn, secret, o, allow) {
   };
 }
 
+// From the performance audit: the raw Falcon payload (up to 50,000 host and 10,000 alert records, every field Falcon sends) was
+// stored as one record each sync - deep-cloned and serialised on the one event loop every page shares. Only the fields the
+// analysis reads are kept (the same names, so a stored older snapshot still reads).
+const pick = (o, keys) => { const r = {}; if (o) for (const k of keys) if (o[k] !== undefined) r[k] = o[k]; return r; };
+function slimHost(h) {
+  const r = pick(h, ['device_id', 'hostname', 'local_ip', 'platform_name', 'os_version', 'product_type_desc', 'machine_domain', 'ou', 'agent_version', 'last_seen', 'status', 'reduced_functionality_mode']);
+  const dp = (h && h.device_policies) || {};
+  if (dp.prevention || dp.sensor_update) r.device_policies = { prevention: pick(dp.prevention, ['policy_id', 'applied']), sensor_update: pick(dp.sensor_update, ['policy_id', 'applied']) };
+  if (Array.isArray(h && h.tags)) r.tags = h.tags.slice(0, 10);
+  return r;
+}
+function slimAlert(a) {
+  const r = pick(a, ['composite_id', 'display_name', 'name', 'severity', 'severity_name', 'status', 'tactic', 'technique', 'technique_id', 'hostname', 'device_id', 'created_timestamp', 'timestamp',
+    'assigned_to_name', 'pattern_disposition_description', 'falcon_host_link', 'user_name', 'filename']);
+  if (a && a.description != null) r.description = String(a.description).slice(0, 300);
+  if (a && a.cmdline != null) r.cmdline = String(a.cmdline).slice(0, 600);
+  if (a && a.device) r.device = pick(a.device, ['hostname', 'device_id']);
+  return r;
+}
+
 // everything this module reads from Falcon
 async function readFalcon(conn, secret, o = {}) {
   const c = client(conn, secret, o, READ), now = o.now || Date.now(), since = new Date(now - (o.days || 14) * DAY).toISOString();
@@ -99,9 +119,9 @@ async function readFalcon(conn, secret, o = {}) {
     const ids = async (p, per, max) => { const out = []; for (let off = 0; off < max; off += per) { const j = await c.get(p + '&limit=' + per + '&offset=' + off); const r = (j && j.resources) || []; out.push(...r); if (r.length < per) break; } return out; };
     const many = async (p, key, list, per) => { const out = []; for (let i = 0; i < list.length; i += per) { const j = await c.post(p, { [key]: list.slice(i, i + per) }); out.push(...((j && j.resources) || [])); } return out; };
     const hostIds = await ids('/devices/queries/devices/v1?sort=hostname.asc', 5000, 50000);
-    const hosts = await many('/devices/entities/devices/v2', 'ids', hostIds, 5000);
+    const hosts = (await many('/devices/entities/devices/v2', 'ids', hostIds, 1000)).map(slimHost);   // 1,000 per page: 5,000 came back over the 16 MB response cap
     const alertIds = await ids('/alerts/queries/alerts/v2?sort=created_timestamp.desc&filter=' + encodeURIComponent("created_timestamp:>'" + since + "'"), 1000, 10000);
-    const alerts = await many('/alerts/entities/alerts/v2', 'composite_ids', alertIds, 1000);
+    const alerts = (await many('/alerts/entities/alerts/v2', 'composite_ids', alertIds, 1000)).map(slimAlert);
     const prevention = ((await c.get('/policy/combined/prevention/v1?limit=5000')) || {}).resources || [];
     const sensorUpdate = ((await c.get('/policy/combined/sensor-update/v2?limit=5000')) || {}).resources || [];
     // Falcon Data Protection (optional module and scope): its own failure is recorded, never fails the reading
@@ -256,9 +276,10 @@ function createFalconManager(app, opts = {}) {
   const audit = (who, action, target, detail) => { if (app.audit) app.audit({ by: who.user, role: who.role || '', ip: who.ip || '', action, target, detail }); };
   const L = app.log || { warn() {}, every() {} };
   const conn = () => connCol.get('falcon') || null;
+  let rev = 0;   // bumped by every sync and by this module's writes: the cached analysis (view) is dropped
   const wipe = (o) => { if (o) for (const k of Object.keys(o)) o[k] = null; };
 
-  function setConnection(b0, who) {
+  function setConnection(b0, who) { rev++;   /* this module's own writes drop the cached analysis */
     if (!isHuman(who.user)) throw httpErr(403, 'a person sets the Falcon connection');
     if (b0 && b0.remove === true) { connCol.remove('falcon'); snapCol.remove('falcon'); audit(who, 'falcon.connection.remove', 'falcon', {}); return { connected: false }; }
     const b = body(b0).oneOf('cloud', Object.keys(CLOUDS), { required: true }).str('client_id', { required: true, re: CLIENT_ID, msg: 'client_id must be the 32-character Falcon API client id' })
@@ -277,21 +298,40 @@ function createFalconManager(app, opts = {}) {
     audit(who, 'falcon.action_login.set', 'falcon', { secret_set: true });
     return { action_login: true };
   }
-  async function sync(who) {
+  // one sync at a time: a tick or a Read now while one runs waits for it and gets its result (the reading is the same)
+  let syncing = null;
+  function sync(who) {
+    if (syncing) { if (!who) return syncing; return syncing.then((r) => { if (r) audit(who, 'falcon.sync', 'falcon', { ok: r.ok, hosts: r.hosts, alerts: r.alerts, joined: true }); return r; }); }
+    syncing = syncOnce(who).finally(() => { syncing = null; });
+    return syncing;
+  }
+  async function syncOnce(who) {
     const c = conn(); if (!c) { if (who) throw httpErr(409, 'CrowdStrike Falcon is not connected yet'); return null; }
     let secret = null, snap;
     try { secret = JSON.parse(sealer.unseal('falcon', c.enc)); snap = Object.assign({ id: 'falcon' }, await (opts.read || readFalcon)(c, secret, { now: now(), request: opts.request })); }
     catch (e) { snap = Object.assign({}, snapCol.get('falcon') || { id: 'falcon' }, { error: s(e.message, 300), error_at: iso0() }); if (L.every) L.every('falcon:sync', 600000, 'warn', 'falcon: could not be read', { err: s(e.message, 200) }); }
     finally { wipe(secret); }
-    snapCol.put(snap);
+    snapCol.put(snap); rev++;
     const ok = !snap.error_at || (snap.at && snap.at > snap.error_at);
     if (who) audit(who, 'falcon.sync', 'falcon', { ok, hosts: (snap.hosts || []).length, alerts: (snap.alerts || []).length });
     return { ok, error: ok ? null : snap.error, hosts: (snap.hosts || []).length, alerts: (snap.alerts || []).length };
   }
   function assets() { try { return store.collection('assets').all().slice(0, 50000); } catch (e) { return []; /* no asset inventory: the coverage check is left out */ } }
+  // From the performance audit: GET /falcon analysed every host against every policy and the whole asset register on each
+  // request. The analysis is kept 60 s per (snapshot, what the role may see, connection, licences) and dropped by any sync or
+  // connection / licence change; ages (stale days, alert age) are at most that old.
+  const memo = new Map();
+  function analysed(role) {
+    const c = conn(), snap = snapCol.get('falcon'), good = snap && snap.at ? snap : null, lic = licCol.get('falcon') || null;
+    const key = [rev, good ? good.at : '', snap ? snap.error_at || '' : '', String(role || 'viewer'), c ? c.at || '' : '', lic ? JSON.stringify(lic) : ''].join('|'), m = memo.get(key), t = Date.now();
+    if (m && t - m.at < 60000) return m.v;
+    const v = analyse({ snap: good, assets: assets(), now: now(), role, conn: c, licences: lic });
+    memo.clear(); memo.set(key, { at: t, v });
+    return v;
+  }
   function view(role) {
-    const c = conn(), snap = snapCol.get('falcon'), good = snap && snap.at ? snap : null;
-    const v = analyse({ snap: good, assets: assets(), now: now(), role, conn: c, licences: licCol.get('falcon') || null });
+    const c = conn(), snap = snapCol.get('falcon');
+    const v = Object.assign({}, analysed(role));
     v.connection = c ? { cloud: c.cloud, label: c.label, by: c.by, at: c.at, action_login: !!loginCol.get('falcon'), error: snap && snap.error_at && (!snap.at || snap.error_at > snap.at) ? snap.error : null } : null;
     v.clouds = Object.keys(CLOUDS); v.action_names = ACTIONS;
     v.actions = actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))).slice(0, 100); v.ai = aiStatus();
@@ -421,7 +461,7 @@ function createFalconManager(app, opts = {}) {
     return { answer: final || 'Stopped after 8 steps; ask a narrower question.', proposed, injection_signals: [...new Set(flags)] };
   }
   // the licences bought (an administrator enters them from the contract): compared with the sensors in use
-  function setLicences(b0, who) {
+  function setLicences(b0, who) { rev++;   /* this module's own writes drop the cached analysis */
     if (!isHuman(who.user)) throw httpErr(403, 'a person sets the licence count');
     const b = body(b0).int('purchased', { required: true, min: 0, max: 1000000 }).date('renewal', {}).done();
     const was = licCol.get('falcon');
@@ -431,7 +471,7 @@ function createFalconManager(app, opts = {}) {
   }
   // Falcon sensors on machines IT Asset Management does not know: an administrator adds them to the inventory (each through the asset
   // register's own create - id, history, audit), from the last reading only; one already known by name is skipped, never duplicated
-  function register(b0, who) {
+  function register(b0, who) { rev++;   /* this module's own writes drop the cached analysis */
     if (!isHuman(who.user)) throw httpErr(403, 'a person adds assets');
     const b = body(b0).list('ids', { required: true, max: 200, item: 'str', itemMax: 40, unique: true }).done();
     for (const [i, id] of b.ids.entries()) if (!DEVICE_ID.test(id)) throw httpErr(400, `ids[${i}] is not a Falcon host id`);
@@ -479,8 +519,12 @@ function createFalconManager(app, opts = {}) {
   return { view, presence, setLicences, register, sync, setConnection, setActionLogin, propose, decide, done, ask, tick, aiStatus, TOOLS, actions: () => actCol.all().sort((a, b) => String(b.id).localeCompare(String(a.id))) };
 }
 
+const HOSTS_MAX = 5000;
 function registerFalcon(srv, app, X, o = {}) {
-  srv.route('GET', '/falcon', (ctx) => { ctx.need('viewer'); return X.view(ctx.who && ctx.who.role); });
+  // the page gets at most HOSTS_MAX hosts (the KPIs, findings and coverage are computed from all of them): a 50,000-host tenant
+  // would otherwise be serialised as one 10+ MB answer on the event loop every page shares
+  srv.route('GET', '/falcon', (ctx) => { ctx.need('viewer'); const v = X.view(ctx.who && ctx.who.role);
+    return v.hosts && v.hosts.length > HOSTS_MAX ? Object.assign({}, v, { hosts: v.hosts.slice(0, HOSTS_MAX), hosts_total: v.hosts.length, hosts_truncated: true }) : v; });
   srv.route('PUT', '/falcon/connection', (ctx) => { ctx.need('admin'); return X.setConnection(ctx.body, ctx.who); }, { maxBody: 2048 });
   srv.route('PUT', '/falcon/action-login', (ctx) => { ctx.need('admin'); return X.setActionLogin(ctx.body, ctx.who); }, { maxBody: 2048 });
   srv.route('POST', '/falcon/register', (ctx) => { ctx.need('admin'); return X.register(ctx.body, ctx.who); }, { maxBody: 16384 });
@@ -494,4 +538,4 @@ function registerFalcon(srv, app, X, o = {}) {
   if (!(o.noTimer || app.noTimers)) { const t = setInterval(guardOf(app, 'falcon.sync', X.tick), 10 * 60000); if (t.unref) t.unref(); const t1 = setTimeout(guardOf(app, 'falcon.sync', X.tick), 2 * 60000); if (t1.unref) t1.unref(); }
 }
 
-module.exports = { createFalconManager, registerFalcon, analyse, readFalcon, weakSettings, READ, ACT, ACTIONS, CLOUDS };
+module.exports = { createFalconManager, registerFalcon, analyse, readFalcon, slimHost, slimAlert, HOSTS_MAX, weakSettings, READ, ACT, ACTIONS, CLOUDS };
