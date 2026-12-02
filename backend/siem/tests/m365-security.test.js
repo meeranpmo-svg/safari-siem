@@ -35,7 +35,7 @@ function snap(over) {
 
 test('score, MFA, identity, chains, access, alerts, actions', () => {
   const a = S.analyse(snap(), [], T);
-  assert.equal(a.score.pct, 41.5); assert.equal(a.score.weakest[0].control, 'MFARegistrationV2'); assert.match(a.score.trend.why, /needs 3 daily samples/);
+  assert.equal(a.score.pct, 41.5); assert.equal(a.score.weakest[0].control, 'MFARegistrationV2'); assert.match(a.score.trend.why, /trend after 3 days \(0 daily samples so far\)/); assert.equal(a.score.trend.enough, false);
   assert.equal(a.mfa.pct, 90); assert.deepEqual(a.mfa.admins.map((x) => x.upn), ['admin.syn@as.test']);
   assert.equal(a.risky.high, 1); assert.equal(a.detections.open, 2); assert.ok(a.detections.by_type.some((x) => x.type === 'Impossible travel'), 'detection types are named, not Graph codes'); assert.equal(a.detections.by_country[0].country, 'NG');
   const top = a.people[0]; assert.equal(top.upn, 'omar.syn@as.test'); assert.equal(top.level, 'high'); assert.equal(top.score, Math.min(100, top.why.reduce((s, w) => s + w.points, 0)));

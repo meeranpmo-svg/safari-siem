@@ -11,6 +11,7 @@ const { guard: guardJob } = require('../util/errors');
 //   intune            GET /deviceManagement/managedDevices                                DeviceManagementManagedDevices.Read.All
 //   serviceHealth     GET /admin/serviceAnnouncement/healthOverviews + /issues            ServiceHealth.Read.All
 //   security.secureScore        /security/secureScores                                    SecurityEvents.Read.All
+//   security.secureScoreProfiles /security/secureScoreControlProfiles (titles, max points, user impact, how-to)   SecurityEvents.Read.All
 //   security.mfa                /reports/authenticationMethods/userRegistrationDetails    UserAuthenticationMethod.Read.All + AuditLog.Read.All
 //   security.riskyUsers         /identityProtection/riskyUsers                            IdentityRiskyUser.Read.All
 //   security.riskDetections     /identityProtection/riskDetections                        IdentityRiskEvent.Read.All
@@ -24,11 +25,12 @@ const { guard: guardJob } = require('../util/errors');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeAssertion } = require('./m365');
+const { profileOf } = require('./m365-scoreplan');   // a control profile kept as text: HTML stripped, actionUrl only on an allow-listed Microsoft admin host
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const PERMS = {
   licenses: 'LicenseManagement.Read.All', users: 'User.Read.All', signins: 'AuditLog.Read.All', intune: 'DeviceManagementManagedDevices.Read.All',
-  serviceHealth: 'ServiceHealth.Read.All', secureScore: 'SecurityEvents.Read.All', mfa: 'UserAuthenticationMethod.Read.All + AuditLog.Read.All',
+  serviceHealth: 'ServiceHealth.Read.All', secureScore: 'SecurityEvents.Read.All', secureScoreProfiles: 'SecurityEvents.Read.All', mfa: 'UserAuthenticationMethod.Read.All + AuditLog.Read.All',
   riskyUsers: 'IdentityRiskyUser.Read.All', riskDetections: 'IdentityRiskEvent.Read.All', conditionalAccess: 'Policy.Read.All', defenderAlerts: 'SecurityAlert.Read.All',
   apps: 'Application.Read.All',
 };
@@ -101,7 +103,7 @@ function createGraph({ config = {}, log, stateDir, fetchImpl, now = Date.now } =
         await getToken(c);
         const day = 86400000, t = now();
         const APPSEL = '/applications?$select=id,appId,displayName,createdDateTime,signInAudience,passwordCredentials,keyCredentials,requiredResourceAccess&$top=999';
-        const [lic, subs, usr, sig, intu, hov, iss, ss, mfa, ru, rd, ca, da, apps] = await Promise.all([
+        const [lic, subs, usr, sig, intu, hov, iss, ss, mfa, ru, rd, ca, da, apps, ssp] = await Promise.all([
           block(PERMS.licenses, () => get(c, '/subscribedSkus')),
           block(PERMS.licenses, () => get(c, '/directory/subscriptions')),
           // signInActivity (last sign-in, for the licence audit) needs AuditLog.Read.All + Entra ID P1; without it ask again without it
@@ -118,6 +120,7 @@ function createGraph({ config = {}, log, stateDir, fetchImpl, now = Date.now } =
           block(PERMS.conditionalAccess, () => get(c, '/identity/conditionalAccess/policies')),
           block(PERMS.defenderAlerts, () => get(c, '/security/alerts_v2?$top=50&$orderby=createdDateTime desc')),
           block(PERMS.apps, () => get(c, APPSEL + '&$expand=owners($select=userPrincipalName)', 5).catch(() => get(c, APPSEL, 5))),
+          block(PERMS.secureScoreProfiles, () => get(c, '/security/secureScoreControlProfiles', 10)),
         ]);
         const renew = {};
         if (subs.ok) for (const s of subs.data) { if (s.skuPartNumber && s.nextLifecycleDateTime) { const d = s.nextLifecycleDateTime; if (!renew[s.skuPartNumber] || d < renew[s.skuPartNumber]) renew[s.skuPartNumber] = d; } }
@@ -136,17 +139,18 @@ function createGraph({ config = {}, log, stateDir, fetchImpl, now = Date.now } =
         if (lic.ok) out.licenses = lic.data.filter((l) => l.capabilityStatus !== 'Deleted').map((l) => { const total = (l.prepaidUnits && l.prepaidUnits.enabled) || 0, r = renew[l.skuPartNumber]; return { sku: l.skuPartNumber, total, consumed: l.consumedUnits || 0, free: total >= 10000, renews: r ? r.slice(0, 10) : undefined, days: r ? Math.round((Date.parse(r) - t) / day) : undefined }; });
         const skuName = {}; if (lic.ok) for (const l of lic.data) if (l.skuId) skuName[l.skuId] = l.skuPartNumber;
         if (usr.ok) out.users = { total: usr.data.length, list: usr.data.map((u) => { const si = u.signInActivity || null; const last = si ? [si.lastSignInDateTime, si.lastNonInteractiveSignInDateTime].filter(Boolean).sort().pop() || null : undefined; return { name: u.displayName || '', upn: u.userPrincipalName || '', dept: u.department || '', lic: (u.assignedLicenses || []).length, skus: (u.assignedLicenses || []).map((a) => skuName[a.skuId] || a.skuId), enabled: u.accountEnabled !== false, guest: u.userType === 'Guest', created: u.createdDateTime || null, last }; }) };
-        out.signinsOk = sig.ok; out.signins = sig.ok ? sig.data.map((x) => ({ time: x.createdDateTime, user: x.userDisplayName || '', upn: x.userPrincipalName || '', app: x.appDisplayName || '', ip: x.ipAddress || '', status: x.status && x.status.errorCode ? 'Failed' : 'Success', reason: (x.status && x.status.failureReason) || '', location: [x.location && x.location.city, x.location && x.location.countryOrRegion].filter(Boolean).join(', ') })) : [];
+        out.signinsOk = sig.ok; out.signins = sig.ok ? sig.data.map((x) => ({ time: x.createdDateTime, user: x.userDisplayName || '', upn: x.userPrincipalName || '', app: x.appDisplayName || '', ip: x.ipAddress || '', status: x.status && x.status.errorCode ? 'Failed' : 'Success', reason: (x.status && x.status.failureReason) || '', client: x.clientAppUsed || '', location: [x.location && x.location.city, x.location && x.location.countryOrRegion].filter(Boolean).join(', ') })) : [];
         out.intuneOk = intu.ok; out.intune = intu.ok ? intu.data.map((d) => ({ name: d.deviceName || '', user: d.userDisplayName || d.userPrincipalName || '', upn: d.userPrincipalName || '', os: [d.operatingSystem, d.osVersion].filter(Boolean).join(' '), serial: d.serialNumber || '', compliance: d.complianceState || '', lastSync: d.lastSyncDateTime || null, reasons: [] })) : [];
         out.serviceHealth = hov.ok ? { ok: true, updated: out.updated, services: hov.data.map((h) => ({ service: h.service, status: h.status })), issues: iss.ok ? iss.data.map((i) => ({ service: i.service, classification: i.classification, title: i.title || '', start: i.startDateTime, isResolved: !!i.isResolved })) : [] } : { ok: false, perm: PERMS.serviceHealth, error: hov.error };
         const sec = out.security = { updated: out.updated };
-        sec.secureScore = ss.ok ? (ss.data[0] ? { ok: true, data: { current: ss.data[0].currentScore, max: ss.data[0].maxScore, lowest: (ss.data[0].controlScores || []).slice().sort((a, b) => (a.score || 0) - (b.score || 0)).slice(0, 10).map((x) => ({ name: x.controlName, cat: x.controlCategory, score: x.score })) } } : { ok: false, perm: PERMS.secureScore, error: 'no secure score yet' }) : ss;
-        if (mfa.ok) { const people = mfa.data.filter((u) => u.userType !== 'guest'), not = people.filter((u) => !u.isMfaRegistered); sec.mfa = { ok: true, data: { users: people.length, registered: people.length - not.length, notRegistered: not.slice(0, 500).map((u) => ({ name: u.userDisplayName || '', upn: u.userPrincipalName || '', admin: !!u.isAdmin || ADMIN_ROLES.test(String(u.userRoles || '')) })) } }; } else sec.mfa = mfa;
+        sec.secureScore = ss.ok ? (ss.data[0] ? { ok: true, data: { current: ss.data[0].currentScore, max: ss.data[0].maxScore, controls: (ss.data[0].controlScores || []).map((x) => ({ name: x.controlName, cat: x.controlCategory, score: x.score })), lowest: (ss.data[0].controlScores || []).slice().sort((a, b) => (a.score || 0) - (b.score || 0)).slice(0, 10).map((x) => ({ name: x.controlName, cat: x.controlCategory, score: x.score })) } } : { ok: false, perm: PERMS.secureScore, error: 'no secure score yet' }) : ss;
+        if (mfa.ok) { const people = mfa.data.filter((u) => u.userType !== 'guest'), not = people.filter((u) => !u.isMfaRegistered); sec.mfa = { ok: true, data: { users: people.length, registered: people.length - not.length, admins: people.filter((u) => !!u.isAdmin || ADMIN_ROLES.test(String(u.userRoles || ''))).length, notRegistered: not.slice(0, 500).map((u) => ({ name: u.userDisplayName || '', upn: u.userPrincipalName || '', admin: !!u.isAdmin || ADMIN_ROLES.test(String(u.userRoles || '')) })) } }; } else sec.mfa = mfa;
         sec.riskyUsers = ru.ok ? { ok: true, data: ru.data.map((u) => ({ name: u.userDisplayName || '', upn: u.userPrincipalName || '', level: u.riskLevel, state: u.riskState, updated: u.riskLastUpdatedDateTime })) } : ru;
         sec.riskDetections = rd.ok ? { ok: true, data: rd.data.map((d) => ({ when: d.detectedDateTime, upn: d.userPrincipalName || '', type: d.riskEventType || '', level: d.riskLevel, state: d.riskState, ip: d.ipAddress || '', city: d.location && d.location.city, country: d.location && d.location.countryOrRegion })) } : rd;
         sec.conditionalAccess = ca.ok ? { ok: true, data: ca.data.map((p) => ({ name: p.displayName || '', state: p.state, modified: p.modifiedDateTime || p.createdDateTime })) } : ca;
+        sec.secureScoreProfiles = ssp.ok ? { ok: true, data: ssp.data.map(profileOf).filter((p) => p.id) } : ssp;
         sec.defenderAlerts = da.ok ? { ok: true, data: da.data.map((a) => ({ created: a.createdDateTime, title: a.title || '', category: a.category || '', severity: a.severity, status: a.status, product: a.serviceSource || a.detectionSource || '', user: ((a.evidence || []).find((e) => e.userAccount) || { userAccount: {} }).userAccount.userPrincipalName || '' })) } : da;
-        ['secureScore', 'mfa', 'riskyUsers', 'riskDetections', 'conditionalAccess', 'defenderAlerts'].forEach((k) => { const b = sec[k]; out.blocks[k] = b.ok ? { ok: true } : { ok: false, perm: b.perm || PERMS[k], error: b.error }; });
+        ['secureScore', 'secureScoreProfiles', 'mfa', 'riskyUsers', 'riskDetections', 'conditionalAccess', 'defenderAlerts'].forEach((k) => { const b = sec[k]; out.blocks[k] = b.ok ? { ok: true } : { ok: false, perm: b.perm || PERMS[k], error: b.error }; });
         // nothing answered (token refused by Graph, outage, network): a failed sync, not an empty tenant - keep the last good copy
         const okBlocks = Object.values(out.blocks).filter((b) => b.ok).length;
         if (!okBlocks) throw new Error('Microsoft Graph answered no request: ' + (Object.values(out.blocks).map((b) => b.error).find(Boolean) || 'unknown error'));
@@ -160,7 +164,7 @@ function createGraph({ config = {}, log, stateDir, fetchImpl, now = Date.now } =
               out.blocks[k] = Object.assign({}, b, { ok: true, stale_since: snap.blocks[k].stale_since || snap.updated, last_error: b.error });
             }
           }
-          for (const k of ['secureScore', 'mfa', 'riskyUsers', 'riskDetections', 'conditionalAccess', 'defenderAlerts']) {
+          for (const k of ['secureScore', 'secureScoreProfiles', 'mfa', 'riskyUsers', 'riskDetections', 'conditionalAccess', 'defenderAlerts']) {
             const b = out.blocks[k], prev = snap.security && snap.security[k];
             if (b && !b.ok && b.error !== 'permission not granted' && prev && prev.ok) { out.security[k] = prev; out.blocks[k] = Object.assign({}, b, { ok: true, stale_since: (snap.blocks[k] && snap.blocks[k].stale_since) || snap.updated, last_error: b.error }); }
           }

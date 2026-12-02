@@ -37,7 +37,7 @@ const DAY = 86400000;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TENANT = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*\.[a-z]{2,})$/i;
 const ENABLES = { licenses: 'licences and renewal dates', users: 'directory users', signins: 'sign-in logs (Entra ID P1)', intune: 'Intune managed devices', serviceHealth: 'Microsoft 365 service health',
-  secureScore: 'Secure Score', mfa: 'MFA registration', riskyUsers: 'risky users (Entra ID P2)', riskDetections: 'risk detections (Entra ID P2)', conditionalAccess: 'Conditional Access policies', defenderAlerts: 'Defender alerts', apps: 'app registrations and secret expiry' };
+  secureScore: 'Secure Score', secureScoreProfiles: 'Secure Score improvement actions (titles, points, user impact)', mfa: 'MFA registration', riskyUsers: 'risky users (Entra ID P2)', riskDetections: 'risk detections (Entra ID P2)', conditionalAccess: 'Conditional Access policies', defenderAlerts: 'Defender alerts', apps: 'app registrations and secret expiry' };
 // Microsoft's built-in directory role TEMPLATE IDs (the same in every tenant) - the administrator roles Microsoft's own
 // "Require MFA for administrators" template covers. Named on the page so they can be reviewed before import.
 const ADMIN_ROLES = [

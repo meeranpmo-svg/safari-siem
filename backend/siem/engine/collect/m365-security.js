@@ -4,8 +4,11 @@
  * Microsoft 365 Security - analysis over what the Graph collector (collect/m365-graph.js) already holds: Secure Score, MFA
  * registration, Entra ID risky users and risk detections, Conditional Access policies, Defender alerts and sign-ins. Nothing new is
  * read from Microsoft and nothing is changed there; every "fix" is a link to the Microsoft admin page that does it.
- *   score        Secure Score now, the weakest controls (where the points are), the trend from the daily history (slope per week, a
- *                change unusual against the last 30 days by robust z on median / MAD, 7+ samples)
+ *   score        Secure Score now, the weakest controls by points still available with Microsoft's title and user impact (the control
+ *                profiles - collect/m365-scoreplan.js joins them), the trend from the daily history (slope per week, a change unusual
+ *                against the last 30 days by robust z on median / MAD, 7+ samples; fewer than 3 samples: the value, no bars)
+ *   plan         the safe-first improvement plan (collect/m365-scoreplan.js, GET {P}/m365/scoreplan) - the Secure Score entries of
+ *                "what to do first" point into it
  *   mfa          coverage, administrators without MFA first (the highest-impact gap), everyone not registered
  *   identity     risky users by level and risk detections by type and country; a person at risk who also has no MFA, an open
  *                Defender alert or several detections is ranked first - one score per person, every point named
@@ -18,10 +21,11 @@
  *   GET {P}/m365/security     any signed-in user (names to analyst and above)
  */
 const { wrap, audit, prefixOf } = require('../soc/routeutil');
+const SP = require('./m365-scoreplan');
 const DAY = 86400000, RIYADH = 3 * 3600000, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
-const SEC = ['secureScore', 'mfa', 'riskyUsers', 'riskDetections', 'conditionalAccess', 'defenderAlerts'];
-const PERM = { secureScore: 'SecurityEvents.Read.All', mfa: 'UserAuthenticationMethod.Read.All + AuditLog.Read.All', riskyUsers: 'IdentityRiskyUser.Read.All', riskDetections: 'IdentityRiskEvent.Read.All', conditionalAccess: 'Policy.Read.All', defenderAlerts: 'SecurityAlert.Read.All', signins: 'AuditLog.Read.All' };
-const LABEL = { secureScore: 'Secure Score', mfa: 'MFA registration', riskyUsers: 'Risky users', riskDetections: 'Risk detections', conditionalAccess: 'Conditional Access', defenderAlerts: 'Defender alerts', signins: 'Sign-ins' };
+const SEC = ['secureScore', 'secureScoreProfiles', 'mfa', 'riskyUsers', 'riskDetections', 'conditionalAccess', 'defenderAlerts'];
+const PERM = { secureScore: 'SecurityEvents.Read.All', secureScoreProfiles: 'SecurityEvents.Read.All', mfa: 'UserAuthenticationMethod.Read.All + AuditLog.Read.All', riskyUsers: 'IdentityRiskyUser.Read.All', riskDetections: 'IdentityRiskEvent.Read.All', conditionalAccess: 'Policy.Read.All', defenderAlerts: 'SecurityAlert.Read.All', signins: 'AuditLog.Read.All' };
+const LABEL = { secureScore: 'Secure Score', secureScoreProfiles: 'Secure Score improvement actions', mfa: 'MFA registration', riskyUsers: 'Risky users', riskDetections: 'Risk detections', conditionalAccess: 'Conditional Access', defenderAlerts: 'Defender alerts', signins: 'Sign-ins' };
 // fixed Microsoft admin pages - the only links this page offers (never built from tenant data)
 const LINK = { score: 'https://security.microsoft.com/securescore', mfa: 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/UserRegistrationDetails',
   risky: 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/IdentityProtectionMenuBlade/~/RiskyUsers', detections: 'https://entra.microsoft.com/#view/Microsoft_AAD_IAM/IdentityProtectionMenuBlade/~/RiskDetections',
@@ -52,8 +56,15 @@ function analyse(d, hist, now) {
   if (ss) {
     const p = pct(ss.current, ss.max), series = H.filter((h) => h.day !== dayOf(t) && h.score_pct != null).slice(-30).map((h) => h.score_pct);
     const pts = H.filter((h) => h.score_pct != null).slice(-60).map((h) => [Date.parse(h.day) / DAY, h.score_pct]), sl = slope(pts);
-    out.score = { current: Math.round(ss.current * 10) / 10, max: Math.round(ss.max * 10) / 10, pct: p, weakest: (ss.lowest || []).map((c) => ({ control: c.name, category: c.cat || '', score: c.score == null ? null : Math.round(c.score * 10) / 10 })),
-      trend: { samples: pts.length, per_week: sl == null ? null : Math.round(sl * 7 * 10) / 10, z: robustZ(series, p), why: pts.length < 3 ? 'needs 3 daily samples (' + pts.length + ' so far)' : null } };
+    // with the control profiles: real titles, points still available and Microsoft's user impact, most points first; without them the
+    // raw control names Graph gives, and the permission that brings the titles
+    const pr = sec.secureScoreProfiles, pok = !!(pr && pr.ok), bp = B.secureScoreProfiles || {};
+    const weakest = pok ? SP.joinControls(ss, pr.data).filter((c) => !c.deprecated && c.available > 0).sort((a, b) => b.available - a.available || a.score - b.score).slice(0, 10)
+      .map((c) => ({ control: c.id, title: c.title, category: c.category || '', score: c.score, max: c.max, available: c.available, user_impact: c.user_impact }))
+      : (ss.lowest || []).map((c) => ({ control: c.name, title: null, category: c.cat || '', score: c.score == null ? null : Math.round(c.score * 10) / 10, max: null, available: null, user_impact: null }));
+    out.score = { current: Math.round(ss.current * 10) / 10, max: Math.round(ss.max * 10) / 10, pct: p, weakest,
+      profiles: pok ? { ok: true } : { ok: false, perm: bp.perm || PERM.secureScoreProfiles, error: bp.error || 'not read yet', what: 'Titles, points available and user impact come from the Secure Score improvement actions: grant ' + PERM.secureScoreProfiles + ' (Application) to the SIEM\'s Entra ID app and give admin consent.' },
+      trend: { samples: pts.length, enough: pts.length >= 3, latest: p, per_week: sl == null ? null : Math.round(sl * 7 * 10) / 10, z: robustZ(series, p), why: pts.length < 3 ? 'trend after 3 days (' + pts.length + ' daily sample' + (pts.length === 1 ? '' : 's') + ' so far)' : null } };
   }
   // ---- MFA
   const mfa = data('mfa');
@@ -113,9 +124,12 @@ function analyse(d, hist, now) {
   }
   out.history = H.slice(-90).map((h) => ({ day: h.day, score_pct: h.score_pct, mfa_pct: h.mfa_pct, risky_high: h.risky_high, alerts_open_high: h.alerts_open_high }));
   // ---- what to do first
-  const A = (p, title, detail, n, link, filter) => { if (n) out.actions.push({ priority: p, title, detail, count: n, link: LINK[link] || null, filter: filter || null }); };
+  // the Secure Score entries point into the improvement plan (the control with points still available, when the profiles were read)
+  const joined = ss && sec.secureScoreProfiles && sec.secureScoreProfiles.ok ? SP.joinControls(ss, sec.secureScoreProfiles.data).filter((c) => !c.deprecated && c.available > 0) : [];
+  const planOf = (kind) => { const c = joined.filter((x) => SP.kindOf(x) === kind).sort((a, b) => b.available - a.available)[0]; return c ? c.id : null; };
+  const A = (p, title, detail, n, link, filter, plan) => { if (n) out.actions.push({ priority: p, title, detail, count: n, link: LINK[link] || null, filter: filter || null, plan: plan || null }); };
   const hiP = out.people.filter((p) => p.level === 'high');
-  A(100, (out.mfa ? out.mfa.admins.length : 0) + ' administrator account(s) without MFA', 'The highest-impact gap in the tenant: register MFA (or a phishing-resistant method) and enforce it with Conditional Access for every admin role.', out.mfa && out.mfa.admins.length, 'mfa', 'admins');
+  A(100, (out.mfa ? out.mfa.admins.length : 0) + ' administrator account(s) without MFA', 'The highest-impact gap in the tenant: register MFA (or a phishing-resistant method) and enforce it with Conditional Access for every admin role.', out.mfa && out.mfa.admins.length, 'mfa', 'admins', planOf('admin-mfa'));
   A(95, out.chains.length + ' account(s) with a risk detection and a Defender alert within 24 hours', 'Treat each as one incident: confirm with the user, revoke sessions and reset the password if it was not them.', out.chains.length, 'alerts', 'chains');
   A(90, (out.risky ? out.risky.high : 0) + ' user(s) at high Entra ID risk', 'Confirm compromised or dismiss in Identity Protection; a confirmed account needs a password reset and session revoke.', out.risky && out.risky.high, 'risky', 'risky');
   A(85, (out.alerts ? out.alerts.open_high : 0) + ' open high-severity Defender alert(s)' + (out.alerts && out.alerts.oldest_open_days != null ? ' (oldest ' + out.alerts.oldest_open_days + ' days)' : ''), 'Assign and triage in the Defender portal; an alert left open is a detection nobody acted on.', out.alerts && out.alerts.open_high, 'alerts', 'alerts');
@@ -124,8 +138,11 @@ function analyse(d, hist, now) {
   A(60, (out.access ? out.access.stale_report_only.length : 0) + ' Conditional Access policy(ies) in report-only for 30+ days', 'Report-only protects nothing: read its sign-in impact, then enforce or remove it.', out.access && out.access.stale_report_only.length, 'ca', 'access');
   A(55, hiP.length + ' person(s) where several signals agree', 'Look at these first: the score adds Entra ID risk, missing MFA, open alerts, detections and failed sign-ins.', hiP.length, null, 'people');
   A(50, (out.access ? out.access.recent_changes.length : 0) + ' Conditional Access policy(ies) changed in the last 7 days', 'Confirm each change was approved - a weakened policy is a common persistence step.', out.access && out.access.recent_changes.length, 'ca', 'access');
-  A(45, (out.mfa ? out.mfa.not_registered : 0) + ' user(s) without MFA', 'Register them, or require registration through Conditional Access.', out.mfa && out.mfa.not_registered, 'mfa', 'mfa');
-  A(40, out.score && out.score.weakest.length ? 'Secure Score ' + out.score.pct + '% - ' + out.score.weakest.length + ' weakest controls listed' : '', 'The weakest controls are where the points are; each opens in the Secure Score page.', out.score && out.score.pct != null && out.score.pct < 70 ? 1 : 0, 'score', 'score');
+  A(45, (out.mfa ? out.mfa.not_registered : 0) + ' user(s) without MFA', 'Register them, or require registration through Conditional Access.', out.mfa && out.mfa.not_registered, 'mfa', 'mfa', planOf('user-mfa'));
+  const avail = Math.round(joined.reduce((s, c) => s + c.available, 0) * 10) / 10;
+  A(40, out.score && out.score.weakest.length ? 'Secure Score ' + out.score.pct + '% - ' + (joined.length ? avail + ' points available in ' + joined.length + ' controls' : out.score.weakest.length + ' weakest controls listed') : '',
+    joined.length ? 'Raise it safely: the plan puts the controls nobody is measured to be affected by first, then the ones to pilot - each with its steps and its Microsoft page.' : 'The weakest controls are where the points are; grant ' + PERM.secureScoreProfiles + ' to read their titles, points available and user impact.',
+    out.score && out.score.pct != null && out.score.pct < 70 ? 1 : 0, 'score', 'plan', joined.length ? 'plan' : null);
   for (const u of out.unusual) A(65, u.metric + ' moved to ' + u.now + ' (usual about ' + u.usual + ')', 'Far from the last 30 days (robust z ' + u.z + '). Find what changed.', 1, null, 'trend');
   A(30, missing.length + ' security dataset(s) not read from Microsoft Graph', 'Grant: ' + missing.map((c) => c.perm).filter(Boolean).join(' · ') + ' - then admin consent. Until then those parts read "not read", not zero.', missing.length, null, 'coverage');
   out.actions.sort((a, b) => b.priority - a.priority);
@@ -159,6 +176,7 @@ function createM365Security({ graph, state, now } = {}) {
 function register(api, deps) {
   const P = prefixOf(deps); if (!deps.m365Graph) return;
   const S = createM365Security({ graph: deps.m365Graph, state: deps.state });
+  SP.register(api, deps);   // the Secure Score improvement planner (collect/m365-scoreplan.js) - same data, same page
   api.route('GET', `${P}/m365/security`, wrap(deps, null, (ctx) => {
     const v = S.view(String(ctx.role || '').toLowerCase());
     if (v.named && v.configured) audit(ctx, 'm365.security.read', 'microsoft-365', { people: v.people.length, chains: v.chains.length });
