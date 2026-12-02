@@ -50,13 +50,15 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
   let WHO = { user: 'omar.syn', role: 'operator' };
+  const ORDER = []; let STSLOW = 0;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
     if (u.pathname === '/api/soc/netops/h3c-wlan') return (WLOFF || WLX).get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
-    if (u.pathname === '/api/soc/soc/usecases') return json(200, UCV());
+    if (u.pathname === '/api/soc/soc/usecases') { ORDER.push('usecases'); return json(200, UCV()); }
+    if (u.pathname === '/api/soc/soc/copilot/status' && STSLOW) { ORDER.push('status?'); return setTimeout(() => { ORDER.push('status'); api.call('GET', u.pathname, { role: WHO.role, user: WHO.user }).then((r) => json(r.status, r.body)); }, STSLOW); }
     if (u.pathname === '/api/soc/fortimanager/fleet') return json(200, FLEET);
     if (u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await api.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
@@ -70,6 +72,9 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   const wait = (p, fn, arg) => p.waitForFunction(fn, arg, { timeout: 20000 }).then(() => true, () => false);
   try {
     const p = await browser.newPage({ viewport: { width: 1500, height: 1000 } }); p.on('pageerror', (x) => errs.push(x.message)); p.on('dialog', (d) => d.accept(''));
+    // performance: the side cards wait for the analyst's own status (here held 1.5 s) - the use cases are read after it
+    { STSLOW = 1500; await p.goto(url); await wait(p, () => !document.getElementById('ucc').hidden); STSLOW = 0;
+      const o = ORDER.join(','); ok(o.indexOf(',status') > 0 && o.indexOf('usecases') > o.indexOf(',status'), 'side cards start after the status has drawn: ' + o); }
     await p.goto(url + '?kind=alert&id=' + a1.id); ok(await wait(p, () => !document.getElementById('main').hidden && /AI on/.test(document.getElementById('st').textContent)), 'opens with the AI on');
     ok(await p.$eval('#ck', (s) => s.value) === 'alert' && await p.$eval('#cid', (i) => i.value) !== '', 'the alert from the link is the context');
     ok((await p.$$('#quick button')).length === 7, 'seven quick questions');

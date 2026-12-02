@@ -62,7 +62,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
   var ROLE='viewer',CONV=null,TURNS=[],BUSY=false,LAST=null;
   var QUICK=[['What needs my attention right now, in order, and why?','Focus now'],['Give me a threat briefing for the last 24 hours: what was seen, what was stopped, what is still open.','Threat briefing'],['Is there an attack in progress? Look for chains across alerts, behaviour and threat intelligence.','Active attack?'],['For the most serious open alert, what are the containment options and who must approve each?','Containment options'],['Is there any sign of lateral movement between hosts in the last 24 hours?','Lateral movement'],['How does today compare with yesterday - alerts raised, closed and still open?','Today vs yesterday'],['Brief my manager in five lines on the current SOC position.','Brief my manager']];
   function toast(t){var d=document.createElement('div');d.className='toast';d.setAttribute('role','status');d.textContent=t;document.body.appendChild(d);setTimeout(function(){d.remove();},5000);}
-  function req(m,u,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/soc'+u);x.withCredentials=true;x.timeout=300000;x.zybQuiet=true;if(b)x.setRequestHeader('Content-Type','application/json');
+  function req(m,u,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/soc'+u);x.withCredentials=true;x.timeout=m==='GET'?45000:300000;x.zybQuiet=true;if(b)x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: shown as the HTTP status */}if(x.status>=200&&x.status<300&&j)return ok(j);bad(Object.assign(new Error((j&&j.error)||('HTTP '+x.status)),{status:x.status}));};
     x.onerror=x.ontimeout=function(){bad(Object.assign(new Error('The SIEM is not reachable'),{status:0}));};x.send(b?JSON.stringify(b):null);});}
   function note(t){return '<div class="note">'+esc(t)+'</div>';}
@@ -166,7 +166,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
   // browsing traffic (GET /web/browsing?hours=24, counts): requests, blocked, risky let through (a policy gap), new sites, top
   // applications; questions the AI answers with its read-only browsing_traffic tool (counts only - never who)
   var BWQ={gap:'Is anything risky being let through by the web filter? Which categories, sites and FortiGates - and what policy change would close it?',apps:'Which applications use the most data and sessions, and are any of them risky (proxies, P2P, remote access)?',fresh:'Which sites were reached for the first time in the last 24 hours, and do any look risky?'};
-  function loadBw(){var x=new XMLHttpRequest();x.open('GET','/api/soc/web/browsing?hours=24');x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;
+  function loadBw(){var x=new XMLHttpRequest();x.open('GET','/api/soc/web/browsing?hours=24');x.withCredentials=true;x.timeout=45000;x.zybQuiet=true;
     x.onload=function(){var v=null;try{v=JSON.parse(x.responseText);}catch(e){v=null;/* not readable: no card */}if(!(x.status===200&&v)){$('bwc').hidden=true;return;}$('bwc').hidden=false;
       if(!v.configured){$('bwb').innerHTML='<p class="sm mute">'+esc(v.note||'No web-filter log yet - send the FortiGate web-filter logs to the SIEM.')+'</p>';return;}
       var T=v.totals||{},rk=v.risky||{},gaps=(rk.gaps||[]).slice(0,3),apps=(v.apps||[]).slice(0,4),fs=(v.first_seen||[]).length,fmt=function(n){return Number(n||0).toLocaleString('en-US');};
@@ -178,7 +178,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
   document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('[data-bwq]');if(b){var q=BWQ[b.getAttribute('data-bwq')];$('q').value=q;ask(q);}});
   // the Use Case Library (GET /soc/usecases): coverage, blind spots, what to connect next; questions the AI answers with its use_cases tool
   var UCQ={blind:'Where are we blind - which use cases have no data, and which log source should we connect first?',ransom:'Are we covered for ransomware? Which use cases would catch it, and do they have their data?',noisy:'Which detection rules are noisy, and how should we tune them?',tactic:'Which ATT&CK tactics are we weakest on?'};
-  function loadUc(){var x=new XMLHttpRequest();x.open('GET','/api/soc/soc/usecases');x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;
+  function loadUc(){var x=new XMLHttpRequest();x.open('GET','/api/soc/soc/usecases');x.withCredentials=true;x.timeout=45000;x.zybQuiet=true;
     x.onload=function(){var v=null;try{v=JSON.parse(x.responseText);}catch(e){v=null;/* not readable: no card */}if(!(x.status===200&&v&&v.kpis)){$('ucc').hidden=true;return;}$('ucc').hidden=false;
       var K=v.kpis,T=(v.coverage&&v.coverage.by_tactic)||[],weak=T.filter(function(t){return t.no_data;}).sort(function(a,b){return b.no_data-a.no_data;}).slice(0,4),N=(v.next_steps||[]).filter(function(n){return n.kind==='connect';}).slice(0,3);
       $('ucb').innerHTML='<div class="row" style="align-items:center;flex-wrap:wrap;gap:10px"><span class="pill '+(K.coverage_pct>=80?'ok':K.coverage_pct>=50?'warn':'bad')+'">'+esc((K.coverage_pct==null?'–':K.coverage_pct+'%')+' coverage')+'</span><span class="sm">'+esc(K.active+' of '+K.enabled+' use cases have their data · '+K.no_data+' blind spot(s) · '+K.fired_30d+' alert(s) in 30 days'+(K.noisy?' · '+K.noisy+' noisy':'')+(K.false_positive_pct!=null?' · '+K.false_positive_pct+'% false positives':''))+'</span><span style="flex:1"></span><a class="sm" href="usecase-library.html">Use Case Library →</a></div>'
@@ -187,11 +187,14 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
         +(ROLE!=='viewer'?'<div class="row" style="flex-wrap:wrap;gap:6px;margin-top:8px">'+Object.keys(UCQ).map(function(k){return '<button type="button" class="btn ai sm" data-ucq="'+k+'"><i class="ti ti-sparkles"></i>'+esc({blind:'Where are we blind?',ransom:'Covered for ransomware?',noisy:'Which rules are noisy?',tactic:'Weakest ATT&CK tactics?'}[k])+'</button>';}).join('')+'</div>':'');};
     x.onerror=x.ontimeout=function(){$('ucc').hidden=true;/* the engine did not answer: the rest of the page works */};x.send();}
   document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('[data-ucq]');if(b){var q=UCQ[b.getAttribute('data-ucq')];$('q').value=q;ask(q);}});
-  function start(){loadAuto();loadDyn();loadFg();loadUc();loadBw();loadDp();loadWl();req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
+  // the analyst's own status, conversations and proposals first; the side cards (automatic triage, Dynamics 365, FortiGates, use
+  // cases, browsing, wireless) start once the status has drawn, so the heavy aggregates do not queue ahead of the chat
+  function side(){loadAuto();loadDyn();loadFg();loadUc();loadBw();loadDp();loadWl();}
+  function start(){req('GET','/soc/copilot/status').then(function(s){var on=s&&s.enabled!==false&&s.available!==false;$('st').innerHTML=on?'<span class="pill ok">AI on'+(s.model?' · '+esc(s.model):'')+'</span>':'<span class="pill bad">AI off</span>';
       $('main').hidden=false;drawChat();
       if(ROLE==='viewer'){$('err').hidden=false;$('err').innerHTML=note('The AI analyst reads alerts and events, which hold personal data (PDPL), so it is for analysts and above. Ask an administrator for the analyst role.');$('main').hidden=true;return;}
       if(!on){$('err').hidden=false;$('err').innerHTML=note('The AI analyst is off: '+((s&&s.reason)||'not configured')+'. The alert queue, cases and hunting work without it.');}
       loadConvs();loadProps();})
-    .catch(function(e){$('err').hidden=false;$('err').innerHTML=note(e.status===404?'The SOC Copilot is not installed on the SIEM yet - run the update (update-platform.ps1).':e.message);});}
+    .catch(function(e){$('err').hidden=false;$('err').innerHTML=note(e.status===404?'The SOC Copilot is not installed on the SIEM yet - run the update (update-platform.ps1).':e.message);}).then(side);}
 })();
 </script></body></html>
