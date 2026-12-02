@@ -245,6 +245,34 @@ test('Dynamics 365 performance: the copilot reads forms, slow queries, batch and
   } finally { w2.cleanup(); }
 });
 
+test('DLP status: the copilot reads the DLP counts as a viewer would (no person, file or matched value), a channel narrows it; says when it is not there', async () => {
+  const roles = [];
+  const overview = (role, user) => { roles.push([role, user]); return { at: '2026-12-02T08:30:00.000Z', window_h: 24, role, named: false,
+    kpis: { open: 5, high: 2, medium: 2, people: 3, proposals_waiting: 1 }, proposals: 1, connected: { actions_enabled: false },
+    channels: [{ channel: 'email', name: 'Outbound email', state: 'ok', findings: 2, high: 1, connect: null }, { channel: 'web', name: 'Web uploads (FortiGate)', state: 'ok', findings: 3, high: 1, connect: null },
+      { channel: 'print', name: 'Printing', state: 'not connected', findings: 0, high: 0, connect: 'Enable PrintService/Operational 307 on the print servers' }, { channel: 'camera', name: 'Photos (deterrence)', state: 'off', findings: 0, high: 0 }],
+    types: [{ type: 'saudi_id', name: 'Saudi National ID', findings: 2, items: 52 }], trend: [{ at: '2026-12-01', findings: 3 }], top_users: { hidden: true }, watermark: { code: null },
+    note: 'Indicators for a person to review, not proof.' }; };
+  const w = world({ dlpInstance: { overview } }); try {
+    w.set([turn([use('d1', 'dlp_status', {})]), say('5 open DLP findings, 2 high risk - review them on DLP Detection & Response.')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Is any sensitive data leaving?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'dlp_status'));
+    const res = w.calls[1].messages.at(-1).content[0].content;
+    assert.match(res, /"open":5/); assert.match(res, /Saudi National ID/); assert.match(res, /PrintService\/Operational 307/); assert.match(res, /dlp-center\.html/);
+    assert.ok(!/Photos \(deterrence\)/.test(res), 'the photo deterrence channel is not a leak channel');
+    assert.deepEqual(roles[0], ['viewer', null], 'read as a viewer: counts only, no watermark code for anyone');
+    assert.ok(r.body.steps.some((s) => s.tool === 'dlp_status' && s.ok !== false));
+    w.set([turn([use('d2', 'dlp_status', { channel: 'web' })]), say('3 web-upload findings.')]);
+    await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Web uploads?' } });
+    const res2 = w.calls[3].messages.at(-1).content[0].content; assert.match(res2, /Web uploads/); assert.ok(!/Outbound email/.test(res2), 'a channel narrows the answer');
+  } finally { w.cleanup(); }
+  const w2 = world(); try {
+    w2.set([turn([use('d3', 'dlp_status', {})]), say('Not available.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'DLP?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /DLP Detection & Response is not on this SIEM/);
+  } finally { w2.cleanup(); }
+});
+
 test('wireless status: the copilot reads the H3C Wireless counts and findings (no client identities); read only; says when it is not there', async () => {
   const forAI = () => ({ at: Date.now(), kpis: { aps: 6, aps_up: 5, clients: 16, busiest: { ap: 'AP-05', band: '5 GHz', util_pct: 82 }, cochannel: 2, weak_pct: 25, rogues: 1 },
     findings: [{ severity: 'high', title: 'AP-03 is not running on the controller', todo: 'Check its PoE switch port' }], advice: [{ title: 'AP-02 2.4 GHz: channel 6 → 1', why: 'overlaps AP-01' }], changes_enabled: false });

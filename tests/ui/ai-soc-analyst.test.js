@@ -44,8 +44,14 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
   // H3C Wireless through the real engine over the simulated WX controller (synthetic) - for the card and the copilot's wireless_status tool
   const { wlan } = require('./wlan-stub'); let WLX = await wlan(), WLOFF = null;
+  // DLP Detection & Response overview (the engine's shape) - SYNTHETIC counts, for the card and the copilot's dlp_status tool
+  const DLPV = { at: new Date(NOW).toISOString(), window_h: 24, role: 'viewer', named: false, kpis: { open: 4, high: 1, medium: 2, people: 2, proposals_waiting: 1 }, proposals: 1, connected: { actions_enabled: false },
+    channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1], ['usb', 'USB / removable media', 'no data', 0, 0],
+      ['print', 'Printing ' + XSS, 'not connected', 0, 0], ['at_rest', 'Files at rest', 'ok', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
+      .map(([channel, name, state, findings, high]) => ({ channel, name, state, findings, high, error: null, connect: state === 'ok' ? null : 'Forward the synthetic ' + channel + ' logs' })),
+    types: [{ type: 'card', name: 'Payment card', findings: 1, items: 3 }], trend: [], top_users: { hidden: true }, note: 'Indicators, not proof.' };
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -55,6 +61,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
+    if (u.pathname === '/api/soc/dlp') return json(200, DLPV);
     if (u.pathname === '/api/soc/netops/h3c-wlan') return (WLOFF || WLX).get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/soc/usecases') { ORDER.push('usecases'); return json(200, UCV()); }
@@ -136,6 +143,15 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('wl1', 'wireless_status', {})]), say('One rogue radio is near AP-04 on channel 11; no SSID is open. AP-03 has dropped off - check its PoE port.')];
     await p.click('[data-wlq="rogue"]');
     ok(await wait(p, () => /One rogue radio is near AP-04/.test(document.getElementById('chat').textContent) && /read: wireless_status/.test(document.getElementById('chat').textContent)), 'Are there rogue access points? answered from wireless_status');
+    // DLP: the card (state, risk counts, channels reading, data types, what is not reading, high-risk findings and approvals - counts
+    // only, no markup) and a one-click question answered from the copilot's read-only dlp_status tool
+    ok(await wait(p, () => !document.getElementById('dlc').hidden && /open finding/.test(document.getElementById('dlb').textContent)), 'the DLP card');
+    const dlb = (await p.textContent('#dlb')).replace(/\s+/g, ' ');
+    ok(/4 open finding\(s\) · 1 high risk · 2 medium · 4 of 6 channel\(s\) reading · 1 proposal\(s\) waiting for approval/.test(dlb) && /Web uploads \(FortiGate\) 2 \(1 high\)/.test(dlb) && /Payment card 3/.test(dlb) && /USB \/ removable media \(no data\)/.test(dlb) && /1 high-risk DLP finding\(s\) - Web uploads/.test(dlb), 'DLP status: ' + dlb.slice(0, 300));
+    ok(!(await p.evaluate(() => window.__xss)) && (await p.$$('[data-dlq]')).length === 3 && await p.$eval('#dlb a[href="dlp-center.html"]', () => true).catch(() => false), 'no markup; three questions; links to DLP Detection & Response');
+    script = [turn([use('dl1', 'dlp_status', { channel: 'web' })]), say('2 web-upload findings, 1 high risk - review them on DLP Detection & Response.')];
+    await p.click('[data-dlq="web"]');
+    ok(await wait(p, () => /2 web-upload findings, 1 high risk/.test(document.getElementById('chat').textContent) && /read: dlp_status/.test(document.getElementById('chat').textContent)), 'What is uploaded to cloud / AI sites? answered from dlp_status');
     // a draft
     script = [turn([use('d1', 'get_alert', { id: a1.id })]), say('AI DRAFT - review before use\nINCIDENT REPORT\nSummary: brute force then success for dave (' + a1.id + ').\nRoot cause: not yet established.')];
     await p.selectOption('#dk', 'incident_report'); await p.click('#draft');
