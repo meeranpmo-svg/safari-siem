@@ -35,7 +35,8 @@ async function setup(o = {}) {
   let S = snaps(o.at), T = NOW; const polled = [];
   const sysadmin = { targets: { list: () => TARGETS }, health: { snapshot: (id) => S[id] || (id === 'web01' ? { id, kinds: [], results: {} } : null), pollServer: async (id, x) => { polled.push([id, x.by]); if (id === 'dc03' && o.failPoll) throw new Error('WinRM: access denied (synthetic)'); return S[id]; } }, runner: { status: async () => ({ available: o.helper !== false, reason: 'ps-helper not installed (synthetic)' }) } };
   const api = fakeApi({ realRanks: true }), deps = { state, log: { info() {}, warn() {}, error() {} }, now: () => T, sysadminInstance: o.noSys ? null : sysadmin, config: {}, noTimers: true, anthropicSdk: o.sdk };
-  AH.register(api, deps); return { api, polled, set: (s) => { S = s; }, tick: (ms) => { T += ms; }, now: () => T };
+  if (o.spy) { const col0 = state.collection.bind(state); state.collection = (n) => { const c = col0(n); if (n === 'ad_dns_health_hist') { const g = c.get, p = c.put; c.get = (id) => { o.spy.gets++; return g(id); }; c.put = (d) => { o.spy.puts++; return p(d); }; } return c; }; }
+  AH.register(api, deps); return { api, polled, state, set: (s) => { S = s; }, tick: (ms) => { T += ms; }, now: () => T };
 }
 const call = (api, m, p, who, body) => api.call(m, '/api/soc/sysadmin/ad-health' + p, Object.assign({ body }, who));
 const AN = { role: 'analyst', user: 'ana.syn' }, OP = { role: 'operator', user: 'nora.syn' }, VW = { role: 'viewer', user: 'vera.syn' };
@@ -99,4 +100,16 @@ test('poll now: every DC read again through the health poll; roles, the helper m
   assert.deepEqual(r.body.polled.filter((p) => !p.ok).map((p) => p.dc), ['DC03']); assert.match(r.body.polled.find((p) => !p.ok).error, /access denied/);
   const a = api.audits.find((x) => x.action === 'sysadmin.ad_health.poll'); assert.equal(a.detail.failed, 1);
   const h = await setup({ helper: false }); const x = await call(h.api, 'POST', '/poll', OP); assert.equal(x.status, 503); assert.match(x.body.error, /PowerShell helper/);
+});
+
+test('the page view does not re-read or re-write the history when no DC has a new reading (performance audit)', async () => {
+  const spy = { gets: 0, puts: 0 }, s = await setup({ spy });
+  s.set(snaps(s.now()));
+  await call(s.api, 'GET', '', AN); const p1 = spy.puts; assert.ok(p1 > 0, 'the first readings are recorded');
+  spy.gets = 0; spy.puts = 0;
+  for (let i = 0; i < 5; i++) assert.equal((await call(s.api, 'GET', '', AN)).status, 200);
+  assert.equal(spy.puts, 0, 'nothing new: nothing written');
+  const perView = spy.gets / 5; assert.ok(perView <= p1, 'the history is read for the page (sparklines) only, not again to find nothing to record: ' + perView);
+  // a new reading is recorded by the next view
+  s.tick(15 * MIN); s.set(snaps(s.now())); await call(s.api, 'GET', '', AN); assert.ok(spy.puts > 0);
 });

@@ -154,15 +154,24 @@ function register(api, deps) {
   }));
 
   // ---------------- metrics
+  // /metrics and /lr-compare walk every alert (and case) in memory; several pages ask at once and on a timer. The answer for the
+  // same query is shared for 30 s (the same for every caller: neither depends on who asks) - from the performance audit
+  const memo = new Map();
+  const memoOf = (name, q, fn) => {
+    const k = name + '?' + JSON.stringify(Object.keys(q).sort().map((x) => [x, String(q[x])])), c = memo.get(k), t = Date.now();
+    if (c && t - c.at < 30000 && t >= c.at) return c.v;
+    const v = fn(); memo.set(k, { at: t, v }); if (memo.size > 100) memo.delete(memo.keys().next().value);
+    return v;
+  };
   api.route('GET', `${P}/metrics`, wrap(deps, null, (ctx) => {
     const q = ctx.query || {};
     const to = timeParam(q.to, Date.now());
     const from = timeParam(q.from, to - 30 * 86400000);
     if (!(from < to)) throw new HttpError(400, 'from must be before to');
-    const m = computeMetrics({
+    const m = Object.assign({}, memoOf('metrics', { from: q.from || '', to: q.to || '' }, () => computeMetrics({
       alerts: alerts.all(), cases: cases.all(), from, to, slaState: cases.slaState,
       tzOffsetMin: cfg.tz_offset_min !== undefined ? cfg.tz_offset_min : 180, noisyPerDay: cfg.noisy_alerts_per_day || 20,
-    });
+    })));
     if (deps.detector) {
       const ds = deps.detector.stats();
       m.detector = { events: ds.events, eps: ds.eps, alerts: ds.alerts, rules_loaded: ds.rules_loaded, errors: ds.errors };
@@ -175,11 +184,13 @@ function register(api, deps) {
     const q = ctx.query || {};
     const to = timeParam(q.to, Date.now());
     const from = timeParam(q.from, to - 7 * 86400000);
-    const all = alerts.all();
-    return ctx.ok(lrc.compare({
-      ours: all.filter((a) => a.source !== 'logrhythm'), lr: all.filter((a) => a.source === 'logrhythm'),
-      from, to, windowS: Number(q.window_s) || cfg.lr_match_window_s || 900, bucketS: Number(q.bucket_s) || 3600,
-      ruleMap: cfg.lr_rule_map || {},
+    return ctx.ok(memoOf('lr', { from: q.from || '', to: q.to || '', window_s: q.window_s || '', bucket_s: q.bucket_s || '' }, () => {
+      const all = alerts.all();
+      return lrc.compare({
+        ours: all.filter((a) => a.source !== 'logrhythm'), lr: all.filter((a) => a.source === 'logrhythm'),
+        from, to, windowS: Number(q.window_s) || cfg.lr_match_window_s || 900, bucketS: Number(q.bucket_s) || 3600,
+        ruleMap: cfg.lr_rule_map || {},
+      });
     }));
   }));
   api.route('POST', `${P}/lr/alarms`, wrap(deps, 'operator', (ctx) => {
@@ -188,6 +199,7 @@ function register(api, deps) {
     if (!Array.isArray(list) || !list.length) throw new HttpError(400, 'alarms[] required');
     if (list.length > 10000) throw new HttpError(413, 'at most 10000 alarms per request');
     const res = lrc.importAlarms(alerts, list);
+    memo.clear();   // the comparison shows the imported alarms at once
     audit(ctx, 'lr.import', `${list.length} alarms`, { imported: res.imported, skipped: res.skipped, errors: res.errors.length });
     return ctx.ok(res);
   }));

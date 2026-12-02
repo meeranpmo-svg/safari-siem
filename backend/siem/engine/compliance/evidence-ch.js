@@ -54,34 +54,35 @@ async function probeClickHouse(ch, { database = 'siem', windowH = 24, kdcCodes =
   if (!DB_RE.test(database)) { out.error = 'invalid database name'; return out; }
   const opts = { readonly: true, timeout_ms: timeoutMs };
   const h = { type: 'UInt32', value: Math.max(1, Math.min(24 * 400, Math.round(windowH))) };
-  const errors = [];
+  // the four probes are independent: they run side by side (was one after another - four time limits back to back on a slow
+  // store, from the performance audit). Each collects its own errors, joined in a fixed order so the message reads the same.
+  const errs = { hosts: [], defender: [], ttl: [], oldest: [] };
   const run = async (name, sql, params) => {
-    try { return await ch.query(sql, params, opts); } catch (e) { errors.push(`${name}: ${e.message}`); return null; }
+    try { return await ch.query(sql, params, opts); } catch (e) { errs[name].push(`${name}: ${e.message}`); return null; }
   };
 
-  const hosts = await run('hosts',
+  const pHosts = run('hosts',
     `SELECT src_type, src_id, host, count() AS events, toUnixTimestamp64Milli(max(ts)) AS last_ms,
             countIf(has({kdc:Array(String)}, event_code)) AS kdc
      FROM ${database}.events WHERE ts >= now64(3) - toIntervalHour({h:UInt32})
      GROUP BY src_type, src_id, host ORDER BY events DESC LIMIT 5000`,
     { h, kdc: { type: 'Array(String)', value: kdcCodes.map(String) } });
-  if (hosts) out.hosts = hosts.map((r) => ({ src_type: String(r.src_type || ''), src_id: String(r.src_id || ''), host: String(r.host || ''), events: Number(r.events) || 0, last_ms: toMs(r.last_ms), kdc: Number(r.kdc) || 0 }));
-
-  if (channelContains) {
-    const d = await run('defender',
-      `SELECT host, count() AS events FROM ${database}.events
-       WHERE ts >= now64(3) - toIntervalHour({h:UInt32}) AND src_type = 'windows'
-         AND positionCaseInsensitive(fields['channel'], {chan:String}) > 0
-       GROUP BY host ORDER BY events DESC LIMIT 2000`,
-      { h, chan: { type: 'String', value: String(channelContains) } });
-    if (d) out.defender = d.map((r) => ({ host: String(r.host || ''), events: Number(r.events) || 0 }));
-  }
-
-  const t = await run('ttl', `SELECT name, engine_full FROM system.tables WHERE database = {db:String} AND name IN ('events', 'events_archive')`,
+  const pDef = channelContains ? run('defender',
+    `SELECT host, count() AS events FROM ${database}.events
+     WHERE ts >= now64(3) - toIntervalHour({h:UInt32}) AND src_type = 'windows'
+       AND positionCaseInsensitive(fields['channel'], {chan:String}) > 0
+     GROUP BY host ORDER BY events DESC LIMIT 2000`,
+    { h, chan: { type: 'String', value: String(channelContains) } }) : Promise.resolve(undefined);
+  const pTtl = run('ttl', `SELECT name, engine_full FROM system.tables WHERE database = {db:String} AND name IN ('events', 'events_archive')`,
     { db: { type: 'String', value: database } });
-  if (t) { out.ttl = { events: null, events_archive: null }; for (const r of t) out.ttl[r.name] = ttlDays(r.engine_full); }
+  const pOld = oldestData(ch, database, opts, errs.oldest);
+  const [hosts, d, t, oldest] = await Promise.all([pHosts, pDef, pTtl, pOld]);
 
-  out.oldest = await oldestData(ch, database, opts, errors);
+  if (hosts) out.hosts = hosts.map((r) => ({ src_type: String(r.src_type || ''), src_id: String(r.src_id || ''), host: String(r.host || ''), events: Number(r.events) || 0, last_ms: toMs(r.last_ms), kdc: Number(r.kdc) || 0 }));
+  if (d) out.defender = d.map((r) => ({ host: String(r.host || ''), events: Number(r.events) || 0 }));
+  if (t) { out.ttl = { events: null, events_archive: null }; for (const r of t) out.ttl[r.name] = ttlDays(r.engine_full); }
+  out.oldest = oldest;
+  const errors = [].concat(errs.hosts, errs.defender, errs.ttl, errs.oldest);
 
   out.ok = errors.length === 0;
   out.error = errors.length ? errors.join('; ').slice(0, 1000) : null;

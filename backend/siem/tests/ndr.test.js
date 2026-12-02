@@ -14,12 +14,14 @@ const N = require('../engine/soc/ndr');
 
 const NOW = Date.parse('2026-11-25T12:00:00Z'), TODAY = '2026-11-25';
 const days = (n) => Array.from({ length: n }, (_, i) => new Date(NOW - (i + 1) * 86400000).toISOString().slice(0, 10));
-function fakeCh({ failOn } = {}) {
-  const seen = [];
+function fakeCh({ failOn, sources = ['fortigate'], gate } = {}) {
+  const seen = [], calls = [];
   const t0 = NOW / 1000 - 86400;
-  return { seen, query: async (sql) => {
-    const tag = (sql.match(/q:ndr_(\w+)/) || [])[1]; seen.push(tag);
+  return { seen, calls, query: async (sql, params, opts) => {
+    const tag = (sql.match(/q:ndr_(\w+)/) || [])[1]; seen.push(tag); calls.push({ tag, sql, opts });
+    if (gate && tag !== 'sources') await gate;
     if (tag === failOn) throw new Error('synthetic ClickHouse error');
+    if (tag === 'sources') return sources.map((src_type) => ({ src_type }));
     if (tag === 'beacon') return [
       { src_ip: '10.1.1.5', dst_ip: '203.0.113.9', dst_port: 443, n: 40, t: Array.from({ length: 40 }, (_, i) => t0 + i * 300 + (i % 2)) },
       { src_ip: '10.1.1.6', dst_ip: '198.51.100.4', dst_port: 443, n: 30, t: Array.from({ length: 30 }, (_, i) => t0 + i * 300 + ((i * 7919) % 600)) }];
@@ -103,4 +105,24 @@ test('a suppression proposed by the AI Security Administrator on a person\'s beh
   r = await decide(x.id, 'ai:security-admin'); assert.equal(r.s, 403);
   r = await decide(x.id, 'sec.syn'); assert.equal(r.s, 200);
   const a = audits.find((y) => y.a === 'ndr.suppression.approve'); assert.equal(a.d.requested_by, 'op.syn');
+});
+
+test('run: scans only the traffic-log sources, side by side with their own limits; one run at a time (performance audit)', async () => {
+  let open; const gate = new Promise((r) => { open = r; });
+  const { X, ch } = mk({ gate, sources: ['fortigate', 'paloalto'] });
+  const a = X.run(), b = X.run();                         // the timer and POST /ndr/run at the same moment
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  const scans = ch.calls.filter((c) => c.tag !== 'sources');
+  assert.deepEqual(scans.map((c) => c.tag).sort(), ['beacon', 'country', 'exfil', 'lateral'], 'all four started before any finished');
+  open(); const [ra, rb] = await Promise.all([a, b]);
+  assert.equal(ra, rb, 'the second caller shares the run in progress');
+  assert.equal(ch.calls.filter((c) => c.tag === 'beacon').length, 1, 'scanned once, not twice');
+  for (const c of scans) {
+    assert.match(c.sql, /src_type IN \('fortigate', 'paloalto'\) AND ts >= now\(\)/, c.tag + ': filtered on the table key');
+    assert.ok(c.opts.timeout_ms >= 60000 && c.opts.settings.max_execution_time > 0 && c.opts.readonly, c.tag + ': its own limit');
+  }
+  await X.run(); assert.equal(ch.calls.filter((c) => c.tag === 'sources').length, 1, 'the source list is kept between runs');
+  assert.equal(ch.calls.filter((c) => c.tag === 'beacon').length, 2, 'a later run runs again');
+  const none = mk({ sources: [] }), r = await none.X.run();
+  assert.deepEqual(none.ch.seen, ['sources'], 'no traffic logs: no scan'); assert.match(r.errors.join(), /connect a firewall/); assert.equal(r.detections.length, 0);
 });

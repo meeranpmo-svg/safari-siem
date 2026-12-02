@@ -94,6 +94,12 @@ function compare(o = {}) {
   };
 
   const oursEnt = ours.map((a) => ({ a, ent: entities(a) }));
+  // an index by rule and by entity: each LogRhythm alarm looks only at our alerts that share one of them (was every alert of ours
+  // for every alarm - LR x ours - from the performance audit); candidates are visited in their original order, so ties resolve
+  // exactly as before
+  const ruleIdx = new Map(), entIdx = new Map();
+  const add = (m, k, i) => { const x = m.get(k); if (x) x.push(i); else m.set(k, [i]); };
+  oursEnt.forEach(({ a, ent }, i) => { add(ruleIdx, a.rule_id, i); for (const e of ent) add(entIdx, e, i); });
   const matchedOurs = new Set();
   const pairs = [];
   const onlyLr = [];
@@ -101,7 +107,11 @@ function compare(o = {}) {
     const lEnt = entities(l);
     const rules = mapped(l);
     let best = null;
-    for (const { a, ent } of oursEnt) {
+    const cand = new Set();
+    for (const r of rules) for (const i of ruleIdx.get(r) || []) cand.add(i);
+    for (const e of lEnt) for (const i of entIdx.get(e) || []) cand.add(i);
+    for (const i of [...cand].sort((x, y) => x - y)) {
+      const { a, ent } = oursEnt[i];
       if (a.ts_first > l.ts_last + win || a.ts_last < l.ts_first - win) continue;
       let via = '';
       if (rules.has(a.rule_id)) via = 'rule-map';

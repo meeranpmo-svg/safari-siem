@@ -36,39 +36,77 @@ function lineDiff(a, b) {
 
 function createNcm({ state, configAudit, changes, now = Date.now }) {
   const V = () => state.collection('netops_config_versions'), G = () => state.collection('netops_config_golden');
-  const versionsOf = (id) => V().all((x) => x.device === id).sort((a, b) => a.first_seen - b.first_seen);
+  const byFirstSeen = (a, b) => a.first_seen - b.first_seen;
+  const versionsOf = (id) => V().all((x) => x.device === id).sort(byFirstSeen);
+  // every device's versions from ONE pass over the collection (was: two full scans per device on every view)
+  function versionsByDevice() {
+    const m = new Map();
+    for (const x of V().all()) { let a = m.get(x.device); if (!a) { a = []; m.set(x.device, a); } a.push(x); }
+    for (const a of m.values()) a.sort(byFirstSeen);
+    return m;
+  }
+  // drift between the golden version and the latest, by their two hashes: a pair is diffed once (at capture, or the first view
+  // after a golden is set), not with a 4000 x 4000 LCS on every GET (from the performance audit)
+  const driftMemo = new Map();
+  function driftOf(g, last) {
+    const k = g.sha256 + '|' + last.sha256; let d = driftMemo.get(k);
+    if (!d) { const x = lineDiff(g.text, last.text); d = { added: x.lines.filter((l) => l.op === '+').length, removed: x.lines.filter((l) => l.op === '-').length }; driftMemo.set(k, d); if (driftMemo.size > 2000) driftMemo.delete(driftMemo.keys().next().value); }
+    return Object.assign({}, d);
+  }
+  // the whole view is kept while no configuration, golden baseline or change plan moved (and at most a minute, for the clock)
+  let viewCache = null, rev = 0;
   // keep a version whenever the captured configuration's hash moved
   function capture() {
-    let added = 0;
+    let added = 0; const byDev = versionsByDevice();
     for (const c of configAudit.list()) {
       if (!c.sha256 || !c.text) continue;
-      const vs = versionsOf(c.id), last = vs[vs.length - 1];
+      const vs = byDev.get(c.id) || [], last = vs[vs.length - 1];
       if (last && last.sha256 === c.sha256) continue;
       const h = (c.history || []).find((x) => x.sha256 === c.sha256) || {};
       V().put({ id: c.id + '|' + c.sha256.slice(0, 16) + '|' + (h.first_seen || c.at), device: c.id, name: c.name, vendor: c.vendor, sha256: c.sha256, first_seen: h.first_seen || c.at,
         previous_read: h.previous_read || null, text: c.text, size: String(c.text).split('\n').length });
       added++;
       const all = versionsOf(c.id); for (const x of all.slice(0, Math.max(0, all.length - KEEP))) V().remove(x.id);
+      // drift against the golden baseline worked out now, once, while the new version is fresh
+      const gold = G().get(c.id), g = gold && all.find((v) => v.sha256 === gold.sha256);
+      if (g && g.sha256 !== c.sha256) driftOf(g, { sha256: c.sha256, text: c.text });
     }
+    if (added) rev++;
     return { added };
   }
-  function planFor(dev, v) {
-    if (!changes || typeof changes.list !== 'function') return null;
-    const from = v.previous_read || (v.first_seen - DAY), to = v.first_seen + 3600000;
-    return (changes.list({}) || []).find((p) => p.device === dev && ['applied', 'validated', 'executing'].includes(p.status)
-      && [p.applied_at, p.executed_at, p.validated_at, p.decided_at].some((t) => { const x = typeof t === 'number' ? t : Date.parse(t); return isFinite(x) && x >= from && x <= to; })) || null;
+  // the change plans, read once per view and grouped by device (was: changes.list({}) for every version of every device)
+  function plansByDevice() {
+    const m = new Map();
+    if (!changes || typeof changes.list !== 'function') return m;
+    for (const p of changes.list({}) || []) { if (!['applied', 'validated', 'executing'].includes(p.status)) continue; const a = m.get(p.device) || []; a.push(p); m.set(p.device, a); }
+    return m;
   }
-  function classify(dev, vs) {
-    return vs.map((v, i) => { if (!i) return Object.assign({}, v, { kind: 'baseline', plan: null }); const p = planFor(dev, v); return Object.assign({}, v, { kind: p ? 'authorised' : 'unauthorised', plan: p ? { id: p.id, title: p.title, status: p.status } : null, off_hours: offHours(v.first_seen) }); });
+  function planFor(dev, v, plans) {
+    const from = v.previous_read || (v.first_seen - DAY), to = v.first_seen + 3600000;
+    return (plans.get(dev) || []).find((p) => [p.applied_at, p.executed_at, p.validated_at, p.decided_at].some((t) => { const x = typeof t === 'number' ? t : Date.parse(t); return isFinite(x) && x >= from && x <= to; })) || null;
+  }
+  function classify(dev, vs, plans = plansByDevice()) {
+    return vs.map((v, i) => { if (!i) return Object.assign({}, v, { kind: 'baseline', plan: null }); const p = planFor(dev, v, plans); return Object.assign({}, v, { kind: p ? 'authorised' : 'unauthorised', plan: p ? { id: p.id, title: p.title, status: p.status } : null, off_hours: offHours(v.first_seen) }); });
+  }
+  // what the view depends on besides the clock: the captures (hash, read time, error), the golden baselines and the change plans
+  function signature(list) {
+    const plans = changes && typeof changes.list === 'function' ? (changes.list({}) || []).map((p) => [p.id, p.status, p.applied_at, p.executed_at, p.validated_at, p.decided_at].join(':')).join(',') : '';
+    return rev + '#' + list.map((c) => [c.id, c.sha256, c.at, c.checked, c.error, c.name, c.site, c.role].join(':')).join(',') + '#' + G().all().map((x) => x.id + ':' + x.sha256).join(',') + '#' + plans;
   }
   function view() {
     capture();
-    const t = now(), rows = [];
-    for (const c of configAudit.list()) {
-      const vs = classify(c.id, versionsOf(c.id)), ch = vs.filter((v) => v.kind !== 'baseline'), gold = G().get(c.id);
+    const t = now(), list = configAudit.list(), sig = signature(list);
+    if (!(viewCache && viewCache.sig === sig && t - viewCache.at >= 0 && t - viewCache.at < 60000)) viewCache = { sig, at: t, v: build(t, list) };
+    // a fresh outer object each call: the GET route trims devices / recent in place for a viewer, which must not reach the cache
+    const v = viewCache.v; return Object.assign({}, v, { devices: v.devices.slice(), recent: v.recent.slice(), kpis: Object.assign({}, v.kpis) });
+  }
+  function build(t, list) {
+    const rows = [], byDev = versionsByDevice(), plans = plansByDevice(), classified = new Map();
+    for (const c of list) {
+      const vs = classify(c.id, byDev.get(c.id) || [], plans), ch = vs.filter((v) => v.kind !== 'baseline'), gold = G().get(c.id); classified.set(c.id, vs);
       const last = vs[vs.length - 1] || null, g = gold && vs.find((v) => v.sha256 === gold.sha256);
       let drift = null;
-      if (g && last && g.sha256 !== last.sha256) { const d = lineDiff(g.text, last.text); drift = { added: d.lines.filter((l) => l.op === '+').length, removed: d.lines.filter((l) => l.op === '-').length }; }
+      if (g && last && g.sha256 !== last.sha256) drift = driftOf(g, last);
       else if (g) drift = { added: 0, removed: 0 };
       const backup = !c.at ? (c.error ? 'failing' : 'never') : t - c.at > STALE_MS ? (c.error ? 'failing' : 'stale') : 'ok';
       // weekly change counts over the kept history, against the device's own usual
@@ -89,7 +127,7 @@ function createNcm({ state, configAudit, changes, now = Date.now }) {
     }
     rows.sort((a, b) => b.risk - a.risk || String(a.name).localeCompare(String(b.name)));
     const recent = [];
-    for (const r of rows) for (const v of classify(r.id, versionsOf(r.id))) if (v.kind !== 'baseline' && t - v.first_seen <= 30 * DAY) recent.push({ device: r.id, name: r.name, sha256: v.sha256, first_seen: v.first_seen, kind: v.kind, plan: v.plan, off_hours: v.off_hours });
+    for (const r of rows) for (const v of classified.get(r.id) || []) if (v.kind !== 'baseline' && t - v.first_seen <= 30 * DAY) recent.push({ device: r.id, name: r.name, sha256: v.sha256, first_seen: v.first_seen, kind: v.kind, plan: v.plan, off_hours: v.off_hours });
     recent.sort((a, b) => b.first_seen - a.first_seen);
     const cnt = (f) => rows.filter(f).length;
     return { generated_at: new Date(t).toISOString(), devices: rows, recent: recent.slice(0, 100),
@@ -108,7 +146,7 @@ function createNcm({ state, configAudit, changes, now = Date.now }) {
   }
   function setGolden(id, sha, by) {
     const v = versionsOf(id).find((x) => x.sha256 === sha); if (!v) return null;
-    const rec = { id, sha256: sha, by, at: new Date(now()).toISOString() }; G().put(rec); return rec;
+    const rec = { id, sha256: sha, by, at: new Date(now()).toISOString() }; G().put(rec); viewCache = null; return rec;
   }
   function text(id, sha) { const v = versionsOf(id).find((x) => x.sha256 === sha); return v ? { device: id, sha256: v.sha256, first_seen: v.first_seen, text: v.text } : null; }
   return { capture, view, versions, diff, setGolden, text };

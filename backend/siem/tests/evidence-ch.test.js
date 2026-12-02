@@ -41,3 +41,18 @@ test('a real failure still says so, and only that probe fails', async () => {
   assert.equal(r.ok, false); assert.match(r.error, /oldest \(events\): Code: 241/);
   const errs = []; assert.equal(await oldestData(fakeCh(), 'siem; DROP', {}, errs), null); assert.match(errs[0], /invalid database name/);
 });
+
+test('the probes run side by side, not one after another; the errors still read in a fixed order (performance audit)', async () => {
+  let inFlight = 0, peak = 0;
+  const ch = { query: async (sql) => {
+    inFlight++; peak = Math.max(peak, inFlight); await new Promise((r) => setTimeout(r, 20)); inFlight--;
+    if (/FROM system\.tables/.test(sql)) throw new Error('synthetic ttl failure');
+    if (/channel/.test(sql)) throw new Error('synthetic defender failure');
+    if (/FROM system\.parts/.test(sql)) return [{ table: 'events', oldest: T0 / 1000 }];
+    return [];
+  } };
+  const r = await probeClickHouse(ch, { database: 'siem' });
+  assert.ok(peak >= 4, 'hosts, defender, ttl and oldest in flight together: ' + peak);
+  assert.equal(r.error, 'defender: synthetic defender failure; ttl: synthetic ttl failure'); assert.equal(r.partial, true);
+  assert.deepEqual(r.hosts, []); assert.equal(r.oldest.events, T0);
+});

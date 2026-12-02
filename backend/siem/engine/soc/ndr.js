@@ -47,35 +47,57 @@ function beacon(times) {
 function createNdr({ ch, db, alerts, state, log, now } = {}) {
   const NOW = now || Date.now, L = log || { info() {}, warn() {} }, T = `${db || 'siem'}.events`;
   const sup = state.collection('ndr_suppressions'), last = state.collection('ndr_last');
-  const q = (tag, sql) => ch.query(`/*q:ndr_${tag}*/ ` + sql, {}, { readonly: true });
+  // each scan has its own time limit, enforced by ClickHouse too (max_execution_time) so a scan the engine gave up on stops there
+  const LIM = { readonly: true, timeout_ms: 120000, settings: { max_execution_time: 110 } };
+  const q = (tag, sql) => ch.query(`/*q:ndr_${tag}*/ ` + sql, {}, LIM);
+  // the sources that send traffic logs: the events table is ordered by (src_type, host, ts), so naming them lets the 15 / 30-day
+  // scans skip every other source's parts instead of reading the whole table (from the performance audit). Found from the data
+  // (two LowCardinality columns), kept 6 h; if the lookup fails the scans run unfiltered, as before.
+  let srcCache = null;
+  async function sources() {
+    if (srcCache && NOW() - srcCache.at < 6 * 3600000) return srcCache.v;
+    try {
+      const rows = await q('sources', `SELECT src_type FROM ${T} WHERE ts >= now() - INTERVAL 30 DAY AND category = 'network' GROUP BY src_type`);
+      const v = rows.map((r) => String(r.src_type || '')).filter((x) => /^[A-Za-z0-9_.:-]{1,64}$/.test(x));
+      srcCache = { at: NOW(), v }; return v;
+    } catch (e) { L.warn('ndr: source lookup failed - the scans run without it', { err: e.message }); return null; }
+  }
+  const sqlStr = (x) => "'" + x + "'";   // names already limited to [A-Za-z0-9_.:-] above
   const suppressed = (host, dst, kind) => sup.all((s) => s.status === 'approved' && (!s.expires || s.expires >= new Date(NOW()).toISOString().slice(0, 10)) && s.host === host && (s.dst ? s.dst === dst : s.kind === kind)).length > 0;
 
-  async function run() {
+  // one run at a time: the hourly timer and POST /ndr/run share a run in progress instead of starting four more scans each
+  let running = null;
+  function run() {
+    if (!running) running = runOnce().finally(() => { running = null; });
+    return running;
+  }
+  async function runOnce() {
     const errors = [], det = [];
     const safe = async (tag, fn) => { try { await fn(); } catch (e) { errors.push(tag + ': ' + e.message); L.warn('ndr: detection failed', { detection: tag, err: e.message }); } };
-    await safe('beacon', async () => {
-      const rows = await q('beacon', `SELECT src_ip, dst_ip, dst_port, count() AS n, arraySort(groupArray(400)(toUnixTimestamp(ts))) AS t FROM ${T} WHERE ts >= now() - INTERVAL 1 DAY AND ${NET} AND ${priv('src_ip')} AND ${pub('dst_ip')} GROUP BY src_ip, dst_ip, dst_port HAVING n >= 12 ORDER BY n DESC LIMIT 3000`);
+    const src = await sources();
+    if (src && !src.length) errors.push('no traffic logs (category network) in the last 30 days - connect a firewall to see NDR detections');
+    const SRC = src ? `src_type IN (${src.map(sqlStr).join(', ')}) AND ` : '';
+    // the four scans are independent: they run side by side, each with its own limit (a slow one no longer delays the others)
+    if (!src || src.length) await Promise.all([safe('beacon', async () => {
+      const rows = await q('beacon', `SELECT src_ip, dst_ip, dst_port, count() AS n, arraySort(groupArray(400)(toUnixTimestamp(ts))) AS t FROM ${T} WHERE ${SRC}ts >= now() - INTERVAL 1 DAY AND ${NET} AND ${priv('src_ip')} AND ${pub('dst_ip')} GROUP BY src_ip, dst_ip, dst_port HAVING n >= 12 ORDER BY n DESC LIMIT 3000`);
       for (const r of rows) { const b = beacon(r.t || []); if (b && b.regular) det.push({ kind: 'beacon', host: r.src_ip, dst: r.dst_ip + ':' + r.dst_port, severity: b.spread <= 0.05 ? 'high' : 'medium', why: `${b.connections} connections every ~${b.period_s} s (spread ${b.spread}) to ${r.dst_ip}:${r.dst_port}`, evidence: b }); }
-    });
-    await safe('exfil', async () => {
-      const rows = await q('exfil', `SELECT src_ip, toDate(ts) AS d, sum(${OUTB}) AS b FROM ${T} WHERE ts >= now() - INTERVAL 15 DAY AND ${NET} AND ${priv('src_ip')} AND ${pub('dst_ip')} GROUP BY src_ip, d`);
+    }), safe('exfil', async () => {
+      const rows = await q('exfil', `SELECT src_ip, toDate(ts) AS d, sum(${OUTB}) AS b FROM ${T} WHERE ${SRC}ts >= now() - INTERVAL 15 DAY AND ${NET} AND ${priv('src_ip')} AND ${pub('dst_ip')} GROUP BY src_ip, d`);
       const today = new Date(NOW()).toISOString().slice(0, 10), by = new Map();
       for (const r of rows) { const k = r.src_ip; if (!by.has(k)) by.set(k, { hist: [], today: 0 }); const o = by.get(k); if (String(r.d) === today) o.today = num(r.b); else o.hist.push(num(r.b)); }
       for (const [h, o] of by) { const z = robustZ(o.hist, o.today); if (z != null && z >= 4 && o.today >= 50e6) det.push({ kind: 'exfil', host: h, dst: '', severity: z >= 8 ? 'high' : 'medium', why: `${Math.round(o.today / 1e6)} MB out today, usual ${Math.round((median(o.hist) || 0) / 1e6)} MB (z ${Math.round(z * 10) / 10})`, evidence: { today: o.today, usual: median(o.hist), z } }); }
-    });
-    await safe('lateral', async () => {
-      const rows = await q('lateral', `SELECT src_ip, toDate(ts) AS d, uniqExact(dst_ip) AS n FROM ${T} WHERE ts >= now() - INTERVAL 15 DAY AND category = 'network' AND ${priv('src_ip')} AND ${priv('dst_ip')} AND dst_port IN (${ADMIN_PORTS.join(',')}) GROUP BY src_ip, d`);
+    }), safe('lateral', async () => {
+      const rows = await q('lateral', `SELECT src_ip, toDate(ts) AS d, uniqExact(dst_ip) AS n FROM ${T} WHERE ${SRC}ts >= now() - INTERVAL 15 DAY AND category = 'network' AND ${priv('src_ip')} AND ${priv('dst_ip')} AND dst_port IN (${ADMIN_PORTS.join(',')}) GROUP BY src_ip, d`);
       const today = new Date(NOW()).toISOString().slice(0, 10), by = new Map();
       for (const r of rows) { const k = r.src_ip; if (!by.has(k)) by.set(k, { hist: [], today: 0 }); const o = by.get(k); if (String(r.d) === today) o.today = num(r.n); else o.hist.push(num(r.n)); }
       for (const [h, o] of by) {
         const z = robustZ(o.hist, o.today), never = !o.hist.some((x) => x > 0);
         if ((o.today >= 10 && z != null && z >= 4) || (never && o.hist.length >= 7 && o.today >= 5)) det.push({ kind: 'lateral', host: h, dst: '', severity: o.today >= 25 ? 'high' : 'medium', why: `${o.today} internal hosts reached on admin ports today` + (never ? ' - it never did this before' : ` (usual ${median(o.hist)})`), evidence: { today: o.today, usual: median(o.hist), z } });
       }
-    });
-    await safe('country', async () => {
-      const rows = await q('country', `SELECT ${CTRY} AS c, min(ts) >= now() - INTERVAL 1 DAY AS fresh, count() AS n, any(src_ip) AS host, sum(${BYTES}) AS b FROM ${T} WHERE ts >= now() - INTERVAL 30 DAY AND ${NET} AND ${priv('src_ip')} AND ${pub('dst_ip')} AND ${CTRY} NOT IN ('', 'Reserved') GROUP BY c HAVING fresh`);
+    }), safe('country', async () => {
+      const rows = await q('country', `SELECT ${CTRY} AS c, min(ts) >= now() - INTERVAL 1 DAY AS fresh, count() AS n, any(src_ip) AS host, sum(${BYTES}) AS b FROM ${T} WHERE ${SRC}ts >= now() - INTERVAL 30 DAY AND ${NET} AND ${priv('src_ip')} AND ${pub('dst_ip')} AND ${CTRY} NOT IN ('', 'Reserved') GROUP BY c HAVING fresh`);
       for (const r of rows) det.push({ kind: 'country', host: r.host, dst: r.c, severity: 'low', why: `First traffic to ${r.c} in 30 days (${num(r.n)} connections, ${Math.round(num(r.b) / 1e3)} KB)`, evidence: { connections: num(r.n), bytes: num(r.b) } });
-    });
+    })]);
     const at = new Date(NOW()).toISOString(), out = det.filter((d) => !suppressed(d.host, d.dst, d.kind));
     const hosts = new Map();
     for (const d of out) { const h = hosts.get(d.host) || { host: d.host, risk: 0, reasons: [] }; h.reasons.push({ kind: d.kind, points: W[d.kind], why: d.why }); h.risk = Math.min(100, h.risk + W[d.kind]); hosts.set(d.host, h); }

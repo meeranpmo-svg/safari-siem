@@ -157,16 +157,24 @@ function createAdDnsHealth({ state, log, now, sysadmin, config, sdk } = {}) {
     return s.targets.list().map((t) => ({ t, snap: s.health.snapshot(t.id) })).filter((x) => x.snap && arr(x.snap.kinds).includes('dc'));
   }
   // record a sample per DC when its reading is newer than the last sample
+  // the newest reading sampled per DC, in memory: a GET with no new reading neither reads nor writes the history (from the
+  // performance audit - the page view re-read and re-scored every DC to find there was nothing to record)
+  const sampledAt = new Map();
+  function record(t, h) {
+    if (!h.at) return 0; const at = Date.parse(h.at); if (sampledAt.get(t.id) >= at) return 0;
+    const doc = Hc.get(t.id) || { id: t.id, samples: [] }, prev = doc.samples[doc.samples.length - 1];
+    if (prev && prev.at >= at) { sampledAt.set(t.id, prev.at); return 0; }
+    doc.samples = doc.samples.concat([sampleOf(h, prev)]).filter((x) => NOW() - x.at <= KEEP).slice(-700); Hc.put(doc); sampledAt.set(t.id, at); return 1;
+  }
   function sample() {
     const D = dcs(); if (!D) return 0; let n = 0;
-    for (const { t, snap } of D) { const h = dcHealth(t, snap, NOW()); if (!h.at) continue; const doc = Hc.get(t.id) || { id: t.id, samples: [] }, prev = doc.samples[doc.samples.length - 1], at = Date.parse(h.at);
-      if (prev && prev.at >= at) continue; doc.samples = doc.samples.concat([sampleOf(h, prev)]).filter((x) => NOW() - x.at <= KEEP).slice(-700); Hc.put(doc); n++; }
+    for (const { t, snap } of D) n += record(t, dcHealth(t, snap, NOW()));
     return n;
   }
   function view() {
     const D = dcs(); if (!D) return { available: false, reason: 'Server Administration is not running on this SIEM', dcs: [], architecture: null, findings: [], kpis: null };
-    sample();
-    const H0 = D.map(({ t, snap }) => dcHealth(t, snap, NOW())).sort((a, b) => (a.score == null ? -1 : a.score) - (b.score == null ? -1 : b.score));
+    // each DC scored once; a reading newer than its last sample is recorded on the way (the 5-minute timer does the same)
+    const H0 = D.map(({ t, snap }) => { const h = dcHealth(t, snap, NOW()); record(t, h); return h; }).sort((a, b) => (a.score == null ? -1 : a.score) - (b.score == null ? -1 : b.score));
     const A = architecture(H0), F = findingsOf(H0, A), anomalies = [];
     const out = H0.map((h) => { const hist = (Hc.get(h.id) || { samples: [] }).samples, ml = learn(hist, NOW()); for (const a of ml.anomalies) anomalies.push(Object.assign({ dc: h.name }, a));
       return Object.assign({}, h, { repl: h.repl, ml: { trend: ml.trend, note: ml.note, anomalies: ml.anomalies }, spark: hist.slice(-96).map((x) => ({ at: new Date(x.at).toISOString(), score: x.score, repl_delta_min: x.repl_delta_min, dns_ms: x.dns_ms, dns_qps: x.dns_qps, dns_fail_ratio: x.dns_fail_ratio, time_offset_s: x.time_offset_s })), fsmo: undefined, sites: undefined }); });

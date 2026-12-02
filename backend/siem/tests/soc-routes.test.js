@@ -190,3 +190,18 @@ test('LogRhythm: alarm import (idempotent) and lr-compare (rule map + shared ent
     assert.equal(lrc.prioToSeverity(10), 0);
   } finally { s.done(); }
 });
+
+test('metrics and lr-compare: the same query within 30 s is answered once; an LR import shows at once (performance audit)', async () => {
+  const s = setup();
+  try {
+    raise(s.alerts, {});
+    let reads = 0; const all = s.alerts.all.bind(s.alerts); s.alerts.all = () => { reads++; return all(); };
+    const a = (await s.api.call('GET', '/api/soc/metrics')).body, b = (await s.api.call('GET', '/api/soc/metrics')).body;
+    assert.equal(reads, 1, 'the second request reuses the first answer'); assert.deepEqual(a, b);
+    await s.api.call('GET', `/api/soc/metrics?from=${T0 - 86400000}`); assert.equal(reads, 2, 'another range is its own answer');
+    reads = 0; await s.api.call('GET', '/api/soc/lr-compare'); await s.api.call('GET', '/api/soc/lr-compare'); assert.equal(reads, 1);
+    const before = (await s.api.call('GET', '/api/soc/lr-compare')).body.totals.lr;
+    await s.api.call('POST', '/api/soc/lr/alarms', { role: 'operator', body: { alarms: [{ alarm_id: 9001, alarm_rule_name: 'AIE: synthetic', alarm_date: T0, priority: 50, src_ip: '198.51.100.7' }] } });
+    assert.equal((await s.api.call('GET', '/api/soc/lr-compare')).body.totals.lr, before + 1, 'the import is in the next comparison');
+  } finally { s.done(); }
+});

@@ -107,3 +107,33 @@ test('back up now: forces a read, keeps a version, operator only, audited', asyn
   assert.deepEqual(forced, { force: true }); assert.equal(n, 1); assert.ok(audits.some((a) => a.a === 'netops.ncm.backup'));
   N.configAudit.run = orig;
 });
+
+test('view: kept while nothing moved, rebuilt by a new capture or golden; plans read once per view (performance audit)', () => {
+  const { createNcm } = require('../engine/netops/ncm');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-ncm-c-'));
+  const state = createState({ dir });
+  let clock = Date.parse('2026-10-27T08:00:00Z'), listCalls = 0, cap = {};
+  const configAudit = { list: () => Object.values(cap) };
+  const changes = { list: () => { listCalls++; return []; } };
+  const X = createNcm({ state, configAudit, changes, now: () => clock });
+  const put = (id, text, t) => { const s = sha(text); cap[id] = { id, name: id.toUpperCase() + '-SYN', vendor: 'cisco-ios', at: t, checked: t, error: '', sha256: s, history: [{ sha256: s, first_seen: t }], text }; };
+  for (let i = 0; i < 5; i++) { put('sw-' + i, CFG1, clock - 3 * DAY); X.capture(); put('sw-' + i, CFG2, clock - 2 * DAY); X.capture(); put('sw-' + i, CFG3, clock - DAY); X.capture(); }
+  listCalls = 0;
+  const v1 = X.view();
+  assert.ok(listCalls <= 2, 'the change plans are read once per view (signature + build), not per version: ' + listCalls);
+  assert.equal(v1.devices.length, 5); assert.equal(v1.devices[0].versions, 3); assert.equal(v1.kpis.changes_30d, 10);
+  // a viewer's trimmed copy does not reach the next caller
+  v1.devices = []; v1.recent = []; v1.limited = true;
+  const v2 = X.view(); assert.equal(v2.devices.length, 5); assert.equal(v2.recent.length, 10); assert.equal(v2.limited, undefined);
+  assert.equal(v2.generated_at, X.view().generated_at, 'nothing moved: the kept view');
+  // golden set: rebuilt with drift; the pair is diffed once however often the view is read
+  X.setGolden('sw-0', sha(CFG2), 'syed');
+  const v3 = X.view(); assert.deepEqual(v3.devices.find((d) => d.id === 'sw-0').drift, { added: 1, removed: 0 }, 'a new golden is in the view at once');
+  assert.notEqual(v3, v2);
+  // a new capture moves the hash: rebuilt
+  clock += 1000; put('sw-1', CFG1, clock); const v4 = X.view();
+  assert.equal(v4.devices.find((d) => d.id === 'sw-1').versions, 4, 'the new capture is in the view at once');
+  assert.notEqual(v4.generated_at, v3.generated_at);
+  // the clock alone refreshes it after a minute
+  const v5 = X.view(); assert.equal(v5.generated_at, v4.generated_at); clock += 61000; assert.notEqual(X.view().generated_at, v4.generated_at);
+});
