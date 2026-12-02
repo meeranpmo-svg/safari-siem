@@ -18,3 +18,17 @@ configured, so "not connected" states are expected and correct.
 
 - `RESULTS.md` - the results of the 20 Oct 2026 run.
 - `STORES.md` - inventory of the three data stores (ITAM collections, the portal Asset Register `/api/db`, the SIEM state + ClickHouse): record shapes, overlaps between stores, and the structural problems found, with file:line references.
+
+## Page tests (`*.test.js`)
+
+The page tests cover every module, so they run against the **all-modules** brand copy: `tools/run-tests.sh ui` writes it
+(`apply-brand.js --all-modules`) before the tests and puts the real copy back afterwards. Run against the real brand setting
+(`ui/vendor/zyb-org.js` as committed), the pages the organisation switches off (brand `pages_off` / `modules_off`: Applications
+Manager, the database, SAMA / IA, Cisco update, WAN optimisation, NAC pages ...) are refused or missing from the menu and their
+tests fail, and the design tests see the company colours. One test on its own:
+
+```bash
+node tools/brand/apply-brand.js --all-modules && (cd tests/ui && PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node apm.test.js); node tools/brand/apply-brand.js
+```
+
+`sector-profile.test.js` builds its own copy of the real brand setting and checks what is switched off.
