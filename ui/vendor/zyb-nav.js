@@ -1426,6 +1426,24 @@ window.ZYB_NAV = [
     "g": "Endpoint & web"
    },
    {
+    "h": "dlp-center.html",
+    "s": "DLP Detection & Response",
+    "t": "DLP Detection & Response (AI)",
+    "d": "Data loss across outbound Exchange Online mail, OneDrive / SharePoint anyone links and sharing to personal domains, FortiGate uploads to personal cloud / webmail / AI sites, USB and printing, and exposed files at rest: checksum-validated Saudi ID / Iqama, IBAN and card detectors, credentials, classification markings and labels, an explainable document classifier, per-person and department behaviour baselines (robust z), a risk score with every point explained; containment only as proposals a different person approves; the AI DLP Analyst; photo leaks as deterrence and traceability (watermark trace codes, Intune camera posture). Names for operators (audited); indicators, not proof",
+    "fw": {
+     "nca": [
+      "2-7",
+      "2-12"
+     ],
+     "pdpl": [
+      "Art. 19",
+      "Art. 20",
+      "Art. 22"
+     ]
+    },
+    "g": "Endpoint & web"
+   },
+   {
     "h": "data-posture.html",
     "s": "Data Security Posture",
     "t": "Data Security Posture (DSPM, AI / ML)",

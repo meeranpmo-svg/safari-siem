@@ -1,0 +1,169 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DLP Detection &amp; Response</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Data Loss Prevention - detection and response over /api/soc/dlp (engine/dlp/*): outbound email, OneDrive / SharePoint sharing,
+     FortiGate uploads to personal cloud / webmail / AI sites, USB and printing, exposed files at rest; validated detectors (checksums),
+     behaviour baselines, a risk score with every point explained; containment only as proposals a different person approves; the
+     AI DLP Analyst; photos of screens as deterrence and traceability (watermark trace codes, Intune camera posture), never detection.
+     Names for operators and above (audited), pseudonyms for analysts, counts for viewers. The DLP product incidents (Somansa / CEF)
+     stay on dlp.html. -->
+<style>
+.g2{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-go]{cursor:pointer}.k .t[data-go]:hover{outline:2px solid rgba(88,166,255,.55)}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18);margin:1px 2px 1px 0}.pill.high,.pill.failed,.pill.rejected,.pill.error{background:rgba(255,123,114,.18);color:#ff7b72}
+.pill.medium,.pill.proposed,.pill.no-data{background:rgba(227,179,65,.18);color:#e3b341}.pill.low,.pill.deterrence{background:rgba(88,166,255,.15);color:#58a6ff}.pill.ok,.pill.done,.pill.approved{background:rgba(47,212,122,.16);color:#2fd47a}.pill.not-connected,.pill.off{background:rgba(127,140,160,.18);color:#8b93a4}
+.rk{display:inline-block;min-width:34px;text-align:center;border-radius:6px;padding:1px 6px;font-weight:700}.rk.h{background:rgba(255,123,114,.18);color:#ff7b72}.rk.m{background:rgba(227,179,65,.18);color:#e3b341}.rk.l{background:rgba(127,140,160,.15)}
+.chans{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}.ch{border:1px solid rgba(127,140,160,.25);border-radius:8px;padding:9px 10px}.ch h3{margin:0 0 4px;font-size:13px;display:flex;justify-content:space-between;gap:6px}.ch p{margin:4px 0 0;font-size:12px;color:#8b93a4}
+.bars{display:flex;align-items:flex-end;gap:2px;height:110px;padding:4px 0;border-bottom:1px solid rgba(127,140,160,.3)}.bars i{flex:1;display:flex;flex-direction:column;justify-content:flex-end;min-width:3px;height:100%}.bars b{display:block;background:#2f81f7;border-radius:2px 2px 0 0}.bars b.hi{background:#ff7b72;border-radius:0}
+.flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px}.tw{max-height:560px;overflow:auto}tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
+.ans{white-space:pre-wrap;font-size:13px;background:rgba(127,140,160,.08);border-radius:8px;padding:10px;margin-top:8px}textarea{width:100%;min-height:64px;box-sizing:border-box}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;align-items:end}.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}.form label.cb{flex-direction:row;align-items:center;gap:6px}
+.det{border:1px solid rgba(127,140,160,.3);border-radius:8px;padding:10px;margin:8px 0}.det ul{margin:4px 0 0 18px;padding:0}.code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:20px;font-weight:700;letter-spacing:2px}
+</style></head><body><main>
+<div class="top"><div><div class="eb">SOC · data protection</div><h1>DLP Detection &amp; Response</h1><div class="mut sm">Email, sharing, web uploads, USB, printing and files at rest - validated detectors, behaviour baselines, containment a second person approves</div></div><span class="sp"></span>
+ <span class="muted" id="up"></span><a class="btn" href="dlp.html">DLP product incidents</a><a class="btn" href="data-posture.html">Data Security Posture</a><button type="button" id="readb" hidden>⟳ Read now</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <div class="k" id="kp"></div>
+ <section class="card"><h2>Channels <span class="c">what each source sends, and what to connect where nothing arrives</span></h2><div class="chans" id="chans"></div></section>
+ <div class="g2">
+  <section class="card"><h2>Risk trend <span class="c" id="trc"></span></h2><div id="trend"></div><p class="sm mut">Each bar is one read: open findings, the high-risk part in red.</p></section>
+  <section class="card"><h2>By data type</h2><div class="tw" id="types"></div></section>
+ </div>
+ <section class="card"><h2>Findings <span class="c" id="fc"></span></h2>
+  <div class="flt"><select id="fch" aria-label="Channel"><option value="">All channels</option></select><select id="fty" aria-label="Data type"><option value="">All data types</option></select><select id="fmin" aria-label="Risk"><option value="0">Any risk</option><option value="40">Medium and high</option><option value="70">High</option></select></div>
+  <div class="tw" id="find"></div><div id="det"></div></section>
+ <section class="card" id="usersc" hidden><h2>People to review <span class="c">operators and administrators · indicators, not proof</span></h2><div class="tw" id="users"></div></section>
+ <section class="card"><h2>Proposals and approvals <span class="c" id="pc"></span></h2><div class="tw" id="props"></div><p class="sm mut" id="actst"></p></section>
+ <section class="card" id="askc" hidden><h2>Ask the AI DLP Analyst</h2><textarea id="q" placeholder="What left the organisation today? Which findings carry validated national IDs? What should we contain first?" aria-label="Question"></textarea>
+  <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist"></span></div><div id="ans"></div></section>
+ <section class="card"><h2>Photos of screens and documents <span class="c">deterrence and traceability - software cannot see a camera</span></h2><div id="cam"></div></section>
+ <section class="card" id="setc" hidden><h2>Settings <span class="c">administrators</span></h2><div id="set"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, FL = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
+  var F = { channel: '', type: '', min: '0' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('The SIEM engine is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : (m !== 'GET' ? '{}' : null)); }); }
+  function tile(l, v, s, c, go) { return '<div class="t ' + (c || '') + '"' + (go ? ' data-go="' + esc(go) + '" role="button" tabindex="0"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(head, rows, empty) { return rows.length ? '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<div class="empty">' + esc(empty) + '</div>'; }
+  function rk(n) { return '<span class="rk ' + (n >= 70 ? 'h' : n >= 40 ? 'm' : 'l') + '">' + esc(n) + '</span>'; }
+  function say(e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; }
+  function flash(t) { $('err').innerHTML = '<div class="card"><div class="ok">' + esc(t) + '</div></div>'; }
+  function bytes(n) { n = Number(n) || 0; return n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B'; }
+  function when(t) { return t ? String(t).replace('T', ' ').slice(0, 16) : '–'; }
+  function chName(c) { var x = (V.channels || []).filter(function (y) { return y.channel === c; })[0]; return x ? x.name : c; }
+  function typesOf(f) { return Object.keys(f.types || {}).map(function (k) { var x = f.types[k]; return '<span class="pill" title="' + esc((x.masked || []).join(', ')) + '">' + esc(x.name || k) + ' × ' + esc(x.count) + (x.validated ? ' ✓' : '') + '</span>'; }).join('') + (f.name_classes || []).map(function (k) { return '<span class="pill low">' + esc(k.replace('_', ' ')) + ' (name)</span>'; }).join(''); }
+  function draw() {
+    var K = V.kpis;
+    $('kp').innerHTML = tile('Open findings', K.open, K.people + ' people', K.open ? 'warn' : 'ok', 'min:0') + tile('High risk', K.high, '70 or more', K.high ? 'bad' : 'ok', 'min:70') + tile('Medium', K.medium, '40 - 69', '', 'min:40')
+      + tile('Outbound mail', K.outbound_mail, 'messages outside, last read', '') + tile('Exposed files', K.exposed_files, 'of ' + K.files_with_data + ' holding sensitive data', K.exposed_files ? 'warn' : '', 'ch:at_rest') + tile('Waiting approval', K.proposals_waiting, 'containment proposals', K.proposals_waiting ? 'warn' : '');
+    $('chans').innerHTML = V.channels.map(function (c) { var st = String(c.state || '').replace(' ', '-');
+      return '<div class="ch"><h3><span>' + esc(c.name) + '</span><span class="pill ' + esc(st) + '">' + esc(c.state) + '</span></h3><div class="sm">' + (c.channel === 'camera' ? 'watermarks and phone camera policy' : esc(c.findings) + ' finding(s), ' + esc(c.high) + ' high') + (c.findings ? ' <button type="button" class="sm" data-go="ch:' + esc(c.channel) + '">Show</button>' : '') + '</div>'
+        + (c.error ? '<p class="err">' + esc(c.error) + '</p>' : '') + (c.connect ? '<p><b>To connect:</b> ' + esc(c.connect) + '</p>' : '') + '</div>'; }).join('');
+    var T = V.trend || [], mx = Math.max.apply(null, T.map(function (x) { return x.findings; }).concat([1]));
+    $('trc').textContent = T.length ? T.length + ' read(s)' : '';
+    $('trend').innerHTML = T.length ? '<div class="bars">' + T.map(function (x) { return '<i title="' + esc(when(x.at) + ': ' + x.findings + ' findings, ' + x.high + ' high, highest risk ' + x.max_risk) + '"><b style="height:' + ((x.findings - x.high) / mx * 100) + '%"></b><b class="hi" style="height:' + (x.high / mx * 100) + '%"></b></i>'; }).join('') + '</div>' : '<div class="empty">No read yet' + (can('operator') ? ' - press Read now.' : '.') + '</div>';
+    $('types').innerHTML = table(['Data type', 'Findings', 'Items'], V.types.map(function (t) { return '<tr class="click" data-go="ty:' + esc(t.type) + '"><td>' + esc(t.name || t.type) + '</td><td>' + esc(t.findings) + '</td><td>' + esc(t.items) + '</td></tr>'; }), 'No sensitive data type in the open findings.');
+    var cs = $('fch'), ts = $('fty');
+    cs.innerHTML = '<option value="">All channels</option>' + V.channels.filter(function (c) { return c.channel !== 'camera'; }).map(function (c) { return '<option value="' + esc(c.channel) + '">' + esc(c.name) + '</option>'; }).join(''); cs.value = F.channel;
+    ts.innerHTML = '<option value="">All data types</option>' + V.types.map(function (t) { return '<option value="' + esc(t.type) + '">' + esc(t.name || t.type) + '</option>'; }).join(''); ts.value = F.type; $('fmin').value = F.min;
+    $('usersc').hidden = !Array.isArray(V.top_users);
+    if (Array.isArray(V.top_users)) $('users').innerHTML = table(['Person', 'Department', 'Highest risk', 'Findings', 'Channels', 'Data types', 'Why'], V.top_users.map(function (u) { return '<tr><td><b>' + esc(u.user) + '</b></td><td class="sm">' + esc(u.dept || '–') + '</td><td>' + rk(u.max_risk) + '</td><td>' + esc(u.findings) + '</td><td class="sm">' + esc(u.channels.map(chName).join(', ')) + '</td><td class="sm">' + esc(u.types.join(', ')) + '</td><td class="sm">' + esc(u.reasons.join(' · ')) + '</td></tr>'; }), 'Nobody has an open finding.');
+    props(); camera(); settings();
+    $('readb').hidden = !can('operator'); $('askc').hidden = !can('analyst');
+    $('aist').textContent = V.ai && V.ai.enabled ? 'Read-only tools by your role; containment is only ever a proposal a second person approves. IDs and card numbers are masked before anything reaches the AI.' : 'AI not available: ' + ((V.ai && V.ai.reason) || '');
+    $('up').textContent = V.at ? 'read ' + when(V.at) + ' UTC · window ' + V.window_h + ' h' : 'not read yet';
+    $('note').textContent = V.note || '';
+    loadFindings();
+  }
+  function loadFindings() {
+    if (!can('analyst')) { $('fc').textContent = ''; $('find').innerHTML = '<div class="empty">The findings list is for analysts and above (names for operators). The counts above are for everyone.</div>'; return; }
+    var q = '?limit=300' + (F.channel ? '&channel=' + encodeURIComponent(F.channel) : '') + (F.type ? '&type=' + encodeURIComponent(F.type) : '') + (F.min !== '0' ? '&min_risk=' + encodeURIComponent(F.min) : '');
+    return req('GET', '/dlp/findings' + q).then(function (r) { FL = r.items;
+      $('fc').textContent = r.total + ' open' + (r.named ? '' : ' · pseudonymised');
+      $('find').innerHTML = table(['Risk', 'Channel', 'Person', 'Where it went', 'Data', 'Volume', 'Last', ''], FL.map(function (f, i) {
+        var v = f.volume || {}, vol = [v.bytes ? bytes(v.bytes) : '', v.pages ? v.pages + ' pages' : '', v.items ? v.items + ' item(s)' : ''].filter(Boolean).join(' · ');
+        return '<tr class="click" data-fi="' + i + '"><td>' + rk(f.risk.score) + '</td><td class="sm">' + esc(chName(f.channel)) + '<div class="mut">' + esc(f.source) + '</div></td><td>' + esc(f.user || '–') + (f.host ? '<div class="sm mut">' + esc(f.host) + '</div>' : '') + '</td><td class="sm">' + esc(f.destination) + (f.file ? '<div class="mut">' + esc(f.file) + '</div>' : '') + '</td><td>' + (typesOf(f) || '<span class="sm mut">no content in this log</span>') + '</td><td class="sm">' + esc(vol) + (f.blocked ? ' <span class="pill ok">blocked</span>' : '') + (f.offhours ? ' <span class="pill low">after hours</span>' : '') + '</td><td class="sm">' + esc(when(f.last)) + '</td><td><button type="button" class="sm" data-fi="' + i + '">Why</button></td></tr>'; }),
+        V.at ? 'No open finding matches.' : 'Nothing read yet.');
+    }, function (e) { $('find').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  }
+  function detail(i) {
+    var f = FL[i]; if (!f) return;
+    var base = '<div class="det"><h3>' + rk(f.risk.score) + ' ' + esc(chName(f.channel)) + ' · ' + esc(f.user || 'unattributed') + ' → ' + esc(f.destination) + '</h3><b>Why this score</b><ul>' + f.risk.reasons.map(function (r) { return '<li>' + (r.points > 0 ? '+' : '') + esc(r.points) + ' ' + esc(r.reason) + '</li>'; }).join('') + '</ul>'
+      + '<p class="sm"><b>Data:</b> ' + (Object.keys(f.types || {}).map(function (k) { var x = f.types[k]; return esc((x.name || k) + ': ' + x.count + ' ' + (x.validated ? '(validated)' : '(pattern)') + ' ' + (x.masked || []).join(', ')); }).join(' · ') || 'none in this log') + '</p>'
+      + '<p class="sm"><b>Evidence:</b> ' + (f.evidence || []).map(function (e) { return esc(e.k + ': ' + e.v); }).join(' · ') + '</p>'
+      + '<p class="sm mut">Indicators for a person to review with the manager and HR, not proof of wrongdoing. Matched values are never stored: counts, masked samples and keyed hashes only.</p>';
+    var acts = '';
+    if (can('operator')) acts = '<p>' + (f.refs && (f.exposure || []).indexOf('anyone_link') >= 0 ? '<button type="button" data-pa="revoke-anyone-link" data-f="' + esc(f.id) + '">Propose: remove the anyone link</button> ' : '') + (/@/.test(f.user || '') ? '<button type="button" data-pa="block-signin" data-f="' + esc(f.id) + '">Propose: block sign-in</button> ' : '')
+      + '<button type="button" data-pa="manual" data-f="' + esc(f.id) + '">Propose a manual action</button> <button type="button" data-dis="' + esc(f.id) + '">Dismiss</button></p>';
+    $('det').innerHTML = base + acts + '</div>'; $('det').scrollIntoView({ block: 'nearest' });
+  }
+  function props() {
+    var P = V.proposals;
+    if (!Array.isArray(P)) { $('pc').textContent = P ? P + ' waiting' : ''; $('props').innerHTML = '<div class="empty">' + esc(P ? P + ' proposal(s) waiting for an approver. The details are shown to operators and administrators.' : 'No proposal waiting.') + '</div>'; }
+    else { var w = P.filter(function (a) { return a.status === 'proposed'; }).length; $('pc').textContent = w ? w + ' waiting' : '';
+      $('props').innerHTML = table(['Id', 'Action', 'Target', 'Reason', 'Proposed by', 'Status', ''], P.map(function (a) {
+        var mine = a.proposed_by === ME.user || a.on_behalf_of === ME.user, btn = '';
+        if (a.status === 'proposed' && can('operator') && !mine) btn = '<button type="button" class="sm" data-dec="approved" data-id="' + esc(a.id) + '">Approve</button> <button type="button" class="sm" data-dec="rejected" data-id="' + esc(a.id) + '">Reject</button>';
+        else if (a.status === 'approved' && can('operator')) btn = '<button type="button" class="sm" data-done="' + esc(a.id) + '">Mark done</button>';
+        return '<tr><td class="sm">' + esc(a.id) + '</td><td class="sm">' + esc(V.actions[a.action] || a.action) + '</td><td class="sm">' + esc(a.label) + '</td><td class="sm">' + esc(a.reason) + '</td><td class="sm">' + esc(a.proposed_by) + (a.on_behalf_of ? ' for ' + esc(a.on_behalf_of) : '') + '</td><td><span class="pill ' + esc(a.status) + '">' + esc(a.status) + '</span>' + (a.note || a.result ? '<div class="sm mut">' + esc(a.note || a.result) + '</div>' : '') + '</td><td>' + btn + '</td></tr>'; }), 'No proposal yet.'); }
+    $('actst').textContent = 'A different named person approves (never who proposed it, who asked the AI, or the person concerned). ' + (V.connected.actions_enabled && V.connected.action_app ? 'Approved link removals and sign-in blocks run in Microsoft 365 with the separate action app.' : 'Automatic changes are off: after approval a person does it and marks it done.');
+  }
+  function camera() {
+    var C = V.camera, W = V.watermark, P = C.phones;
+    $('cam').innerHTML = '<p class="sm"><b>' + esc(C.note) + '</b></p><div class="g2" style="margin:0"><div>'
+      + '<p class="sm">Managed phones: ' + esc(P.managed_phones) + ' (' + esc(P.ios) + ' iOS, ' + esc(P.android) + ' Android, ' + esc(P.noncompliant) + ' not compliant)' + (C.secure_area_groups.length ? ' · secure-area groups: ' + esc(C.secure_area_groups.length) : '') + '</p>'
+      + table(['', 'Camera posture', 'Why', 'What to do'], C.findings.map(function (f) { return '<tr><td><span class="pill ' + esc(f.severity) + '">' + esc(f.severity) + '</span></td><td><b>' + esc(f.title) + '</b></td><td class="sm">' + esc(f.why) + '</td><td class="sm">' + esc(f.fix) + '</td></tr>'; }), 'Camera policies cover the secure-area groups.')
+      + (Array.isArray(C.policies) && C.policies.length ? table(['Profile', 'Platform', 'Camera blocked', 'Groups'], C.policies.map(function (p) { return '<tr><td>' + esc(p.name) + '</td><td class="sm">' + esc(p.platform) + '</td><td>' + (p.camera_blocked || p.work_profile_camera_blocked ? '<span class="pill ok">yes</span>' : '<span class="pill">no</span>') + '</td><td class="sm">' + esc(p.groups.join(', ') || '–') + '</td></tr>'; }), '') : '')
+      + '</div><div><p class="sm">Your trace code this month (' + esc(W.month) + '):</p><div class="code" id="mycode">' + esc(W.code || '–') + '</div><p class="sm mut">Watermark text: ' + esc(W.template.visible_text) + '<br>Purview dynamic watermark: ' + esc(W.template.purview_dynamic) + '<br>' + esc(W.template.note) + '</p>'
+      + (can('operator') ? '<div class="form"><label>Trace a code from a photo<input id="tc" placeholder="XXXX-XXXX" maxlength="9" autocomplete="off"></label><button type="button" id="tcb">Trace</button></div><div id="tcr"></div>'
+        + '<div class="form" style="margin-top:8px"><label>Propose a watermark on the label<input id="wl" placeholder="Highly Confidential" maxlength="80"></label><button type="button" id="wlb">Propose</button></div>' : '') + '</div></div>';
+  }
+  function settings() {
+    if (!can('admin')) { $('setc').hidden = true; return; }
+    $('setc').hidden = false;
+    req('GET', '/dlp/settings').then(function (s) { var v = s.values, CH = s.channels;
+      $('set').innerHTML = '<div class="form">' + CH.map(function (c) { return '<label class="cb"><input type="checkbox" data-chk="' + esc(c) + '"' + (v.channels[c] ? ' checked' : '') + '> ' + esc(chName(c)) + '</label>'; }).join('') + '</div>'
+        + '<div class="form" style="margin-top:8px"><label>Window (hours)<input id="s-w" type="number" min="1" max="168" value="' + esc(v.window_h) + '"></label><label>Read every (minutes)<input id="s-p" type="number" min="15" max="1440" value="' + esc(v.poll_min) + '"></label><label>Upload threshold (MB)<input id="s-u" type="number" min="1" value="' + esc(v.upload_mb) + '"></label><label>Large mail (MB)<input id="s-m" type="number" min="1" max="150" value="' + esc(v.large_mail_mb) + '"></label><label>Print pages<input id="s-pp" type="number" min="10" value="' + esc(v.print_pages) + '"></label><label>Keep findings (days)<input id="s-r" type="number" min="7" max="365" value="' + esc(v.retention_days) + '"></label></div>'
+        + '<div class="form" style="margin-top:8px"><label>Personal mail / cloud domains<input id="s-d" value="' + esc(v.personal_domains.join(', ')) + '"></label><label>Secure-area groups (Entra ID object ids)<input id="s-g" value="' + esc(v.secure_area_groups.join(', ')) + '"></label></div>'
+        + '<div class="form" style="margin-top:8px"><label class="cb"><input type="checkbox" id="s-pa"' + (v.purview_alerts ? ' checked' : '') + '> Read Purview DLP alerts (SecurityAlert.Read.All)</label><label class="cb"><input type="checkbox" id="s-sm"' + (v.sent_mail_scan ? ' checked' : '') + '> Scan sent-mail subject and preview of people flagged (Mail.Read - reads every mailbox)</label><label class="cb"><input type="checkbox" id="s-ic"' + (v.intune_camera ? ' checked' : '') + '> Read Intune camera policies</label><label class="cb"><input type="checkbox" id="s-ae"' + (v.actions_enabled ? ' checked' : '') + '> Run approved link removals / sign-in blocks (action app)</label></div>'
+        + '<p><button type="button" id="s-save">Save settings</button> <span class="sm mut">' + esc(s.updated_by ? 'last changed by ' + s.updated_by + ' ' + when(s.updated_at) : 'defaults') + ' · every change is in the audit log</span></p>';
+    }, function (e) { $('set').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  }
+  function list(v) { return String(v || '').split(/[\s,;]+/).filter(Boolean); }
+  function propose(action, fid) {
+    var detail = '';
+    if (action === 'manual') { detail = window.prompt('What will the person do? (e.g. block the site on the FortiGate, disable USB storage on the device, talk to the manager)'); if (!detail) return; }
+    var why = window.prompt('Why? (at least 10 characters - the approver reads this)'); if (!why) return;
+    req('POST', '/dlp/proposals', { action: action, finding_id: fid, reason: why, detail: detail || undefined }).then(function (a) { flash(a.id + ' recorded: ' + (V.actions[a.action] || a.action) + ' - a second person approves it under Proposals.'); load(); }, say);
+  }
+  function load() { return req('GET', '/dlp').then(function (j) { V = j; $('main').hidden = false; if (!$('err').querySelector('.ok')) $('err').innerHTML = j.connected.clickhouse ? '' : '<div class="card"><div class="warn">The SIEM log store is not connected: only files at rest and Microsoft 365 can be read.</div></div>'; draw(); }, function (e) {
+    $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'DLP Detection & Response is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
+  document.addEventListener('change', function (e) { var t = e.target; if (!t) return; if (t.id === 'fch') { F.channel = t.value; loadFindings(); } else if (t.id === 'fty') { F.type = t.value; loadFindings(); } else if (t.id === 'fmin') { F.min = t.value; loadFindings(); } });
+  document.addEventListener('keydown', function (e) { var t = e.target.closest && e.target.closest('[data-go]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-go],[data-fi],[data-pa],[data-dis],[data-dec],[data-done],#tcb,#wlb,#s-save'); if (!t) return;
+    if (t.hasAttribute('data-go')) { var g = t.getAttribute('data-go').split(':'); if (g[0] === 'ch') F.channel = g[1]; else if (g[0] === 'ty') F.type = g[1]; else if (g[0] === 'min') F.min = g[1]; $('fch').value = F.channel; $('fty').value = F.type; $('fmin').value = F.min; loadFindings(); $('find').scrollIntoView({ block: 'nearest' }); }
+    else if (t.hasAttribute('data-fi')) detail(+t.getAttribute('data-fi'));
+    else if (t.hasAttribute('data-pa')) propose(t.getAttribute('data-pa'), t.getAttribute('data-f'));
+    else if (t.hasAttribute('data-dis')) { var r0 = window.prompt('Why is this finding dismissed? (recorded in the audit log)'); if (r0) req('POST', '/dlp/findings/' + encodeURIComponent(t.getAttribute('data-dis')) + '/dismiss', { reason: r0 }).then(function () { flash('Dismissed.'); $('det').innerHTML = ''; load(); }, say); }
+    else if (t.hasAttribute('data-dec')) { var d = t.getAttribute('data-dec'), c = d === 'rejected' ? window.prompt('Why is it rejected?') : ''; if (d === 'rejected' && !c) return; t.disabled = true;
+      req('POST', '/dlp/proposals/' + encodeURIComponent(t.getAttribute('data-id')) + '/decide', { decision: d, comment: c || '' }).then(function (a) { flash(a.id + ': ' + a.status + (a.note || a.result ? ' - ' + (a.note || a.result) : '')); load(); }, function (er) { t.disabled = false; say(er); }); }
+    else if (t.hasAttribute('data-done')) { var nt = window.prompt('What was done, and where?'); if (nt) req('POST', '/dlp/proposals/' + encodeURIComponent(t.getAttribute('data-done')) + '/done', { note: nt }).then(load, say); }
+    else if (t.id === 'tcb') req('POST', '/dlp/watermark/trace', { code: $('tc').value.trim() }).then(function (r) { $('tcr').innerHTML = '<p class="sm">' + (r.found ? '<b>' + esc(r.user) + '</b> · ' + esc(r.month) + ' - ' : '') + esc(r.note) + '</p>'; }, function (er) { $('tcr').innerHTML = '<p class="err">' + esc(er.message) + '</p>'; });
+    else if (t.id === 'wlb') { var lb = $('wl').value.trim(), wy = lb && window.prompt('Why should documents with this label carry a visible per-user watermark? (at least 10 characters)'); if (wy) req('POST', '/dlp/proposals', { action: 'watermark', label: lb, reason: wy }).then(function (a) { flash(a.id + ' recorded: a second person approves; a person applies it in Microsoft Purview.'); load(); }, say); }
+    else if (t.id === 's-save') { var ch = {}; document.querySelectorAll('[data-chk]').forEach(function (x) { ch[x.getAttribute('data-chk')] = x.checked; });
+      req('PUT', '/dlp/settings', { channels: ch, window_h: +$('s-w').value, poll_min: +$('s-p').value, upload_mb: +$('s-u').value, large_mail_mb: +$('s-m').value, print_pages: +$('s-pp').value, retention_days: +$('s-r').value,
+        personal_domains: list($('s-d').value), secure_area_groups: list($('s-g').value), purview_alerts: $('s-pa').checked, sent_mail_scan: $('s-sm').checked, intune_camera: $('s-ic').checked, actions_enabled: $('s-ae').checked }).then(function () { flash('Settings saved - recorded in the audit log.'); load(); }, say); }
+  });
+  $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
+    req('POST', '/dlp/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: ' + r.proposed.map(esc).join(', ') + ' - a different person approves.</p>' : ''); load(); }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
+  $('readb').addEventListener('click', function () { $('readb').disabled = true; req('POST', '/dlp/read').then(function (r) { flash(r.ok ? 'Read: ' + r.findings + ' finding(s), ' + r.high + ' high.' : 'Read with gaps - see the channels below.'); return load(); }, say).then(function () { $('readb').disabled = false; }); });
+  req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(load);
+})();
+</script></body></html>
