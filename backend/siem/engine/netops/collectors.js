@@ -105,6 +105,16 @@ async function snmpCollect(dev, cred) {
   } finally { s.close(); }
 }
 
+// what to do when the TLS check is what failed (from the field: a renewed FortiGate certificate from an internal CA gave "unable to
+// verify the first certificate"): with no pin, the SIEM checks the CA chain, which it cannot for an internal / self-signed
+// certificate - pinning checks the exact certificate instead; with a pin, the certificate changed since it was pinned
+function tlsHint(msg, cred) {
+  const m = String(msg || ''), pinned = !!(cred && cred.tls && cred.tls.fingerprint256);
+  if (/does not match the pinned fingerprint/i.test(m)) return ' - the FortiGate now presents a different certificate (renewed?): compare it and pin the new one - Integration Hub → Re-pin certificate';
+  if (!pinned && /unable to verify|self[- ]signed|unable to get (local )?issuer|certificate (has expired|is not yet valid)|CERT_|UNABLE_TO_VERIFY/i.test(m)) return ' - the SIEM does not trust this certificate (an internal CA or self-signed): pin it so the exact certificate is checked instead - Integration Hub → Re-pin certificate';
+  return '';
+}
+
 /* ---------------- FortiGate (FortiOS REST API, read-only API admin) */
 async function fortigate(dev, cred) {
   const base = `https://${dev.api_host || dev.ip}:${cred.port || 443}`, o = { headers: { Authorization: 'Bearer ' + cred.token }, tls: cred.tls, timeoutMs: 10000 };
@@ -155,7 +165,7 @@ async function fortigate(dev, cred) {
     const r = (await q('/api/v2/monitor/router/bgp/neighbors')).results || [];
     out.neighbors = r.map((n) => ({ proto: 'bgp', peer: n.neighbor_ip, state: String(n.state || '').toLowerCase(), up: /established/i.test(n.state || ''), remote_as: n.remote_as || null }));
   });
-  if (out.errors.length >= 10) throw new Error('FortiGate API unreachable: ' + out.errors[0]);   // every step failed
+  if (out.errors.length >= 10) throw new Error('FortiGate API unreachable: ' + out.errors[0] + tlsHint(out.errors[0], cred));   // every step failed
   return out;
 }
 
@@ -412,4 +422,4 @@ async function ucs(dev, cred, opts = {}) {
   return out;
 }
 
-module.exports = { h3cEntity, upsParse, upsCollect, UPS_OID, ecStatRows, ecTunnelRows, ucs, ucsParse, ping, snmpCollect, fortigate, paloalto, genian, edgeconnect, OID, licenses, fortigateLicenses, paloaltoLicenses, PAN_LICENSE_INFO };
+module.exports = { tlsHint, h3cEntity, upsParse, upsCollect, UPS_OID, ecStatRows, ecTunnelRows, ucs, ucsParse, ping, snmpCollect, fortigate, paloalto, genian, edgeconnect, OID, licenses, fortigateLicenses, paloaltoLicenses, PAN_LICENSE_INFO };

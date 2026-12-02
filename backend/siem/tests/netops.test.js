@@ -698,3 +698,14 @@ test('API certificate pin alone: kept with the stored key (a renewed certificate
     assert.deepEqual([inv.credentials('fortigate601').api.port, inv.credentials('fortigate601').api.token], [10443, 'fg-key-synthetic-0123456789'], 'port and pin together, key kept');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// a FortiGate read failing on its certificate (from the field: "unable to verify the first certificate" after a renewal by an
+// internal CA): the error says what to do - pin it (no pin yet) or re-pin it (the pinned certificate changed); other errors unchanged
+test('FortiGate TLS failures say what to do: pin an untrusted certificate, re-pin a changed one', () => {
+  const { tlsHint } = require('../engine/netops/collectors');
+  assert.match(tlsHint('status: unable to verify the first certificate', { token: 'x', tls: {} }), /does not trust this certificate.*Re-pin certificate/);
+  assert.match(tlsHint('status: self-signed certificate in certificate chain', {}), /Re-pin certificate/);
+  assert.match(tlsHint('status: device certificate does not match the pinned fingerprint', { tls: { fingerprint256: 'ab' } }), /different certificate \(renewed\?\).*Re-pin certificate/);
+  assert.equal(tlsHint('status: unable to verify the first certificate', { tls: { fingerprint256: 'ab' } }), '', 'pinned: the CA chain is not what failed');
+  assert.equal(tlsHint('status: HTTP 401', {}), '', 'another error: no hint');
+});

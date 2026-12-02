@@ -35,6 +35,10 @@ let ACLS = [{ id: 'web', kind: 'url', adom: 'Sites', target: '3', label: 'Web <b
 let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], MODE = 'ok', AION = true, duty = [], SIEMUP = true; const siemQ = [];
 // H3C Wireless through the real engine over the simulated WX controller (tests/ui/wlan-stub.js); WLM null = not installed (404)
 const { wlan } = require('./wlan-stub'); let WLM = null, WLS = null;
+// the SSL / TLS certificate scans (SYNTHETIC, the certificate module's view shape): HQ's admin certificate expiring in 9 days,
+// JED's valid; the others not scanned; CERTM null = the certificate module not installed (404)
+let CERTM = null; const CERTP = [];
+const CEP = (id, host, port, state, days, sc) => ({ id, label: host, host, port, state, days_left: days, retired: false, scan: Object.assign({ ok: true, subject: 'fgt.synthetic.test', issuer: 'Synthetic CA', not_after_iso: '2026-12-11', trusted: true, fingerprint256: 'AB:CD' }, sc || {}) });
 function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3].name = XSS; if (WHO.role === 'viewer') { delete d.rules; delete d.tests; d.rules_note = 'The rule base is shown to analysts and above.'; }
   d.changes = [{ id: 'FGCH-000001', type: 'policy-edit', title: 'Disable the rule 4 on ' + name, devices: [name], reason: 'unused (synthetic)', status: 'proposed', proposed_by: 'ai:security-admin', requested_by: 'nora.syn', executed_here: true, history: [] },
     { id: 'FGCH-000002', type: 'policy-edit', title: 'Log all traffic of the rule 3', devices: [name], reason: 'no logging (synthetic)', status: 'proposed', proposed_by: 'omar.syn', executed_here: true, history: [] },
@@ -63,6 +67,9 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/api/soc/duty/items') { duty.push({ engineer: u.searchParams.get('engineer'), status: u.searchParams.get('status') });
       return json(200, { total: 2, items: [{ id: 'DI-1', engineer: 'fortigate', severity: 'high', title: 'FGT-JED-01-POC changed outside FortiManager ' + XSS, target: 'FGT-JED-01-POC', status: 'investigating' },
         { id: 'DI-2', engineer: 'fortigate', severity: 'medium', title: 'FortiOS behind on FGT-HQ-01-POC', target: 'FGT-HQ-01-POC', status: 'open' }] }); }
+    if (u.pathname === '/api/itam/certs' && req.method === 'GET') return CERTM ? json(200, { endpoints: [CEP('CE-0001', '10.20.0.1', 8443, 'expiring', 9, { subject: 'hq-fw.synthetic.test <img src=x onerror="window.__xss=1">' }), CEP('CE-0002', '10.21.0.1', 443, 'valid', 200, { subject: 'jed-fw.synthetic.test', issuer: 'jed-fw.synthetic.test', self_signed: true })] }) : json(404, { error: 'not found' });
+    if (u.pathname === '/api/itam/certs/endpoints' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { CERTP.push(JSON.parse(b)); json(200, { id: 'CE-0003' }); }); return; }
+    if (u.pathname === '/api/itam/certs/scan' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { CERTP.push({ scan: JSON.parse(b || '{}') }); json(200, { ok: true }); }); return; }
     if (u.pathname === '/api/soc/netops/h3c-wlan') return WLM && WLS ? WLS[WLM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPAPI[DPM].call('GET', u.pathname, { role: WHO.role, user: WHO.user }).then((x) => json(x.status, x.body));
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
@@ -212,6 +219,22 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     ok(!(await p.evaluate(() => window.__xss)) && !/([0-9a-f]{2}[:-]){5}[0-9a-f]{2}/i.test(wt) && !!(await p.$('#wl a[href="h3c-wireless.html"]')), 'no client identity (no MAC), no markup, a link to H3C Wireless');
     ok(wv && wv.configured, 'the stub read the simulated controller'); await p.close(); WLM = null;
     Object.values(WLS).forEach((w) => w.cleanup());
+    // certificate status: not installed → no card; the scans → expiring / valid / self-signed with days left, the rest not scanned
+    // with "Monitor its certificate" (operator) sending host + the admin port asked; the device detail shows its own; markup as text
+    WHO = { user: 'nora.syn', role: 'operator' }; p = await open(); await p.waitForTimeout(800); ok(await p.$eval('#certc', (e) => e.hidden), 'no certificate module: no card'); await p.close();
+    CERTM = 'on'; p = await open(); ok(await p.waitForFunction(() => /expiring/.test(document.getElementById('cert').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'the certificates card');
+    const cct = (await p.textContent('#cert')).replace(/\s+/g, ' ');
+    ok(/1 expiring within 30 days or expired/.test(cct) && /FGT-HQ-01-POC.*expiring 9 d left/.test(cct) && /FGT-JED-01-POC.*valid 200 d left.*self-signed/.test(cct) && /3 not in the certificate scans/.test(cct) && /10\.20\.0\.1:8443/.test(cct) && !(await p.evaluate(() => window.__xss)), 'expiring / valid / self-signed, days left, the endpoint; markup stays text: ' + cct.slice(0, 260));
+    ok((await p.$$('#cert [data-certadd]')).length === 3, 'Monitor its certificate on the three not scanned');
+    await p.click('#cert [data-certadd="FGT-NEOM-01-POC"]'); await p.waitForSelector('#cert [data-certport]');
+    await p.fill('#cert [data-certport]', '70000'); await p.click('#cert [data-certgo]'); ok(await p.waitForFunction(() => /a number from 1 to 65535/.test(document.getElementById('err').textContent), null, { timeout: 5000 }).then(() => true, () => false) && !CERTP.length, 'a bad port: refused in the page, nothing sent');
+    await p.fill('#cert [data-certport]', '8443'); await p.click('#cert [data-certgo]');
+    ok(await p.waitForFunction(() => /Added to the certificate scans/.test(document.getElementById('err').textContent), null, { timeout: 8000 }).then(() => true, () => false), 'added to the scans');
+    const add = CERTP.find((x) => x.host); ok(add && add.host === '10.23.0.1' && add.port === 8443 && add.deploy_target === 'fortigate' && /FGT-NEOM-01-POC/.test(add.label) && CERTP.some((x) => x.scan && x.scan.id === 'CE-0003'), 'host, the admin port asked, FortiGate target, then scanned: ' + JSON.stringify(CERTP));
+    await p.close();
+    p = await open('?standalone=1#FGT-HQ-01-POC', '#dev:not([hidden])'); ok(await p.waitForFunction(() => !document.getElementById('dcertc').hidden && /expiring/.test(document.getElementById('dcert').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'the device detail shows its certificate'); await p.close();
+    WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); await p.waitForFunction(() => /expiring/.test(document.getElementById('cert').textContent), null, { timeout: 10000 }); ok(!(await p.$('#cert [data-certadd]')), 'a viewer sees the status, no add button'); await p.close();
+    WHO = { user: 'nora.syn', role: 'operator' }; CERTM = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); fs.rmSync(MDIR, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' fortigate-admin checks'); process.exit(bad ? 1 : 0);
