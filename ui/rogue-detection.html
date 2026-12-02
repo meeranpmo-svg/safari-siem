@@ -26,11 +26,12 @@ tr.dv{cursor:pointer}tr.dv:hover td{background:#151924}.mono{font:12px ui-monosp
 @media(max-width:1200px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:640px){main{padding:12px 12px 40px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}table{display:block;overflow-x:auto}.top h1{font-size:20px}}
 </style></head><body><main>
-<div class="top"><div><div class="eb">Network · Access</div><h1>Advanced Rogue Detection</h1><div class="sm mute">Every device on {{org.short}}'s LANs, joined by MAC address from the switch ports, the firewall's DHCP and ARP tables and Genian NAC - with the ones that should not be there, each risk point explained. Blocking is a change plan a second person approves.</div></div><div class="sp"></div>
- <a class="btn" href="network-access.html"><i class="ti ti-shield-lock"></i>Network access (NAC)</a><a class="btn" href="switch-port-map.html"><i class="ti ti-plug-connected"></i>Switch Port Map</a><button class="btn" id="refresh" type="button"><i class="ti ti-refresh"></i>Refresh</button></div>
+<div class="top"><div><div class="eb">Network · Access</div><h1>Advanced Rogue Detection</h1><div class="sm mute">Every device on {{org.short}}'s LANs, joined by MAC address from the switch ports, the firewall's DHCP and ARP tables and Genian NAC where there is one - with the ones that should not be there, each risk point explained. Blocking is a change plan a second person approves.</div></div><div class="sp"></div>
+ <a class="btn" href="network-access.html"><i class="ti ti-shield-lock"></i>Network access (NAC)</a><a class="btn" href="switch-port-map.html"><i class="ti ti-plug-connected"></i>Switch Port Map</a><button class="btn" id="refresh" type="button"><i class="ti ti-refresh"></i>Refresh</button><button class="btn" id="syncb" type="button" hidden><i class="ti ti-cloud-download"></i>Sync now</button></div>
 <div id="err" class="card" hidden></div>
 <div id="main" hidden>
  <section class="card"><div class="kpis" id="kpis"></div><div class="src" id="src" style="margin-top:10px"></div></section>
+ <section class="card" id="hc"><h2><i class="ti ti-heartbeat"></i>Sources <span class="c">when each FortiGate and switch was last read, what failed and what to do - Sync now reads them all again</span></h2><div id="hb"></div></section>
  <section class="card" id="list"></section>
 </div>
 </main>
@@ -47,6 +48,22 @@ tr.dv{cursor:pointer}tr.dv:hover td{background:#151924}.mono{font:12px ui-monosp
   function pill(t,c){return '<span class="pill '+c+'">'+esc(t)+'</span>';}
   function note(t){return '<div class="note">'+esc(t)+'</div>';}
   var CAN=function(){return ROLE==='operator'||ROLE==='admin';};
+  // source health and Sync now (from the field: "not syncing" - Refresh only redrew what was stored, and a source at 0 said nothing
+  // about why): every FortiGate and switch with its last read, the failure and what to do; Sync now reads them all in the background
+  var POLL=null;
+  function ago(t){if(!t)return 'never';var m=Math.round((Date.now()-Date.parse(t))/60000);return m<1?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+' day(s) ago';}
+  function drawHealth(){var H=V.health;if(!H){$('hc').hidden=true;return;}$('hc').hidden=false;$('syncb').hidden=!CAN();$('syncb').disabled=!!H.running;
+    var row=function(kind,x,detail){return '<tr><td><b>'+esc(x.name)+'</b><div class="sm mute">'+esc(kind+(x.ip?' · '+x.ip:'')+(x.site?' · '+x.site:''))+'</div></td><td>'+(x.ok?'<span class="pill ok">read</span>':'<span class="pill '+(x.readable===false?'warn':'bad')+'">'+(x.readable===false?'cannot read':'not read')+'</span>')+'</td><td class="sm">'+esc(ago(x.at))+'</td><td class="sm">'+esc(detail)+(x.error?'<div style="color:#ff9b9b">'+esc(x.error)+'</div>':'')+(x.fix?'<div class="mute">'+esc(x.fix)+'</div>':'')+'</td></tr>';};
+    var R=H.running,L=H.last_sync;
+    $('hb').innerHTML=(R?'<p class="sm"><span class="pill warn">syncing</span> '+esc('started by '+R.by+' · '+R.done+' of '+(R.firewalls+R.switches)+' done'+(R.failed?' · '+R.failed+' failed':'')+' - switches are read one at a time')+'</p>'
+        :L?'<p class="sm mute">'+esc('Last sync '+ago(L.finished_at)+' by '+L.by+': '+L.done+' device(s), '+L.failed+' failed.')+'</p>':'<p class="sm mute">No sync from this page yet - the FortiGates are polled by themselves and the switches by the Switch Port Map schedule.</p>')
+      +((H.firewalls.length||H.switches.length)?'<table><thead><tr><th>Source</th><th>State</th><th>Last read</th><th>Detail</th></tr></thead><tbody>'
+        +H.firewalls.map(function(f){return row('FortiGate - DHCP leases and ARP table',f,f.ok?(f.dhcp||0)+' DHCP lease(s) · '+(f.arp||0)+' ARP entr(ies)':'');}).join('')
+        +H.switches.map(function(w){return row('Switch - MAC table, ARP and VLANs (Switch Port Map)',w,'');}).join('')+'</tbody></table>'
+        :'<p class="sm mute">No FortiGate or switch in the inventory yet - add them in the Integration Hub.</p>')
+      +'<p class="sm mute">'+esc('NAC: '+H.nac.state+(H.nac.note?' - '+H.nac.note:''))+'</p>';
+    if(R&&!POLL)POLL=setTimeout(function(){POLL=null;load();},5000);}
+  function sync(){$('syncb').disabled=true;req('POST','/rogue/sync',{}).then(function(r){toast(r.note||'Sync started');load();},function(e){$('syncb').disabled=false;toast('Sync failed to start: '+e.message);});}
   function load(){$('err').hidden=true;return req('GET','/rogue').then(function(v){V=v;$('main').hidden=false;draw();}).catch(function(e){$('main').hidden=true;$('err').hidden=false;$('err').innerHTML='<h2><i class="ti ti-alert-triangle"></i>Rogue detection is not available</h2>'+note(e.status===404?'It is not installed on the SIEM yet - run the update (update-platform.ps1).':e.message);});}
   var KS=[['devices','devices',''],['rogue','rogue','#ff8a8e'],['suspicious','suspicious','#ff9b5c'],['unverified','unverified',''],['trusted','trusted','#56d364'],['guest','guests','#8db0ff'],['expired_guests','guest access expired','#f5b544'],['unmanaged_ports','ports with an unmanaged switch','#ff9b5c']];
   var SRCN={switch_ports:'switch ports',switch_arp:'switch ARP',firewall_dhcp:'firewall DHCP',firewall_arp:'firewall ARP',nac:'Genian NAC'};
@@ -55,7 +72,8 @@ tr.dv{cursor:pointer}tr.dv:hover td{background:#151924}.mono{font:12px ui-monosp
   function draw(){var k=V.kpis;
     $('kpis').innerHTML=KS.map(function(x){var v=k[x[0]];return '<div class="kpi" role="button" tabindex="0" data-k="'+x[0]+'" aria-pressed="'+(CF===x[0])+'"><div class="n" style="color:'+(v&&x[2]?x[2]:'inherit')+'">'+esc(v)+'</div><div class="l">'+esc(x[1])+'</div></div>';}).join('');
     $('src').innerHTML='<span class="mute" style="border:0;padding:3px 0">Seen by:</span>'+Object.keys(SRCN).map(function(s){var n=V.sources[s]||0;return '<span class="'+(n?'':'z')+'" title="'+esc(n?'':'nothing from this source - not connected, or its login cannot read it')+'">'+esc(SRCN[s]+' '+n)+'</span>';}).join('')
-      +(V.nac_connected?'':'<span class="z">NAC not connected - "never seen by NAC" is not scored</span>')+(V.oui_loaded?'':'<span class="z">OUI vendor list not loaded on the SIEM</span>');
+      +(V.nac_connected?'':'<span class="z">'+esc(V.health&&V.health.nac&&V.health.nac.state==='not used'?'No NAC in use - "never seen by NAC" is not scored':'NAC not read yet - "never seen by NAC" is not scored')+'</span>')+(V.oui_loaded?'':'<span class="z">OUI vendor list not loaded on the SIEM</span>');
+    drawHealth();
     var h='<h2><i class="ti ti-spy"></i>Devices <span class="c">'+esc(V.note)+'</span></h2>';
     if(V.private){$('list').innerHTML=h+note('MAC addresses, IPs and host names identify people\'s devices (PDPL), so the device list is for analysts and above. The counts above are for everyone.');return;}
     if(!V.devices.length){$('list').innerHTML=h+note('No device seen yet. Devices appear when the Switch Port Map reads a switch, when the FortiGate API login can read DHCP and ARP, or when Genian NAC is connected.');return;}
@@ -86,6 +104,7 @@ tr.dv{cursor:pointer}tr.dv:hover td{background:#151924}.mono{font:12px ui-monosp
     if(el.dataset.block){var why=prompt('Why block this device? (shown on the change plan)');if(!why)return;el.disabled=true;req('POST','/rogue/block',{mac:el.dataset.block,reason:why}).then(function(r){toast('Change plan '+r.plan+' proposed: shut '+r.switch+' '+r.port+' - a second person approves it');el.disabled=false;}).catch(function(e){el.disabled=false;toast(e.message);});return;}
     if(el.id==='unsel'){SEL={};draw();return;}
     if(el.id==='refresh'){load();return;}
+    if(el.id==='syncb'){sync();return;}
     if(el.classList&&el.classList.contains('dv')){OPEN=OPEN===el.dataset.d?'':el.dataset.d;draw();}});
   document.addEventListener('keydown',function(ev){var k=ev.target.closest&&ev.target.closest('[data-k]');if(k&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();k.click();}});
   document.addEventListener('input',function(ev){if(ev.target.id==='q'){var c=ev.target.selectionStart;draw();var q=$('q');if(q){q.focus();q.setSelectionRange(c,c);}}});

@@ -112,3 +112,56 @@ test('viewer: counts only; NAC states; the FortiGate collector reads DHCP and AR
   const C = require('../engine/netops/collectors'); const src = fs.readFileSync(require.resolve('../engine/netops/collectors'), 'utf8');
   assert.ok(/\/api\/v2\/monitor\/system\/dhcp/.test(src) && /\/api\/v2\/monitor\/network\/arp/.test(src) && typeof C.fortigate === 'function');
 });
+
+// Sync now and source health (from the field: "advanced rogue detection not syncing" - Refresh only redrew what was stored, a source
+// at 0 said nothing about why, and a site with no Genian NAC saw it as a broken source)
+async function syncWorld(o = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-rgs-')), state = await createState({ dir: path.join(dir, 'state') });
+  const inv = [{ id: 'fw-a', name: 'FGT-SYN-A', vendor: 'fortigate', ip: '10.0.0.1' }, { id: 'fw-b', name: 'FGT-SYN-B', vendor: 'fortigate', ip: '10.0.0.2' },
+    { id: 'sw-1', name: 'SW-SYN-1', vendor: 'h3c-comware', ip: '10.0.1.1' }, { id: 'sw-2', name: 'SW-SYN-2', vendor: 'h3c-comware', ip: '10.0.1.2' }, { id: 'sw-3', name: 'SW-SYN-3', vendor: 'h3c-comware', ip: '10.0.1.3' }].concat(o.extra || []);
+  const snaps = {}, polled = [], read = [];
+  const poller = { snapshot: (id) => snaps[id] || null,
+    pollDevice: async (id) => { polled.push(id); const sn = id === 'fw-b' ? { at: NOW, errors: ['api: FortiGate API unreachable: unable to verify the first certificate'] } : { at: NOW, errors: [], dhcp: [{ mac: 'aa:bb:cc:00:00:01', ip: '10.10.0.9' }], arp: [] }; snaps[id] = sn; return sn; } };
+  let inflight = 0, maxIn = 0;
+  const portmap = {
+    switchList: () => [{ id: 'sw-1', name: 'SW-SYN-1', readable: true, why: '', fix: '' }, { id: 'sw-2', name: 'SW-SYN-2', readable: true, why: '', fix: '' },
+      { id: 'sw-3', name: 'SW-SYN-3', readable: false, why: 'its SSH host key is not confirmed yet', fix: 'Integration Hub → the switch → Confirm host key.' }],
+    read: async (id) => { inflight++; maxIn = Math.max(maxIn, inflight); read.push(id); await new Promise((r) => setTimeout(r, 20)); inflight--;
+      if (id === 'sw-2') throw new Error('helper failed: timed out after 150 s'); state.collection('portmap_reads').put({ id, at: NOW, macs: [], arp: [], trunks: [], vlans: {} }); return { device: id }; },
+    vendor: () => '', ouiLoaded: () => true };
+  const X = RG.createRogue({ inventory: { list: () => inv }, poller, state, portmap, now: () => NOW });
+  return { X, polled, read, maxIn: () => maxIn, state };
+}
+
+test('source health before a sync: FortiGates not polled yet, a switch without a confirmed host key says what to do; no Genian NAC = not used', async () => {
+  const { X } = await syncWorld();
+  const H = X.view('analyst').health;
+  assert.deepEqual(H.firewalls.map((f) => [f.name, f.ok, f.error]), [['FGT-SYN-A', false, 'not polled yet since the engine started'], ['FGT-SYN-B', false, 'not polled yet since the engine started']]);
+  const s3 = H.switches.find((x) => x.id === 'sw-3'); assert.equal(s3.readable, false); assert.match(s3.error, /host key is not confirmed/); assert.match(s3.fix, /Confirm host key/);
+  assert.equal(H.nac.state, 'not used'); assert.match(H.nac.note, /not scored/); assert.equal(H.running, null);
+  assert.equal(X.view('viewer').health.nac.state, 'not used', 'a viewer sees the source health too (device names only)');
+});
+
+test('Sync now: every FortiGate polled, every readable switch read one at a time in the background; each failure kept with why and what to do', async () => {
+  const { X, polled, read, maxIn } = await syncWorld();
+  const r = X.sync({ user: 'nora.syn' }); assert.equal(r.started, true); assert.equal(r.running.firewalls, 2); assert.equal(r.running.switches, 2, 'the switch without a host key is not tried');
+  assert.equal(X.sync({ user: 'omar.syn' }).started, false, 'one sync at a time');
+  assert.ok(X.view('analyst').health.running, 'progress while it runs');
+  await X._job();
+  assert.deepEqual(polled.sort(), ['fw-a', 'fw-b']); assert.deepEqual(read, ['sw-1', 'sw-2']); assert.equal(maxIn(), 1, 'switches one at a time (SSH busy locks)');
+  const H = X.view('analyst').health, f = Object.fromEntries(H.firewalls.map((x) => [x.id, x])), w = Object.fromEntries(H.switches.map((x) => [x.id, x]));
+  assert.equal(f['fw-a'].ok, true); assert.equal(f['fw-a'].dhcp, 1);
+  assert.equal(f['fw-b'].ok, false); assert.match(f['fw-b'].error, /unable to verify the first certificate/); assert.match(f['fw-b'].fix, /Re-pin certificate/);
+  assert.equal(w['sw-1'].ok, true); assert.ok(w['sw-1'].at);
+  assert.equal(w['sw-2'].ok, false); assert.match(w['sw-2'].error, /timed out/); assert.match(w['sw-2'].fix, /did not answer/);
+  assert.equal(H.running, null); assert.equal(H.last_sync.done, 4); assert.equal(H.last_sync.failed, 2); assert.equal(H.last_sync.by, 'nora.syn');
+  assert.equal(X.view('analyst').sources.firewall_dhcp, 1, 'the FortiGate read now feeds the device list');
+});
+
+test('Sync now route: operator only, no body fields, audited', async () => {
+  const { call, audits } = await setup();
+  assert.equal((await call('POST', '/rogue/sync', { role: 'analyst', body: {} })).status, 403);
+  const r = await call('POST', '/rogue/sync', { role: 'operator', body: {} }); assert.equal(r.status, 200, r.error); assert.equal(r.body.started, true);
+  assert.ok(audits.some((a) => a.a === 'netops.rogue.sync'));
+  const bad = await call('POST', '/rogue/sync', { role: 'operator', body: { evil: 1 } }); assert.ok(bad.status === 200 || bad.status === 400, 'undeclared fields are dropped or refused, never used');
+});

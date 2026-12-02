@@ -25,7 +25,9 @@ const DAY = 86400000, H = 3600000;
     'fw-syn': { at: NOW, ok: true, dhcp: [{ ip: '10.10.0.50', mac: 'b8:27:eb:00:00:01', host: '' }, { ip: '10.10.0.21', mac: '3c:52:82:aa:00:01', host: 'PC-FIN-01' }], arp: [{ ip: '10.10.0.77', mac: '7a:11:22:33:44:55', iface: 'guest-wifi' }] },
     'nac-syn': { at: NOW, ok: true, nac: { items: [{ mac: '3C:52:82:AA:00:01', ip: '10.10.0.21', host: 'PC-FIN-01', status: 'Authorized' }, { mac: 'b8:27:eb:00:00:01', ip: '10.10.0.50', host: XSS, status: 'Unauthorized' }] } },
   };
-  const poller = { snapshot: (id) => snaps[id] || null, snapshots: () => snaps, stats: () => ({}), forget() {}, start() {} };
+  // Sync now polls the FortiGate: here its API answers with the certificate error a renewed internal-CA certificate gives (synthetic)
+  const polled = []; const poller = { snapshot: (id) => snaps[id] || null, snapshots: () => snaps, stats: () => ({}), forget() {}, start() {},
+    pollDevice: async (id) => { polled.push(id); await new Promise((r) => setTimeout(r, 400)); snaps[id] = { at: Date.now(), ok: false, errors: ['api: FortiGate API unreachable: unable to verify the first certificate'] }; return snaps[id]; } };
   const N = routes.createNetops({ state, config, log: { info() {}, warn() {}, error() {} }, poller });
   N.inventory.put({ id: 'fw-syn', name: 'FW-SYN', vendor: 'fortigate', ip: '10.0.0.1', role: 'firewall' }, 'test');
   N.inventory.put({ id: 'nac-syn', name: 'GENIAN-SYN', vendor: 'genian', ip: '10.0.5.9', role: 'nac' }, 'test');
@@ -84,9 +86,22 @@ const DAY = 86400000, H = 3600000;
     // phone
     const ph = await browser.newPage({ viewport: { width: 390, height: 900 } }); await ph.goto(url); await wait(ph, () => document.querySelector('tr.dv'));
     ok(await ph.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width: no sideways scroll'); await ph.close();
+    // Sources: the FortiGate read (its DHCP / ARP counts), the switch the port map cannot read (no SSH login) with what to do, the
+    // NAC state; Sync now polls the FortiGate in the background, shows the progress, then the failure with its fix (Re-pin certificate)
+    await p.goto(url); await wait(p, () => !document.getElementById('main').hidden && !document.getElementById('hc').hidden);
+    let hb = (await p.textContent('#hb')).replace(/\s+/g, ' ');
+    ok(/FW-SYN/.test(hb) && /2 DHCP lease\(s\) · 1 ARP entr\(ies\)/.test(hb) && /ACC-SYN/.test(hb) && /cannot read/.test(hb) && /no SSH login saved/.test(hb) && /add the read-only SSH login/.test(hb) && /NAC: connected/.test(hb), 'sources: the FortiGate read, the switch that cannot be read and why: ' + hb.slice(0, 300));
+    ok(await p.$eval('#syncb', (b) => !b.hidden && !b.disabled), 'an operator has Sync now');
+    await p.click('#syncb');
+    ok(await wait(p, () => /syncing/.test(document.getElementById('hb').textContent)), 'the progress while it runs');
+    ok(await wait(p, () => /Last sync/.test(document.getElementById('hb').textContent), 15000), 'the page follows the sync to the end by itself');
+    hb = (await p.textContent('#hb')).replace(/\s+/g, ' ');
+    ok(polled.includes('fw-syn') && /unable to verify the first certificate/.test(hb) && /Re-pin certificate/.test(hb) && /1 device\(s\), 1 failed/.test(hb), 'the FortiGate failure with what to do: ' + hb.slice(0, 300));
+    ok(!(await p.evaluate(() => window.__xss)), 'no markup');
     // viewer
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
     ok(/for analysts and above/.test(await L(p)) && !(await p.$('tr.dv')) && /devices/.test(await p.textContent('#kpis')), 'viewer: counts only, says why');
+    ok(await p.$eval('#syncb', (b) => b.hidden), 'a viewer has no Sync now');
     const nav = fs.readFileSync(path.join(DASH, 'vendor', 'zyb-nav.js'), 'utf8');
     ok(/"h": "rogue-detection.html"/.test(nav) && / rogue-detection\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(/rogue: 'rogue-detection\.html'/.test(fs.readFileSync(path.join(DASH, 'vendor', 'zyb-menu.js'), 'utf8')), 'the portal\'s old "Advanced Rogue Detection" opens this page');

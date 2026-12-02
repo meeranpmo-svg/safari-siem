@@ -14,6 +14,12 @@
  *             expiry is said), or Suspect; in bulk too. Every label is audited. A label never hides the risk points.
  *   block     a proposal, never an action: the switch port the device is on becomes a port shut-down change plan (the port map's
  *             four-eyes task - a trunk is refused there). A device on no read switch port is refused with what to do instead.
+ * sync      "Sync now" (operator, audited): every FortiGate polled now (its DHCP leases and ARP table) and every switch the port map
+ *             can read (SSH login + confirmed host key) read now, one switch at a time - in the background, so the page polls
+ *             the progress. Each device's result is kept (rogue_sync): a source at 0 says WHY (the FortiGate API refused, the
+ *             certificate is not trusted, no SSH login, host key not confirmed, the switch did not answer) and what to do.
+ *             From the field: "advanced rogue detection not syncing" - the page's Refresh only redrew what was stored, and a
+ *             silent source said nothing about why. No Genian NAC is a source that is NOT USED, not a broken one.
  * PDPL: MAC, IP and host names identify people's devices - the list is analysts and above; a viewer sees the counts.
  */
 const DAY = 86400000, HOUR = 3600000;
@@ -27,7 +33,9 @@ const LABELS = ['trusted', 'guest', 'suspect'];
 const NAC_STATE = (s) => { const t = low(s); return /quarant|isolat/.test(t) ? 'quarantined' : /unauth|reject|deny|block|unknown|unreg|violat/.test(t) ? 'unauthorised' : /auth|permit|allow|registered|normal|online|ok/.test(t) ? 'authorised' : 'other'; };
 
 function createRogue({ inventory, poller, state, portmap, now } = {}) {
-  const clock = now || Date.now, LAB = state.collection('rogue_labels');
+  const clock = now || Date.now, LAB = state.collection('rogue_labels'), SYNC = state.collection('rogue_sync');
+  const FW_VENDORS = new Set(['fortigate']);
+  let running = null;
   const vendorOf = (h) => { try { return portmap && portmap.vendor ? portmap.vendor(h) : ''; } catch (e) { return ''; /* OUI list unreadable: vendor blank, said by ouiLoaded */ } };
 
   function collect() {
@@ -96,7 +104,7 @@ function createRogue({ inventory, poller, state, portmap, now } = {}) {
   function view(role) {
     const { out, src, nacOn, ouiOk } = list(), n = (c) => out.filter((x) => x.class === c).length;
     const kpis = { devices: out.length, rogue: n('rogue'), suspicious: n('suspicious'), unverified: n('unverified'), trusted: n('trusted'), guest: n('guest'), suspect: n('suspect'), expired_guests: out.filter((x) => x.note).length, unmanaged_ports: new Set(out.filter((x) => x.port_macs >= 3).map((x) => x.port.switch_id + x.port.port)).size };
-    const base = { generated_at: new Date(clock()).toISOString(), kpis, sources: src, nac_connected: nacOn, oui_loaded: ouiOk,
+    const base = { generated_at: new Date(clock()).toISOString(), kpis, sources: src, nac_connected: nacOn, oui_loaded: ouiOk, health: health(),
       note: 'Risk is a set of reasons to look, each itemised - not proof a device is hostile. Blocking is a change plan a second person approves.' };
     if (role === 'viewer') return Object.assign(base, { devices: [], private: true });
     return Object.assign(base, { devices: out.slice(0, 3000), private: false });
@@ -125,7 +133,62 @@ function createRogue({ inventory, poller, state, portmap, now } = {}) {
     const r = portmap.propose({ device: d.port.switch_id, port: d.port.port, type: 'port-shutdown', reason: '[rogue detection] ' + fmt(h) + (d.vendor ? ' (' + d.vendor + ')' : '') + ' risk ' + d.risk + ': ' + reason }, who, 'user');
     return Object.assign({ mac: fmt(h), switch: d.port.switch, port: d.port.port }, r);
   }
-  return { view, list, setLabel, block, collect };
+  // ---- where each source stands: when it was last read, what failed and what to do (device names only - infrastructure, no person)
+  const iso = (t) => (Number.isFinite(t) && t > 0 ? new Date(t).toISOString() : null);
+  const clip = (x, n) => String(x == null ? '' : x).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, n || 300);
+  function fixFor(err) {
+    const e = low(err);
+    if (/certificate|self.signed|unable to verify|cert/.test(e)) return 'The SIEM does not trust the FortiGate certificate - Integration Hub → the FortiGate → Re-pin certificate.';
+    if (/401|403|unauthori|forbidden|token|api key/.test(e)) return 'The FortiGate refused the API key - check the REST API admin, its trusted hosts (the platform server) and its read-only profile.';
+    if (/host key|hostkey|not trusted/.test(e)) return 'Confirm the switch host key - Integration Hub → the switch → Confirm host key.';
+    if (/timed? ?out|timeout|no answer|unreachable|refused|econn|ehost/.test(e)) return 'The device did not answer from the platform server - check the route / firewall policy and the management port.';
+    if (/another ssh session|busy|429/.test(e)) return 'Another read of this switch was running - Sync again in a minute.';
+    if (/netmiko|helper/.test(e)) return 'The SSH helper on the platform server failed - see Platform Health.';
+    return '';
+  }
+  function health() {
+    const devs = inventory.list(), last = (id) => SYNC.get(id) || null;
+    const firewalls = devs.filter((d) => FW_VENDORS.has(d.vendor)).map((d) => {
+      const sn = poller.snapshot(d.id), L = last(d.id), errs = sn && Array.isArray(sn.errors) ? sn.errors.map((x) => clip(x, 300)) : [];
+      const dhcp = sn && Array.isArray(sn.dhcp) ? sn.dhcp.length : null, arp = sn && Array.isArray(sn.arp) ? sn.arp.length : null;
+      const read = !!(sn && (dhcp != null || arp != null)), error = !read ? (errs[0] || (L && !L.ok ? L.error : '') || (sn ? 'polled, but no DHCP / ARP table came back' : 'not polled yet since the engine started')) : '';
+      return { id: d.id, name: d.name, ip: d.ip || '', site: d.site || '', at: sn ? iso(sn.at) : null, dhcp, arp, ok: read, error: clip(error, 300), fix: error ? fixFor(error) : '', synced_at: L ? L.at : null };
+    });
+    let sw = [];
+    try { sw = portmap && typeof portmap.switchList === 'function' ? portmap.switchList() : []; } catch (e) { sw = []; /* port map not installed: no switch rows (said by the count) */ }
+    let reads = []; try { reads = state.collection('portmap_reads').all(); } catch (e) { reads = []; /* port map not installed */ }
+    const readAt = new Map(reads.map((r) => [r.id, r.at]));
+    const switches = sw.map((d) => {
+      const L = last(d.id), at = readAt.get(d.id) || null, error = !d.readable ? d.why : (L && !L.ok ? L.error : '');
+      return { id: d.id, name: d.name, ip: d.ip || '', site: d.site || '', readable: !!d.readable, at: iso(at), ok: !!d.readable && !!at && !(L && !L.ok && L.at > iso(at)), error: clip(error, 300), fix: error ? (d.readable ? fixFor(error) : d.fix || '') : '', synced_at: L ? L.at : null };
+    });
+    const nacDevs = devs.filter((d) => d.vendor === 'genian'), nac = !nacDevs.length ? { state: 'not used', note: 'No Genian NAC in the inventory: devices are not scored for "never seen by NAC".' }
+      : { state: nacDevs.some((d) => poller.snapshot(d.id)) ? 'connected' : 'not read yet', note: '' };
+    return { running: running ? running.progress : null, last_sync: (SYNC.get('_last') || {}).summary || null, firewalls, switches, nac };
+  }
+  // ---- Sync now: poll every FortiGate and read every readable switch, in the background; one at a time per switch (SSH busy locks)
+  function sync(who) {
+    if (running) return { started: false, running: running.progress, note: 'A sync is already running - its progress is shown.' };
+    const devs = inventory.list(), fws = devs.filter((d) => FW_VENDORS.has(d.vendor));
+    let sw = []; try { sw = portmap && typeof portmap.switchList === 'function' ? portmap.switchList().filter((d) => d.readable) : []; } catch (e) { sw = []; /* port map not installed */ }
+    const progress = { started_at: new Date(clock()).toISOString(), by: who.user, firewalls: fws.length, switches: sw.length, done: 0, failed: 0 };
+    const put = (id, kind, ok, error) => { SYNC.put({ id, kind, ok, error: clip(error, 300), at: new Date(clock()).toISOString(), by: who.user }); progress.done++; if (!ok) progress.failed++; };
+    const job = (async () => {
+      await Promise.all(fws.map(async (d) => {
+        if (!poller || typeof poller.pollDevice !== 'function') return put(d.id, 'firewall', false, 'the poller cannot poll on demand on this server');
+        try { const sn = await poller.pollDevice(d.id); const errs = (sn && sn.errors) || [], got = sn && (Array.isArray(sn.dhcp) || Array.isArray(sn.arp));
+          put(d.id, 'firewall', !!got, got ? '' : (errs[0] || 'no DHCP / ARP table came back'));
+        } catch (e) { put(d.id, 'firewall', false, e.message); }
+      }));
+      for (const d of sw) { try { await portmap.read(d.id, who.user); put(d.id, 'switch', true, ''); } catch (e) { put(d.id, 'switch', false, e.message); } }
+    })();
+    running = { progress, job };
+    const finish = () => { SYNC.put({ id: '_last', summary: Object.assign({}, progress, { finished_at: new Date(clock()).toISOString() }) }); running = null; };
+    job.then(finish, (e) => { progress.error = clip(e.message, 200); finish(); });
+    return { started: true, running: progress, note: 'Reading ' + fws.length + ' FortiGate(s) and ' + sw.length + ' switch(es) now - switches one at a time, so this can take a few minutes.' };
+  }
+
+  return { view, list, setLabel, block, collect, health, sync, _job: () => (running ? running.job : null) };
 }
 
 module.exports = { createRogue, LABELS, NAC_STATE, MAKER, MGMT_VLAN };

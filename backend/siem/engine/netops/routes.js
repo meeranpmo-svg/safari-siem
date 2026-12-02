@@ -343,6 +343,11 @@ function register(api, deps) {
       .rule((o) => (o.label === 'guest' && !o.days ? 'days is required for guest access (1-30)' : o.label === 'trusted' && (!o.note || o.note.length < 3) ? 'note is required to trust a device: say why (owner, asset tag)' : null)).done();
     const r = RG.setLabel(b.macs, b, { user: ctx.user }); audit(ctx, 'netops.rogue.label', b.macs.length === 1 ? b.macs[0] : b.macs.length + ' devices', { label: b.label, days: b.days || null, changed: r.changed }); return r;
   }));
+  // Sync now: poll the FortiGates and read the switches now, in the background (the page polls GET /netops/rogue for the progress)
+  api.route('POST', `${P}/netops/rogue/sync`, wrap(deps, 'operator', (ctx) => {
+    check(body(ctx)).done();
+    const r = RG.sync({ user: ctx.user }); audit(ctx, 'netops.rogue.sync', 'rogue', { started: r.started, firewalls: r.running && r.running.firewalls, switches: r.running && r.running.switches }); return r;
+  }));
   api.route('POST', `${P}/netops/rogue/block`, wrap(deps, 'operator', (ctx) => {
     const b = check(body(ctx)).str('mac', { required: true, max: 20 }).str('reason', { required: true, min: 5, max: 500 }).done();
     const r = RG.block(b.mac, b.reason, { user: ctx.user }); audit(ctx, 'netops.rogue.block_proposed', r.mac, { switch: r.switch, port: r.port, plan: r.plan }); return r;

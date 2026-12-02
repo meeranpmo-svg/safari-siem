@@ -477,7 +477,12 @@ function createPortMap({ inventory, poller, cli, tasks, state, config, log, now,
     if (final === null) final = 'Stopped after ' + MAX_STEPS + ' steps; ask a narrower question.';
     return { answer: final, steps, model: mdl, proposal: proposed, injection_signals: [...new Set(flags)] };
   }
-  return { read, model, summary, find, label, propose, saveThresholds, cycle, start, ask, aiStatus, TOOLS, vendor: (h) => vendorOf(h), ouiLoaded: () => { oui(); return ouiInfo.loaded; }, stop: () => timer && clearTimeout(timer) };
+  // the switches the port map reads, and whether it can (for Advanced Rogue Detection's source health and Sync now) - names only
+  const switchList = () => switches().map((d) => { const c = inventory.credentialSummary(d.id) || {}, hk = !!cli.hostKey(d.id);
+    return { id: d.id, name: d.name, ip: d.ip || '', site: d.site || '', vendor: d.vendor, readable: !!c.ssh && hk,
+      why: !c.ssh ? 'no SSH login saved for this switch' : !hk ? 'its SSH host key is not confirmed yet' : '',
+      fix: !c.ssh ? 'Integration Hub → the switch → Edit: add the read-only SSH login.' : !hk ? 'Integration Hub → the switch → Confirm host key.' : '' }; });
+  return { switchList, read, model, summary, find, label, propose, saveThresholds, cycle, start, ask, aiStatus, TOOLS, vendor: (h) => vendorOf(h), ouiLoaded: () => { oui(); return ouiInfo.loaded; }, stop: () => timer && clearTimeout(timer) };
 }
 
 module.exports = { cwStatus, cwMacs, cwLldp, cwArp, cwVlans, cwIf, createPortMap, parseStatus, parseMac, parseCdp, parseLldp, parsePoe, parseTrunk, parseArp, parseVlans, shortIf, longIf, slot, rulesType, features, trainNB, forecast, TYPES, CMDS };
