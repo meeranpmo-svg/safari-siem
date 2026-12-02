@@ -270,6 +270,7 @@ async function main({ configPath, installSignals = true } = {}) {
   routeModules.push('onboard/collection.js'); // inventory log collection (ITAM per-asset sources) + log-flow assurance (after onboard/routes.js)
   routeModules.push('reports/routes.js');    // Attack Summary (dashboard, HTML, scheduled e-mail) + After-hours monitoring + shared business hours
   routeModules.push('reports/dlp-routes.js'); // DLP analysis + reports over Somansa / CEF DLP incidents (after reports: calendar + SMTP)
+  if (state) routeModules.push('dlp/routes.js'); // DLP detection & response: email, sharing, web uploads, USB, print, at rest - validated detectors, behaviour baselines, four-eyes containment proposals, AI DLP Analyst
   if (state) routeModules.push('afterhours/routes.js');
   if (state) routeModules.push('db-audit/dba-routes.js'); // DBA alert center: thresholds the DBA sets, notifications to the DBA, daily database digest, ORA- error findings (after reports: calendar + SMTP) // After-hours mode: page the on-call, prepare containment as approval requests, morning brief (after reports: calendar + SMTP)
   if (state) routeModules.push('db-audit/statement.js');   // Database Health Statement: evidence for a complaint window (database / server / network verdict), routed to a team as a case
