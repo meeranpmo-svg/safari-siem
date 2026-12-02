@@ -56,6 +56,7 @@ const XSS = '<img src=x onerror="window.__xss=1">';
   let WHO = { user: 'nora.syn', role: 'operator' };
   const UCM = require(path.join(SIEM, 'engine/soc/usecases'));
   const SOURCES = [{ id: 'fw-syn-src', label: 'FW-SYN syslog', kind: 'palo-alto', type: 'syslog', match_ip: '10.0.0.1', state: 'receiving' }, { id: 'core-src', label: 'Core switches', kind: 'cisco', type: 'cisco', match_ip: '10.0.0.0/30', state: 'silent' }];
+  let SLOW = 0;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -63,7 +64,7 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname.startsWith('/api/soc/netops/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await dispatch(req.method, u.pathname, Object.fromEntries(u.searchParams), b ? JSON.parse(b) : {}, WHO.role, WHO.user); json(r.c, r.b); }); return; }
     // the log sources (FW-SYN sends its logs; CORE-SYN's source is silent) and the Use Case Library through the real engine
-    if (u.pathname === '/api/soc/onboard/sources') return json(200, { sources: SOURCES });
+    if (u.pathname === '/api/soc/onboard/sources') return SLOW ? setTimeout(() => json(200, { sources: SOURCES }), SLOW) : json(200, { sources: SOURCES });
     if (u.pathname === '/api/soc/soc/usecases') return json(200, UCM.buildUseCases({ rules: [{ id: 'SENTRA-FGT-001', name: 'IPS detection ' + XSS, enabled: true, severity: 4, tactic: 'initial-access', type: 'single', mitre: ['T1190'], description: 'IPS' },
       { id: 'SENTRA-INTEL-002', name: 'Traffic to an IOC IP', enabled: true, severity: 3, tactic: 'command-and-control', type: 'single', mitre: ['T1071'], description: 'IOC' }, { id: 'SENTRA-AUTH-001', name: 'Brute force', enabled: true, severity: 3, tactic: 'credential-access', type: 'threshold', mitre: ['T1110'], description: 'x' }], alerts: [], sources: SOURCES }));
     // browsing per FortiGate through the real browsing model (counts, no names) over synthetic web-filter rows
@@ -174,6 +175,12 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     ok(await wait(p, () => document.getElementById('resetlay')), 'reset offered once a layout is saved');
     ok(!(await p.evaluate(() => window.__xss)), 'a hostile device name stayed text');
     // viewer
+    // performance: the map is read alongside the side data and drawn first - a slow side read (log sources, 4 s here) adds its
+    // detail afterwards instead of holding the whole map back
+    { SLOW = 4000; const t0 = Date.now(); await p.goto(url); const drawn = await wait(p, () => document.querySelector('#map .node')), dt = Date.now() - t0;
+      const before = await p.$eval('#kpis', (e) => e.textContent); SLOW = 0;
+      ok(drawn && dt < 3500 && !/sending logs/.test(before), 'the map draws before the slow side read finishes (' + dt + ' ms)');
+      ok(await wait(p, () => /network devices sending logs/.test(document.getElementById('kpis').textContent)), 'the side detail is added when it arrives'); }
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url); await wait(p, () => document.querySelector('#map .node'));
     ok(await p.$eval('#snap', (b) => b.hidden), 'viewer: no snapshot button');
     await p.click('#map .node[data-node="core-syn"]'); await wait(p, () => /CORE-SYN/.test(document.getElementById('side').textContent));
