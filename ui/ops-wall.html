@@ -99,6 +99,9 @@ body.kiosk .chrome{display:none!important}
   var V=null, VIEW=Q.get('view')||'command', ROTATE=Q.has('rotate')||KIOSK, RT=0, ANS=null, ROLE='viewer', ALERTS=null, ALERR=null, SEEN=null, FRESH={}, FAILS=0;
   var VIEWS=[['command','layout-dashboard','Command'],['estate','network','Estate'],['sites','building-broadcast-tower','Sites'],['soc','shield-half','SOC'],['infra','server','Infrastructure'],['incidents','bell-ringing','Incidents & on-call'],['trends','chart-line','Trends'],['handover','robot','Shift handover']];
   var OFFP=(window.ZYB_ORG&&window.ZYB_ORG.pages_off)||[];
+  // endpoint protection as the organisation has it: Kaspersky (its engineer page) or - when the brand switches that page off and sends it
+  // to CrowdStrike Falcon EDR (pages_alt) - Falcon, read from IT Asset Management (counts only); otherwise the NAC figure
+  var EPF=OFFP.indexOf('ai-ksc-engineer')>=0&&typeof window.zybPageFor==='function'&&/^crowdstrike\.html/.test(window.zybPageFor('ai-ksc-engineer.html'));
   var SEVN=['info','low','medium','high','critical'], SEVC=['#5c6577','#8a94a8','#f59f00','#ff7a45','#e5484d'];
   if(KIOSK)document.body.classList.add('kiosk');
   function col(st){return st==='ok'?'#2fb344':st==='warn'?'#f59f00':st==='bad'?'#e5484d':'#4a5163';}
@@ -254,6 +257,7 @@ body.kiosk .chrome{display:none!important}
       if(V&&(VIEW==='sites'||VIEW==='command'))draw();else if(V)threat();});
     Promise.all([req('GET','/api/soc/m365/security').then(function(m){SEC.m365=m;},function(){SEC.m365=null;/* not connected or refused: shown as not read */}),
       req('GET','/api/soc/netops/rogue').then(function(r){SEC.rogue=r.kpis;},function(){SEC.rogue=null;/* rogue detection absent: not read */}),
+      (EPF?req('GET','/api/itam/falcon/summary').then(function(f){SEC.edr=f&&f.connected&&f.at?{gap:f.kpis.coverage_gap,np:f.kpis.not_prevented,crit:f.kpis.critical_open,contained:f.kpis.contained}:null;},function(){SEC.edr=null;/* Falcon not answering: shown as not read */}):Promise.resolve()),
       (OFFP.indexOf('ai-ksc-engineer')>=0?Promise.resolve({servers:[]}):req('GET','/api/soc/ksc/overview')).then(function(k){var t={hosts:0,unprotected:0,infected:0},n=0;(k.servers||[]).forEach(function(s){var u=s.last&&s.last.summary;if(u){n++;t.hosts+=u.hosts||0;t.unprotected+=u.unprotected||0;t.infected+=u.infected||0;}});SEC.ep=n?t:null;},function(){SEC.ep=null;/* endpoint protection not connected */})])
       .then(function(){if(V&&VIEW==='soc')draw();else if(V)threat();});}
   function sites(){if(NOCERR)return note(NOCERR);if(!NOC)return note('Reading the sites…');if(!NOC.length)return note('No network device or monitored server yet - add them on the AI Network Engineer and Server Availability pages; each gets a site there.');
@@ -265,14 +269,15 @@ body.kiosk .chrome{display:none!important}
       var downs=x.devices.filter(function(d){return d.state==='critical';}).map(function(d){return d.name+(d.reason?' - '+d.reason:'');}).concat(x.servers.offline.map(function(n){return n+' - server offline';}));
       var tot=x.devices.length+x.servers.total,ok=x.devices.filter(function(d){return d.state==='up';}).length+x.servers.online;
       return '<div class="site" style="--sc:'+STC[x.state]+'">'+ring(tot?Math.round(100*ok/tot):null,STC[x.state],60,'up')+'<h3><i class="ti ti-building" style="color:'+STC[x.state]+'"></i>'+esc(x.site)+'<span class="mu sm" style="margin-left:auto">'+ok+'/'+tot+' up</span></h3><div class="chips">'+(chips||'<span class="mu sm">nothing monitored</span>')+'</div>'+(downs.length?'<div class="down">'+downs.slice(0,4).map(esc).join('<br>')+(downs.length>4?'<br>+'+(downs.length-4)+' more':'')+'</div>':'')+'</div>';}).join('')+'</div>';}
-  function secStrip(){var m=SEC.m365,r=SEC.rogue,e=SEC.ep;function c(v,l,h,col,ic){return '<a href="'+h+'"><i class="ti ti-'+ic+'" style="color:'+(col||'#8a94a8')+'"></i><b style="color:'+(col||'inherit')+'">'+esc(v==null?'—':v)+'</b><span>'+esc(l)+'</span></a>';}
+  function secStrip(){var m=SEC.m365,r=SEC.rogue,e=SEC.ep,f=SEC.edr;function c(v,l,h,col,ic){return '<a href="'+h+'"><i class="ti ti-'+ic+'" style="color:'+(col||'#8a94a8')+'"></i><b style="color:'+(col||'inherit')+'">'+esc(v==null?'—':v)+'</b><span>'+esc(l)+'</span></a>';}
     return '<section class="card" style="--cc:#22c3c9;margin-bottom:12px"><h2><i class="ti ti-shield-check"></i>Security posture <span class="mu sm">a dash means the source is not connected</span><a href="security-center.html" class="chrome">Security Center ›</a></h2><div class="secs">'
       +c(m&&m.score?m.score.pct+'%':null,'Secure Score','m365-security.html','','brand-windows')+c(m&&m.mfa?m.mfa.not_registered:null,'users without MFA','m365-security.html',m&&m.mfa&&m.mfa.not_registered?'#f5b544':'','lock-open')
-      +c(r?r.rogue:null,'rogue devices','rogue-detection.html',r&&r.rogue?'#ff8a8e':'','router')+(OFFP.indexOf('ai-ksc-engineer')<0?c(e?e.unprotected+(e.infected?' · '+e.infected+' infected':''):null,'endpoints unprotected','ai-ksc-engineer.html',e&&(e.unprotected||e.infected)?'#ff8a8e':'','virus'):c(V&&V.metrics?V.metrics.nac_risky:null,'endpoints at risk (NAC)','fortigate-nac.html',V&&V.metrics&&V.metrics.nac_risky?'#ff8a8e':'','shield-lock'))+'</div></section>';}
+      +c(r?r.rogue:null,'rogue devices','rogue-detection.html',r&&r.rogue?'#ff8a8e':'','router')+(EPF?c(f?f.gap+(f.np?' · '+f.np+' not blocked':''):null,'endpoints without Falcon',window.zybPageFor('ai-ksc-engineer.html')+'#gaps',f&&(f.gap||f.np)?'#ff8a8e':'','shield-check'):OFFP.indexOf('ai-ksc-engineer')<0?c(e?e.unprotected+(e.infected?' · '+e.infected+' infected':''):null,'endpoints unprotected','ai-ksc-engineer.html',e&&(e.unprotected||e.infected)?'#ff8a8e':'','virus'):c(V&&V.metrics?V.metrics.nac_risky:null,'endpoints at risk (NAC)','fortigate-nac.html',V&&V.metrics&&V.metrics.nac_risky?'#ff8a8e':'','shield-lock'))+'</div></section>';}
   function threat(){var el=$('thr');if(!el||!V)return;var s=V.panels.soc.figures||{},why=[],lvl='normal';
     if(V.panels.soc.state==='not_connected'){lvl='unknown';why.push('the SOC figures are not connected');}
     else{if(s.critical){lvl='critical';why.push(s.critical+' critical alert(s)');}if(s.high){if(lvl!=='critical')lvl='elevated';why.push(s.high+' high alert(s)');}}
     if(SEC.ep&&SEC.ep.infected){if(lvl!=='critical')lvl='elevated';why.push(SEC.ep.infected+' infected endpoint(s)');}
+    if(SEC.edr&&SEC.edr.np){if(lvl!=='critical')lvl='elevated';why.push(SEC.edr.np+' high / critical CrowdStrike alert(s) detected but not blocked');}
     if(SEC.rogue&&SEC.rogue.rogue){if(lvl==='normal')lvl='elevated';why.push(SEC.rogue.rogue+' rogue device(s)');}
     if(NOC&&NOC.some(function(x){return x.state==='critical';})){if(lvl==='normal')lvl='elevated';why.push(NOC.filter(function(x){return x.state==='critical';}).length+' site(s) with something down');}
     el.className='thr t-'+lvl;el.textContent='THREAT '+lvl.toUpperCase();el.title=why.join(' · ')||'no critical or high alert, no infection, no rogue device, every site up';}

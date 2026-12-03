@@ -3,7 +3,14 @@
 <!-- CrowdStrike Falcon EDR over /api/itam/falcon (engine/falcon-manager.js): the protection score, every host with its sensor health
      (stale, outdated, reduced functionality, contained, policy pending), the alerts of 14 days by severity and MITRE tactic (detected
      or blocked), prevention and sensor-update policies, computers without a sensor; network containment, lifting it and alert status as
-     proposals a second administrator approves; the AI Endpoint Security Administrator; the read-only and the action API clients. -->
+     proposals a second administrator approves; the AI Endpoint Security Administrator; the read-only and the action API clients.
+     The ONE place for the sensors (the same pieces as FortiGate Administration, H3C Switch Manager and H3C Wireless): the fleet overview at
+     the top - every sensor and every computer in IT Asset Management WITHOUT one, worst first, filters (site, type, OS, state, sensor
+     version, prevention policy) and search, the asset owner for operators; "+ Deploy sensors" - a guide with install templates per
+     platform (never a real CID), the deployment routes the platform knows, and a deployment wave recorded with who is responsible (the
+     platform installs nothing; the next read marks each machine covered); Maintain - Sync now, Re-test and the read scopes, sensor
+     versions against N-1 with a four-eyes MANUAL plan, stale and duplicate sensors to reclaim, policies with protections off, licences
+     and their renewal, Data Protection. Every change to Falcon stays in the Falcon console. -->
 <style>
 .g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:12px;margin:0 0 12px}.g2 .card,.g3 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
 .cv{position:relative;height:240px}.mut{color:#8b93a4}.sm{font-size:12px}.hero{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.hero svg{flex:none}
@@ -18,11 +25,20 @@
 .cmd{background:rgba(127,140,160,.12);padding:6px 8px;border-radius:6px;font-family:ui-monospace,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.warnbox{border-left:4px solid #e3b341;background:rgba(227,179,65,.08);padding:8px 10px;border-radius:6px;font-size:12px;margin:8px 0}
 .form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;align-items:end}.form label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
+.ovt td,.ovt th{white-space:nowrap;font-size:12px;padding:5px 6px}.ovt td.w{white-space:normal;min-width:120px}#ovc h2,#mntc h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#ovc h2 .sp{flex:1}
+.mnt h3{margin:16px 0 6px;font-size:14px}.mnt h3 .c{font-weight:400;color:#8b93a4;font-size:12px;margin-left:6px;background:none;padding:0}.mnt h3:first-child{margin-top:0}.bar{display:inline-block;width:90px;height:8px;border-radius:4px;background:rgba(127,140,160,.25);vertical-align:middle;overflow:hidden}.bar i{display:block;height:100%;background:#2fd47a}
+#dep{border:1px solid rgba(127,140,160,.3);border-radius:8px;padding:10px 12px;margin:0 0 10px}#dep h3{margin:12px 0 4px;font-size:13px}#dep h3:first-child{margin-top:0}.pill.down,.pill.nosensor{background:rgba(255,123,114,.18);color:#ff7b72}.pill.warn{background:rgba(227,179,65,.18);color:#e3b341}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Endpoint security · EDR</div><h1>CrowdStrike Falcon</h1><div class="mut sm">Sensors, alerts and policies on every endpoint - and containment a second administrator approves</div></div><span class="sp"></span>
  <span class="muted" id="up"></span><a class="btn" href="asset-coverage.html">Endpoint coverage</a><button type="button" id="sync" hidden>⟳ Read now</button></div>
 <div id="err"></div>
 <div id="main" hidden>
+ <section class="card" id="ovc"><h2>Fleet overview <span class="c" id="ovn"></span><span class="sp"></span><button type="button" id="depb">+ Deploy sensors</button><a class="btn" href="#maintain" id="mntl">Maintain ↓</a></h2>
+  <div id="dep" hidden></div>
+  <div class="flt"><input id="ovq" placeholder="Search host, IP, OS, version, site" aria-label="Search the fleet"><select id="ovs" aria-label="Site"></select><select id="ovt" aria-label="Type"></select><select id="ovo" aria-label="Operating system"></select>
+   <select id="ovf" aria-label="State"></select><select id="ovv" aria-label="Sensor version"></select><select id="ovp" aria-label="Prevention policy"></select><span class="sm mut" id="ovcnt"></span></div>
+  <div class="tw" id="ov"></div><p class="sm mut">Worst first: containment, reduced functionality, no sensor, stale, outdated (N-2 or older), policy not applied - and open critical / high alerts. The computers without a sensor come from IT Asset Management. Containment and alert status are proposals a second administrator approves; everything else changes in the Falcon console.</p></section>
+ <section class="card" id="wavc" hidden><h2>Deployment waves <span class="c">a record of who installs the sensor where - the next Falcon read marks each machine covered</span></h2><div class="tw" id="waves"></div></section>
  <div class="g2">
   <section class="card"><div class="hero"><div id="gauge"></div><div style="flex:1;min-width:260px"><div class="k" id="kp" style="margin:0"></div></div></div></section>
   <section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section>
@@ -33,9 +49,10 @@
   <section class="card"><h2>Hosts by platform <span class="c">click a slice</span></h2><div class="cv"><canvas id="cv-pf"></canvas></div></section>
  </div>
  <section class="card"><h2>What needs attention <span class="c" id="fc"></span></h2><div class="tw" id="find"></div></section>
- <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="alerts" class="on">Alerts</button><button type="button" data-tab="hosts">Hosts</button><button type="button" data-tab="policies">Policies</button><button type="button" data-tab="cov">Coverage &amp; licences</button><button type="button" data-tab="dp">Data protection</button><button type="button" data-tab="gaps">Without a sensor</button><button type="button" data-tab="actions">Actions <span id="nact"></span></button></div>
+ <section class="card"><div class="tabs" id="tabs"><button type="button" data-tab="alerts" class="on">Alerts</button><button type="button" data-tab="policies">Policies</button><button type="button" data-tab="cov">Coverage &amp; licences</button><button type="button" data-tab="dp">Data protection</button><button type="button" data-tab="actions">Actions <span id="nact"></span></button></div>
   <div class="flt" id="flt"></div><div class="tw" id="tab"></div></section>
- <section class="card" id="askc"><h2>Ask the AI Endpoint Security Administrator</h2><textarea id="q" placeholder="What is critical right now and what should I do first? Which servers have outdated sensors?" aria-label="Question"></textarea>
+ <section class="card" id="mntc"><h2 id="maintain">Maintain <span class="c">read here, changed in the Falcon console - the next read verifies</span></h2><div class="mnt" id="mnt"></div></section>
+ <section class="card" id="askc"><h2>Ask the AI Endpoint Security Administrator</h2><textarea id="q" placeholder="What is critical right now and what should I do first? Which servers have outdated sensors? Which deployment wave is behind?" aria-label="Question"></textarea>
   <div class="flt" style="margin-top:6px"><button type="button" id="askb">Ask</button><span class="sm mut" id="aist">Read-only tools; containment is only ever a proposal a second administrator approves.</span></div><div id="ans"></div></section>
  <section class="card" id="setc" hidden><h2>Connection <span class="c">Falcon console → Support and resources → API clients and keys</span></h2><div id="set"></div></section>
  <p class="mut sm" id="note">Read only, every 10 minutes: hosts, 14 days of alerts and the policies. In an emergency, contain the host in the Falcon console - it shows here at the next read.</p>
@@ -45,7 +62,7 @@
 (function () {
   'use strict';
   var $ = function (i) { return document.getElementById(i); }, V = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; };
-  var TAB = 'alerts', F = { alerts: 'open', hosts: '', q: '', day: '', tactic: '', platform: '' }, SEVR = { critical: 4, high: 3, medium: 2, low: 1, informational: 0 };
+  var TAB = 'alerts', F = { alerts: 'open', q: '', day: '', tactic: '' }, SEVR = { critical: 4, high: 3, medium: 2, low: 1, informational: 0 };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/itam' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
@@ -74,7 +91,7 @@
         { stacked: true, onClick: function (i) { F.day = v.days[i].day; F.alerts = 'all'; F.tactic = ''; go('alerts'); } });
       if (v.tactics.length) C.bars($('cv-tac'), v.tactics.map(function (t) { return t.name; }), [{ label: 'Open alerts', data: v.tactics.map(function (t) { return t.count; }), color: 'crit' }], { horizontal: true, onClick: function (i) { F.tactic = v.tactics[i].name; F.alerts = 'open'; F.day = ''; go('alerts'); } });
       else C.empty($('cv-tac'), 'No open alerts.');
-      if (v.by_platform.length) C.ring($('cv-pf'), v.by_platform.map(function (p) { return p.name; }), v.by_platform.map(function (p) { return p.count; }), null, { v: K.hosts, l: 'hosts' }, { onClick: function (i) { F.platform = v.by_platform[i].name; F.hosts = ''; go('hosts'); } });
+      if (v.by_platform.length) C.ring($('cv-pf'), v.by_platform.map(function (p) { return p.name; }), v.by_platform.map(function (p) { return p.count; }), null, { v: K.hosts, l: 'hosts' }, { onClick: function (i) { fleetGo(''); $('ovo').value = v.by_platform[i].name; drawOv(); } });
       else C.empty($('cv-pf'), 'No hosts read yet.');
     }
     $('fc').textContent = v.findings.length + ' item(s)';
@@ -82,9 +99,13 @@
     var waiting = (v.actions || []).filter(function (a) { return a.status === 'proposed'; }).length; $('nact').textContent = waiting ? '(' + waiting + ' waiting)' : '';
     $('askc').hidden = !can('operator'); $('aist').textContent = v.ai && v.ai.enabled ? 'Read-only tools; containment is only ever a proposal a second administrator approves.' : 'AI not available: ' + ((v.ai && v.ai.reason) || '');
     $('up').textContent = v.connection ? (v.connection.error ? 'last read failed: ' + v.connection.error : 'read ' + ago(v.at)) : 'not connected';
-    tab(); settings();
+    tab(); settings(); drawOv(); drawWaves(); drawMnt(); if (!$('dep').hidden) drawDep();
   }
-  function go(t) { TAB = t; tab(); $('tabs').scrollIntoView({ block: 'nearest' }); }
+  // the hosts and the computers without a sensor are the fleet overview now: a tile, a finding or an old link (#hosts:stale, #gaps)
+  // opens the overview filtered
+  var HOSTF = { contained: ['ovf', 'contained'], stale: ['ovf', 'stale'], outdated: ['ovf', 'outdated'], rfm: ['ovf', 'rfm'], offline: ['ovf', 'offline'], issues: ['ovf', 'issues'], servers: ['ovt', 'server'], nosensor: ['ovf', 'no sensor'] };
+  function fleetGo(f) { ['ovq', 'ovs', 'ovt', 'ovo', 'ovf', 'ovv', 'ovp'].forEach(function (i) { $(i).value = ''; }); var m = HOSTF[f]; if (m) { $(m[0]).value = m[1]; } drawOv(); $('ovc').scrollIntoView({ block: 'start' }); }
+  function go(t, f) { if (t === 'hosts') return fleetGo(f || ''); if (t === 'gaps') return fleetGo('nosensor'); TAB = t; tab(); $('tabs').scrollIntoView({ block: 'nearest' }); }
   function chip(txt) { return txt ? ' <span class="chip">' + esc(txt) + ' <button type="button" class="sm" id="clr">✕ show all</button></span>' : ''; }
   function tab() {
     document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === TAB); });
@@ -95,13 +116,6 @@
       var L = V.alerts.filter(function (a) { var f = F.alerts; return (f === 'all' || (f === 'open' ? a.open : f === 'not_prevented' ? a.open && !a.prevented : a.open && a.severity === f)) && (!F.day || String(a.created).slice(0, 10) === F.day) && (!F.tactic || a.tactic === F.tactic) && (!q || (a.host + ' ' + a.name + ' ' + a.tactic + ' ' + a.technique).toLowerCase().indexOf(q) >= 0); });
       T.innerHTML = table(['Severity', 'Alert', 'Host', 'Tactic / technique', 'Blocked?', 'State', 'When'], L.slice(0, 500).map(function (a) {
         return '<tr class="click" data-alert="' + esc(a.id) + '"><td><span class="pill ' + esc(a.severity) + '">' + esc(a.severity) + '</span></td><td><b>' + esc(a.name) + '</b></td><td>' + esc(a.host) + '</td><td class="sm">' + esc(a.tactic) + (a.technique ? ' / ' + esc(a.technique) : '') + '</td><td>' + (a.prevented ? '<span class="pill ok">blocked</span>' : '<span class="pill high">detected only</span>') + '</td><td><span class="pill ' + esc(a.status) + '">' + esc(a.status.replace('_', ' ')) + '</span></td><td class="sm">' + esc(ago(a.created)) + '</td></tr>'; }), V.at ? 'No alerts match.' : 'Nothing read yet.');
-    } else if (TAB === 'hosts') {
-      $('flt').innerHTML = '<select id="hf" aria-label="Hosts"><option value="">All hosts</option><option value="contained">Contained</option><option value="issues">Sensor issues</option><option value="stale">Not seen 7+ days</option><option value="outdated">Outdated sensor</option><option value="rfm">Reduced functionality</option><option value="offline">Not seen in 24 h</option><option value="servers">Servers and DCs</option></select><input id="fq" placeholder="Search host, IP, OS, version" aria-label="Search" value="' + esc(F.q) + '">' + chip(F.platform);
-      $('hf').value = F.hosts;
-      var H = V.hosts.filter(function (h) { var f = F.hosts; return (!f || (f === 'contained' ? h.contained : f === 'stale' ? h.stale_days >= 7 : f === 'outdated' ? h.behind >= 2 : f === 'rfm' ? h.rfm : f === 'offline' ? !h.online : f === 'servers' ? /server|domain/i.test(h.type) : f === 'issues' ? h.stale_days >= 7 || h.behind >= 2 || h.rfm || !h.prevention.applied : true)) && (!F.platform || h.platform === F.platform) && (!q || (h.hostname + ' ' + h.ip + ' ' + h.os + ' ' + h.agent_version).toLowerCase().indexOf(q) >= 0); });
-      T.innerHTML = (V.hosts_truncated ? '<p class="sm mut">' + esc('The first ' + V.hosts.length + ' of ' + V.hosts_total + ' hosts are listed here - the counts and findings above cover all of them.') + '</p>' : '') + table(['Host', 'Type', 'OS', 'Sensor', 'Last seen', 'Prevention policy', 'State'], H.slice(0, 1000).map(function (h) {
-        return '<tr class="click" data-host="' + esc(h.id) + '"><td><b>' + esc(h.hostname) + '</b><div class="sm mut">' + esc(h.ip) + '</div></td><td class="sm">' + esc(h.type) + '</td><td class="sm">' + esc(h.os) + '</td><td class="sm">' + esc(h.agent_version) + (h.behind >= 2 ? ' <span class="pill medium">' + esc(h.behind) + ' behind</span>' : '') + (h.rfm ? ' <span class="pill high">RFM</span>' : '') + '</td>'
-          + '<td class="sm">' + esc(ago(h.last_seen)) + (h.stale_days >= 7 ? ' <span class="pill high">stale</span>' : '') + '</td><td class="sm">' + esc(h.prevention.name || '–') + (h.prevention.applied ? '' : ' <span class="pill medium">pending</span>') + (h.prevention.weak ? ' <span class="pill medium">' + esc(h.prevention.weak) + ' off</span>' : '') + '</td><td><span class="pill ' + (h.contained ? 'contained' : 'normal') + '">' + esc(h.status.replace(/_/g, ' ')) + '</span></td></tr>'; }), V.at ? 'No hosts match.' : 'Nothing read yet.');
     } else if (TAB === 'policies') {
       $('flt').innerHTML = '';
       T.innerHTML = table(['Policy', 'Kind', 'Platform', 'Hosts', 'Enabled', 'What is weak'], V.policies.map(function (p) { var weak = p.kind === 'prevention' ? (p.off || []).join(', ') : /disabled/i.test(p.uninstall_protection) ? 'uninstall protection off' : '';
@@ -140,10 +154,6 @@
         + '<h3 class="sm">Licences to reclaim</h3>' + table(['Host', 'Why', 'Last seen'], (C.duplicates || []).map(function (d) { return '<tr><td><b>' + esc(d.hostname) + '</b></td><td class="sm">' + esc(d.sensors + ' sensor records - hide the ' + d.reclaim.length + ' older one(s) in the Falcon console') + '</td><td class="sm">' + esc(d.reclaim.map(function (x) { return x.last_seen ? new Date(x.last_seen).toLocaleDateString() : '?'; }).join(', ')) + '</td></tr>'; })
           .concat((C.unseen_30 || []).map(function (h) { return '<tr><td><b>' + esc(h.hostname) + '</b></td><td class="sm">' + esc('not seen for ' + h.stale_days + ' days - retired? hide it in the Falcon console') + '</td><td class="sm">' + esc(h.last_seen ? new Date(h.last_seen).toLocaleDateString() : '–') + '</td></tr>'; })), 'No duplicate or long-unseen sensor.')
         + '<p class="sm mut">Sensors seen in the last 30 days count against the licence. Hiding a host in Falcon (Host management → Hide host) frees its licence; installing on the computers without a sensor uses the unused ones.</p>';
-    } else if (TAB === 'gaps') {
-      $('flt').innerHTML = '<input id="fq" placeholder="Search name, site" aria-label="Search" value="' + esc(F.q) + '">';
-      T.innerHTML = table(['Computer', 'Type', 'Site'], V.gaps.filter(function (g) { return !q || (g.name + ' ' + g.site).toLowerCase().indexOf(q) >= 0; }).map(function (g) { return '<tr><td><b>' + esc(g.name) + '</b></td><td class="sm">' + esc(g.type) + '</td><td class="sm">' + esc(g.site) + '</td></tr>'; }), V.at ? 'Every computer in IT Asset Management has a sensor.' : 'Nothing read yet.')
-        + '<p class="sm mut">Install the sensor from Falcon console → Host setup and management → Sensor downloads (with the CID), or exempt the computer on the Endpoint coverage page with a reason.</p>';
     } else if (TAB === 'actions') {
       $('flt').innerHTML = '';
       T.innerHTML = table(['Action', 'On', 'Why', 'Proposed by', 'State', ''], (V.actions || []).map(function (a) { var b = '';
@@ -153,6 +163,162 @@
         return '<tr><td>' + esc(V.action_names[a.action] || a.action) + '<div class="sm mut">' + esc(a.id) + (a.risk === 'high' ? ' · high risk' : '') + '</div></td><td>' + esc(a.label) + '</td><td class="sm">' + esc(a.reason) + '</td><td class="sm">' + esc(a.proposed_by) + (a.on_behalf_of ? ' for ' + esc(a.on_behalf_of) : '') + '</td><td><span class="pill ' + esc(a.status) + '">' + esc(a.status) + '</span>' + (a.note || a.result ? '<div class="sm mut">' + esc(a.note || a.result) + '</div>' : '') + '</td><td>' + b + '</td></tr>'; }), 'No actions proposed.');
     }
   }
+  /* ---------- the fleet overview (engine analyse().fleet): every sensor and every computer IT Asset Management has without one, worst first ---------- */
+  var STL = { contained: ['contained', 'contained'], rfm: ['reduced functionality', 'high'], 'no sensor': ['no sensor', 'nosensor'], stale: ['stale', 'high'], outdated: ['outdated', 'medium'], 'no policy': ['no policy', 'medium'], protected: ['protected', 'ok'] };
+  var PICK = {};   // the machines without a sensor ticked for the deploy guide (asset ids)
+  function opts(id, list, all, label) { var el = $(id), cur = el.value; el.innerHTML = '<option value="">' + esc(all) + '</option>' + list.map(function (x) { var v = typeof x === 'string' ? x : x[0], l = typeof x === 'string' ? (label ? label(x) : x) : x[1]; return '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join(''); if (cur && !el.value) el.value = ''; }
+  // the same rules as the engine's filterFleet (GET /falcon/fleet, the AI)
+  function ovMatch(r) { var q = ($('ovq').value || '').toLowerCase(), st = $('ovf').value;
+    return (!$('ovs').value || r.site === $('ovs').value) && (!$('ovt').value || r.type === $('ovt').value) && (!$('ovo').value || r.os_family === $('ovo').value)
+      && (!st || (st === 'issues' ? r.state !== 'protected' : st === 'offline' ? r.kind === 'sensor' && !r.online : r.flags.indexOf(st) >= 0))
+      && (!$('ovv').value || r.version === $('ovv').value) && (!$('ovp').value || (r.prevention && r.prevention.name === $('ovp').value))
+      && (!q || [r.hostname, r.ip, r.os, r.agent_version, r.site].join(' ').toLowerCase().indexOf(q) >= 0); }
+  function drawOv() {
+    var O = V && V.fleet; if (!O) { $('ov').innerHTML = '<div class="empty">The fleet overview needs the platform update.</div>'; return; }
+    var Fl = O.filters || {}, K = O.kpis || {}, BS = K.by_state || {};
+    opts('ovs', Fl.sites || [], 'All sites'); opts('ovt', Fl.types || [], 'All types', function (x) { return { vm: 'VM', server: 'Server', workstation: 'Workstation', laptop: 'Laptop' }[x] || x; }); opts('ovo', Fl.os || [], 'Any OS');
+    opts('ovf', (Fl.states || []).map(function (x) { return [x, (STL[x] || [x])[0] + ' (' + (BS[x] || 0) + ')']; }).concat([['issues', 'anything not protected'], ['offline', 'not seen in 24 h']]), 'Any state');
+    opts('ovv', Fl.versions || [], 'Any sensor version'); opts('ovp', Fl.prevention || [], 'Any prevention policy');
+    var L = (O.rows || []).filter(ovMatch), named = can('operator'), nos = (O.rows || []).filter(function (r) { return r.kind === 'asset'; }).length;
+    $('ovn').textContent = (K.sensors || 0) + ' sensor(s)' + (K.no_sensor ? ' · ' + K.no_sensor + ' computer(s) without one' : '') + (BS.contained ? ' · ' + BS.contained + ' contained' : '');
+    $('ovcnt').textContent = L.length + ' of ' + (O.rows || []).length + ' shown · worst first' + (O.truncated ? ' · the first ' + O.rows.length + ' of ' + O.rows_total + ' (the healthiest are left out)' : '');
+    $('depb').hidden = !nos && !Object.keys(PICK).length;
+    var T = function (r) { return r.target ? r.target : '–'; };
+    $('ov').innerHTML = table(['', 'Host', 'State', 'Last seen', 'Sensor (target N-1)', 'Policies applied', 'Open alerts', 'Containment'].concat(named ? ['Owner'] : []).concat(['Deployment']), L.slice(0, 1500).map(function (r) {
+      var k = esc(r.id), sl = STL[r.state] || [r.state, ''], extra = r.flags.filter(function (f) { return f !== r.state && f !== 'protected'; }).map(function (f) { return ' <span class="pill ' + esc((STL[f] || [f, ''])[1]) + '">' + esc((STL[f] || [f])[0]) + '</span>'; }).join('');
+      var sel = r.kind === 'asset' ? '<input type="checkbox" data-pick="' + esc(r.asset_id) + '"' + (PICK[r.asset_id] ? ' checked' : '') + ' aria-label="' + esc('Pick ' + r.hostname + ' for the deploy guide') + '">' : '';
+      var name = r.kind === 'sensor' ? '<button type="button" class="sm" data-host="' + k + '" style="font-weight:600">' + esc(r.hostname) + '</button>' : '<b>' + esc(r.hostname) + '</b>';
+      var sub = esc([r.site, { vm: 'VM', server: 'server', workstation: 'workstation', laptop: 'laptop' }[r.type] || r.type, r.os || r.platform, r.ip].filter(Boolean).join(' · ')) + (r.dc ? ' · <b>domain controller</b>' : '');
+      var sens = r.kind === 'asset' ? '<span class="mut">none</span>' : esc(r.agent_version || '?') + ' <span class="pill ' + (r.version_state === 'behind' ? 'medium' : r.version_state === 'on target' ? 'ok' : 'low') + '">' + esc(r.version_state === 'behind' ? 'behind ' + T(r) : r.version_state === 'on target' ? 'target ' + T(r) : 'not known') + '</span>';
+      var pol = r.kind === 'asset' ? '<span class="mut">–</span>' : '<span class="pill ' + (r.prevention.applied ? 'ok' : 'medium') + '" title="' + esc('Prevention: ' + (r.prevention.name || 'none')) + '">prev ' + (r.prevention.applied ? '✓' : '✗') + '</span> <span class="pill ' + (r.sensor_update.applied ? 'ok' : 'medium') + '" title="' + esc('Sensor update: ' + (r.sensor_update.name || 'none')) + '">update ' + (r.sensor_update.applied ? '✓' : '✗') + '</span><div class="sm mut">' + esc(r.prevention.name || 'no prevention policy') + (r.prevention.weak ? ' · ' + esc(r.prevention.weak) + ' off' : '') + '</div>';
+      var a = r.alerts || {}, al = ['critical', 'high', 'medium', 'low'].filter(function (x) { return a[x]; }).map(function (x) { return '<span class="pill ' + x + '">' + esc(a[x]) + ' ' + x + '</span>'; }).join(' ') || '<span class="mut">none</span>';
+      var wave = r.kind === 'asset' ? (r.wave ? '<span class="pill proposed">' + esc(r.wave.id) + '</span> <span class="sm">' + esc(r.wave.name) + '</span>' : '<span class="sm mut">not planned</span>') : '';
+      return '<tr><td>' + sel + '</td><td class="w">' + name + '<div class="sm mut">' + sub + '</div></td><td class="w"><span class="pill ' + esc(sl[1]) + '">' + esc(sl[0]) + '</span>' + extra + '</td><td class="sm">' + (r.kind === 'asset' ? '<span class="mut">never</span>' : esc(ago(r.last_seen))) + '</td>'
+        + '<td>' + sens + '</td><td class="w">' + pol + '</td><td>' + al + '</td><td>' + (r.contained ? '<span class="pill contained">contained</span>' : '<span class="mut">–</span>') + '</td>' + (named ? '<td class="sm">' + esc(r.owner || '–') + '</td>' : '') + '<td class="w">' + wave + '</td></tr>'; }),
+      (O.rows || []).length ? 'No machine matches the filter.' : V.at ? 'No sensor and no computer in IT Asset Management yet.' : 'Nothing read yet.').replace('<table>', '<table class="ovt">');
+  }
+  ['ovq'].forEach(function (i) { $(i).addEventListener('input', drawOv); }); ['ovs', 'ovt', 'ovo', 'ovf', 'ovv', 'ovp'].forEach(function (i) { $(i).addEventListener('change', drawOv); });
+
+  /* ---------- "+ Deploy sensors": a GUIDE. The platform installs nothing and never holds the customer ID (CID): the commands are
+     templates with the place to put it. The routes are the ones this platform knows; a wave records who installs where. ---------- */
+  var CIDP = '<CID from the Falcon console: Host setup and management → Sensor downloads>', SHARE = '\\\\<file server>\\<share>\\WindowsSensor.exe', SCOPE = 'auto';
+  function depRows() { var all = ((V && V.fleet && V.fleet.rows) || []).filter(function (r) { return r.kind === 'asset'; }), pk = all.filter(function (r) { return PICK[r.asset_id]; });
+    var sc = SCOPE === 'auto' ? (pk.length ? 'picked' : 'all') : SCOPE; return { scope: sc, rows: sc === 'picked' ? pk : all, picked: pk.length, all: all.length }; }
+  var psq = function (v) { return "'" + String(v).replace(/'/g, "''") + "'"; };
+  function openDep() { $('dep').hidden = false; drawDep(); $('ovc').scrollIntoView({ block: 'start' }); }
+  function drawDep() {
+    var D = depRows(), R = D.rows, fam = {}; R.forEach(function (r) { fam[r.os_family || 'Unknown'] = (fam[r.os_family || 'Unknown'] || 0) + 1; });
+    var win = R.filter(function (r) { return r.os_family === 'Windows' || r.os_family === 'Unknown' || !r.os_family; }), H = '@(' + win.map(function (r) { return psq(r.hostname.split('.')[0]); }).join(', ') + ')';
+    var showF = function (f) { return !R.length || fam[f] || (f === 'Windows' && fam.Unknown); };
+    var gpo = '# Falcon sensor - Group Policy start-up script (Computer Configuration > Policies > Windows Settings > Scripts > Startup > PowerShell Scripts).\n# Only the computers below install; a computer that already runs the sensor skips it. Put WindowsSensor.exe (Falcon console:\n# Host setup and management > Sensor downloads) on a share the computer accounts can read, and replace the CID.\n'
+      + 'if ($env:COMPUTERNAME -notin ' + H + ') { return }\nif (Get-Service -Name CSFalconService -ErrorAction SilentlyContinue) { return }\n'
+      + 'Start-Process -FilePath ' + psq(SHARE) + ' -ArgumentList \'/install\', \'/quiet\', \'/norestart\', ' + psq('CID=' + CIDP) + ' -Wait';
+    var push = '# Run in PowerShell AS ADMINISTRATOR on your admin PC with an account that is admin on these computers (WinRM on) - your own\n# Windows rights; no password reaches this platform. WindowsSensor.exe is in the current folder; replace the CID.\n'
+      + '$Computers = ' + H + '\nforeach ($c in $Computers) {\n  try {\n    $s = New-PSSession -ComputerName $c -ErrorAction Stop\n    Copy-Item .\\WindowsSensor.exe -Destination C:\\Windows\\Temp\\ -ToSession $s\n'
+      + '    Invoke-Command -Session $s { if (-not (Get-Service CSFalconService -ErrorAction SilentlyContinue)) { Start-Process C:\\Windows\\Temp\\WindowsSensor.exe -ArgumentList \'/install\', \'/quiet\', \'/norestart\', ' + psq('CID=' + CIDP) + ' -Wait } }\n'
+      + '    Remove-PSSession $s; "$c - done"\n  } catch { "$c - not reached: $($_.Exception.Message)" }\n}';
+    var pre = function (id, t) { return '<pre class="cmd" id="' + id + '">' + esc(t) + '</pre><button type="button" class="sm" data-copy="' + id + '">Copy</button>'; };
+    var ME_ = zybp('manageengine.html'), AG = zybp('agents.html');
+    $('dep').innerHTML = '<h3>Deploy the Falcon sensor <button type="button" class="sm" id="depx" style="float:right">✕ close</button></h3>'
+      + '<p class="sm">The platform does <b>not</b> install anything and never stores the customer ID (CID): the commands below are templates - put in the CID from the Falcon console. When a sensor appears, the next Falcon read marks the machine covered.</p>'
+      + '<div class="flt"><label class="sm"><input type="radio" name="depsc" value="picked"' + (D.scope === 'picked' ? ' checked' : '') + (D.picked ? '' : ' disabled') + '> the ' + D.picked + ' ticked in the overview</label><label class="sm"><input type="radio" name="depsc" value="all"' + (D.scope === 'all' ? ' checked' : '') + '> all ' + D.all + ' without a sensor</label></div>'
+      + '<p class="sm"><b>' + R.length + ' machine(s):</b> ' + (R.length ? esc(R.slice(0, 40).map(function (r) { return r.hostname; }).join(', ')) + (R.length > 40 ? ' … +' + (R.length - 40) : '') : '<span class="mut">none - every computer in IT Asset Management has a sensor</span>') + (Object.keys(fam).length ? ' <span class="mut">(' + esc(Object.keys(fam).map(function (f) { return fam[f] + ' ' + f; }).join(', ')) + ')</span>' : '') + '</p>'
+      + '<h3>1. The install command per platform (templates - CrowdStrike\'s documented way)</h3>'
+      + (showF('Windows') ? '<div class="sm"><b>Windows</b> - as administrator (or from your deployment tool):</div>' + pre('t-win', 'WindowsSensor.exe /install /quiet /norestart CID=' + CIDP) : '')
+      + (showF('Mac') ? '<div class="sm"><b>macOS</b> - install the package, license it with the CID, then approve the system extension and full disk access (an MDM profile does it for many Macs - see the Falcon documentation):</div>'
+        + pre('t-mac', 'sudo installer -verboseR -package FalconSensorMacOS.pkg -target /\nsudo /Applications/Falcon.app/Contents/Resources/falconctl license ' + CIDP) : '')
+      + (showF('Linux') ? '<div class="sm"><b>Linux</b> - install the package for the distribution, set the CID, start the service (Falcon documentation: Linux deployment):</div>'
+        + pre('t-lnx', '# RHEL / Oracle / Rocky / Alma:  sudo yum install ./falcon-sensor-<version>.x86_64.rpm\n# Ubuntu / Debian:               sudo apt install ./falcon-sensor_<version>_amd64.deb\nsudo /opt/CrowdStrike/falconctl -s --cid=' + CIDP + '\nsudo systemctl start falcon-sensor') : '')
+      + '<h3>2. How to get it there - the routes this platform knows</h3><ul class="sm">'
+      + '<li><b>Endpoint Central (ManageEngine)</b> - the platform reads Endpoint Central and sends patch deployments a second person approved (<a href="' + esc(zybp('desktop-patches.html')) + '">Desktop Patch Management</a>), but it has no software-deployment flow: deploy the sensor with Endpoint Central\'s own Software Deployment in its console (an EXE package with the Windows command above). <a href="' + esc(ME_) + '">ManageEngine connection →</a></li>'
+      + '<li><b>Group Policy start-up script</b> - for many Windows PCs; only the machines listed install:' + (win.length ? pre('t-gpo', gpo) : ' <span class="mut">no Windows machine in this selection</span>') + '</li>'
+      + '<li><b>Push from your admin PC (WinRM)</b> - for servers, the same way as the asset agent rollout on <a href="' + esc(AG) + '">Agents &amp; Downloads</a>:' + (win.length ? pre('t-push', push) : ' <span class="mut">no Windows machine in this selection</span>') + '</li>'
+      + '<li><b>The asset agent</b> cannot install software: it only reads the inventory, as a non-administrator service. It is not a route for the sensor.</li></ul>'
+      + '<h3>3. Record a deployment wave</h3>' + (can('operator') ? '<p class="sm mut">A record of who installs the sensor on these machines and how - nothing is sent anywhere. The next Falcon read marks each machine covered.</p>'
+        + '<div class="form"><label>Wave name<input id="wvn" maxlength="80" placeholder="Project sites laptops - December"></label><label>Responsible (a person)<input id="wvr" maxlength="80" value="' + esc(ME.user || '') + '"></label>'
+        + '<label>Route<select id="wvroute"><option value="gpo">Group Policy start-up script</option><option value="endpoint-central">Endpoint Central software deployment</option><option value="push">Push from an admin PC</option><option value="manual">By hand / other tool</option></select></label>'
+        + '<label>Due<input id="wvd" type="date"></label><label>Note<input id="wvnote" maxlength="300"></label><button type="button" class="pri" id="wvgo"' + (R.length ? '' : ' disabled') + '>Record the wave (' + R.length + ')</button></div>' : '<p class="sm mut">An operator records the wave.</p>');
+  }
+  function zybp(h) { return typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; }
+  function drawWaves() {
+    var W = (V && V.waves) || []; $('wavc').hidden = !W.length; if (!W.length) return; var named = can('operator'), open = {};
+    $('waves').innerHTML = table(['Wave', 'Route', 'Covered', 'Responsible', 'Due', 'State', ''], W.map(function (w) {
+      var pct = w.total ? Math.round(100 * w.covered / w.total) : 0;
+      return '<tr class="click" data-wave="' + esc(w.id) + '"><td><b>' + esc(w.name) + '</b><div class="sm mut">' + esc(w.id) + (w.note ? ' · ' + esc(w.note) : '') + '</div></td><td class="sm">' + esc(w.route_label) + '</td><td><span class="bar"><i style="width:' + pct + '%"></i></span> ' + esc(w.covered + ' / ' + w.total) + '</td>'
+        + '<td class="sm">' + (named ? esc(w.responsible || '') : '<span class="mut">operators see it</span>') + '</td><td class="sm">' + esc(w.due || '–') + (w.overdue ? ' <span class="pill high">overdue</span>' : '') + '</td><td><span class="pill ' + (w.status === 'covered' ? 'done' : w.status === 'closed' ? 'closed' : 'proposed') + '">' + esc(w.status) + '</span></td>'
+        + '<td>' + (w.status === 'open' && can('operator') ? '<button type="button" class="sm" data-wclose="' + esc(w.id) + '">Close…</button>' : '') + '</td></tr>'
+        + '<tr data-wdet="' + esc(w.id) + '" hidden><td colspan="7" class="sm">' + w.machines.map(function (m) { return (m.covered_at ? '<span class="pill ok">✓</span> ' : '<span class="pill">…</span> ') + esc(m.name) + (m.covered_at ? ' <span class="mut">sensor ' + esc(ago(m.covered_at)) + '</span>' : ''); }).join(' &nbsp; ') + '</td></tr>'; }), 'No deployment wave yet.');
+  }
+
+  /* ---------- Maintain: read here, changed in the Falcon console, verified by the next read ---------- */
+  function drawMnt() {
+    var M = V && V.maintain; if (!M) { $('mnt').innerHTML = '<div class="empty">' + esc(V && V.at ? 'Maintain needs the platform update.' : 'Nothing read yet.') + '</div>'; return; }
+    var c = V.connection, S = c && c.scopes, op = can('operator'), Li = (V.coverage || {}).licences || {}, VS = M.versions || {}, PO = M.policies_off || {};
+    var h = '<h3>Connection</h3><p class="sm">' + (c ? (c.error ? '<span class="pill high">last read failed</span> ' + esc(c.error) : '<span class="pill ok">read ' + esc(ago(V.at)) + '</span>') : '<span class="pill high">not connected</span> an administrator adds the read-only API client under Connection below') + ' '
+      + (op && c ? '<button type="button" id="msync">⟳ Sync now</button> <button type="button" id="mtest">Re-test the connection</button>' : '') + '</p>';
+    if (S) { var miss = (S.scopes || []).filter(function (x) { return x.ok === false; });
+      h += table(['Read scope of the API client', 'Needed', 'State'], (S.scopes || []).map(function (x) { return '<tr><td>' + esc(x.scope) + '</td><td class="sm">' + (x.required ? 'yes' : 'optional (Data Protection licensed)') + '</td><td>' + (x.ok === true ? '<span class="pill ok">present</span>' : x.ok === false ? '<span class="pill high">missing</span>' : '<span class="pill">not known</span>') + (x.why && x.ok !== true ? '<div class="sm mut">' + esc(x.why) + '</div>' : '') + '</td></tr>'; }), '')
+        + '<p class="sm mut">' + esc((S.from === 'test' ? 'Re-tested ' : 'From the last read ') + ago(S.at)) + (S.error ? ' · ' + esc(S.error) : '') + '. '
+        + (miss.length ? 'To add: Falcon console → Support and resources → API clients and keys → the platform\'s read-only client → Edit → tick ' + esc(miss.map(function (x) { return x.scope; }).join(', ')) + ' → Save. ' : '') + 'Read scopes only - never a Write scope on this client.</p>'; }
+    // sensor versions
+    var pf = VS.platforms || [];
+    h += '<h3>Sensor versions <span class="c">target N-1 per platform: ' + esc(pf.map(function (p) { return p.platform + ' ' + p.target; }).join(' · ') || '–') + '</span></h3><div class="cv" style="height:200px"><canvas id="cv-ver"></canvas></div>'
+      + '<h3 class="sm">N-2 or older (' + (VS.outdated || []).length + ')</h3>' + table(['Host', 'Platform', 'Sensor', 'Behind', 'Sensor update policy'], (VS.outdated || []).slice(0, 300).map(function (x) { return '<tr><td><button type="button" class="sm" data-host="' + esc(x.id) + '">' + esc(x.hostname) + '</button></td><td class="sm">' + esc(x.platform) + '</td><td class="sm">' + esc(x.agent_version) + '</td><td><span class="pill medium">' + esc(x.behind) + ' releases</span></td><td class="sm">' + esc(x.policy.name || 'none') + (x.policy.build ? ' <span class="mut">(' + esc(x.policy.build) + ')</span>' : '') + '</td></tr>'; }), 'No sensor is two or more releases behind.')
+      + '<h3 class="sm">Sensor update policies</h3>' + table(['Policy', 'Platform', 'Build', 'Hosts', 'N-2 or older', 'Uninstall protection', ''], (VS.policies || []).map(function (p) { return '<tr><td><b>' + esc(p.name) + '</b></td><td class="sm">' + esc(p.platform) + '</td><td class="sm">' + esc(p.build || 'pinned / not set') + ' ' + (p.follows_target ? '<span class="pill ok">follows N-1</span>' : '<span class="pill medium">pinned</span>') + '</td><td>' + esc(p.hosts) + '</td><td>' + esc(p.outdated) + '</td><td class="sm">' + esc(p.uninstall_protection || '?') + '</td>'
+        + '<td>' + (op && !p.follows_target ? '<button type="button" class="sm" data-plan="sensor-update-n1" data-pid="' + esc(p.id) + '" data-pname="' + esc(p.name) + '">Plan: N-1…</button>' : '') + '</td></tr>'; }), 'No sensor update policy read.');
+    // stale and duplicates
+    var mk = function (m) { return !m ? '' : m.verified_at ? ' <span class="pill ok">hidden - verified</span>' : ' <span class="pill proposed" title="' + esc((m.by ? m.by + ': ' : '') + (m.note || '')) + '">marked hidden ' + esc(ago(m.at)) + ' - not verified yet</span>'; };
+    var cb = function (id, m) { return op && !(m && m.verified_at) ? '<input type="checkbox" data-rec="' + esc(id) + '" aria-label="Reclaim">' : ''; };
+    h += '<h3>Licences to reclaim <span class="c">a person hides the record in the Falcon console (Host management → Hide host); the next read verifies</span></h3>'
+      + table(['', 'Host', 'Why', 'Last seen'], (M.stale30 || []).map(function (x) { return '<tr><td>' + cb(x.id, x.mark) + '</td><td><b>' + esc(x.hostname) + '</b>' + mk(x.mark) + '</td><td class="sm">not seen for ' + esc(x.stale_days) + ' days</td><td class="sm">' + esc(x.last_seen ? x.last_seen.slice(0, 10) : '–') + '</td></tr>'; })
+        .concat((M.duplicates || []).reduce(function (a, d) { return a.concat(d.reclaim.map(function (x) { return '<tr><td>' + cb(x.id, x.mark) + '</td><td><b>' + esc(d.hostname) + '</b> <span class="sm mut">older record</span>' + mk(x.mark) + '</td><td class="sm">' + esc('duplicate - ' + d.sensors + ' sensor records (a reinstall)') + '</td><td class="sm">' + esc(x.last_seen ? x.last_seen.slice(0, 10) : '–') + '</td></tr>'; })); }, [])), 'No stale or duplicate sensor record.')
+      + (op && ((M.stale30 || []).length || (M.duplicates || []).length) ? '<p><button type="button" id="recgo">Mark the ticked as hidden in the console…</button> <span class="sm mut">' + esc((M.reclaimed || 0) + ' record(s) verified hidden so far') + '</span></p>' : '');
+    // policies with protections off
+    h += '<h3>Policies with protections off</h3>' + table(['Policy', 'Kind', 'Hosts', 'What is off', ''], (PO.prevention || []).map(function (p) { return '<tr><td><b>' + esc(p.name) + '</b></td><td class="sm">prevention</td><td>' + esc(p.hosts) + '</td><td class="sm">' + esc(p.enabled ? p.off.join(', ') : 'the whole policy is disabled') + '</td><td>' + (op ? '<button type="button" class="sm" data-plan="prevention-on" data-pid="' + esc(p.id) + '" data-pname="' + esc(p.name) + '">Plan: switch on…</button>' : '') + '</td></tr>'; })
+      .concat((PO.uninstall || []).map(function (p) { return '<tr><td><b>' + esc(p.name) + '</b></td><td class="sm">sensor update</td><td>' + esc(p.hosts) + '</td><td class="sm">uninstall protection</td><td>' + (op ? '<button type="button" class="sm" data-plan="uninstall-protection" data-pid="' + esc(p.id) + '" data-pname="' + esc(p.name) + '">Plan: switch on…</button>' : '') + '</td></tr>'; })), 'Every protection and uninstall protection is on.');
+    // the plans
+    var P = V.plans || [];
+    h += '<h3>Plans <span class="c">four-eyes, MANUAL: a person changes the policy in the Falcon console; the next read verifies</span></h3>' + table(['Plan', 'Policy', 'Why', 'Proposed by', 'State', 'Check at the last read', ''], P.map(function (p) { var b = '';
+      if (p.status === 'proposed' && can('admin') && p.proposed_by !== ME.user) b = '<button type="button" class="sm" data-pdec="approved" data-id="' + esc(p.id) + '">Approve</button> <button type="button" class="sm" data-pdec="rejected" data-id="' + esc(p.id) + '">Reject</button>';
+      else if (p.status === 'proposed') b = '<span class="sm mut">waiting for a second administrator</span>';
+      if (p.status === 'approved' && op) b = '<button type="button" class="sm" data-pdone="' + esc(p.id) + '">Done in the console…</button>';
+      return '<tr><td>' + esc(p.label) + '<div class="sm mut">' + esc(p.id) + (p.window ? ' · ' + esc(p.window) : '') + '</div></td><td>' + esc(p.policy_name) + '</td><td class="sm">' + esc(p.reason) + '</td><td class="sm">' + esc(p.proposed_by || '–') + '</td><td><span class="pill ' + esc(p.status === 'verified' ? 'done' : p.status) + '">' + esc(p.status) + '</span></td>'
+        + '<td class="sm">' + (p.check ? (p.check.ok ? '<span class="pill ok">✓</span> ' : '<span class="pill medium">not yet</span> ') + esc(p.check.why) : '') + '</td><td>' + b + '</td></tr>'; }), 'No plan yet.');
+    // licences and data protection
+    h += '<h3>Licences</h3><p class="sm">' + (Li.purchased == null ? '<span class="pill warn">licences bought: not set</span>' : '<b>' + esc(Li.purchased) + '</b> bought') + ' · ' + esc(Li.in_use == null ? '?' : Li.in_use) + ' sensors in use (seen in 30 days) · renewal ' + esc(Li.renewal || 'not set')
+      + (Li.over ? ' <span class="pill high">' + esc(Li.over) + ' over</span>' : Li.unused ? ' <span class="pill warn">' + esc(Li.unused) + ' unused</span>' : '') + (can('admin') ? ' <button type="button" id="licset2">Set licences</button>' : '') + '</p>'
+      + '<p class="sm mut">The renewal date joins the <a href="' + esc(zybp('renewals-expiry.html')) + '">Renewals &amp; Expiry</a> calendar and the Renewal Autopilot (a CrowdStrike Falcon renewal task a second person verifies).</p>';
+    var DP = V.data_protection; h += '<h3>Data Protection</h3><p class="sm">' + (!DP ? 'not read yet' : !DP.read ? esc('Not read: ' + (DP.why || '')) : esc(DP.policies.length + ' polic(ies), ' + DP.enabled + ' enabled, ' + DP.classifications.length + ' classification(s)')) + ' <button type="button" class="sm" data-go="dp:">Open Data Protection</button></p>';
+    $('mnt').innerHTML = h;
+    var C = window.zybCharts, lab = [], on = [], old = [];
+    pf.forEach(function (p) { p.versions.forEach(function (x) { lab.push(p.platform + ' ' + x.version); on.push(x.behind < 2 ? x.hosts : 0); old.push(x.behind >= 2 ? x.hosts : 0); }); });
+    if (C && lab.length) C.bars($('cv-ver'), lab, [{ label: 'N or N-1', data: on, color: 'ok' }, { label: 'N-2 or older', data: old, color: 'crit' }], { stacked: true, onClick: function (i) { var v0 = lab[i].split(' ').pop(); fleetGo(''); $('ovv').value = v0; drawOv(); } });
+    else if (C) C.empty($('cv-ver'), 'No sensor read yet.');
+  }
+  function syncNow(btn) { if (btn) btn.disabled = true; return req('POST', '/falcon/sync').then(function (r) { flash(r.ok ? 'Read ' + r.hosts + ' hosts and ' + r.alerts + ' alerts.' : 'The read failed: ' + r.error); return load(); }, say).then(function () { if (btn) btn.disabled = false; }); }
+  document.addEventListener('change', function (e) { var t = e.target; if (!t) return;
+    if (t.hasAttribute && t.hasAttribute('data-pick')) { if (t.checked) PICK[t.getAttribute('data-pick')] = 1; else delete PICK[t.getAttribute('data-pick')]; $('depb').hidden = false; if (!$('dep').hidden) drawDep(); }
+    else if (t.name === 'depsc') { SCOPE = t.value; drawDep(); } });
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest && e.target.closest('#depb,#depx,#wvgo,[data-copy],[data-wave],[data-wclose],#msync,#mtest,[data-plan],[data-pdec],[data-pdone],#recgo'); if (!t) return;
+    if (t.id === 'depb') { if ($('dep').hidden) openDep(); else $('dep').hidden = true; return; }
+    if (t.id === 'depx') { $('dep').hidden = true; return; }
+    if (t.hasAttribute('data-copy')) { var tx = $(t.getAttribute('data-copy')).textContent; if (navigator.clipboard) navigator.clipboard.writeText(tx).then(function () { flash('Copied - put the CID in before running it.'); }, function () { flash('Select the text and copy it.'); }); return; }
+    if (t.hasAttribute('data-wclose')) { e.stopPropagation(); var nt = window.prompt('Why is the wave closed?'); if (!nt) return; req('POST', '/falcon/waves/' + encodeURIComponent(t.getAttribute('data-wclose')) + '/close', { note: nt }).then(function (w) { flash(w.id + ' closed.'); load(); }, say); return; }
+    if (t.hasAttribute('data-wave')) { var d = document.querySelector('[data-wdet="' + t.getAttribute('data-wave') + '"]'); if (d) d.hidden = !d.hidden; return; }
+    if (t.id === 'wvgo') { var D = depRows(), b = { name: $('wvn').value.trim(), responsible: $('wvr').value.trim(), route: $('wvroute').value }; if ($('wvd').value) b.due = $('wvd').value; if ($('wvnote').value.trim()) b.note = $('wvnote').value.trim();
+      if (D.scope === 'all') b.all_without = true; else b.assets = D.rows.map(function (r) { return r.asset_id; }); t.disabled = true;
+      req('POST', '/falcon/waves', b).then(function (w) { flash(w.id + ' recorded: ' + w.machines.length + ' machine(s), ' + (w.responsible || '') + ' responsible. The next Falcon read marks each machine covered when its sensor appears.'); PICK = {}; $('dep').hidden = true; return load(); }, function (er) { t.disabled = false; say(er); }); return; }
+    if (t.id === 'msync') { syncNow(t); return; }
+    if (t.id === 'mtest') { t.disabled = true; req('POST', '/falcon/test').then(function (r) { var m = r.scopes.filter(function (x) { return x.ok === false; }).map(function (x) { return x.scope; }); flash(r.error ? 'The test failed: ' + r.error : r.ok ? 'Connection OK' + (m.length ? ' - optional scope missing: ' + m.join(', ') : ' - every read scope present.') : 'Missing read scope(s): ' + m.join(', ')); return load(); }, say).then(function () { t.disabled = false; }); return; }
+    if (t.hasAttribute('data-plan')) { var why = window.prompt((V.plan_kinds || {})[t.getAttribute('data-plan')] + ' - "' + t.getAttribute('data-pname') + '". A second administrator approves; a person makes the change in the Falcon console. Why? (at least 10 characters)'); if (!why) return;
+      req('POST', '/falcon/plans', { kind: t.getAttribute('data-plan'), policy_id: t.getAttribute('data-pid'), reason: why }).then(function (p) { flash(p.id + ' proposed - a second administrator approves it under Maintain → Plans.'); load(); }, say); return; }
+    if (t.hasAttribute('data-pdec')) { var dd = t.getAttribute('data-pdec'), cm = dd === 'rejected' ? window.prompt('Why is it rejected?') : ''; if (dd === 'rejected' && !cm) return; t.disabled = true;
+      req('POST', '/falcon/plans/' + encodeURIComponent(t.getAttribute('data-id')) + '/decide', { decision: dd, comment: cm || '' }).then(function (p) { flash(p.id + ': ' + p.status + (p.note ? ' - ' + p.note : '')); load(); }, say); return; }
+    if (t.hasAttribute('data-pdone')) { var n2 = window.prompt('What did you change in the Falcon console?'); if (!n2) return; req('POST', '/falcon/plans/' + encodeURIComponent(t.getAttribute('data-pdone')) + '/done', { note: n2 }).then(function (p) { flash(p.id + ' marked done - the next read verifies it.'); load(); }, say); return; }
+    if (t.id === 'recgo') { var ids = [].map.call(document.querySelectorAll('[data-rec]:checked'), function (x) { return x.getAttribute('data-rec'); }); if (!ids.length) { flash('Tick the records hidden in the console first'); return; }
+      var n3 = window.prompt('Hidden in the Falcon console (Host management → Hide host)? A note:'); if (!n3) return; req('POST', '/falcon/reclaim', { ids: ids, note: n3 }).then(function (r) { flash(r.marked + ' record(s) marked - the next read verifies they are gone.'); load(); }, say); }
+  });
   function drawerAlert(id) {
     var a = V.alerts.filter(function (x) { return x.id === id; })[0]; if (!a) return; var h = V.hosts.filter(function (x) { return x.id === a.device_id; })[0];
     var acts = can('operator') && a.open ? '<div class="acts">' + (h && !h.contained && !/domain controller/i.test(h.type) ? '<button type="button" data-prop="contain" data-t="' + esc(h.id) + '">Propose containment of ' + esc(h.hostname) + '</button>' : '') + (a.status !== 'in_progress' ? '<button type="button" data-prop="alert_in_progress" data-t="' + esc(a.id) + '">Mark in progress</button>' : '') + '<button type="button" data-prop="alert_close" data-t="' + esc(a.id) + '">Close…</button></div>'
@@ -192,31 +358,33 @@
   // links from other pages (the Security Center): #alerts:open, #hosts:contained, #gaps, #policies, #alert=<id>, #host=<id>
   function fromHash() {
     var h = decodeURIComponent((location.hash || '').slice(1)); if (!h || !V) return;
-    var m = /^(alert|host)=(.+)$/.exec(h); if (m) { if (m[1] === 'alert') { F.alerts = 'all'; go('alerts'); drawerAlert(m[2]); } else { go('hosts'); drawerHost(m[2]); } return; }
+    var m = /^(alert|host)=(.+)$/.exec(h); if (m) { if (m[1] === 'alert') { F.alerts = 'all'; go('alerts'); drawerAlert(m[2]); } else { fleetGo(''); drawerHost(m[2]); } return; }
+    if (h === 'maintain') { $('mntc').scrollIntoView({ block: 'start' }); return; } if (h === 'deploy') { openDep(); return; } if (h === 'waves') { $('wavc').scrollIntoView({ block: 'start' }); return; }
     var g = h.split(':'); if (['alerts', 'hosts', 'policies', 'gaps', 'actions', 'cov', 'dp'].indexOf(g[0]) < 0) return;
-    F.day = ''; F.tactic = ''; F.platform = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; if (g[0] === 'hosts') F.hosts = g[1] || ''; go(g[0]);
+    F.day = ''; F.tactic = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; go(g[0], g[1]);
   }
   var HASHED = false; window.addEventListener('hashchange', fromHash);
   function load() { return req('GET', '/falcon').then(function (j) { V = j; $('main').hidden = false; $('err').innerHTML = $('err').querySelector('.ok') ? $('err').innerHTML : ''; draw(); if (!HASHED) { HASHED = true; fromHash(); } }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'CrowdStrike Falcon management is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
 
-  document.addEventListener('change', function (e) { var id = e.target && e.target.id; if (id === 'af') { F.alerts = e.target.value; tab(); } else if (id === 'hf') { F.hosts = e.target.value; tab(); } });
+  document.addEventListener('change', function (e) { var id = e.target && e.target.id; if (id === 'af') { F.alerts = e.target.value; tab(); } });
   document.addEventListener('input', function (e) { if (e.target && e.target.id === 'fq') { F.q = e.target.value; var pos = e.target.selectionStart; tab(); var n = $('fq'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (x) { /* not a text input */ } } } });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('drawer').hidden) { $('drawer').hidden = true; return; } var t = e.target.closest && e.target.closest('[data-go]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); } });
   document.addEventListener('click', function (e) {
-    if (e.target.id === 'licset') { var cur = V.coverage && V.coverage.licences || {}, n = prompt('Falcon licences bought (from the contract):', cur.purchased == null ? '' : cur.purchased); if (n === null) return; n = String(n).trim();
+    if (e.target.id === 'licset' || e.target.id === 'licset2') { var cur = V.coverage && V.coverage.licences || {}, n = prompt('Falcon licences bought (from the contract):', cur.purchased == null ? '' : cur.purchased); if (n === null) return; n = String(n).trim();
       if (!/^\d{1,7}$/.test(n)) { flash('Licences: a whole number'); return; } var rn = prompt('Renewal date (YYYY-MM-DD, optional):', cur.renewal || ''); var b = { purchased: Number(n) }; if (rn && rn.trim()) b.renewal = rn.trim();
       req('PUT', '/falcon/licences', b).then(function () { flash('Licences saved'); return load(); }).catch(function (er) { flash('Not saved: ' + er.message); }); return; }
     if (e.target.id === 'regsel') { var ids = [].map.call(document.querySelectorAll('[data-reg]:checked'), function (x) { return x.getAttribute('data-reg'); }); if (!ids.length) { flash('Tick the hosts to add first'); return; }
       e.target.disabled = true; req('POST', '/falcon/register', { ids: ids }).then(function (r) { flash(r.added.length + ' added to IT Asset Management' + (r.skipped.length ? ', ' + r.skipped.length + ' skipped (' + r.skipped[0].why + ')' : '')); return load(); }).catch(function (er) { e.target.disabled = false; flash('Not added: ' + er.message); }); return; }
     var t = e.target.closest && e.target.closest('[data-go],[data-tab],[data-fi],[data-alert],[data-host],[data-prop],[data-dec],[data-done],#clr,#dx,#savec,#rmc,#savea,#rma'); if (!t) return;
-    if (t.hasAttribute('data-go')) { var g = t.getAttribute('data-go').split(':'); F.day = ''; F.tactic = ''; F.platform = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; if (g[0] === 'hosts') F.hosts = g[1] || ''; go(g[0]); }
+    if (t.hasAttribute('data-go')) { var g = t.getAttribute('data-go').split(':'); F.day = ''; F.tactic = ''; F.q = ''; if (g[0] === 'alerts') F.alerts = g[1] || 'open'; go(g[0], g[1]); }
     else if (t.hasAttribute('data-tab')) { TAB = t.getAttribute('data-tab'); tab(); }
-    else if (t.id === 'clr') { F.day = ''; F.tactic = ''; F.platform = ''; tab(); }
+    else if (t.id === 'clr') { F.day = ''; F.tactic = ''; tab(); }
     else if (t.id === 'dx') $('drawer').hidden = true;
     else if (t.hasAttribute('data-fi')) { var f = V.findings[+t.getAttribute('data-fi')]; if (!f) return;
       if (f.kind === 'alert') drawerAlert(f.ref); else if (f.kind === 'contained') drawerHost(f.ref);
-      else { F.q = ''; F.platform = ''; var m = { stale: 'hosts:stale', rfm: 'hosts:rfm', outdated: 'hosts:outdated', 'policy-pending': 'hosts:issues', 'alert-untriaged': 'alerts:open', coverage: 'gaps:', 'policy-weak': 'policies:', uninstall: 'policies:' }[f.kind] || 'alerts:open'; var p = m.split(':'); if (p[0] === 'hosts') F.hosts = p[1]; if (p[0] === 'alerts') F.alerts = p[1]; go(p[0]); } }
+      else if (/^(duplicates|licences-over|licences-unused|policy-weak|uninstall)$/.test(f.kind)) $('mntc').scrollIntoView({ block: 'start' });
+      else { F.q = ''; var m = { stale: 'hosts:stale', rfm: 'hosts:rfm', outdated: 'hosts:outdated', 'policy-pending': 'hosts:issues', 'alert-untriaged': 'alerts:open', coverage: 'gaps:', 'users-without': 'gaps:', 'not-in-inventory': 'cov:', 'dp-none': 'dp:', 'dp-disabled': 'dp:', 'dp-empty': 'dp:', 'dp-monitor': 'dp:', 'dp-scope': 'dp:' }[f.kind] || 'alerts:open'; var p = m.split(':'); if (p[0] === 'alerts') F.alerts = p[1]; go(p[0], p[1]); } }
     else if (t.hasAttribute('data-alert')) { e.preventDefault(); drawerAlert(t.getAttribute('data-alert')); }
     else if (t.hasAttribute('data-host')) drawerHost(t.getAttribute('data-host'));
     else if (t.hasAttribute('data-prop')) propose(t.getAttribute('data-prop'), t.getAttribute('data-t'));
@@ -231,7 +399,7 @@
   });
   $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
     req('POST', '/falcon/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: ' + r.proposed.map(esc).join(', ') + '</p>' : ''); load(); }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
-  $('sync').addEventListener('click', function () { $('sync').disabled = true; req('POST', '/falcon/sync').then(function (r) { flash(r.ok ? 'Read ' + r.hosts + ' hosts and ' + r.alerts + ' alerts.' : 'The read failed: ' + r.error); return load(); }, say).then(function () { $('sync').disabled = false; }); });
+  $('sync').addEventListener('click', function () { syncNow($('sync')); });
   req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(function () { $('sync').hidden = !can('operator'); load(); });
 })();
 </script></body></html>

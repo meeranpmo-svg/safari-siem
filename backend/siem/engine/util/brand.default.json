@@ -187,6 +187,7 @@
  "pages_alt": {
   "wireless": "h3c-wireless",
   "cisco-network": "h3c-switches",
-  "cisco-update": "h3c-switches"
+  "cisco-update": "h3c-switches",
+  "ai-ksc-engineer": "crowdstrike"
  }
 }

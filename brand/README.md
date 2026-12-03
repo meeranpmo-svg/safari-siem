@@ -25,7 +25,8 @@ out of the Integration Hub for products the organisation does not use (ids as in
 `esg`, `esglog`). A card whose page is in `pages_off` is hidden too.
 
 `pages_alt` names, for a page in `pages_off`, the page that does the same job here (`{"wireless": "h3c-wireless"}`: the
-organisation's wireless is H3C). Links and menu items to the switched-off page then open the alternative instead of a page
+organisation's wireless is H3C; `{"ai-ksc-engineer": "crowdstrike"}`: its endpoint protection is CrowdStrike Falcon, so the
+Operations wall and the Security Center show Falcon, never Kaspersky). Links and menu items to the switched-off page then open the alternative instead of a page
 that says "not used here": `window.zybPageFor('<page>.html')` in pages, `require('./brand').pageFor('<page>.html')` in the
 engines. Built in, whatever the brand says: `fortigate-fleet` → `fortigate-admin` (FortiGate Administration manages every
 FortiGate directly when there is no FortiManager). An alternative that is itself off is never used. `connections_off`

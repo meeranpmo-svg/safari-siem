@@ -24,7 +24,7 @@ let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], CONN = true, LIC 
 function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id: 'g', name: 'NOSENSOR-SYN', type: 'laptop', status: 'in_use', owner: 'sara.user <b>x</b>' }, { id: 'h', name: 'PC-SYN-1', type: 'workstation', status: 'in_use', owner: 'omar.user' }], now: NOW, role: WHO.role, conn: CONN ? {} : null, licences: LIC });
   v.connection = CONN ? { cloud: 'eu-1', label: 'Falcon (synthetic)', by: 'syed.syn', at: t(5), action_login: false, error: null } : null; v.clouds = Object.keys(F.CLOUDS); v.action_names = F.ACTIONS; v.ai = { enabled: true };
   v.actions = [{ id: 'CSA-00001', action: 'contain', target: D(1), label: 'PC-SYN-1', reason: 'credential dumping (synthetic)', status: 'proposed', risk: 'high', proposed_by: 'omar.syn', at: t(1) }];
-  if (TRUNC) { v.hosts_total = 5200; v.hosts_truncated = true; v.hosts = v.hosts.slice(0, 3); } return v; }
+  if (TRUNC) { v.hosts_total = 5200; v.hosts_truncated = true; v.hosts = v.hosts.slice(0, 3); v.fleet = Object.assign({}, v.fleet, { rows: v.fleet.rows.slice(0, 3), rows_total: 5200, truncated: true }); } return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -45,12 +45,12 @@ function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id:
     let p = await open();
     const kp = (await p.$eval('#kp', (x) => x.innerText)).replace(/\s+/g, ' ');
     ok(/Hosts 7/.test(kp) && /Open alerts 2/.test(kp) && /Not blocked 2/.test(kp) && /Without a sensor 1/.test(kp), 'tiles: ' + kp.slice(0, 200));
-    ok((await p.$$('canvas')).length === 3 && /protection/.test(await p.textContent('#gauge')), 'score and three charts');
+    ok((await p.$$('canvas')).length === 4 && /protection/.test(await p.textContent('#gauge')), 'score, three charts and the sensor versions');
     ok(!(await p.evaluate(() => window.PWN)), 'a hostile host name stays text');
     ok((await p.$$('#tab tbody tr')).length === 2, 'open alerts by default');
-    await p.click('#kp [data-go="hosts:contained"]'); ok(await p.$eval('#tabs [data-tab="hosts"]', (b) => b.classList.contains('on')) && (await p.$$('#tab tbody tr')).length === 1, 'a tile opens the filtered hosts');
-    await p.click('#kp [data-go="hosts:issues"]'); ok((await p.$$('#tab tbody tr')).length >= 2, 'sensor issues: stale and outdated');
-    await p.click('#kp [data-go="gaps:"]'); ok(/NOSENSOR-SYN/.test(await p.textContent('#tab')), 'computers without a sensor');
+    await p.click('#kp [data-go="hosts:contained"]'); ok((await p.$eval('#ovf', (x) => x.value)) === 'contained' && (await p.$$('#ov tbody tr')).length === 1, 'a tile opens the fleet overview filtered');
+    await p.click('#kp [data-go="hosts:issues"]'); ok((await p.$$('#ov tbody tr')).length >= 2, 'sensor issues: stale and outdated');
+    await p.click('#kp [data-go="gaps:"]'); ok((await p.$eval('#ovf', (x) => x.value)) === 'no sensor' && /NOSENSOR-SYN/.test(await p.textContent('#ov')), 'computers without a sensor: the fleet overview, state "no sensor"');
     await p.click('#kp [data-go="policies:"]'); ok(/Quarantine on write/.test(await p.textContent('#tab')), 'policies: what is switched off');
     await p.click('#find tr[data-fi="0"]'); await p.waitForSelector('#drawer:not([hidden])');
     const dr = await p.textContent('#drawer'); ok(/Credential dumping/.test(dr) && /detected only/.test(dr) && /Credential Access/.test(dr) && /user\.syn/.test(dr), 'the top finding opens the alert');
@@ -93,8 +93,8 @@ function view() { const v = F.analyse({ snap: CONN ? SNAP : null, assets: [{ id:
       ok(/none - inspects nothing/.test(dp) && /monitor/.test(dp) && /1 only monitor/.test(dp), 'a policy enforcing nothing and a monitor-only classification are said');
       await q.close(); }
     // a tenant over the host cap: the engine sends the first 5,000 hosts and says so; the page says the list is partial (the counts are not)
-    { TRUNC = true; const q = await open(); await q.click('#tabs [data-tab="hosts"]'); await q.waitForSelector('#tab tbody tr');
-      ok(/The first 3 of 5200 hosts are listed here/.test(await q.textContent('#tab')) && (await q.$$('#tab tbody tr')).length === 3, 'a partial host list is said'); TRUNC = false; await q.close(); }
+    { TRUNC = true; const q = await open(); await q.waitForSelector('#ov tbody tr');
+      ok(/the first 3 of 5200/.test(await q.textContent('#ovcnt')) && (await q.$$('#ov tbody tr')).length === 3, 'a partial fleet list is said'); TRUNC = false; await q.close(); }
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open();
     ok(await p.$eval('#sync', (e) => e.hidden) && await p.$eval('#askc', (e) => e.hidden), 'a viewer cannot read now or ask');
     await p.click('#find tr[data-fi="0"]'); ok(!(await p.$('#drawer [data-prop]')) && !/user\.syn/.test(await p.textContent('#drawer')), 'a viewer has no actions and no user names'); await p.close();

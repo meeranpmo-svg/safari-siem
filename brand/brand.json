@@ -105,7 +105,8 @@
   "pages_alt": {
     "wireless": "h3c-wireless",
     "cisco-network": "h3c-switches",
-    "cisco-update": "h3c-switches"
+    "cisco-update": "h3c-switches",
+    "ai-ksc-engineer": "crowdstrike"
   },
   "framework_scope": {
     "nca": "Safari Company Limited only - the group companies are not under the NCA ECC",

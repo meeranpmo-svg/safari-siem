@@ -32,7 +32,7 @@ svg.h{width:100%;height:120px;display:block}
 <div class="grid">
  <section class="card w2"><h2><i class="ti ti-shield-x"></i>Blocked and detected, 24 h <span class="c">firewall blocks, IPS and endpoint detections in the SIEM - click a bar to search</span><a href="log-monitor.html">Log analysis →</a></h2><div id="blk"></div></section>
  <section class="card"><h2><i class="ti ti-bolt"></i>Act now <span class="c">highest-priority open alerts</span><a href="soc-alerts.html">Alert queue →</a></h2><div id="act"></div></section>
- <section class="card"><h2><i class="ti ti-device-desktop-check"></i>Endpoint protection <span class="c">CrowdStrike Falcon EDR</span><a href="crowdstrike.html">Falcon EDR →</a></h2><div id="ep"></div></section>
+ <section class="card"><h2><i class="ti ti-device-desktop-check"></i>Endpoint protection <span class="c" id="eph">CrowdStrike Falcon EDR</span><a href="crowdstrike.html" id="epl">Falcon EDR →</a></h2><div id="ep"></div></section>
  <section class="card"><h2><i class="ti ti-brand-office"></i>Microsoft 365 <span class="c">Secure Score and MFA</span><a href="m365-security.html">M365 security →</a></h2><div id="m365"></div></section>
  <section class="card"><h2><i class="ti ti-spy"></i>Rogue devices <span class="c">on the LANs</span><a href="rogue-detection.html">Rogue detection →</a></h2><div id="rg"></div></section>
  <section class="card"><h2><i class="ti ti-database"></i>Log source coverage <span class="c">is every source reporting</span><a href="soc-sources.html">Log sources →</a></h2><div id="src"></div><div id="devcov" style="margin-top:10px"></div></section>
@@ -105,7 +105,12 @@ svg.h{width:100%;height:120px;display:block}
             :note('Nothing blocked or detected in 24 hours reached the SIEM. If the firewalls and endpoint protection send their logs, this is a quiet day; if not, connect them in Log sources.');})
         .catch(function(e){$('blk').innerHTML=fail(e,'Blocked events');}),
       reqI('GET','/falcon').then(function(f){var c=f.connection,K=f.kpis,CS='crowdstrike.html';
-          if(!c){$('ep').innerHTML=note('CrowdStrike Falcon is not connected - an administrator adds a read-only Falcon API client on the CrowdStrike Falcon EDR page.')+'<a class="btn sm" href="'+CS+'" style="margin-top:8px">Connect CrowdStrike Falcon</a>';return;}
+          if(!c){var fn=note('CrowdStrike Falcon is not connected - an administrator adds a read-only Falcon API client on the CrowdStrike Falcon EDR page.')+'<a class="btn sm" href="'+CS+'" style="margin-top:8px">Connect CrowdStrike Falcon</a>';
+            // brand-driven: an organisation whose endpoint protection is Kaspersky (its engineer page is on) sees Kaspersky here while Falcon is not connected
+            if((((window.ZYB_ORG||{}).pages_off)||[]).indexOf('ai-ksc-engineer')>=0){$('ep').innerHTML=fn;return;}
+            return req('GET','/ksc/overview').then(function(k){var t={hosts:0,unprotected:0,infected:0,outdated:0},n=0;(k.servers||[]).forEach(function(x){var u=x.last&&x.last.summary;if(u){n++;t.hosts+=u.hosts||0;t.unprotected+=u.unprotected||0;t.infected+=u.infected||0;t.outdated+=u.outdated||0;}});
+              if(!n){$('ep').innerHTML=fn;return;}var KS='ai-ksc-engineer.html';$('eph').textContent='Kaspersky Security Center';$('epl').setAttribute('href',KS);$('epl').textContent='Endpoint protection →';
+              $('ep').innerHTML='<div class="big">'+fig(t.hosts,'endpoints',KS)+fig(t.unprotected,'unprotected',KS,t.unprotected?'#ff8a8e':'')+fig(t.infected,'infected',KS,t.infected?'#ff8a8e':'')+fig(t.outdated,'outdated databases',KS,t.outdated?'#f5b544':'')+'</div>';},function(){$('ep').innerHTML=fn;/* Kaspersky not connected either: the Falcon note says what to add */});}
           if(!f.at){$('ep').innerHTML=note(c.error?'CrowdStrike Falcon could not be read: '+c.error:'CrowdStrike Falcon is connected but has not been read yet.');return;}
           D.ep=f;var sensor=(K.stale||0)+(K.outdated||0)+(K.rfm||0);
           $('ep').innerHTML='<div class="big">'+fig(K.hosts,'endpoints',CS+'#hosts')+fig(K.hosts?Math.round(100*K.online/K.hosts)+'%':'—','seen in 24 h',CS+'#hosts:offline',K.online<K.hosts?'#f5b544':'#56d364')

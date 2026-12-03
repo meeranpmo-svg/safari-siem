@@ -371,6 +371,8 @@ function registerDuty(srv, app, opts = {}) {
   // right-size advice, and a "Microsoft subscription" kind in the Renewal Autopilot (after the renewals and the licence intel it reads)
   const MRN = optional('./m365-renewals');
   if (MRN) MRN.registerM365Renewals(srv, app, MRN.createM365Renewals(app, { now: opts.now, noTimer: opts.noTimer }));
+  // the CrowdStrike Falcon licence renewal (the date an administrator enters on the CrowdStrike Falcon EDR page) as a kind of its own
+  if (app.addons.renewals && app.addons.falcon && typeof app.addons.renewals.addKind === 'function') app.addons.renewals.addKind('falcon', app.addons.falcon.renewalProvider);
   if (EXM) { const EX = EXM.createExpiryHub(app, { now: opts.now }); (app.addons = app.addons || {}).expiryHub = EX; EXM.registerExpiryHub(srv, app, EX); }
   // ITAM Settings advisor (engine/settings-advisor.js): thresholds learned from the register, silent sources, agent coverage, stale
   // agents / tokens, adoption, AI privacy - recommendations an administrator applies (after the expiry hub: it reads its lead times)
