@@ -348,10 +348,13 @@
     sam: 'apm.html', npmmon: 'npm-summary.html', npm: 'npm-summary.html', netperf: 'branch-connectivity.html', traffic: 'netflow.html', udt: 'rogue-detection.html', wireless: 'wireless.html', dbperf: 'db-performance.html', exchmgmt: 'exchange-admin.html', datagov: 'dlp.html',
     detstudio: 'detection-validation.html', node: 'server-availability.html', scm: 'manageengine.html', 'dash-rep': 'platform.html', 'dash-m365': 'm365-dashboard.html', portmap: 'switch-port-map.html', topology: 'network-map.html', logs: 'log-monitor.html', siemlive: 'soc-live.html', spo: 'sharepoint.html#activity', changelog: 'change-log.html', hunt: 'soc-hunt.html', rogue: 'rogue-detection.html', security: 'security-center.html', soc: 'security-center.html', noc: 'ops-wall.html?view=sites', aisoc: 'ai-soc-analyst.html', socops: 'soc-performance.html', msauto: 'm365-autoconfig.html', wazuh: 'soc-console.html', 'tiw-darkweb': 'dark-web-watch.html', nac: 'network-access.html', itops: 'update-studio.html', netinv: 'infra-inventory.html', 'dash-srv': 'servers-dashboard.html', wall: 'ops-wall.html', 'itam-cmdb': 'cmdb-deps.html', implplan: 'impl-plan.html', browsing: 'browsing-monitor.html', configure: 'device-config.html',
     aiteam: 'ai-team.html', aiops: 'aiops.html', repl: 'dr-studio.html', virtualization: 'vsphere-studio.html' };   // the portal's AI Team reviews called the old hub's /api/ai, absent here: the live AI Engineering Team (with the AI auditors)
+  // the live page of a portal view - or, when the organisation switched that page off and another page does its job (brand
+  // pages_alt: Safari's wireless is H3C, so "Wireless" opens H3C Wireless), that page (vendor/zyb-org.js zybPageFor)
+  function liveOf(v) { var h = LIVE[v]; return h && typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; }
   function liveRedirects(nav) {
     Object.keys(LIVE).forEach(function (v) {
       var li = nav.querySelector('li[data-view="' + v + '"]'); if (!li || li.getAttribute('data-zyb-live')) return;
-      var href = BASE + LIVE[v]; li.setAttribute('data-zyb-live', '1'); li.setAttribute('data-zyb-href', href);
+      var href = BASE + liveOf(v); li.setAttribute('data-zyb-live', '1'); li.setAttribute('data-zyb-href', href);
       li._zybClick = function (e) { go(e, href); };
       li.addEventListener('click', li._zybClick, true);
       li.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') go(e, href); }, true);
@@ -370,12 +373,12 @@
     document.addEventListener('click', function (e) {
       var el = e.target && e.target.closest && e.target.closest('[data-gotoview]'); if (!el || el.closest('#zd')) return;
       var v = el.getAttribute('data-gotoview'); if (!v) return; if (ALIAS[v]) v = ALIAS[v];
-      if (LIVE[v]) { go(e, BASE + LIVE[v]); return; }
+      if (LIVE[v]) { go(e, BASE + liveOf(v)); return; }
       if (typeof el.onclick === 'function') return;   // the portal handles this one
       try { if (typeof window.setView === 'function') { e.preventDefault(); window.setView(v); window.scrollTo(0, 0); } } catch (er) { /* leave it to the portal */ }
     }, true);
     if (typeof window.setView === 'function' && !window.setView.__zyb) {   // any other way of opening the sample page goes to the live one too
-      var sv = window.setView; window.setView = function (v) { if (ALIAS[v]) v = ALIAS[v]; if (LIVE[v]) { if (!window.zybDash || !window.zybDash.open(BASE + LIVE[v])) window.location.href = BASE + LIVE[v]; return; } if (window.zybDash) window.zybDash.close(); var a = [].slice.call(arguments); a[0] = v; return sv.apply(this, a); }; window.setView.__zyb = true;
+      var sv = window.setView; window.setView = function (v) { if (ALIAS[v]) v = ALIAS[v]; if (LIVE[v]) { if (!window.zybDash || !window.zybDash.open(BASE + liveOf(v))) window.location.href = BASE + liveOf(v); return; } if (window.zybDash) window.zybDash.close(); var a = [].slice.call(arguments); a[0] = v; return sv.apply(this, a); }; window.setView.__zyb = true;
     }
   }
   function infraItem(nav) {

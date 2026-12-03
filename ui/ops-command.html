@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-netonboard.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-netonboard.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -38,7 +38,7 @@
   // every source settles on its own: {ok, v} or {ok:false, e} - one module down never hides the others
   function settle(p) { return p.then(function (v) { return { ok: true, v: v }; }, function (e) { return { ok: false, e: e }; }); }
   var SRC = [
-    { id: 'fw', name: 'FortiGate fleet', page: 'fortigate-fleet.html', get: function () { return S.req('GET', '/fortimanager/fleet'); } },
+    { id: 'fw', name: 'FortiGate fleet', page: PGF('fortigate-fleet.html'), get: function () { return S.req('GET', '/fortimanager/fleet'); } },
     { id: 'nac', name: 'Network Access Control', page: 'fortigate-nac.html', get: function () { return S.req('GET', '/nac/endpoints'); } },
     { id: 'ndr', name: 'Network Detection (NDR)', page: 'ndr.html', get: function () { return S.req('GET', '/ndr'); } },
     { id: 'hv', name: 'Hyper-V servers', page: 'hyperv.html', get: function () { return itam('/hyperv'); } },
@@ -52,7 +52,7 @@
     { id: 'edr', name: 'Endpoint protection (Falcon)', page: 'crowdstrike.html', get: function () { return itam('/falcon'); } },
     // firmware: the H3C switches against the target per model, and the four-eyes upgrade plans of both (the FortiGates' versions come from the fleet)
     { id: 'h3cfw', name: 'H3C switch firmware', page: 'h3c-switches.html', get: function () { return S.req('GET', '/netops/h3c/firmware'); } },
-    { id: 'fwchg', name: 'FortiGate changes', page: 'fortigate-fleet.html', get: function () { return S.req('GET', '/fortimanager/changes'); } },
+    { id: 'fwchg', name: 'FortiGate changes', page: PGF('fortigate-fleet.html'), get: function () { return S.req('GET', '/fortimanager/changes'); } },
     // single sign-on: the identity provider and its switch (sign-in service, administrators), the AD group → role mapping and its approval (operators)
     { id: 'sso', name: 'Single sign-on', page: 'sso-access.html', get: function () { return getJ('/auth/admin/config'); } },
     { id: 'ssog', name: 'SSO access from AD', page: 'sso-access.html', get: function () { return itam('/sso-groups'); } },
@@ -98,7 +98,7 @@
       line.style.color = unk ? '' : okn === rs.length ? '#2fb344' : '#f59f00';
       if (unk) return;
       var add = rs.filter(function (r) { return /^(silent|registered|none)$/.test(r.state); }).slice(0, 10).map(function (r) { var stop = r.state === 'silent';
-        return '<div class="act bad" data-go="fortigate-fleet.html" tabindex="0" role="link">' + S.sev('high') + ' <b>SIEM</b> · ' + esc('FortiGate ' + r.name + (stop ? ' stopped sending its logs' : ' sends no logs to the SIEM')) + '<div class="sm mut">' + esc(r.why || '') + '</div> <a class="sm" href="fortigate-fleet.html">open</a></div>'; }).join('');
+        return '<div class="act bad" data-go="fortigate-fleet.html" tabindex="0" role="link">' + S.sev('high') + ' <b>SIEM</b> · ' + esc('FortiGate ' + r.name + (stop ? ' stopped sending its logs' : ' sends no logs to the SIEM')) + '<div class="sm mut">' + esc(r.why || '') + '</div> <a class="sm" href="' + PGF('fortigate-fleet.html') + '">open</a></div>'; }).join('');
       if (add) { var at = $('att'); if (!at.querySelector('.act')) at.innerHTML = ''; at.insertAdjacentHTML('afterbegin', add); } };
     x.onerror = x.ontimeout = function () { line.textContent = 'FortiGate logs in the SIEM: the SIEM is not reachable from this page'; };
     x.send(JSON.stringify({ servers: L2.map(function (d) { return { name: String(d.name || '').slice(0, 253), ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(d.ip || '') ? d.ip : '' }; }) }));
@@ -132,7 +132,7 @@
         C.bars($('c-fgr'), FD.map(function (d) { return d.name; }), [{ label: 'CPU %', data: FD.map(function (d) { return d.metrics.cpu; }), color: C.color('acc') }, { label: 'Memory %', data: FD.map(function (d) { return d.metrics.mem; }), color: C.color('purple') }],
           { horizontal: true, onClick: function (i) { go('fortigate-admin.html#' + encodeURIComponent(FD[i].name)); } }); });
       if (ST2.last_error) att.push({ sev: 'high', src: 'Firewall', t: 'The last FortiGate poll had errors: ' + String(ST2.last_error).slice(0, 300), fix: 'Integration Hub → FortiGate: check the address, the HTTPS admin port, the API key and its trusted hosts (Test there says which)', page: 'connections.html' });
-      if (stale) att.push({ sev: 'medium', src: 'Firewall', t: 'The FortiGates were last polled ' + Math.round((Date.now() - pollAt) / 60000) + ' minutes ago', fix: 'The poll runs every 10 minutes: check the SIEM engine is running (sudo systemctl status sentra-siem) and press Poll now on FortiGate Fleet', page: 'fortigate-fleet.html' });
+      if (stale) att.push({ sev: 'medium', src: 'Firewall', t: 'The FortiGates were last polled ' + Math.round((Date.now() - pollAt) / 60000) + ' minutes ago', fix: 'The poll runs every 10 minutes: check the SIEM engine is running (sudo systemctl status sentra-siem) and press Poll now on FortiGate Fleet', page: PGF('fortigate-fleet.html') });
       var VPC = /^(vpn-no-mfa|local-no-2fa|token-locked|token-expiring)$/;
       (r.v.findings || []).slice(0, 40).forEach(function (x) { var v = VPC.test(x.code || ''); att.push({ sev: x.severity, src: v ? 'SSL VPN' : 'Firewall', t: x.device + ': ' + x.title, fix: x.fix, page: v ? 'fortigate-admin.html' : src.page }); }); }
     r = R.nac; src = SRC[1];
@@ -209,22 +209,22 @@
     if (R.fw && R.fw.ok && R.fw.v && R.fw.v.kpis && R.fw.v.kpis.devices) { var fd = R.fw.v.devices || [], has = function (d, c) { return (d.findings || []).some(function (x) { return x.code === c; }); };
       FWR.fgt = { ok: 0, patch: 0, behind: 0, unknown: 0 }; fd.forEach(function (d) { if (!d.firmware) FWR.fgt.unknown++; else if (has(d, 'firmware')) FWR.fgt.behind++; else if (has(d, 'firmware-patch')) FWR.fgt.patch++; else FWR.fgt.ok++; }); }
     if (R.fwchg && R.fwchg.ok) (R.fwchg.v.changes || []).filter(function (c) { return c.type === 'firmware-upgrade'; }).forEach(function (c) {
-      if (c.status === 'proposed') { plansWait++; plansOpen++; } else if (c.status === 'approved') plansOpen++; else if (c.status === 'verifying') { plansVerify++; plansOpen++; } else if (c.status === 'failed') plansFailed.push({ src: 'FortiGate', id: c.id, t: 'FortiOS ' + c.version + ' on ' + (c.devices || []).slice(0, 3).join(', '), e: c.error, page: 'fortigate-fleet.html' }); });
+      if (c.status === 'proposed') { plansWait++; plansOpen++; } else if (c.status === 'approved') plansOpen++; else if (c.status === 'verifying') { plansVerify++; plansOpen++; } else if (c.status === 'failed') plansFailed.push({ src: 'FortiGate', id: c.id, t: 'FortiOS ' + c.version + ' on ' + (c.devices || []).slice(0, 3).join(', '), e: c.error, page: PGF('fortigate-fleet.html') }); });
     var hf = R.h3cfw;
     if (hf && hf.ok && hf.v && hf.v.kpis && hf.v.kpis.switches) { var HK = hf.v.kpis; FWR.h3c = { ok: Math.max(0, HK.switches - HK.behind - HK.no_target), patch: 0, behind: HK.behind, unknown: HK.no_target };
       (hf.v.plans || []).forEach(function (pl) { if (pl.status === 'proposed') { plansWait++; plansOpen++; } else if (pl.status === 'approved') plansOpen++; else if (pl.status === 'verifying') { plansVerify++; plansOpen++; } else if (pl.status === 'failed') plansFailed.push({ src: 'H3C', id: pl.id, t: pl.target + ' on ' + (pl.names || []).slice(0, 3).join(', '), e: pl.error, page: 'h3c-switches.html' }); }); }
     if (FWR.fgt || FWR.h3c) {
       var fv = [FWR.fgt, FWR.h3c].filter(Boolean), tot = fv.reduce(function (n, x) { return n + x.ok + x.patch + x.behind + x.unknown; }, 0), okn = fv.reduce(function (n, x) { return n + x.ok; }, 0), bh = fv.reduce(function (n, x) { return n + x.behind; }, 0);
       k.fwu = okn + '/' + tot; k.fwuc = bh || plansFailed.length ? 'warn' : fv.some(function (x) { return x.patch; }) ? '' : 'ok'; k.fwus = (bh ? bh + ' behind the target' : 'none behind the target') + (plansOpen ? ' · ' + plansOpen + ' plan(s) open' : '');
-      var FL = [], FP = []; if (FWR.fgt) { FL.push('FortiGates'); FP.push('fortigate-fleet.html'); } if (FWR.h3c) { FL.push('H3C switches'); FP.push('h3c-switches.html'); }
-      g.push(panel('fwu', 'Firmware', k.fwuc, k.fwus + (plansVerify ? ' · ' + plansVerify + ' being verified' : ''), FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'));
+      var FL = [], FP = []; if (FWR.fgt) { FL.push('FortiGates'); FP.push(PGF('fortigate-fleet.html')); } if (FWR.h3c) { FL.push('H3C switches'); FP.push('h3c-switches.html'); }
+      g.push(panel('fwu', 'Firmware', k.fwuc, k.fwus + (plansVerify ? ' · ' + plansVerify + ' being verified' : ''), FWR.fgt ? PGF('fortigate-fleet.html') : 'h3c-switches.html'));
       later.push(function () { var col = function (key) { return fv.map(function (x) { return x[key]; }); };
         C.bars($('c-fwu'), FL, [{ label: 'On target', data: col('ok'), color: C.color('ok') }, { label: 'Patch offered', data: col('patch'), color: C.color('acc') }, { label: 'Behind the target', data: col('behind'), color: C.color('warn') }, { label: 'No target / not read', data: col('unknown'), color: C.color('mute') }],
           { stacked: true, horizontal: true, onClick: function (i) { go(FP[i]); } }); });
       // the FortiGates behind are already on the list, one per device, from the fleet's findings
       if (FWR.h3c && FWR.h3c.behind) att.push({ sev: 'medium', src: 'Firmware', t: FWR.h3c.behind + ' H3C switch(es) behind their model\'s target release', fix: 'H3C Switch Manager → Firmware: plan the upgrade (four-eyes, maintenance window)', page: 'h3c-switches.html' });
       if (FWR.h3c && FWR.h3c.unknown) att.push({ sev: 'low', src: 'Firmware', t: FWR.h3c.unknown + ' H3C switch(es) without a target release', fix: 'An administrator sets the target per model (H3C Switch Manager → Firmware → Set the targets)', page: 'h3c-switches.html' });
-      if (plansWait) att.push({ sev: 'low', src: 'Firmware', t: plansWait + ' firmware plan(s) waiting for a second person to approve', fix: 'The approver opens the plan; the person who proposed it does not approve it', page: FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html' });
+      if (plansWait) att.push({ sev: 'low', src: 'Firmware', t: plansWait + ' firmware plan(s) waiting for a second person to approve', fix: 'The approver opens the plan; the person who proposed it does not approve it', page: FWR.fgt ? PGF('fortigate-fleet.html') : 'h3c-switches.html' });
       plansFailed.slice(0, 5).forEach(function (x) { att.push({ sev: 'high', src: 'Firmware', t: x.src + ' ' + x.id + ' not verified: ' + x.t, fix: x.e || 'The new version was not read after the upgrade - check the device', page: x.page }); });
     }
 
@@ -355,7 +355,7 @@
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
       S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '') + (k.dperf ? S.tile('Dynamics 365 p95', k.dperf, k.dperfs, k.dperfc) : '') + (k.wlan ? S.tile('Wi-Fi APs up', k.wlan, k.wlans, k.wlanc) : '') + (k.dlp ? S.tile('DLP open findings', k.dlp, k.dlps, k.dlpc) : '') + (k.netob ? S.tile('Network devices onboarded', k.netob, k.netobs, k.netobc) : '');
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []).concat(k.wlan ? ['h3c-wireless.html'] : []).concat(k.dlp ? ['dlp-center.html'] : []).concat(k.netob ? ['connections.html#netonboard'] : []);
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? PGF('fortigate-fleet.html') : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []).concat(k.wlan ? ['h3c-wireless.html'] : []).concat(k.dlp ? ['dlp-center.html'] : []).concat(k.netob ? ['connections.html#netonboard'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     if (window.Chart && window.Chart.getChart) [].forEach.call(document.querySelectorAll('#grid canvas'), function (c) { var ch = window.Chart.getChart(c); if (ch) ch.destroy(); });
     $('grid').innerHTML = g.join('');

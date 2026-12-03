@@ -240,8 +240,8 @@ function upgradePath(from, to) {
 const SEV = { critical: 4, high: 3, medium: 2, low: 1 };
 function assess(dev, { targets = {}, newest = {}, now = Date.now(), staleMin = 45 } = {}) {
   const f = [], add = (sev, code, title, fix) => f.push({ severity: sev, code, title, fix });
-  if (dev.conn === 'down') add('critical', 'offline', 'FortiManager cannot reach the FortiGate', 'Check the FGFM tunnel (TCP 541) and the WAN link at the site');
-  if (dev.last_seen && now - Date.parse(dev.last_seen) > staleMin * 60000 && dev.conn !== 'down') add('medium', 'stale', 'No reading for ' + Math.round((now - Date.parse(dev.last_seen)) / 60000) + ' min', 'The FortiManager proxy call to this device fails - see the poll error');
+  if (dev.conn === 'down') add('critical', 'offline', dev.via === 'direct' ? 'The platform cannot reach the FortiGate' : 'FortiManager cannot reach the FortiGate', dev.via === 'direct' ? 'Check its address / DDNS name, the HTTPS admin port, the API admin\'s trusted host (the SIEM) and the WAN link at the site' : 'Check the FGFM tunnel (TCP 541) and the WAN link at the site');
+  if (dev.last_seen && now - Date.parse(dev.last_seen) > staleMin * 60000 && dev.conn !== 'down') add('medium', 'stale', 'No reading for ' + Math.round((now - Date.parse(dev.last_seen)) / 60000) + ' min', dev.via === 'direct' ? 'The read of this FortiGate fails - see the poll error' : 'The FortiManager proxy call to this device fails - see the poll error');
   if (dev.conf === 'modified') add('high', 'drift', 'Configuration changed on the device, outside FortiManager', 'Review the change, then Retrieve Config (keep it) or install the package (undo it) - a four-eyes plan here');
   const m = dev.metrics || {};
   if (m.mem != null && m.mem >= 88) add('critical', 'conserve', `Memory ${m.mem} % - conserve mode starts at about 88 %`, 'Find the process or session growth; in conserve mode new sessions and inspection fail');
@@ -264,7 +264,7 @@ function assess(dev, { targets = {}, newest = {}, now = Date.now(), staleMin = 4
     else if (days <= 30) add('medium', 'licence', `${l.name} expires in ${days} day(s)`, 'Renew before it lapses');
   }
   const target = targets[dev.model] || newest[dev.model];
-  if (dev.firmware && target && verCmp(dev.firmware, target) < 0) add(targets[dev.model] ? 'medium' : 'low', 'firmware', `FortiOS ${dev.firmware}, ${targets[dev.model] ? 'the target' : 'the newest in the fleet'} for ${dev.model} is ${target}`, 'Plan the upgrade (a four-eyes plan here, scheduled in FortiManager)');
+  if (dev.firmware && target && verCmp(dev.firmware, target) < 0) add(targets[dev.model] ? 'medium' : 'low', 'firmware', `FortiOS ${dev.firmware}, ${targets[dev.model] ? 'the target' : 'the newest in the fleet'} for ${dev.model} is ${target}`, dev.via === 'direct' ? 'Plan the upgrade (a four-eyes plan here; a person upgrades the FortiGate in the window, the poll checks the new FortiOS)' : 'Plan the upgrade (a four-eyes plan here, scheduled in FortiManager)');
   else if (dev.firmware && dev.fw && dev.fw.latest_branch && verCmp(dev.firmware, dev.fw.latest_branch) < 0) add('low', 'firmware-patch', `FortiOS ${dev.fw.latest_branch} is offered for this branch (runs ${dev.firmware})`, 'Read its release notes (resolved issues, PSIRT advisories); set it as the model\'s target, then plan the upgrade');
   const z = dev.z || {};
   for (const [k, lbl] of [['cpu', 'CPU'], ['sessions', 'sessions'], ['mem', 'memory']]) if (z[k] != null && z[k] >= 4 && m[k] != null) add('low', 'unusual-' + k, `Unusual ${lbl} for this device: ${m[k]} (its own baseline: ${dev.baseline && dev.baseline[k] != null ? dev.baseline[k] : '?'})`, 'Compare with what changed: traffic, a new policy, an attack');
@@ -297,8 +297,13 @@ async function resolveDefault(host) { const r = await require('node:dns').promis
 async function tlsPeekDefault(host, port) { const T = require('./tls-peek'); return T.describe(await T.peek(host, port), host, port); }
 const fpNorm = (x) => String(x || '').toUpperCase().replace(/[^0-9A-F]/g, '');
 
-function createFmg({ config, secrets, state, log, transport, directTransport, now, tcpProbe, tlsPeek, resolve } = {}) {
+function createFmg({ config, secrets, state, log, transport, directTransport, now, tcpProbe, tlsPeek, resolve, extraDevices } = {}) {
   const opts = { directTransport };
+  // FortiGates read on the LAN by their management IP (FortiGate Administration sets this: name, model, FortiOS, connection) - they
+  // take part in FIRMWARE plans only (planned here, done by a person, verified by the read); every other change type stays refused
+  let extraFn = typeof extraDevices === 'function' ? extraDevices : null;
+  function extras() { if (!extraFn) return []; try { return (extraFn() || []).filter((d) => d && NAME.test(String(d.name || ''))).map((d) => Object.assign({}, d, { via: 'lan', adom: 'lan' })); } catch (e) { (log || { warn() {} }).warn('fortigate: LAN FortiGates not read for the plans', { err: String(e.message).slice(0, 160) }); return []; } }
+  function knownAll() { const k = new Map(devs.all((d) => !d.removed_at).map((d) => [d.name, d])); for (const d of extras()) if (!k.has(d.name)) k.set(d.name, d); return k; }
   const NOW = now || Date.now, L = log || { info() {}, warn() {}, error() {} };
   const C = () => (config && config.fortimanager) || {};
   const S = () => (secrets && secrets.fortimanager) || (config && config.secrets && config.secrets.fortimanager) || {};
@@ -558,10 +563,12 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   function must(id) { const c = chg.get(id); if (!c) throw new FmgError(404, 'change not found'); return c; }
   function propose(p, by) {
     if (!TYPES[p.type]) throw bad('type: one of ' + Object.keys(TYPES).join(', '));
-    const known = new Map(devs.all((d) => !d.removed_at).map((d) => [d.name, d]));
+    const known = knownAll();
     const names = [...new Set(p.devices || [])];
     if (!names.length || names.length > 100) throw bad('devices: name 1 - 100 FortiGates');
-    const miss = names.filter((n) => !NAME.test(n) || !known.has(n)); if (miss.length) throw bad('devices: not managed by FortiManager (from the last poll): ' + miss.slice(0, 5).join(', '));
+    const miss = names.filter((n) => !NAME.test(n) || !known.has(n)); if (miss.length) throw bad('devices: not a FortiGate the platform reads (FortiManager, standalone or on the LAN - from the last read): ' + miss.slice(0, 5).join(', '));
+    const lanN = names.filter((n) => known.get(n).via === 'lan');
+    if (lanN.length && p.type !== 'firmware-upgrade') throw bad('devices: ' + lanN.slice(0, 5).join(', ') + ' are read on the LAN by their management IP - only a firmware plan is planned here; rule and object changes are Policy & Objects plans (FortiGate Administration → the FortiGate → Policy & Objects)');
     const adomSet = [...new Set(names.map((n) => known.get(n).adom))];
     const plan = { id: nextId(), type: p.type, title: TYPES[p.type], devices: names, adom: adomSet.length === 1 ? adomSet[0] : null, reason: String(p.reason || '').slice(0, 600),
       status: 'proposed', proposed_by: by, requested_by: p.requested_by ? String(p.requested_by).slice(0, 120) : null, proposed_at: new Date(NOW()).toISOString(), history: [{ at: new Date(NOW()).toISOString(), by, what: 'proposed' }], executed_here: EXECUTED.has(p.type) };
@@ -809,7 +816,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   // firmware plans waiting for the poll: every named FortiGate on the planned FortiOS (or newer) and reachable → done;
   // 48 h after it was marked without that → failed, naming the FortiGates still behind
   function verifyFirmware() {
-    const known = new Map(devs.all((d) => !d.removed_at).map((d) => [d.name, d])), out = [];
+    const known = knownAll(), out = [];
     for (const c of chg.all((x) => x.type === 'firmware-upgrade' && x.status === 'verifying')) {
       const left = c.devices.filter((n) => { const d = known.get(n); return !d || d.conn !== 'up' || !d.firmware || verCmp(d.firmware, c.version) < 0; });
       const at = new Date(NOW()).toISOString(), got = c.devices.map((n) => n + ' ' + ((known.get(n) || {}).firmware || '?'));
@@ -869,7 +876,7 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   }
   const directHasWriteKey = (name) => !!((S().direct_write || {})[name]);
   const fmgWriteOn = () => !!(C().write_enabled && S().write_key);
-  return { deviceGet, deviceText, directWrite, fmgObjects, directHasWriteKey, fmgWriteOn, verifyFirmware, sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
+  return { setExtraDevices: (fn) => { extraFn = typeof fn === 'function' ? fn : null; }, targets, deviceGet, deviceText, directWrite, fmgObjects, directHasWriteKey, fmgWriteOn, verifyFirmware, sslvpn, poll, readAudit, status, fleet, device, testConnection, check, propose, decide, run, refreshTask, markDone, changes, get: (id) => chg.get(id), TYPES, POLICY_OPS, LIST_KINDS, URL_ACTIONS };
 }
 
 module.exports = { normFirmware, upgradePath, normSsl, normTokens, normUsers, vpnPicture, listValue, LIST_KINDS, URL_ACTIONS, POLICY_OPS, createFmg, netExplain, AUDIT_PATHS, scrubAudit, assess, robustZ, normDevice, normRes, normIpsec, normSdwan, normLic, normEndpoints, verCmp, NAME, TYPES, FmgError };

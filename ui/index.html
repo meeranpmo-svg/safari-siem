@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zyberon Sentra — IT Operations &amp; Cyber Security Automation &amp; Monitoring Platform</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-brand.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zyberon Sentra — IT Operations &amp; Cyber Security Automation &amp; Monitoring Platform</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-brand.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0B0F17;--top:#0E131D;--panel:#121826;--well:#0F1520;--edge:#1C2433;--border:#243046;--text:#E8ECF3;--title:#fff;--mute:#9AA6BA;--soft:#C9D2E0;--accent:#174081;--accent-t:rgba(23,64,129,.22);--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--info:#79b8ff}
 *{box-sizing:border-box}
@@ -612,7 +612,7 @@ window.__orgApply(on,light);})();</script>
       x.eng=['mimecast'];x.aipage='mimecast-actions.html';x.tiles=['st-dec','st-prob','st-ai'];x.cta=['mimecast-actions.html','Open Mimecast'];
       x.quick=[['mimecast-actions.html','Mimecast','Held mail, URL and attachment protection'],['email-security.html','Email Security','Phishing and quarantine'],['m365-security.html','Microsoft 365 Security','Secure Score, sign-ins and MFA']];}
     if(has('sdwan')){var n=TEAMS.network;n.quick=n.quick.filter(function(q){return q[0]!=='sdwan.html';});
-      n.quick.splice(1,0,['fortigate-fleet.html','FortiGate Fleet','Every FortiGate: health, firmware, changes'],['fortigate-nac.html','Network Access Control','Endpoints at risk, quarantine with approval']);}
+      n.quick.splice(1,0,[PGF('fortigate-fleet.html'),PGF('fortigate-fleet.html')==='fortigate-fleet.html'?'FortiGate Fleet':'FortiGate Administration','Every FortiGate: health, firmware, changes'],['fortigate-nac.html','Network Access Control','Endpoints at risk, quarantine with approval']);}
   })();
   var ROLE_TEAM={'pentest-engineer':'pentest','network-engineer':'network','virtualization-admin':'virt','windows-admin':'windows','exchange-admin':'exchange','backup-admin':'backup','dpo':'privacy','internal-auditor':'audit','risk-head':'risk','grc-officer':'risk','grc-analyst':'risk','network-admin':'infra','server-admin':'infra','infra-manager':'infra','infra-asst-manager':'infra','ciso':'cyber','cyber-security-admin':'cyber','soc-analyst':'soc','penetration-engineer':'cyber'};
   // the team for a person: administrators get Global Admin; a built-in role by its id; a custom role named for applications

@@ -23,3 +23,11 @@ Values are plain text: `< > & " ' \`` and line breaks are refused, because the n
 `modules_off` / `pages_off` take modules and pages out of every menu, search and the home page; `connections_off` takes cards
 out of the Integration Hub for products the organisation does not use (ids as in `ui/connections.html`, e.g. `cloudflare`,
 `esg`, `esglog`). A card whose page is in `pages_off` is hidden too.
+
+`pages_alt` names, for a page in `pages_off`, the page that does the same job here (`{"wireless": "h3c-wireless"}`: the
+organisation's wireless is H3C). Links and menu items to the switched-off page then open the alternative instead of a page
+that says "not used here": `window.zybPageFor('<page>.html')` in pages, `require('./brand').pageFor('<page>.html')` in the
+engines. Built in, whatever the brand says: `fortigate-fleet` → `fortigate-admin` (FortiGate Administration manages every
+FortiGate directly when there is no FortiManager). An alternative that is itself off is never used. `connections_off`
+`fortimanager` leaves the FortiManager part out of the Integration Hub's FortiGate card (standalone and LAN FortiGates stay);
+`fgdirect` leaves the standalone part out.

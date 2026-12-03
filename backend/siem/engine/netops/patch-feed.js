@@ -6,7 +6,7 @@
  *   switches    H3C Switch Manager (netops/h3c.js firmware()): model, Comware version / release, the target per model, behind,
  *               when it was read, whether the switch can be read (read-only SSH + trusted host key), its open upgrade plan
  *   fortigates  the FortiGate fleet (netops/fmg.js fleet(): FortiManager and standalone) and the LAN FortiGates (fgt-admin.js
- *               lanFortigates): model, FortiOS, the FortiManager target per model, what FortiGuard offers for the branch
+ *               lanFortigates): model, FortiOS, the target per model (set in FortiGate Administration, with or without FortiManager), what FortiGuard offers for the branch
  *               (monitor/system/firmware - read by fmg.js every 6 h), licence / FortiGuard expiry dates, the connection and the
  *               last read error with cert_error when it is the pinned certificate (Re-pin), the open firmware-upgrade plan
  *   wireless    H3C Wireless (netops/h3c-wlan.js): each controller's version from "display version" and each AP's model and
@@ -42,6 +42,9 @@ function createPatchFeed(deps) {
     if (N && N.inventory && N.poller) { const A = require('./fgt-admin'); lan = A.dedupLan(fl ? fl.devices : [], A.lanFortigates(N.inventory.list(), (id) => N.poller.snapshot(id), now())); }
     if (!fl && !lan.length) return { state: 'not_connected', why: 'no FortiGate is connected to the SIEM (Integration Hub → Fortinet FortiGate: FortiManager, standalone or on the LAN)' };
     const models = new Map(((fl && fl.models) || []).map((m) => [m.model, m]));
+    // the FortiOS target per model an administrator set (FortiGate Administration -> Firmware targets): it applies to every
+    // FortiGate - through FortiManager, standalone or on the LAN - with or without FortiManager
+    const T = F && typeof F.targets === 'function' ? F.targets() : {};
     const plans = F && F.changes ? F.changes().filter((c) => c.type === 'firmware-upgrade' && ['proposed', 'approved', 'running', 'verifying', 'failed'].includes(c.status)) : [];
     // the poll's error line is "<device>: <why> · <device>: <why>" for standalone FortiGates; FortiManager-wide errors have no name
     const errs = String((fl && fl.status.last_error) || '').split(' · ').map((x) => { const m = /^([^:]{1,64}):\s*(.+)$/.exec(x); return m ? { name: m[1], why: m[2] } : null; }).filter(Boolean);
@@ -50,12 +53,13 @@ function createPatchFeed(deps) {
       const err = d.conn === 'up' && d.firmware ? '' : clip((own && own.why) || pe || (d.findings || []).filter((x) => /offline|not-answering|no-api-key|not-read/.test(x.code)).map((x) => x.title)[0] || '', 300);
       const p = plans.find((c) => (c.devices || []).includes(d.name));
       return { id: d.id, name: d.name, serial: d.serial || '', model: d.model || '', firmware: d.firmware || '', via: d.via || 'fortimanager', conn: d.conn || 'unknown', site: d.site || '', ip: d.ip || d.host || '',
-        target: m.target || null, offered_branch: (d.fw && d.fw.latest_branch) || null, offered_latest: (d.fw && d.fw.latest) || null, offer_read_at: (d.fw && d.fw.at) || null,
+        target: require('./fgt-admin').targetFor(d.model, T) || m.target || null, offered_branch: (d.fw && d.fw.latest_branch) || null, offered_latest: (d.fw && d.fw.latest) || null, offer_read_at: (d.fw && d.fw.at) || null,
         licences: (d.licences || []).map((l) => ({ name: clip(l.name || l.type, 60), expires: l.expires ? String(l.expires).slice(0, 10) : null, status: clip(l.status, 30) })).slice(0, 40),
         error: err, cert_error: !!err && CERT.test(err), plan: p ? { id: p.id, status: p.status, target: p.version || null, window: p.window || null } : null };
     };
     out.items = ((fl && fl.devices) || []).concat(lan).map(one);
     for (const m of (fl && fl.models) || []) if (m.target) out.targets[m.model] = m.target;
+    Object.assign(out.targets, T);
     out.advisories = { connected: false, why: 'FortiGuard PSIRT advisory feed not connected - the target per model and the administrator\'s baseline / minimum per FortiOS train stand in' };
     return out;
   }

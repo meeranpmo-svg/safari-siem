@@ -129,6 +129,12 @@
       else if (!isOff && item.hasAttribute('data-zyb-sub-off')) { item.removeAttribute('data-zyb-sub-off'); item.style.display = ''; }
     });
     // links and tiles inside a page (home page tiles, "open ..." links) to a page the organisation's sector switches off
+    // a page switched off whose job another page does (brand pages_alt, vendor/zyb-org.js zybPageFor): the link opens that page
+    // instead of being hidden - also the tiles and rows a page draws with data-go
+    if (ORG.pages_off && typeof window.zybPageFor === 'function') Array.prototype.forEach.call(document.querySelectorAll('main a[href], main [data-go]'), function (el) {
+      var at = el.hasAttribute('data-go') ? 'data-go' : 'href', h = el.getAttribute(at) || ''; if (!/\.html(\?|#|$)/.test(h) || !offSector(h)) return;
+      var to = window.zybPageFor(h); if (to !== h) { el.setAttribute(at, to); el.setAttribute('data-zyb-alt-from', h); }
+    });
     if (ORG.modules_off || ORG.pages_off) Array.prototype.forEach.call(document.querySelectorAll('main a[href]'), function (el) {
       var h = el.getAttribute('href') || ''; if (!/\.html(\?|#|$)/.test(h)) return;
       var isOff = offSector(h);
@@ -145,6 +151,9 @@
   // a platform page opened directly while outside the subscription: say why instead of showing it
   function guardPage() {
     if (!/\/dashboards\//.test(location.pathname) || !off(location.pathname)) return;
+    // switched off for the organisation but another page does its job (brand pages_alt): a bookmark opens that page
+    if (offSector(location.pathname) && typeof window.zybPageFor === 'function') { var here = file(location.pathname), alt = window.zybPageFor(here + location.search + location.hash);
+      if (alt !== here + location.search + location.hash) { try { location.replace(alt); return; } catch (e) { /* no navigation here: the notice below says why */ } } }
     var m = BY[moduleOf(location.pathname)], bySector = offSector(location.pathname), byRole = !bySector && !offSub(location.pathname), main = document.querySelector('main') || document.body; if (!main || main.getAttribute('data-zyb-sub-blocked')) return;
     main.setAttribute('data-zyb-sub-blocked', '1');
     var box = document.createElement('div'); box.setAttribute('role', 'alert'); box.style.cssText = 'max-width:640px;margin:48px auto;padding:20px 24px;border:1px solid var(--tblr-border-color,#334);border-radius:12px;font:14px/1.5 system-ui,sans-serif';

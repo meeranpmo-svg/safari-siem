@@ -106,7 +106,7 @@ test('changes: four-eyes, fixed operations, validated names, install runs only w
   const { F, fk, config, secrets } = mk();
   await F.poll();
   assert.throws(() => F.propose({ type: 'shell', devices: ['FGT-SITE-07'], reason: 'synthetic reason' }, 'op.syn'), /type/);
-  assert.throws(() => F.propose({ type: 'install-package', devices: ['FGT-NOT-THERE'], package: 'sites', reason: 'synthetic reason' }, 'op.syn'), /not managed/);
+  assert.throws(() => F.propose({ type: 'install-package', devices: ['FGT-NOT-THERE'], package: 'sites', reason: 'synthetic reason' }, 'op.syn'), /not a FortiGate the platform reads/);
   assert.throws(() => F.propose({ type: 'install-package', devices: ['FGT-HQ-01', 'FGT-SITE-07'], package: 'sites', reason: 'synthetic reason' }, 'op.syn'), /one ADOM/);
   assert.throws(() => F.propose({ type: 'install-package', devices: ['FGT-SITE-07'], package: 'x;rm -rf', reason: 'synthetic reason' }, 'op.syn'), /package/);
   assert.throws(() => F.propose({ type: 'firmware-upgrade', devices: ['FGT-SITE-07', 'FGT-HQ-01'], version: '7.2.10', reason: 'synthetic reason' }, 'op.syn'), /one model/);

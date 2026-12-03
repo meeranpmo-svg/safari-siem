@@ -40,7 +40,9 @@
     if (!v && (location.pathname === '/' || location.pathname === '/index.html') && !location.search) v = 'home';
     if (ALIAS[v]) history.replaceState(history.state, '', location.pathname + location.search + '#' + ALIAS[v]);
     else if (LIVE[v] && !/[?&]zybdash=/.test(location.search) && window.innerWidth >= 901) {
-      history.replaceState({ zybdash: '/dashboards/' + LIVE[v] }, '', '/?zybdash=' + encodeURIComponent(LIVE[v]));
+      // a live page the organisation switched off whose job another page does (brand pages_alt, vendor/zyb-org.js): that page
+      var to = typeof window.zybPageFor === 'function' ? window.zybPageFor(LIVE[v]) : LIVE[v];
+      history.replaceState({ zybdash: '/dashboards/' + to }, '', '/?zybdash=' + encodeURIComponent(to));
       root.classList.add('zyb-early-dash');   // the portal draws its home underneath; zyb-menu opens the live page over it
     }
     if (/[?&]zybdash=/.test(location.search)) root.classList.add('zyb-early-dash');

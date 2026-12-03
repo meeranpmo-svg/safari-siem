@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security Center</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security Center</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <style>
 :root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-acc:#5b8def}
 [hidden]{display:none!important}*{box-sizing:border-box}
@@ -59,7 +59,7 @@ svg.h{width:100%;height:120px;display:block}
       req('GET','/netops/avail').then(function(v){return (v.items||[]).map(function(h){return Object.assign({name:h.name},h.siem||{state:'unknown'});});},function(){return null;}),
       req('GET','/fortimanager/fleet').then(function(f){return pres((f.devices||[]).map(function(d){return {name:String(d.name||''),ip:ip4(d.ip)};}));},function(){return [];}),
       req('GET','/netops/h3c').then(function(h){return pres((h.switches||[]).map(function(x){return {name:String(x.name||x.id),ip:ip4(x.ip)};}));},function(){return [];})
-    ]).then(function(R3){var h=line('Servers','server-availability.html',R3[0])+line('FortiGates','fortigate-fleet.html',R3[1])+line('H3C switches','h3c-switches.html',R3[2]);
+    ]).then(function(R3){var h=line('Servers','server-availability.html',R3[0])+line('FortiGates',PGF('fortigate-fleet.html'),R3[1])+line('H3C switches','h3c-switches.html',R3[2]);
       el.innerHTML='<div class="sm mute" style="margin-bottom:2px">Devices and servers sending their own logs</div>'+(h||'<div class="sm mute">No server or network device to check yet.</div>');});}
   function req(m,u,b){return new Promise(function(ok,bad){var x=new XMLHttpRequest();x.open(m,'/api/soc'+u);x.withCredentials=true;x.timeout=60000;x.zybQuiet=true;if(b)x.setRequestHeader('Content-Type','application/json');
     x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: shown as the HTTP status */}if(x.status>=200&&x.status<300&&j)return ok(j);bad(Object.assign(new Error((j&&j.error)||('HTTP '+x.status)),{status:x.status}));};

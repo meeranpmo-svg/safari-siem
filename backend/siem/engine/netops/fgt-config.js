@@ -121,7 +121,9 @@ function createFgtConfig(deps) {
     finally { if (!deps.noTimers) { timer = setTimeout(daily, DAY); if (timer.unref) timer.unref(); } }
   });
   function start() { if (deps.noTimers || timer) return; timer = setTimeout(daily, 30 * 60000); if (timer.unref) timer.unref(); }
-  return { backup, list, text, compare, start, daily };
+  // the newest revision of every FortiGate (FortiGate Administration's fleet overview: last backup, changed outside the platform)
+  function latestAll() { const out = {}; for (const r of meta.all()) { const c = out[r.device_id]; if (!c || r.n > c.n) out[r.device_id] = { device: r.device, at: r.at, checked_at: r.checked_at || r.at, n: r.n, outside: !!r.outside }; } return out; }
+  return { backup, list, text, compare, start, daily, latestAll };
 }
 
 function register(api, deps) {

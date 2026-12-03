@@ -22,6 +22,11 @@ function derive(raw, dir) {
   b.company_look_default = b.company_look_default === 'light' ? 'light' : 'dark';
   b.frameworks = Array.isArray(b.frameworks) ? b.frameworks.map(String) : [];
   for (const k of ['modules_off', 'pages_off', 'connections_off']) { b[k] = Array.isArray(b[k]) ? b[k].map(String) : []; if (b[k].some((x) => !/^[a-z0-9-]+$/.test(x))) throw new Error('brand.json: "' + k + '" holds module / page ids (lowercase letters, digits, hyphens)'); }
+  // pages_alt: { "<page off>": "<page that does its job>" } - ids only, the alternative never itself the key (no loops)
+  const alt = b.pages_alt == null ? {} : b.pages_alt;
+  if (typeof alt !== 'object' || Array.isArray(alt)) throw new Error('brand.json: "pages_alt" is an object { "<page id>": "<page id>" }');
+  b.pages_alt = {};
+  for (const [k, v] of Object.entries(alt)) { if (!/^[a-z0-9-]+$/.test(k) || typeof v !== 'string' || !/^[a-z0-9-]+$/.test(v) || k === v) throw new Error('brand.json: "pages_alt" maps a page id to another page id (lowercase letters, digits, -): ' + k); b.pages_alt[k] = v; }
   b.colors = Object.assign({ primary: '#1f4e9c', accent: '#2f7fd0', ink: '#16233b', muted: '#6f7378' }, b.colors || {});
   // the light brand colour (highlights, the light look's tint): given, else the primary mixed 75 % with white
   if (!b.colors.light && /^#[0-9a-fA-F]{6}$/.test(b.colors.primary)) { const p = b.colors.primary.slice(1).match(/../g).map((h) => parseInt(h, 16)); b.colors.light = '#' + p.map((c) => Math.round(c + (255 - c) * 0.75).toString(16).padStart(2, '0')).join(''); }

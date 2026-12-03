@@ -25,6 +25,19 @@
   try { mo = new MutationObserver(function (list) { for (var i = 0; i < list.length; i++) { var ad = list[i].addedNodes; for (var j = 0; j < ad.length; j++) doNode(ad[j]); if (list[i].type === 'characterData') doNode(list[i].target); } }); mo.observe(document, { childList: true, subtree: true, characterData: true }); } catch (e) { mo = null; /* no observer: the pass at DOMContentLoaded still fills every token */ }
   var done = function () { if (mo) { var rest = mo.takeRecords(); mo.disconnect(); mo = null; } all(); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', done); else done();
+  // a page this organisation switched off (pages_off) whose job another page does: links go there instead of to a page that
+  // says "not used here". Built in: FortiGate Fleet works only through FortiManager, FortiGate Administration manages every
+  // FortiGate directly; the brand adds its own (pages_alt, e.g. wireless -> h3c-wireless). The engines do the same
+  // (util/brand.js pageFor). An alternative that is itself off is not used: the link stays as it is and the menus hide it.
+  (function () {
+    var ALT = { 'fortigate-fleet': 'fortigate-admin' }, own = ORG.pages_alt || {}, OFF = ORG.pages_off || [];
+    for (var k in own) if (Object.prototype.hasOwnProperty.call(own, k) && /^[a-z0-9-]+$/.test(k) && /^[a-z0-9-]+$/.test(String(own[k]))) ALT[k] = String(own[k]);
+    window.zybPageFor = function (h) {
+      var s = String(h == null ? '' : h), m = /^((?:[^?#]*\/)?)([a-z0-9-]+)\.html((?:[?#].*)?)$/.exec(s); if (!m) return s;
+      var p = m[2], n = 0; while (OFF.indexOf(p) >= 0 && ALT[p] && n++ < 4) p = ALT[p];
+      return p === m[2] || OFF.indexOf(p) >= 0 ? s : m[1] + p + '.html' + m[3];
+    };
+  })();
   // frameworks the organisation is not under (SAMA / IA modules switched off) and platforms it does not run (brand platforms_off:
   // vmware, nutanix, oracle-db) are taken off every page, also what a page draws later:
   //   - a citation or name in a list ("SAMA CSF 3.3.5 · NCA ECC 2-2", "vCenter / Prism", "AD, vCenter, Nutanix, Hyper-V") loses that item

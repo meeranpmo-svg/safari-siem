@@ -15,6 +15,7 @@
  *   GET /netops/estate   any signed-in user (read)
  */
 const { wrap } = require('../soc/routeutil');
+const ZYB_ORG = require('../util/brand');
 
 const DAY = 86400000;
 const SUPPORT = /forticare|support|hardware|firmware|enhanced|premium|platinum/i;
@@ -27,6 +28,8 @@ const SWITCH = new Set(['core', 'distribution', 'access', 'fc_switch']);
 
 function createEstate(deps) {
   const now = deps.now || Date.now;
+  // where a FortiGate plan is proposed: FortiGate Fleet, or FortiGate Administration when the organisation switched the fleet page off (no FortiManager)
+  const FLEET_PAGE = () => (deps.pageFor || ZYB_ORG.pageFor)('fortigate-fleet.html');
   const fleet = () => { const F = deps.fmgApi; try { return F && F.status && F.status().configured ? F.fleet() : null; } catch (e) { (deps.log || { warn() {} }).warn('estate: FortiManager fleet not readable', { err: String(e.message).slice(0, 160) }); return null; } };
   const net = () => deps.netopsInstance || null;
 
@@ -37,7 +40,7 @@ function createEstate(deps) {
       const g = { devices: FL.devices.length, on_target: 0, patch: 0, behind: 0, unknown: 0 };
       for (const d of FL.devices) { if (!d.firmware) g.unknown++; else if (has(d, 'firmware')) g.behind++; else if (has(d, 'firmware-patch')) g.patch++; else g.on_target++; }
       out.fortigate = g;
-      try { for (const c of ((deps.fmgApi.changes && deps.fmgApi.changes()) || []).filter((x) => x.type === 'firmware-upgrade').slice(0, 30)) out.plans.push({ vendor: 'FortiGate', id: c.id, status: c.status, target: c.version, model: c.model || '', devices: c.devices || [], window: c.window || null, pending: c.pending || [], error: c.error || null, page: 'fortigate-fleet.html' }); }
+      try { for (const c of ((deps.fmgApi.changes && deps.fmgApi.changes()) || []).filter((x) => x.type === 'firmware-upgrade').slice(0, 30)) out.plans.push({ vendor: 'FortiGate', id: c.id, status: c.status, target: c.version, model: c.model || '', devices: c.devices || [], window: c.window || null, pending: c.pending || [], error: c.error || null, page: FLEET_PAGE() }); }
       catch (e) { (deps.log || { warn() {} }).warn('estate: FortiGate firmware plans not read', { err: String(e.message).slice(0, 200) }); }
     }
     const H = deps.h3cInstance;
@@ -134,9 +137,10 @@ function createEstate(deps) {
     if (errSw.length) N2.push({ tone: 'warn', text: errSw.reduce((a, s) => a + s.err_ports, 0) + ' switch ports are logging errors on ' + errSw.length + ' switches - check cables and duplex.' });
     if (hotSw.length) N2.push({ tone: 'warn', text: hotSw.reduce((a, s) => a + s.hot_ports, 0) + ' switch ports run over 80 % busy - a candidate for an uplink upgrade.' });
     if (risk.length) N2.push({ tone: risk[0].risk >= 50 ? 'bad' : 'warn', text: 'Highest risk: ' + risk[0].name + ' (' + risk[0].risk + '/100 - ' + risk[0].why.slice(0, 2).map((w) => w.reason).join('; ') + ').' });
-    // ---- automation: what is waiting for a person, and suggested change plans (a person proposes them in FortiGate Fleet)
+    // ---- automation: what is waiting for a person, and suggested change plans (a person proposes them in FortiGate Fleet, or
+    // FortiGate Administration when the fleet page is switched off - no FortiManager)
     const sug = [];
-    for (const m of behind) sug.push({ kind: 'firmware', title: 'Upgrade ' + (m.devices - m.on_target) + ' ' + m.model + ' to ' + m.target, where: 'fortigate-fleet.html', note: 'Propose it here or in FortiGate Fleet; a second administrator approves; run it in a maintenance window.',
+    for (const m of behind) sug.push({ kind: 'firmware', title: 'Upgrade ' + (m.devices - m.on_target) + ' ' + m.model + ' to ' + m.target, where: FLEET_PAGE(), note: 'Propose it here or in ' + (FLEET_PAGE() === 'fortigate-fleet.html' ? 'FortiGate Fleet' : 'FortiGate Administration (the FortiGate → Propose a change → Upgrade FortiOS)') + '; a second administrator approves; run it in a maintenance window.',
       action: { type: 'firmware-upgrade', version: m.target, devices: fw.filter((d) => d.model === m.model && d.firmware && d.firmware !== m.target).map((d) => d.name).slice(0, 100) } });
     for (const m of (FW.h3c ? FW.h3c.models : []).filter((x) => x.target && x.behind)) sug.push({ kind: 'firmware', title: 'Upgrade ' + m.behind + ' ' + m.model + ' switch(es) to ' + m.target, where: 'h3c-switches.html', note: 'H3C Switch Manager → Firmware: tick the switches, plan the upgrade with a window; a second person approves; the platform checks the release afterwards.' });
     if (lic.expired + lic.due30) sug.push({ kind: 'renewal', title: 'Renew ' + (lic.expired + lic.due30) + ' FortiCare / FortiGuard licences', where: 'support-contracts.html', note: 'Support Contracts: record the renewal with its reference; the dates refresh from the devices after the renewal is applied.' });

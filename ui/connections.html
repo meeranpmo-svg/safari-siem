@@ -192,7 +192,10 @@
     catch(er){return fail(er);}
     f.reset();return req(NOBAPI,'PUT','/netops/devices/'+encodeURIComponent(NW.id)+'/credentials',cred).then(function(){cred=null;NW.step='hostkey';NW.msg=['ok','Saved, sealed - next: confirm the '+(T.access==='api'?'certificate':'host key')];return nobLoad(true);},fail);});
   // from Operations Command / a link: connections.html?onboard=<device>&step=<step> opens the assistant at that step
-  (function(){var q=new URLSearchParams(location.search),id=q.get('onboard');if(id&&/^[a-z0-9][a-z0-9-]{1,39}$/.test(id))setTimeout(function(){nobOpen({id:id,step:q.get('step')||null});},300);})();
+  // ?onboard=new&type=<type> (FortiGate Administration "+ Add firewalls", H3C Switch Manager "+ Add switches") opens the assistant at its first step for that type
+  (function(){var q=new URLSearchParams(location.search),id=q.get('onboard'),ty=q.get('type');
+    if(id==='new'){if(/^[a-z0-9][a-z0-9-]{1,30}$/.test(ty||''))setTimeout(function(){nobOpen({type:ty,step:'identity'});},300);return;}
+    if(id&&/^[a-z0-9][a-z0-9-]{1,39}$/.test(id))setTimeout(function(){nobOpen({id:id,step:q.get('step')||null});},300);})();
   // the SIEM's configured sites (GET /onboard/sources → sites): a log source must belong to one of them, so the site is a drop-down, never free text
   var SITES=[];
   function siteSel(){return {k:'site',label:'Site',type:'select',required:true,value:(SITES[0]||{}).id||'',options:SITES.map(function(t){return {v:t.id,l:t.name||t.id};}),hint:SITES.length?'the site this sender belongs to':'no site is configured on the SIEM yet - the platform administrator adds the organisation\'s sites (brand setting) first'};}
@@ -1236,12 +1239,14 @@
   // on 'Other firewalls & network devices'. connections_off 'fgdirect' leaves the standalone part out.
   (function(){var P={};CONN.forEach(function(c){if(c.id==='fmg'||c.id==='fgdirect'||c.id==='net')P[c.id]=c;});if(!P.fmg||!P.net)return;
     var fmg=P.fmg,dir=P.fgdirect,net=P.net,SRC={},cx=(window.ZYB_ORG||{}).connections_off||[];if(cx.indexOf('fgdirect')>=0)dir=null;
+    // connections_off 'fortimanager': the organisation has no FortiManager - its part leaves the card (standalone and LAN FortiGates stay)
+    var noFmg=cx.indexOf('fortimanager')>=0,pgf=function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};
     var netLoad=net.load,lanFgt=function(){return netLoad.call(net).then(function(L){return L.filter(function(r){return r.vendor==='fortigate';});});};
     net.load=function(){return netLoad.call(net).then(function(L){return L.filter(function(r){return r.vendor!=='fortigate'; /* FortiGates: the FortiGate card */});});};
     var WAY={fmg:'FortiManager',dir:'Standalone (DDNS)',net:'LAN (management IP)'};
     // the next form opens once the chooser has closed (as askAfter does)
     function afterClose(fn){var t0=Date.now();(function w(){if($('ov').style.display==='block'&&Date.now()-t0<120000){setTimeout(w,150);return;}Promise.resolve().then(fn).catch(function(er){toast(er.message);});})();}
-    var FG={ id:'fmg', icon:'shield-lock',tone:'red', name:'Fortinet FortiGate (FortiManager, standalone and LAN FortiGates)', group:'Network & firewalls', api:'/api/soc', detail:'fortigate-fleet.html', svc:'sentra-siem', fix:fmg.fix,
+    var FG={ id:'fmg', icon:'shield-lock',tone:'red', name:noFmg?'Fortinet FortiGate (standalone and LAN FortiGates)':'Fortinet FortiGate (FortiManager, standalone and LAN FortiGates)', group:'Network & firewalls', api:'/api/soc', detail:pgf('fortigate-fleet.html'), svc:'sentra-siem', fix:fmg.fix,
       addLabel:'Add FortiGate', addIcon:'plus',
       extras:[{act:'check',label:'Check connection',icon:'stethoscope',role:'admin',when:function(r){return r.src==='fmg';}},
         {act:'apikey',label:'Add API key',icon:'key',role:'admin',when:function(r){return (r.src==='dir'||r.src==='net')&&!r.api;}},
@@ -1250,7 +1255,7 @@
         {act:'syslog',label:'Syslog',icon:'file-text',role:'admin'},{act:'flows',label:'Flows',icon:'chart-dots-3',role:'admin'}],
       part:function(id){var s=SRC[id];if(!s)throw new Error('FortiGate '+id+' not found - reload the page');return s==='fmg'?fmg:s==='net'?net:dir;},
       // the three read side by side: one that does not answer shows as a row with the reason, the others still list
-      load:function(){var parts=[['fmg',fmg.load()],['net',lanFgt()]];if(dir)parts.splice(1,0,['dir',dir.load()]);
+      load:function(){var parts=noFmg?[['net',lanFgt()]]:[['fmg',fmg.load()],['net',lanFgt()]];if(dir)parts.splice(noFmg?0:1,0,['dir',dir.load()]);
         return Promise.all(parts.map(function(p){return p[1].then(function(L){return {src:p[0],L:L||[]};},function(e){return {src:p[0],e:e};});})).then(function(R){
           var ok=R.filter(function(x){return !x.e;});if(!ok.length)throw R[0].e;
           var rows=[];SRC={};R.forEach(function(x){
@@ -1258,10 +1263,10 @@
             x.L.forEach(function(r){if(SRC[r.id]){rows.push(Object.assign({},r,{src:'err',info:WAY[x.src]+' · '+(r.info||''),last:{at:Date.now(),errors:['the same name is also a '+WAY[SRC[r.id]]+' connection - rename one of them']},test:false,edit:false,del:false,extras:false}));return;}
               SRC[r.id]=x.src;r.src=x.src;r.info=WAY[x.src]+' · '+(r.info||'');rows.push(r);});});
           return rows;});},
-      add:function(){var opts=[{v:'fmg',l:'Through FortiManager - every FortiGate it manages, one read-only API admin'}];
+      add:function(){var opts=noFmg?[]:[{v:'fmg',l:'Through FortiManager - every FortiGate it manages, one read-only API admin'}];
         if(dir)opts.push({v:'dir',l:'Standalone - not in FortiManager, read by its DDNS name or public address'});
         opts.push({v:'net',l:'On the LAN - by its management IP (SNMP or the FortiOS API)'});
-        openForm('Add a FortiGate','How does the SIEM reach it? Every FortiGate lands in this one list and on the FortiGate Fleet page, whichever way it is connected.',[{k:'how',label:'Connection',type:'select',value:'fmg',options:opts}],function(v){
+        openForm('Add a FortiGate','How does the SIEM reach it? Every FortiGate lands in this one list and on the '+(pgf('fortigate-fleet.html')==='fortigate-fleet.html'?'FortiGate Fleet':'FortiGate Administration')+' page, whichever way it is connected.',[{k:'how',label:'Connection',type:'select',value:opts[0].v,options:opts}],function(v){
           afterClose(function(){return v.how==='fmg'?fmg.add():v.how==='dir'?dir.add():net.add('fortigate');});return 'Next: the '+WAY[v.how]+' details';},null,'Next');},
       edit:function(id){var p=this.part(id);return p===fmg?fmg.edit():p.edit(id);},
       test:function(id){var p=this.part(id);return p===fmg?fmg.test():p.test(id);},
@@ -1274,7 +1279,7 @@
   // ... and a connection the organisation does not use at all (brand setting: connections_off, e.g. a product it does not own)
   // ... and VMware / Nutanix when the organisation runs neither (both their pages switched off, e.g. a Hyper-V-only estate)
   (function(){var o=window.ZYB_ORG||{},off=o.pages_off||[];if(off.indexOf('vmware-servers')>=0&&off.indexOf('nutanix-vms')>=0)CONN=CONN.filter(function(c){return c.id!=='virt';});})();
-  (function(){var o=window.ZYB_ORG||{},off=o.pages_off||[],cx=o.connections_off||[];CONN=CONN.filter(function(c){return cx.indexOf(c.id)<0&&(!c.detail||off.indexOf(c.detail.replace(/\.html$/,''))<0);});})();
+  (function(){var o=window.ZYB_ORG||{},off=o.pages_off||[],cx=o.connections_off||[];var pf=function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};CONN=CONN.filter(function(c){if(c.detail)c.detail=pf(c.detail);return cx.indexOf(c.id)<0&&(!c.detail||off.indexOf(c.detail.replace(/\.html$/,''))<0);});})();
 
   // a platform record (backup, storage) as a row: the latest of its test and sync; stale after three missed collection intervals
   function platRow(p){var y=p.last_sync,ya=y?Date.parse(y.at):0,t=p.last_test,ta=t?Date.parse(t.at):0,every=(p.interval_min||60)*60000,stale=!!(y&&y.ok&&Date.now()-ya>3*every);

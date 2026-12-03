@@ -157,7 +157,9 @@ function createOpsWall(app, opts = {}) {
     const OFF = new Set(ZYB_ORG.pages_off || []), live = (x) => (x && x.state === 'live' ? x.data : null), cnt = (k) => m[k] || 0;
     const fw = live(g.fw), nac = live(g.nac), ndr = live(g.ndr), hv = live(g.hv), vo = live(g.voice), ac = live(g.aramco), ai = aiItems(g);
     const est = {
-      firewalls: OFF.has('fortigate-fleet') ? null : { id: 'firewalls', label: 'FortiGate fleet', link: 'fortigate-fleet.html', why: reason(g.fw),
+      // FortiGate Fleet off (no FortiManager): the same figures (the SIEM reads standalone and LAN FortiGates directly), opened on
+      // FortiGate Administration (brand pageFor); no panel only when neither page is on
+      firewalls: ZYB_ORG.pageFor('fortigate-fleet.html') === 'fortigate-fleet.html' && OFF.has('fortigate-fleet') ? null : { id: 'firewalls', label: OFF.has('fortigate-fleet') ? 'FortiGates' : 'FortiGate fleet', link: ZYB_ORG.pageFor('fortigate-fleet.html'), why: reason(g.fw),
         state: !fw ? 'not_connected' : m.fw_down ? 'bad' : m.fw_attention || m.links_down || unusual('firewalls') ? 'warn' : 'ok',
         figures: fw ? { devices: fw.kpis.devices, ok: fw.kpis.ok, watch: fw.kpis.watch, attention: fw.kpis.attention, down: fw.kpis.down, links_down: fw.kpis.links_down, out_of_sla: fw.kpis.links_out_of_sla, firmware_behind: fw.kpis.firmware_behind, tunnels: fw.kpis.tunnels, licences_due: fw.kpis.licences_due } : null,
         top: fw ? (fw.findings || []).slice(0, 8).map((x) => ({ severity: x.severity, title: x.device + ': ' + x.title })) : [] },

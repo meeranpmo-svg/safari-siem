@@ -91,14 +91,20 @@
     "pricing-adequacy",
     "rbc-assessment",
     "dr-studio",
-    "cost-optimisation"
+    "cost-optimisation",
+    "wireless",
+    "fortigate-fleet"
   ],
   "connections_off": [
     "cloudflare",
     "esg",
     "esglog",
-    "oracle"
+    "oracle",
+    "fortimanager"
   ],
+  "pages_alt": {
+    "wireless": "h3c-wireless"
+  },
   "framework_scope": {
     "nca": "Safari Company Limited only - the group companies are not under the NCA ECC",
     "pdpl": "Safari Company Limited and every group company whose personal data it processes"

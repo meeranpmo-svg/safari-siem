@@ -115,6 +115,10 @@ test('estate panels: SIEM modules through the link, IT modules here, AI work fro
   let v = (await e.req('GET', '/ops-wall', VW)).json;
   assert.ok(calls.length && calls.every((c) => c[0] === 'GET' && c[2] === 'analyst'), 'read-only, as the auditing role: ' + JSON.stringify(calls));
   assert.equal(v.panels.firewalls.state, 'bad'); assert.equal(v.panels.firewalls.figures.down, 1); assert.equal(v.panels.firewalls.top[0].title, 'FGT-SYN-07: offline');
+  // the organisation without FortiManager (brand pages_off fortigate-fleet): the same panel opens FortiGate Administration, never the off page
+  const BRAND = require('../engine/brand'), fleetOff = (BRAND.pages_off || []).includes('fortigate-fleet');
+  assert.equal(v.panels.firewalls.link, fleetOff ? 'fortigate-admin.html' : 'fortigate-fleet.html', 'the firewalls panel links to a page that is on');
+  assert.equal(BRAND.pageFor('fortigate-fleet.html', { pages_off: ['fortigate-fleet'] }), 'fortigate-admin.html'); assert.equal(BRAND.pageFor('fortigate-fleet.html', { pages_off: [] }), 'fortigate-fleet.html');
   assert.equal(v.panels.access.state, 'bad', 'a high NDR detection'); assert.equal(v.metrics.nac_risky, 1);
   assert.equal(v.panels.servers.state, 'ok'); assert.equal(v.panels.servers.hosts[0].mem, 50);
   assert.equal(v.panels.voice.state, 'not_connected', 'Call Manager not polled: not connected, not green'); assert.equal(v.metrics.phones_unreg, null);

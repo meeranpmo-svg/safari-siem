@@ -162,7 +162,7 @@ test('SIEM sources: H3C switches against the target per model with the plan, For
   const nt = it(v, 'siem:h3c:sw-old'); assert.equal(nt.status, 'not_measured', 'no target and no baseline: not measured'); assert.ok(nt.signals.some((s) => /no target release set for S5560X-30C/.test(s.text)));
   // FortiGates
   const hq = it(v, 'asset:a-fgt'); assert.equal(hq.status, 'behind'); assert.equal(hq.train, 'fortigate 7.2');
-  assert.ok(hq.signals.some((s) => s.source === 'FortiManager target' && /7\.2\.8 is behind the target 7\.2\.10/.test(s.text)));
+  assert.ok(hq.signals.some((s) => s.source === 'FortiOS target' && /7\.2\.8 is behind the target 7\.2\.10/.test(s.text)));
   assert.ok(hq.signals.some((s) => s.source === 'FortiGuard' && /7\.2\.11 is offered for the 7\.2 branch/.test(s.text)));
   assert.ok(hq.signals.some((s) => s.source === 'FortiGuard licence' && /antivirus expired 5 day/.test(s.text)));
   assert.ok(hq.signals.some((s) => /forticare expires in 20 day/.test(s.text) && s.state === null), 'a licence due soon is said, not counted as behind');

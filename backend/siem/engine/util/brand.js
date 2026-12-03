@@ -25,6 +25,9 @@ function check(b, from) {
   out.logo = out.logo || ''; out.sector = String(out.sector || 'general');
   out.frameworks = Array.isArray(out.frameworks) ? out.frameworks.map(String) : [];
   out.modules_off = Array.isArray(out.modules_off) ? out.modules_off.map(String) : []; out.pages_off = Array.isArray(out.pages_off) ? out.pages_off.map(String) : [];
+  // pages_alt: the page that does the job of a switched-off page ({ "wireless": "h3c-wireless" }); ids only, never a loop
+  const alt = out.pages_alt && typeof out.pages_alt === 'object' && !Array.isArray(out.pages_alt) ? out.pages_alt : {};
+  out.pages_alt = {}; for (const [k, v] of Object.entries(alt)) if (/^[a-z0-9-]+$/.test(k) && typeof v === 'string' && /^[a-z0-9-]+$/.test(v) && k !== v) out.pages_alt[k] = v;
   // the domain as a regular-expression fragment, for mail and host checks
   const rx = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   out.domain_re = rx(out.domain); out.portal_host_re = rx(out.portal_host); out.platform_addr_re = rx(out.platform_addr);
@@ -40,6 +43,16 @@ function load(env) {
   }
   throw new Error('brand: no brand file found (run tools/brand/apply-brand.js)');
 }
+// a link to a page: the page itself, or - when the organisation switched it off (pages_off) and another page does its job -
+// that page (built in: fortigate-fleet -> fortigate-admin, FortiGate Administration manages FortiGates without FortiManager;
+// the brand's pages_alt adds its own). The query / #anchor stay. An alternative that is itself off is not used. Pages: zybPageFor.
+const ALT_BUILT_IN = Object.freeze({ 'fortigate-fleet': 'fortigate-admin' });
+function pageFor(h, b) {
+  b = b || brand; const s = String(h == null ? '' : h), m = /^((?:[^?#]*\/)?)([a-z0-9-]+)\.html((?:[?#].*)?)$/.exec(s); if (!m) return s;
+  const off = new Set((b.pages_off || []).map((x) => String(x).replace(/\.html$/, ''))), alt = Object.assign({}, ALT_BUILT_IN, b.pages_alt || {});
+  let p = m[2], n = 0; while (off.has(p) && alt[p] && n++ < 4) p = alt[p];
+  return p === m[2] || off.has(p) ? s : m[1] + p + '.html' + m[3];
+}
 const brand = load();
-Object.defineProperty(brand, 'load', { value: load }); Object.defineProperty(brand, 'check', { value: check });
+Object.defineProperty(brand, 'load', { value: load }); Object.defineProperty(brand, 'pageFor', { value: (h, b) => pageFor(h, b) }); Object.defineProperty(brand, 'ALT_BUILT_IN', { value: ALT_BUILT_IN }); Object.defineProperty(brand, 'check', { value: check });
 module.exports = Object.freeze(brand);

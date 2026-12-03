@@ -180,6 +180,11 @@
   "pricing-adequacy",
   "rbc-assessment",
   "dr-studio",
-  "cost-optimisation"
- ]
+  "cost-optimisation",
+  "wireless",
+  "fortigate-fleet"
+ ],
+ "pages_alt": {
+  "wireless": "h3c-wireless"
+ }
 }

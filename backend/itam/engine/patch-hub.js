@@ -166,7 +166,7 @@ function createPatchHub(app, opts = {}) {
       desktop: 'connect ManageEngine Endpoint Central (IT Operations -> ManageEngine) so its patch state is read',
       network: ['H3C: a read-only SSH login per switch (Integration Hub -> H3C switches) and the target release per model (H3C Switch Manager -> Firmware)', on('cisco-update.html') ? 'Cisco: an SSH login for the AI Network Engineer and a target release (Cisco Update Manager)' : '', 'other vendors: record the firmware on the asset and set a baseline release below'].filter(Boolean).join('; '),
       wireless: 'add the H3C wireless controller in the Integration Hub (H3C wireless controllers) with a read-only SSH login and trust its SSH host key, then set the baseline release per controller / AP model below',
-      firewall: 'FortiGate: connect it to the SIEM (Integration Hub -> Fortinet FortiGate: through FortiManager, standalone with its pinned certificate, or on the LAN) and set the FortiOS target per model in FortiManager settings or a baseline / minimum per FortiOS train below (platform "fortigate 7.2"); other firewalls: record the firmware and set a baseline',
+      firewall: 'FortiGate: connect it to the SIEM (Integration Hub -> Fortinet FortiGate: through FortiManager, standalone with its pinned certificate, or on the LAN) and set the FortiOS target per model (FortiGate Administration -> Firmware targets; no FortiManager needed) or a baseline / minimum per FortiOS train below (platform "fortigate 7.2"); other firewalls: record the firmware and set a baseline',
       database: 'add a read-only database login in Asset Discovery -> Credentials so the version is read (Databases), and set a baseline release for its engine below',
     };
     return t[cls];
@@ -255,8 +255,8 @@ function createPatchHub(app, opts = {}) {
           add(null, 'FortiGate fleet', it.unmeasured_why, 0);
         } else {
           if (f.target) { it.vendor_target = true;
-            if (cmpVer(ver, f.target) < 0) { it.fix_version = f.target; add('behind', 'FortiManager target', 'FortiOS ' + ver + ' is behind the target ' + f.target + ' for ' + (f.model || 'its model'), 10); }
-            else add('current', 'FortiManager target', 'FortiOS ' + ver + ' meets the target ' + f.target + ' for ' + (f.model || 'its model'), 0); }
+            if (cmpVer(ver, f.target) < 0) { it.fix_version = f.target; add('behind', 'FortiOS target', 'FortiOS ' + ver + ' is behind the target ' + f.target + ' for ' + (f.model || 'its model'), 10); }
+            else add('current', 'FortiOS target', 'FortiOS ' + ver + ' meets the target ' + f.target + ' for ' + (f.model || 'its model'), 0); }
           if (f.offered_branch && cmpVer(ver, f.offered_branch) < 0) { it.fix_version = it.fix_version || f.offered_branch; add('behind', 'FortiGuard', 'FortiOS ' + f.offered_branch + ' is offered for the ' + trainOf(ver) + ' branch (runs ' + ver + ') - read its release notes for the fixed PSIRT advisories', 6); }
           else if (f.offered_branch) add('current', 'FortiGuard', 'runs the newest FortiOS FortiGuard offers on its ' + trainOf(ver) + ' branch', 0);
           if (f.error) add(null, 'FortiGate fleet', 'partly read: ' + f.error + (f.cert_error ? ' - Re-pin certificate' : ''), 0);
@@ -451,7 +451,7 @@ function createPatchHub(app, opts = {}) {
       ['falcon', 'CrowdStrike Falcon (sensor versions)', ['CrowdStrike Falcon'], 'connect CrowdStrike Falcon (Security -> CrowdStrike Falcon) - only a sensor N-2 or older is counted'],
       pageOn('cisco-update.html') ? ['cisco', 'Cisco Update Manager', ['Cisco Update Manager'], 'give the AI Network Engineer an SSH login and set a target release (Cisco Update Manager)'] : null,
       ['siem_switches', 'H3C Switch Manager (SIEM)', ['H3C Switch Manager'], 'a read-only SSH login per H3C switch (Integration Hub -> H3C switches) and the target release per model (H3C Switch Manager -> Firmware)'],
-      ['siem_fortigates', 'FortiGate fleet (SIEM)', ['FortiManager target', 'FortiGuard', 'FortiGate fleet', 'FortiGuard licence'], 'connect each FortiGate to the SIEM (Integration Hub -> Fortinet FortiGate) and set the FortiOS target per model (FortiManager settings) or a baseline per FortiOS train below'],
+      ['siem_fortigates', 'FortiGate fleet (SIEM)', ['FortiOS target', 'FortiGuard', 'FortiGate fleet', 'FortiGuard licence'], 'connect each FortiGate to the SIEM (Integration Hub -> Fortinet FortiGate) and set the FortiOS target per model (FortiGate Administration -> Firmware targets; no FortiManager needed) or a baseline per FortiOS train below'],
       ['siem_wireless', 'H3C Wireless (SIEM)', ['H3C Wireless'], connectText('wireless')], ['baseline', 'Administrator baselines', ['baseline'], 'set a baseline release (and minimum) per platform in the Policy below'],
       ['scanner', 'Vulnerability scanner', ['vulnerability scanner'], 'scan the server and network ranges (Vulnerability Management) - findings with a vendor fix are aged against the SLA'],
       ['eol', 'End of life (lifecycle rules)', ['end of life'], 'record the OS / firmware on each asset so the lifecycle rules can match it'], ['databases', 'Database inventory', ['database inventory'], connectText('database')]].filter(Boolean);

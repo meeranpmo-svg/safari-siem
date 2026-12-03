@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Server Availability</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-edr.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Server Availability</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-edr.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0B0C10;--panel:#13151B;--raise:#1A1D25;--border:#2E3440;--edge:#252933;--text:#ECEEF2;--title:#fff;--mute:#8C93A1;--accent:#D7262D;--ok:#3fb950;--bad:#f85149;--warn:#e3b341}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -183,7 +183,7 @@ form.fm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}form
     // a device-type row: servers, domain controllers and storage open this list (a count opens that status); network devices open their page
     var ty=e.target.closest('#hbt tr[data-type]');if(ty){var t=ty.getAttribute('data-type'),cl=e.target.closest('[data-st]'),stv=cl?cl.getAttribute('data-st'):'';
       if(TYPEL[t]){TYPE=t;$('fst').value=stv==='up'?'online':stv==='down'?'offline':stv==='unknown'?'unknown':'';$('ffl').value='';focusList();}
-      else{var pg={wlcs:'wireless.html',fc_switches:'storage.html',firewalls:'fortigate-fleet.html',switches:'network-estate.html',routers:'network-estate.html'}[t]||'network-engineer.html';location.href=pg;}return;}
+      else{var pg={wlcs:PGF('wireless.html'),fc_switches:'storage.html',firewalls:PGF('fortigate-fleet.html'),switches:'network-estate.html',routers:'network-estate.html'}[t]||'network-engineer.html';location.href=pg;}return;}
     var r=e.target.closest('tr[data-k]');if(r&&!e.target.closest('button')){var key=r.getAttribute('data-k');if(key[0]==='g'&&V._G){var g=V._G[+key.slice(1)];detail(g.members[0]);}else detail(key);}});
   document.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('tr[data-k],#hbt tr[data-type]')){e.preventDefault();e.target.click();}});
   function showTab(t){[].forEach.call(document.querySelectorAll('[data-tab]'),function(x){x.setAttribute('aria-selected',String(x.getAttribute('data-tab')===t));});[].forEach.call(document.querySelectorAll('[role=tabpanel]'),function(p){p.hidden=p.id!=='t-'+t;});}
