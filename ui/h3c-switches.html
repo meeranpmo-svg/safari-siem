@@ -1,10 +1,17 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Switch Manager</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Switch Manager</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-fleet.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- H3C Switch Manager over /api/soc/netops/h3c (engine/netops/h3c.js): every H3C / HPE Comware switch - the fleet by site with health,
      ports, CPU / memory / temperature, firmware and backup age; one switch's front panel with every port coloured by state, a port
      drawer (counters, optics, VLAN, neighbour, MACs), guided troubleshooting (port down, slow, errors, loop, find a device), and port
-     changes as change plans a second person approves (enable, shut down, bounce, description, access VLAN; uplinks refused). -->
+     changes as change plans a second person approves (enable, shut down, bounce, description, access VLAN; uplinks refused).
+     The ONE place for the switches: the fleet overview at the top (every switch worst first - reachable, the read (partly / failed /
+     interrupted shown calm), CPU, memory, temperature, power / fans, IRF, ports, release against the target, STP topology changes,
+     last configuration backup, where it syncs (the onboarding assistant), open plans; filters by site, role and state),
+     "+ Add switches" and Bulk add (the onboarding assistant; each login entered per switch there), and Maintain per switch:
+     back up now (a read), firmware plan (four-eyes), syslog / sFlow commands, Sync now, Test (display version only). -->
 <style>
+.ovt td,.ovt th{white-space:nowrap;font-size:12px;padding:5px 6px}.ovt td.w{white-space:normal;min-width:140px}.ovt .acts button{font-size:11px;padding:2px 7px;margin:1px 2px 1px 0}
+#ovc h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#ovc h2 .sp{flex:1}.bulkres li{margin:3px 0}
 .fwp{border:1px solid rgba(127,140,160,.25);border-radius:8px;padding:8px 10px;margin:6px 0}.fwp pre{white-space:pre-wrap;margin:2px 0 6px;padding:6px;border-radius:6px;background:rgba(127,140,160,.1)}
 pre.cfg{white-space:pre;overflow-x:auto;background:rgba(127,140,160,.1);border-radius:8px;padding:10px;font-size:12px;margin:4px 0 12px}#cwpick button.on{outline:2px solid rgba(88,166,255,.7)}
 .g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:0 0 12px}.g2 .card,.g3 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
@@ -47,6 +54,11 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
 <div id="err"></div>
 
 <div id="fleet" hidden>
+ <section class="card" id="ovc" hidden><h2>Fleet overview <span class="c" id="ovn"></span><span class="sp"></span><a class="btn" id="addsw" hidden>+ Add switches</a><button type="button" id="bulkb" hidden>Bulk add</button></h2>
+  <div id="bulk" hidden></div>
+  <div class="flt"><input id="ovq" placeholder="Search name, IP, model, release" aria-label="Search the switches"><select id="ovs" aria-label="Site"><option value="">All sites</option></select><select id="ovr" aria-label="Role"><option value="">All roles</option></select>
+   <select id="ovf" aria-label="State"><option value="">Any state</option><option value="down">Not reachable</option><option value="read">Read failing / not read</option><option value="partly">Partly read / interrupted</option><option value="hw">Power / fans / temperature</option><option value="fw">Release behind the target</option><option value="backup">No recent backup</option><option value="sync">Not syncing everywhere</option><option value="plans">Plans open</option></select><span class="sm mut" id="ovcnt"></span></div>
+  <div class="tw" id="ov"></div><p class="sm mut">Changes stay four-eyes: port and VLAN changes are cw-* plans (open the switch), upgrades are firmware plans. Unsaved configuration (current against saved) is not read by the platform yet - check "display current-configuration diff" on the switch before a change window.</p></section>
  <div class="g2">
   <section class="card"><div class="hero"><div id="gauge"></div><div style="flex:1;min-width:260px"><div class="k" id="kp" style="margin:0"></div></div></div></section>
   <section class="card"><h2>What the AI noticed <span class="c">click to filter</span></h2><ul class="ins" id="ins"></ul></section>
@@ -421,7 +433,55 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
       req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwdone')) + '/done', { note: nt }).then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); return; }
     if (t.hasAttribute('data-fwchk')) { t.disabled = true; req('POST', '/netops/h3c/firmware/plans/' + encodeURIComponent(t.getAttribute('data-fwchk')) + '/verify').then(function (p) { flash(p.id + ': ' + p.status + (p.read_errors && p.read_errors.length ? ' - not read: ' + p.read_errors.join('; ') : '')); loadFw(); }, function (er) { t.disabled = false; say(er); }); }
   });
-  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawFleet(); drawFgt(); drawWl(); if (fresh('fw') && FW) drawFw(); else loadFw(); loadUc(); loadBw(); loadDp(); }, function (e) {
+  /* ---------- the fleet overview (engine h3c.js switchOverview) + where each switch syncs (the onboarding assistant, net-onboard.js),
+     Add / Bulk add (vendor/zyb-fleet.js, the same form as FortiGate Administration) and Maintain per switch ---------- */
+  var NOB = null, NOBM = { ok: '✓', stale: '•', failing: '✗', interrupted: '⏸', 'not read': '○', off: '–' };
+  function loadNob() { return req('GET', '/netops/net-onboard').then(function (j) { NOB = {}; (j.devices || []).forEach(function (d) { NOB[d.id] = d; }); drawOv(); }, function () { NOB = {}; drawOv(); /* the assistant is not answering: the column says so */ }); }
+  function syncOf(id) { var d = NOB && NOB[id]; return d ? d.areas || [] : null; }
+  function ovMatch(r) { var q = ($('ovq').value || '').toLowerCase(), f = $('ovf').value, A = syncOf(r.id);
+    if ($('ovs').value && r.site !== $('ovs').value) return false; if ($('ovr').value && r.role !== $('ovr').value) return false;
+    if (q && (r.name + ' ' + r.ip + ' ' + r.model + ' ' + (r.firmware.release || '')).toLowerCase().indexOf(q) < 0) return false;
+    return !f || (f === 'down' ? r.state === 'down' : f === 'read' ? ['failed', 'not read', 'no login'].indexOf(r.read) >= 0 : f === 'partly' ? r.read === 'partly' || r.read === 'interrupted' : f === 'hw' ? r.psu_bad || r.fan_bad || (r.temp != null && r.temp >= 60)
+      : f === 'fw' ? r.firmware.state === 'behind' : f === 'backup' ? r.backup.state !== 'ok' : f === 'sync' ? !!(A && A.some(function (a) { return !a.optional && a.state !== 'ok'; })) : f === 'plans' ? r.plans_open.length : true); }
+  function sel(id, list, all) { var el = $(id), cur = el.value; el.innerHTML = '<option value="">' + esc(all) + '</option>' + list.map(function (x) { return '<option' + (x === cur ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join(''); }
+  function drawOv() {
+    var O = F && F.overview; if (!O) { $('ovc').hidden = true; return; } $('ovc').hidden = false;
+    $('addsw').hidden = $('bulkb').hidden = !can('admin'); $('addsw').href = window.zybFleet ? window.zybFleet.addLink('h3c-switch') : 'connections.html';
+    if ($('ovs').options.length <= 1) sel('ovs', O.sites || [], 'All sites'); if ($('ovr').options.length <= 1) sel('ovr', O.roles || [], 'All roles');
+    var K = O.kpis || {}, L = (O.rows || []).filter(ovMatch), pc = function (v, hi, u) { return v == null ? '<span class="mut">not read</span>' : '<b style="color:' + (v >= hi ? '#ff7b72' : 'inherit') + '">' + esc(v) + esc(u || '%') + '</b>'; };
+    $('ovn').textContent = (K.switches || 0) + ' switch(es)' + (K.down ? ' · ' + K.down + ' not reachable' : '') + (K.interrupted ? ' · ' + K.interrupted + ' read interrupted by a restart' : '');
+    $('ovcnt').textContent = L.length + ' of ' + (O.rows || []).length + ' shown · worst first';
+    var RD = { ok: ['ok', 'ok'], partly: ['partly read', 'medium'], interrupted: ['interrupted - read again shortly', 'low'], failed: ['read fails', 'high'], 'not read': ['not read yet', 'low'], 'no login': ['no login / host key', 'medium'] };
+    $('ov').innerHTML = table(['Switch', 'State', 'CPU · memory · temp', 'Power / fans', 'IRF', 'Ports', 'Release', 'STP changes', 'Last backup', 'Where it syncs', 'Plans', 'Maintain'], L.map(function (r) {
+      var rd = RD[r.read] || [r.read, 'low'], A = syncOf(r.id), k = esc(r.id);
+      var st = (r.state === 'down' ? '<span class="pill down">not reachable</span>' : r.state === 'up' ? '<span class="pill ok">up</span>' : '<span class="pill low">unknown</span>') + ' <span class="pill ' + esc(rd[1]) + '" title="' + esc(r.read_note || '') + '">' + esc(rd[0]) + '</span>' + (r.read_at ? '<div class="sm mut">read ' + esc(ago(r.read_at)) + '</div>' : '');
+      var hw = r.psu_bad || r.fan_bad ? '<span class="pill high">' + esc((r.psu_bad ? r.psu_bad + ' PSU ' : '') + (r.fan_bad ? r.fan_bad + ' fan ' : '') + 'failed') + '</span>' : '<span class="mut">ok / not read</span>';
+      var irf = r.irf ? esc(r.irf.members) + ' member(s)' + (r.irf.lost ? ' <span class="pill critical">member lost</span>' : '') : '<span class="mut">not read</span>';
+      var pt = r.ports ? esc(r.ports.up) + ' / ' + esc(r.ports.total) + ' up' + (r.ports.err ? ' · <b style="color:#ff7b72">' + esc(r.ports.err) + ' errors</b>' : '') : '<span class="mut">not read</span>';
+      var fw = r.firmware.release ? esc(r.firmware.release) + ' ' + (r.firmware.state === 'behind' ? '<span class="pill medium">behind ' + esc(r.firmware.target) + '</span>' : r.firmware.state === 'on target' ? '<span class="pill ok">on target</span>' : '<span class="pill low">no target</span>') : '<span class="mut">not read</span>';
+      var bk = '<span class="pill ' + (r.backup.state === 'ok' ? 'ok' : r.backup.state === 'failing' ? 'high' : 'medium') + '">' + esc(r.backup.state) + '</span>' + (r.backup.at ? ' <span class="sm mut">' + esc(ago(r.backup.at)) + '</span>' : '');
+      var sy = !NOB ? '<span class="mut">…</span>' : !A ? '<span class="sm mut">not in the assistant</span>' : A.map(function (a) { return '<span class="sm" title="' + esc(a.label + ': ' + (a.detail || a.state)) + '">' + esc(a.label) + ' ' + esc(NOBM[a.state] || '?') + '</span>'; }).join(' ');
+      var pl = r.plans_open.length ? r.plans_open.map(function (x) { return '<span class="pill ' + esc(x.status) + '" title="' + esc(x.title || '') + '">' + esc(x.id) + '</span>'; }).join('') : '<span class="mut">–</span>';
+      var act = '';
+      if (can('operator')) act += '<button type="button" data-mbk="' + k + '">Back up now</button><button type="button" data-mfw="' + k + '">Firmware plan</button><button type="button" data-mset="' + k + '">Syslog / sFlow</button>'
+        + (A ? '<button type="button" data-msync="' + k + '">Sync now</button>' : '') + '<button type="button" data-mtest="' + k + '">Test</button>';
+      return '<tr><td><button type="button" class="sm" data-sw="' + k + '" style="font-weight:600">' + esc(r.name) + '</button><div class="sm mut">' + esc([r.site, r.role, r.model, r.ip].filter(Boolean).join(' · ')) + '</div></td><td class="w">' + st + '</td>'
+        + '<td>' + pc(r.cpu, 85) + ' · ' + pc(r.mem, 90) + ' · ' + pc(r.temp, 60, ' °C') + '</td><td>' + hw + '</td><td>' + irf + '</td><td>' + pt + '</td><td>' + fw + '</td><td>' + (r.stp_tc == null ? '<span class="mut">not read</span>' : esc(r.stp_tc)) + '</td><td>' + bk + '</td><td class="w">' + sy + '</td><td>' + pl + '</td><td class="acts">' + act + '</td></tr>'; }),
+      (O.rows || []).length ? 'No switch matches the filter.' : 'No H3C switch yet - an administrator adds them with "+ Add switches" or Bulk add.').replace('<table>', '<table class="ovt">');
+  }
+  function maintain(t) {
+    var id = t.getAttribute('data-mbk') || t.getAttribute('data-mfw') || t.getAttribute('data-mset') || t.getAttribute('data-msync') || t.getAttribute('data-mtest'), enc = encodeURIComponent(id), done = function () { t.disabled = false; };
+    if (t.hasAttribute('data-mbk')) { t.disabled = true; return req('POST', '/netops/h3c/switches/' + enc + '/backup').then(function () { flash(id + ': configuration read and kept (secrets removed).'); return loadFleet(); }).then(done, function (e) { done(); say(e); }); }
+    if (t.hasAttribute('data-mtest')) { t.disabled = true; return req('POST', '/netops/h3c/switches/' + enc + '/test').then(function (r) { flash(id + ': test passed - ' + [r.model, r.version].filter(Boolean).join(' ') + ' (display version, ' + r.ms + ' ms)'); }).then(done, function (e) { done(); say(e); }); }
+    if (t.hasAttribute('data-msync')) { t.disabled = true; return req('POST', '/netops/net-onboard/devices/' + enc + '/sync').then(function (r) { flash(id + ': ' + (r.note || 'syncing every area in the background')); setTimeout(loadNob, 3000); }).then(done, function (e) { done(); say(e); }); }
+    if (t.hasAttribute('data-mset')) return openSwitch(id).then(function () { if (!S) return; TAB = 'setup'; tab(); $('tabs').scrollIntoView({ block: 'nearest' }); });
+    if (t.hasAttribute('data-mfw')) { FSEL = {}; FSEL[id] = 1; return (FW ? Promise.resolve() : loadFw()).then(function () { drawFw(); fwForm(); $('fwc').scrollIntoView({ block: 'start' }); }); }
+  }
+  ['ovq'].forEach(function (i) { $(i).addEventListener('input', drawOv); }); ['ovs', 'ovr', 'ovf'].forEach(function (i) { $(i).addEventListener('change', drawOv); });
+  $('bulkb').addEventListener('click', function () { var b = $('bulk'); b.hidden = !b.hidden; if (!b.hidden && !$('bulk-t') && window.zybFleet)
+    window.zybFleet.bulk(b, { url: '/netops/net-onboard/bulk', type: 'h3c-switch', req: req, what: 'switch', fields: ['name', 'ip', 'site', 'role'], roles: ['core', 'distribution', 'access', 'router', 'branch-router'], example: 'SW-FLOOR1-01, 10.40.1.2, Head Office, access\nSW-CORE-02, 10.40.0.2, Data Centre, core', say: say, flash: flash, onDone: function () { loadNob(); } }); });
+  document.addEventListener('click', function (e) { var t = e.target && e.target.closest && e.target.closest('[data-mbk],[data-mfw],[data-mset],[data-msync],[data-mtest]'); if (t) maintain(t); });
+  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawOv(); loadNob(); drawFleet(); drawFgt(); drawWl(); if (fresh('fw') && FW) drawFw(); else loadFw(); loadUc(); loadBw(); loadDp(); }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The H3C Switch Manager is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function openSwitch(id, keep) { return req('GET', '/netops/h3c/switches/' + encodeURIComponent(id)).then(function (j) { S = j; if (!keep) { TAB = 'ports'; PORT = null; $('drawer').hidden = true; $('tsr').innerHTML = 'Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.'; $('ans').innerHTML = ''; }
     $('fleet').hidden = true; $('sw').hidden = false; $('back').hidden = false; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); drawSwitch(); if (keep && PORT && !$('drawer').hidden) drawer(PORT); }, say); }

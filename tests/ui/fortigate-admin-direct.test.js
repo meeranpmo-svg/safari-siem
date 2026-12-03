@@ -49,12 +49,12 @@ const NEWFP = Array.from({ length: 32 }, () => 'CD').join(':');
     // + Add firewalls → the onboarding assistant for a FortiGate
     ok(await p.isVisible('#addfw') && (await p.getAttribute('#addfw', 'href')) === 'connections.html?onboard=new&type=fortigate#netonboard', '+ Add firewalls opens the assistant');
     // Bulk add: a bad line refuses the list (line and field named), then two are added with the assistant link each
-    await p.click('#bulkb'); await p.fill('#bkt', 'FGT-SITE-A, 10.30.0.1, Site A\nFGT-SITE-B, not-an-ip'); await p.click('#bkgo');
+    await p.click('#bulkb'); await p.fill('#bulk-t', 'FGT-SITE-A, 10.30.0.1, Site A\nFGT-SITE-B, not-an-ip'); await p.click('#bulk-go');
     ok(await flash(p, /devices\[1\]\.ip/), 'bulk add: the bad line and field named');
     ok(!W.N.inventory.get('fgt-site-a'), 'nothing added while a line is wrong');
-    await p.fill('#bkt', 'FGT-SITE-A, 10.30.0.1, Site A\nFGT-SITE-B 10.31.0.1'); await p.click('#bkgo');
+    await p.fill('#bulk-t', 'FGT-SITE-A, 10.30.0.1, Site A\nFGT-SITE-B 10.31.0.1'); await p.click('#bulk-go');
     ok(await flash(p, /2 FortiGate\(s\) added/), 'bulk add: added');
-    const links = await p.$$eval('#bkr a', (L) => L.map((a) => a.getAttribute('href')));
+    const links = await p.$$eval('#bulk-res a', (L) => L.map((a) => a.getAttribute('href')));
     ok(links.join() === 'connections.html?onboard=fgt-site-a&step=reach#netonboard,connections.html?onboard=fgt-site-b&step=reach#netonboard' && W.N.inventory.get('fgt-site-a').site === 'Site A', 'each in the assistant: ' + links.join());
     ok(W.api.audits.some((a) => a.action === 'netops.fortigate_admin.bulk_add'), 'bulk add audited');
     // Firmware targets (admin) → the overview shows FortiOS behind

@@ -86,7 +86,10 @@ function checks(store, now) {
 
 // ---- the roles and their steps. page = where the work is done; check = the measurement (absent = "confirm on the page")
 function roles(C) {
-  const S = (id, cadence, title, page, how, check) => ({ id, cadence, title, page, how, check: check || null });
+  // a step's page as the organisation has it: a page it switched off goes to the page doing its job (brand pageFor, e.g. an H3C
+  // estate's Cisco pages -> H3C Switch Manager); a list = the first one switched on
+  const BR = require('./brand'), OFFP = new Set(BR.pages_off || []), pg = (p) => (Array.isArray(p) ? p.find((x) => !OFFP.has(x.replace(/\.html.*$/, ''))) || p[0] : BR.pageFor(p));
+  const S = (id, cadence, title, page, how, check) => ({ id, cadence, title, page: pg(page), how, check: check || null });
   return {
     grc: { name: 'GRC Consultant', page: 'ai-grc-consultant.html', steps: [
       S('actions', 'daily', 'Chase overdue remediation actions', 'grc-workspace.html', 'Every overdue action has an owner and a new date, or is escalated.', C.grc('actions')),
@@ -124,7 +127,7 @@ function roles(C) {
       S('seen', 'daily', 'Network devices reporting', 'network-dashboard.html', 'Every switch, router, firewall and access point seen today.', C.notSeen(C.isNet, 'network devices', 1)),
       S('down', 'daily', 'Devices down and WAN links', 'network-engineer.html', 'Read the AI Network Engineer: devices not answering, WAN circuits degraded or filling up.'),
       S('changes', 'daily', 'Configuration changes', 'ncm.html', 'Every config change matches an approved change; unexplained drift is investigated.'),
-      S('firewall', 'weekly', 'Firewall rules and VPN', 'cisco-network.html', 'Review rule changes, unused rules and VPN tunnels.'),
+      S('firewall', 'weekly', 'Firewall rules and VPN', ['cisco-network.html', 'fortigate-admin.html'], 'Review rule changes, unused rules and VPN tunnels.'),
       S('eol', 'monthly', 'Firmware and end of life', 'cisco-update.html', 'Plan firmware updates; replace devices past end of life.', C.eol(C.isNet, 'network devices')),
       S('warranty', 'monthly', 'Support contracts (SmartNet / FortiCare)', 'support-contracts.html', 'Renew support for every production device.', C.warranty(C.isNet, 'network devices'))] },
     security: { name: 'Security Engineer', page: 'security-center.html', steps: [

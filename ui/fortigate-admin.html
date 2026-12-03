@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FortiGate Administration</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FortiGate Administration</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-fleet.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- FortiGate Administration over /api/soc/netops/fortigate-admin (engine/netops/fgt-admin.js) and the FortiManager change plans
      (/api/soc/fortimanager/changes, engine/netops/fmg.js): every FortiGate with health, audit score, rule base and next steps; one
@@ -469,18 +469,9 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
       return req('POST', '/netops/devices/' + encodeURIComponent(inv) + '/tls/peek', { port: port }).then(function (c) { if (!ask(c)) return null;
         return req('PUT', '/netops/devices/' + encodeURIComponent(inv) + '/credentials', { api: { fingerprint256: c.fingerprint256 } }).then(function () { flash(r.name + ': new certificate pinned - reading it again.'); return req('POST', '/netops/devices/' + encodeURIComponent(inv) + '/poll').catch(function () { return null; /* the next poll reads it */ }); }).then(loadFleet); }); }).then(done, function (e) { done(); say(e); });
   }
-  // Bulk add (administrators): one FortiGate per line - name, management IP, site (optional). No key here: each FortiGate's API key
-  // is entered on its own in the assistant. The engine checks every line before adding any.
-  function drawBulk() { $('bulk').innerHTML = '<div class="form" style="margin:6px 0 10px"><label style="grid-column:1/-1">One FortiGate per line: name, management IP, site (optional) - no keys or passwords<textarea id="bkt" placeholder="FGT-SITE-01, 10.30.0.1, Site 1&#10;FGT-SITE-02, 10.31.0.1"></textarea></label>'
-    + '<label>Site for lines without one<input id="bks" maxlength="60"></label><label><span><input type="checkbox" id="bkp"> a management IP outside the private ranges is intended</span></label><button type="button" class="pri" id="bkgo">Add and start the assistant</button></div><div id="bkr"></div>'; }
-  function parseBulk(txt) { return String(txt || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean).map(function (l) { var p = l.indexOf(',') >= 0 || l.indexOf('\t') >= 0 ? l.split(/\s*[,\t]\s*/) : l.split(/\s+/); var o = { name: p[0] || '', ip: p[1] || '' }; var site = p.slice(2).join(l.indexOf(',') >= 0 ? ', ' : ' ').trim(); if (site) o.site = site; return o; }); }
-  function bulkGo() {
-    var devs = parseBulk($('bkt').value); if (!devs.length) { say(new Error('Bulk add: one FortiGate per line - name, management IP')); return; }
-    var b = { devices: devs, confirm_public: $('bkp').checked }; if ($('bks').value.trim()) b.site = $('bks').value.trim(); $('bkgo').disabled = true;
-    req('POST', '/netops/fortigate-admin/bulk-add', b).then(function (r) { $('bkt').value = '';
-      $('bkr').innerHTML = '<p class="sm">' + esc(r.note || '') + '</p><ul class="sm bulkres">' + (r.added || []).map(function (x) { return '<li><b>' + esc(x.name) + '</b> ' + esc(x.ip) + (x.site ? ' · ' + esc(x.site) : '') + ' - <a href="' + esc(/^connections\.html\?/.test(x.link) ? x.link : 'connections.html') + '">continue in the assistant →</a></li>'; }).join('') + '</ul>';
-      flash((r.added || []).length + ' FortiGate(s) added - continue each in the assistant (its API key is entered there).'); $('bkgo').disabled = false; }, function (e) { $('bkgo').disabled = false; say(e); });
-  }
+  // Bulk add (administrators): one FortiGate per line - name, management IP, site; no key here (vendor/zyb-fleet.js, the same form
+  // as H3C Switch Manager and H3C Wireless); the engine checks every line before adding any
+  function drawBulk() { window.zybFleet.bulk($('bulk'), { url: '/netops/fortigate-admin/bulk-add', req: req, what: 'FortiGate', example: 'FGT-SITE-01, 10.30.0.1, Site 1\nFGT-SITE-02, 10.31.0.1', say: say, flash: flash }); }
   // Firmware targets per model (administrators set them; everyone sees them): the target FortiOS for each model in the fleet - no
   // FortiManager needed; it drives "FortiOS behind" here, in Network Estate and in Unified Patch Management
   function drawTgt() {
@@ -497,10 +488,10 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
     req('PUT', '/netops/fortigate-admin/firmware-targets', { targets: keep.concat(out) }).then(function () { flash('Firmware targets saved.'); return loadFleet().then(function () { if (!$('tgt').hidden) drawTgt(); }); }, say);
   }
   $('ovq').addEventListener('input', drawOv); $('ovf').addEventListener('change', drawOv); $('ovv').addEventListener('change', drawOv);
-  $('bulkb').addEventListener('click', function () { var b = $('bulk'); b.hidden = !b.hidden; if (!b.hidden && !$('bkt')) drawBulk(); });
+  $('bulkb').addEventListener('click', function () { var b = $('bulk'); b.hidden = !b.hidden; if (!b.hidden && !$('bulk-t')) drawBulk(); });
   $('tgtb').addEventListener('click', function () { var b = $('tgt'); b.hidden = !b.hidden; if (!b.hidden) drawTgt(); });
-  document.addEventListener('click', function (e) { var t = e.target && e.target.closest && e.target.closest('[data-mbk],[data-mfw],[data-mlic],[data-mpin],#bkgo,#tgtsave'); if (!t) return;
-    if (t.id === 'bkgo') return bulkGo(); if (t.id === 'tgtsave') return tgtSave(); maintain(t); });
+  document.addEventListener('click', function (e) { var t = e.target && e.target.closest && e.target.closest('[data-mbk],[data-mfw],[data-mlic],[data-mpin],#tgtsave'); if (!t) return;
+    if (t.id === 'tgtsave') return tgtSave(); maintain(t); });
   function loadFleet() { if (!ACL) loadAcl(); return req('GET', '/netops/fortigate-admin').then(function (j) { V = j; ME.role = j.role || ME.role; $('fleet').hidden = false; $('dev').hidden = true; $('back').hidden = true; $('h1').textContent = 'FortiGate Administration'; $('sub').textContent = FMG() ? 'Every FortiGate - through FortiManager, standalone or on the LAN: health, firmware, licences, rule base, audit and what to do next - each change approved by a second person' : 'Every FortiGate, managed here directly (no FortiManager): health, firmware, licences, rule base, audit and what to do next - each change approved by a second person';
     $('pollb').hidden = $('auditb').hidden = !can('operator'); if (!FMG() && !((V.status || {}).standalone)) $('pollb').hidden = true; /* LAN FortiGates only: the network poller reads them */ $('askc').hidden = !can('operator'); $('aiview').hidden = can('operator'); $('aist').textContent = j.ai && j.ai.enabled ? 'Reads the FortiGates and the audit; a change is only ever a plan a second person approves.' : 'AI not available: ' + ((j.ai && j.ai.reason) || '');
     $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawOv(); drawFleet(); aiWork(); loadDp(); loadWl(); loadCerts(); },

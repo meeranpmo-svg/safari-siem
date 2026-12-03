@@ -446,34 +446,14 @@ function register(api, deps) {
     audit(ctx, 'netops.fortigate_admin.firmware_targets', 'fortios-targets', { targets: b.targets, before });
     return { targets: parseTargets(b.targets), list: b.targets };
   }));
-  // bulk add: several FortiGates by name and management IP (and site) - each becomes an inventory entry with the onboarding
-  // assistant started at its first step (netops/net-onboard.js start: the same checks - no duplicate name or IP, a public IP only
-  // when confirmed). NO credential is accepted here: each FortiGate's API key is entered on its own in the assistant (step 4).
-  // Everything is checked before anything is added: one bad line refuses the whole list, naming the line and the field.
-  const CRED = /key|token|pass|secret|cred|community|psk/i;
+  // bulk add: several FortiGates by name and management IP (and site) - net-onboard.js bulk(): every line checked before anything is
+  // added, NO credential accepted (each API key is entered on its own in the assistant), the assistant started for each
   api.route('POST', `${P}/netops/fortigate-admin/bulk-add`, wrap(deps, 'admin', async (ctx) => {
-    const b = body(ctx.body).list('devices', { required: true, max: 50 }).str('site', { max: 60 }).bool('confirm_public', { def: false }).done();
-    const NB = deps.netOnboard; if (!NB || typeof NB.start !== 'function') throw new HttpError(503, 'The network device onboarding assistant is not on this SIEM - run the platform update');
-    const rows = b.devices.map((x, i) => {
-      if (!x || typeof x !== 'object' || Array.isArray(x)) throw new HttpError(400, `devices[${i}] must be an object {name, ip, site?}`);
-      for (const k of Object.keys(x)) {
-        if (CRED.test(k)) throw new HttpError(400, `devices[${i}].${String(k).slice(0, 30)}: no credentials in a bulk add - each FortiGate's API key is entered on its own in the assistant`);
-        if (!['name', 'ip', 'site'].includes(k)) throw new HttpError(400, `devices[${i}].${String(k).slice(0, 30)} is not a field (name, ip, site)`);
-      }
-      for (const k of ['name', 'ip', 'site']) if (x[k] != null && typeof x[k] !== 'string') throw new HttpError(400, `devices[${i}].${k} must be text`);
-      return { type: 'fortigate', name: String(x.name || '').trim(), ip: String(x.ip || '').trim(), site: String(x.site || b.site || '').trim() || undefined, confirm_public: b.confirm_public };
-    });
-    const ips = new Set(), names = new Set();
-    rows.forEach((r, i) => {
-      try { NB.validateIdentity(r); } catch (e) { throw new HttpError(typeof e.code === 'number' ? e.code : 400, `devices[${i}].` + String(e.message || 'invalid')); }
-      if (ips.has(r.ip)) throw new HttpError(400, `devices[${i}].ip: ${r.ip} is listed twice`); ips.add(r.ip);
-      const n = r.name.toLowerCase(); if (names.has(n)) throw new HttpError(400, `devices[${i}].name: ${r.name} is listed twice`); names.add(n);
-    });
-    const added = [];
-    for (const r of rows) { const d = await NB.start(r, { user: ctx.user }); added.push({ id: d.id, name: d.name, ip: d.ip, site: d.site, link: 'connections.html?onboard=' + encodeURIComponent(d.id) + '&step=reach#netonboard' }); }
-    audit(ctx, 'netops.fortigate_admin.bulk_add', 'fortigates', { count: added.length, devices: added.map((d) => d.name + ' ' + d.ip) });
-    log.info('fortigate admin: FortiGates added for onboarding', { count: added.length });
-    return { added, note: 'Each FortiGate is in the inventory with its assistant started. Next, per FortiGate: reachability, the read-only API admin on the FortiGate, its API key (entered there, sealed), the certificate, the first read.' };
+    const NB = deps.netOnboard; if (!NB || typeof NB.bulk !== 'function') throw new HttpError(503, 'The network device onboarding assistant is not on this SIEM - run the platform update');
+    const r = await NB.bulk(Object.assign({}, ctx.body && typeof ctx.body === 'object' ? ctx.body : {}, { type: 'fortigate' }), { user: ctx.user });   // the same checks as every bulk add (net-onboard.js)
+    audit(ctx, 'netops.fortigate_admin.bulk_add', 'fortigates', { count: r.added.length, devices: r.added.map((d) => d.name + ' ' + d.ip) });
+    log.info('fortigate admin: FortiGates added for onboarding', { count: r.added.length });
+    return { added: r.added, note: 'Each FortiGate is in the inventory with its assistant started. Next, per FortiGate: reachability, the read-only API admin on the FortiGate, its API key (entered there, sealed), the certificate, the first read.' };
   }));
   api.route('POST', `${P}/netops/fortigate-admin/ask`, wrap(deps, 'operator', async (ctx) => {
     const b = body(ctx.body).str('question', { required: true, min: 3, max: 4000 }).done();

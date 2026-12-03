@@ -35,6 +35,8 @@
  *   GET  {P}/netops/net-onboard/devices/:id/commands     operator  the device-side commands (account, syslog, sFlow) - no secret
  *   GET  {P}/netops/net-onboard/devices/:id/why          analyst   the troubleshooter
  *   POST {P}/netops/net-onboard/start                    admin     {type, name, ip, site, role, confirm_public}       audited
+ *   POST {P}/netops/net-onboard/bulk                     admin     {type, devices[{name, ip, site?, role?}], site?, role?, confirm_public?}
+ *                                                                  several of one type, all checked first, no credential    audited
  *   POST {P}/netops/net-onboard/devices/:id/reach        operator  TCP reachability                                   audited
  *   POST {P}/netops/net-onboard/devices/:id/step         admin     {step: account|logs, state: done|skipped|reset}     audited
  *   POST {P}/netops/net-onboard/devices/:id/login-test   operator  one short read-only command                        audited
@@ -174,6 +176,31 @@ function createNetOnboard(deps) {
     if (sameName) throw bad('name: "' + name + '" is already used (' + sameName.ip + ') - give this device another name');
     if (!isPrivate(b.ip) && !b.confirm_public) throw bad('confirm_public: ' + b.ip + ' is not a private (RFC 1918) address - a management IP on the internet is unusual; confirm it is right');
     return { type: b.type, T, id, name, ip: b.ip, site: (b.site || '').trim(), role, public_ip: !isPrivate(b.ip) };
+  }
+  /* ---- bulk add (FortiGate Administration, H3C Switch Manager): several devices of ONE type by name, management IP, site and role.
+   * Every line is checked (the same identity checks as one device, no name or IP twice in the list) before anything is added; a
+   * credential is never accepted here - each device's login / API key is entered on its own in the assistant (step 4, sealed). */
+  const CRED = /key|token|pass|secret|cred|community|psk|user/i;
+  async function bulk(input, who) {
+    const b = body(input || {}).oneOf('type', Object.keys(TYPES), { required: true }).list('devices', { required: true, max: 50 }).str('site', { max: 60 }).str('role', { max: 40 }).bool('confirm_public', { def: false }).done();
+    const rows = b.devices.map((x, i) => {
+      if (!x || typeof x !== 'object' || Array.isArray(x)) throw bad(`devices[${i}] must be an object {name, ip, site?, role?}`);
+      for (const k of Object.keys(x)) {
+        if (CRED.test(k)) throw bad(`devices[${i}].${String(k).slice(0, 30)}: no credentials in a bulk add - each device's login is entered on its own in the assistant`);
+        if (!['name', 'ip', 'site', 'role'].includes(k)) throw bad(`devices[${i}].${String(k).slice(0, 30)} is not a field (name, ip, site, role)`);
+      }
+      for (const k of ['name', 'ip', 'site', 'role']) if (x[k] != null && typeof x[k] !== 'string') throw bad(`devices[${i}].${k} must be text`);
+      return { type: b.type, name: String(x.name || '').trim(), ip: String(x.ip || '').trim(), site: String(x.site || b.site || '').trim() || undefined, role: String(x.role || b.role || '').trim() || undefined, confirm_public: b.confirm_public };
+    });
+    const ips = new Set(), names = new Set();
+    rows.forEach((r, i) => {
+      try { validateIdentity(r); } catch (e) { throw bad(`devices[${i}].` + String(e.message || 'invalid'), typeof e.code === 'number' ? e.code : 400); }
+      if (ips.has(r.ip)) throw bad(`devices[${i}].ip: ${r.ip} is listed twice`); ips.add(r.ip);
+      const n = r.name.toLowerCase(); if (names.has(n)) throw bad(`devices[${i}].name: ${r.name} is listed twice`); names.add(n);
+    });
+    const added = [];
+    for (const r of rows) { const d = await start(r, who); added.push({ id: d.id, name: d.name, ip: d.ip, site: d.site, role: d.role, link: 'connections.html?onboard=' + encodeURIComponent(d.id) + '&step=reach#netonboard' }); }
+    return { type: b.type, added, note: 'Each device is in the inventory with its assistant started. Next, per device: reachability, the read-only account on the device, its login (entered there, sealed), the host key / certificate, the first read.' };
   }
   async function start(input, who) {
     const v = validateIdentity(input);
@@ -480,7 +507,7 @@ function createNetOnboard(deps) {
       calm: devs.filter((d) => d.interrupted.length).map((d) => ({ id: d.id, name: d.name, areas: d.interrupted, note: CLIM.INTERRUPTED })).slice(0, 50) };
   }
 
-  return { list, device, start, validateIdentity, reach, commands, loginTest, sync, markStep, why, catchUp, summary, startedAt, _sync: (id) => (syncing.get(id) || {}).job || null };
+  return { list, device, start, bulk, validateIdentity, reach, commands, loginTest, sync, markStep, why, catchUp, summary, startedAt, _sync: (id) => (syncing.get(id) || {}).job || null };
 }
 
 function register(api, deps) {
@@ -497,6 +524,10 @@ function register(api, deps) {
   api.route('POST', `${B}/start`, wrap(deps, 'admin', async (ctx) => {
     const r = await X.start(ctx.body, { user: ctx.user });
     audit(ctx, 'netops.onboard.start', r.id, { type: r.type, ip: r.ip, site: r.site, role: r.role }); return r;
+  }));
+  api.route('POST', `${B}/bulk`, wrap(deps, 'admin', async (ctx) => {
+    const r = await X.bulk(ctx.body, { user: ctx.user });
+    audit(ctx, 'netops.onboard.bulk', r.type, { count: r.added.length, devices: r.added.map((d) => d.name + ' ' + d.ip) }); return r;
   }));
   api.route('POST', `${B}/devices/:id/reach`, wrap(deps, 'operator', async (ctx) => {
     body(ctx.body).done(); const did = id(ctx), r = await X.reach(did, { user: ctx.user });

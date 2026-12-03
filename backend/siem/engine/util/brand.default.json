@@ -185,6 +185,8 @@
   "fortigate-fleet"
  ],
  "pages_alt": {
-  "wireless": "h3c-wireless"
+  "wireless": "h3c-wireless",
+  "cisco-network": "h3c-switches",
+  "cisco-update": "h3c-switches"
  }
 }

@@ -46,9 +46,10 @@ const fmg = { status: () => FLEET.status, fleet: () => FLEET, changes: () => CHA
   try {
     // brand
     let p = await page(); await p.goto(base + '/dashboards/index.html?standalone=1').catch(() => null);
-    const b = await p.evaluate(() => ({ off: window.ZYB_ORG.pages_off, f: window.zybPageFor('fortigate-fleet.html#FGT-SYN-01'), w: window.zybPageFor('wireless.html'), h: window.zybPageFor('h3c-switches.html') }));
+    const b = await p.evaluate(() => ({ off: window.ZYB_ORG.pages_off, f: window.zybPageFor('fortigate-fleet.html#FGT-SYN-01'), w: window.zybPageFor('wireless.html'), h: window.zybPageFor('h3c-switches.html'), c: window.zybPageFor('cisco-update.html'), n: window.zybPageFor('cisco-network.html') }));
     ok(b.off.includes('fortigate-fleet') && b.off.includes('wireless'), 'pages_off: fortigate-fleet and wireless');
     ok(b.f === 'fortigate-admin.html#FGT-SYN-01' && b.w === 'h3c-wireless.html' && b.h === 'h3c-switches.html', 'zybPageFor: ' + JSON.stringify(b));
+    ok(b.c === 'h3c-switches.html' && b.n === 'h3c-switches.html', 'the Cisco switch pages (off) → H3C Switch Manager');
     await p.close();
     // the portal's Wireless view opens H3C Wireless
     p = await page(); await p.goto(base + '/'); await p.waitForFunction(() => { const li = document.querySelector('li[data-view="wireless"]'); return li && li.getAttribute('data-zyb-href'); }, null, { timeout: 10000 }).catch(() => null);

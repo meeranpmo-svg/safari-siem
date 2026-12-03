@@ -474,6 +474,43 @@ function setupCommands({ comware, release, chassis, platformIp, acl = 2090, siem
   return { comware: v, acl: aclLine, platform_ip: ip, siem_ip: siem, syslog_port: sp, sflow_port: fp, uplinks: ups, before, snmp, ssh, syslog, sflow, check, rollback, rollback_syslog, rollback_sflow, notes, syslog_notes, sflow_notes, hub };
 }
 
+/* pure: the switch fleet overview - one row per H3C switch, worst first (the order a person should look in), with what each one
+ * needs: up / down, the read (ok, partly read, failed, or interrupted by a restart - calm, the next read comes by itself), CPU,
+ * memory, temperature, a failed power supply / fan, the IRF stack (and a member lost), ports up / with errors, the release against
+ * the target for its model, STP topology changes, the last configuration backup, open plans. Nothing is guessed: a value the
+ * reads did not return stays null. rows: fleetRows().rows; plans: { <switch id>: [{id, kind, status, title}] } */
+function switchOverview(rows, { targets = {}, plans = {}, now = Date.now() } = {}) {
+  const out = (rows || []).map((r) => {
+    const s = r.system || {}, read = r.interrupted_at ? 'interrupted' : r.read_error ? 'failed' : !r.read_at ? (r.can_read ? 'not read' : 'no login') : r.warning ? 'partly' : 'ok';
+    const tg = targets[r.model] || null, rv = cwRel(r.version), c = tg && rv ? cwCmp(rv, tg) : null;
+    const fw = { release: rv ? rv.label : r.version || null, target: tg, state: !r.version ? 'unknown' : !tg ? 'no target' : c == null ? 'unknown' : c < 0 ? 'behind' : 'on target' };
+    const open = plans[r.id] || [];
+    let score = 0; const why = [], w = (n, t) => { score += n; why.push(t); };
+    if (r.reach === 'down') w(1000, 'not reachable');
+    if (r.irf_lost) w(500, 'IRF stack lost a member');
+    if (r.psu_bad || r.fan_bad) w(300, 'power supply / fan failed');
+    if (read === 'failed') w(200, 'the read fails');
+    if (s.temp_c != null && s.temp_c >= 60) w(150, 'temperature ' + s.temp_c + ' °C');
+    if ((s.cpu_pct != null && s.cpu_pct >= 85) || (s.mem_pct != null && s.mem_pct >= 90)) w(100, 'CPU / memory high');
+    if (r.counts && r.counts.err) w(80, r.counts.err + ' port(s) with errors');
+    if (r.stp_tc != null && r.stp_tc >= 50) w(70, r.stp_tc + ' STP topology changes');
+    if (fw.state === 'behind') w(60, 'release behind the target');
+    if (r.backup !== 'ok') w(r.backup === 'failing' ? 50 : 30, 'configuration backup ' + r.backup);
+    if (read === 'no login' || read === 'not read') w(40, read === 'no login' ? 'no read-only SSH login / host key' : 'not read yet');
+    if (read === 'partly') w(20, 'partly read');
+    if (open.length) w(5, open.length + ' plan(s) open');
+    return { id: r.id, name: r.name, ip: r.ip, site: r.site, role: r.role, model: r.model, state: r.reach, read, read_at: r.read_at, read_note: read === 'interrupted' ? 'interrupted by a restart of the platform - read again shortly' : read === 'failed' ? String(r.read_error || '').slice(0, 200) : read === 'partly' ? String(r.warning || '').slice(0, 200) : '',
+      cpu: s.cpu_pct == null ? null : s.cpu_pct, mem: s.mem_pct == null ? null : s.mem_pct, temp: s.temp_c == null ? null : s.temp_c, psu_bad: r.psu_bad || 0, fan_bad: r.fan_bad || 0,
+      irf: r.irf_members == null ? null : { members: r.irf_members, lost: !!r.irf_lost }, ports: r.counts ? { total: r.counts.ports, up: r.counts.up, err: r.counts.err } : null, firmware: fw, stp_tc: r.stp_tc == null ? null : r.stp_tc,
+      backup: { state: r.backup, at: r.backup_at || null }, plans_open: open.slice(0, 10), can_read: !!r.can_read, score, why };
+  });
+  out.sort((a, b) => b.score - a.score || String(a.name).localeCompare(String(b.name)));
+  const k = (f) => out.filter(f).length;
+  return { rows: out, kpis: { switches: out.length, up: k((x) => x.state === 'up'), down: k((x) => x.state === 'down'), read_failing: k((x) => x.read === 'failed'), interrupted: k((x) => x.read === 'interrupted'), partly: k((x) => x.read === 'partly'),
+    behind: k((x) => x.firmware.state === 'behind'), no_backup: k((x) => x.backup.state !== 'ok'), hardware: k((x) => x.psu_bad || x.fan_bad), plans_open: out.reduce((n, x) => n + x.plans_open.length, 0) },
+    sites: [...new Set(out.map((x) => x.site))].sort(), roles: [...new Set(out.map((x) => x.role).filter(Boolean))].sort() };
+}
+
 function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cfg, fleet: fgtFleet, wlan: wlanView }) {   // wlanView: () => the H3C Wireless view or null   // fgtFleet: () => the FortiGate fleet (fmg.js) or null
   const L = log || { info() {}, warn() {} }, clock = now || Date.now, col = state.collection('h3c_reads'), errs = state.collection('h3c_read_errors');
   const { inventory, poller, cli, tasks, changes } = N;
@@ -481,6 +518,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
   const switches = () => inventory.list().filter((d) => d.vendor === VENDOR && d.role !== 'wlc');
   const sw = (id) => { const d = inventory.get(id); if (!d || d.vendor !== VENDOR || d.role === 'wlc') throw Object.assign(new Error('H3C switch not found'), { status: 404 }); return d; };
   const canRead = (d) => !!(cli && inventory.credentialSummary(d.id).ssh && cli.hostKey(d.id));
+  const backupAt = () => { try { const v = N.ncm ? N.ncm.view() : null; return new Map(((v && v.devices) || []).map((x) => [x.id, x.last_read || null])); } catch (e) { L.warn('h3c: ncm view failed', { err: String(e.message).slice(0, 200) }); return new Map(); } };
   const backups = () => { try { const v = N.ncm ? N.ncm.view() : null; return new Map(((v && v.devices) || []).map((x) => [x.id, x.backup])); } catch (e) { L.warn('h3c: ncm view failed', { err: String(e.message).slice(0, 200) }); return new Map(); } };
 
   // reads of one switch share ONE run: a read asked for while another runs (the 30-minute read, Read now, Sync now, the catch-up after
@@ -572,7 +610,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     return { code: 'none', text: 'the switch reported no Ethernet port' + (snap && snap.ok === false ? '; SNMP is not answering either' : ''), fix: 'Check display interface brief on the switch.' };
   }
   function fleetRows() {
-    const t = clock(), list = switches(), bk = backups();
+    const t = clock(), list = switches(), bk = backups(), bkAt = backupAt();
     const facts = (d) => { const rd = col.get(d.id) || {}; return { version: (rd.version && rd.version.version) || (d.cli_facts && d.cli_facts.version) || '', model: (rd.version && rd.version.model) || (d.cli_facts && d.cli_facts.model) || '' }; };
     const byModel = {}; for (const d of list) { const f = facts(d); if (f.model && f.version) ((byModel[f.model] = byModel[f.model] || {})[f.version] = (byModel[f.model][f.version] || 0) + 1); }
     const majority = (m) => { const v = byModel[m]; if (!v) return ''; const e = Object.entries(v).sort((a, b) => b[1] - a[1]); return e.length > 1 && e[0][1] > e[1][1] ? e[0][0] : ''; };
@@ -590,7 +628,8 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
         ssh: !!(inventory.credentialSummary(d.id) || {}).ssh, snmp: !!(inventory.credentialSummary(d.id) || {}).snmp, hostkey: !!(cli && cli.hostKey(d.id)),
         system: { cpu_pct: sys.cpu_pct == null ? null : Math.round(sys.cpu_pct), mem_pct: sys.mem_pct == null ? null : Math.round(sys.mem_pct), temp_c: temp, uptime_s: sys.uptime_s == null ? null : sys.uptime_s, source: sys.source },
         counts: { ports: ports.length, up: c('up') + c('err') + c('hot'), down: c('down'), adm: c('adm'), err: c('err'), hot: c('hot'), uplinks: ports.filter((p) => p.uplink).length },
-        uplink_util: uplinkUtil, irf_members: rd && rd.irf ? rd.irf.length : null, vlans: rd && rd.vlans ? rd.vlans.length : null,
+        uplink_util: uplinkUtil, irf_members: rd && rd.irf ? rd.irf.length : null, irf_lost: !!(rd && rd.irf_prev && rd.irf && rd.irf.length < rd.irf_prev.length), vlans: rd && rd.vlans ? rd.vlans.length : null,
+        stp_tc: rd && rd.tc ? Object.values(rd.tc).reduce((a, b) => a + b, 0) : null, backup_at: bkAt.get(d.id) || null,
         psu_bad: rd ? (rd.power || []).filter((x) => !x.ok).length : 0, fan_bad: rd ? (rd.fans || []).filter((x) => !x.ok).length : 0,
         findings: F, score: reach === 'down' ? 0 : score(F), ports };
     });
@@ -601,6 +640,13 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     let WL = null; if (wlanView) { try { const v = wlanView(); WL = v ? apLinks(rows, list.map((d) => ({ id: d.id, name: d.name, lldp: (col.get(d.id) || {}).lldp || [] })), v) : null; } catch (e) { L.warn('h3c: wireless status not read', { err: String(e.message).slice(0, 200) }); } }
     if (WL) for (const r of rows) r.aps = WL.by_switch[r.id] || [];
     return { rows, byModel, FG, WL };
+  }
+  // the open plans per switch: port / VLAN changes (cw-* tasks, four-eyes) and firmware plans
+  function openPlans() {
+    const by = {}, add = (id, x) => { (by[id] = by[id] || []).push(x); };
+    try { for (const c of changes.list({}).filter((x) => ['proposed', 'approved', 'executing'].includes(x.status))) add(c.device, { id: c.id, kind: c.task ? c.task.type : 'change', status: c.status, title: c.title }); } catch (e) { L.warn('h3c: change plans not read', { err: String(e.message).slice(0, 160) }); }
+    for (const p of plans.all((x) => ['proposed', 'approved', 'verifying'].includes(x.status))) for (const sid of p.switches || []) add(sid, { id: p.id, kind: 'firmware', status: p.status, title: 'Upgrade to ' + p.target });
+    return by;
   }
   function fleet() {
     const { rows, byModel, FG, WL } = fleetRows(), t = clock();
@@ -620,7 +666,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     const free = sum('down'); if (rows.length) insights.push({ severity: 'info', text: `${free} free (down) port(s) across the fleet - spare capacity before buying a switch`, filter: '' });
     return { generated_at: new Date(t).toISOString(), kpis: { switches: rows.length, up: rows.filter((r) => r.reach === 'up').length, down: down.length, ports: sum('ports'), ports_up: sum('up'), ports_down: sum('down'), ports_err: sum('err'),
       findings: rows.reduce((s, r) => s + r.findings.filter((f) => f.severity !== 'low').length, 0), score: rows.length ? Math.round(rows.reduce((s, r) => s + r.score, 0) / rows.length) : null, sites: siteList.length },
-      sites: siteList, switches: rows.map((r) => Object.assign({}, r, { ports: undefined })), insights, firmware: byModel, fortigates: FG ? { poll: FG.poll, items: FG.items, summary: FG.summary } : null, wireless: WL ? { at: WL.at, items: WL.items, summary: WL.summary } : null, kinds: KINDS, actions: Object.keys(ACTIONS),
+      sites: siteList, switches: rows.map((r) => Object.assign({}, r, { ports: undefined })), insights, overview: switchOverview(rows, { targets: fwTargets(), plans: openPlans(), now: t }), firmware: byModel, fortigates: FG ? { poll: FG.poll, items: FG.items, summary: FG.summary } : null, wireless: WL ? { at: WL.at, items: WL.items, summary: WL.summary } : null, kinds: KINDS, actions: Object.keys(ACTIONS),
       note: 'Read only: SNMP polls and fixed "display" commands over the read-only SSH login. Port changes are change plans a second person approves; uplinks are refused.' };
   }
   function find(q) {
@@ -801,6 +847,16 @@ function register(api, deps) {
     return H.find(b.q);
   }));
   // firmware: plan and verify (the platform never upgrades or reboots a switch)
+  // Maintain → Back up now: the read-only configuration capture (display current-configuration through the allow-listed CLI, secrets
+  // removed - config-audit.js / ncm.js) of THIS switch now; nothing is written to the switch
+  api.route('POST', `${P}/netops/h3c/switches/:id/backup`, wrap(deps, 'operator', async (ctx) => {
+    body(ctx.body).done(); const sid = id(ctx); H.view(sid, 'viewer');   // 404 for anything not an H3C switch
+    if (!N.configAudit) throw new HttpError(503, 'configuration backups are not on this SIEM');
+    const r = await N.configAudit.run({ force: true, only: sid }); audit(ctx, 'netops.h3c.backup', sid, r);
+    if (r.failed) throw new HttpError(502, 'the configuration was not read - see the switch\'s backup state (Network Configuration Management)');
+    if (!r.read) throw new HttpError(409, 'no read-only SSH login or trusted host key - the configuration cannot be read yet');
+    return r;
+  }));
   api.route('GET', `${P}/netops/h3c/firmware`, wrap(deps, null, (ctx) => Object.assign(H.firmware(), { role: ctx.role || 'viewer' })));
   api.route('PUT', `${P}/netops/h3c/firmware/targets`, wrap(deps, 'admin', (ctx) => {
     const b = body(ctx.body).list('targets', { required: true, max: 80, item: 'str', itemMax: 60 }).done(), t = H.setTargets(b.targets);
@@ -843,4 +899,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { READ_ESSENTIAL, READ_DETAIL, sessionFor, apLinks, fortigateLinks, cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { switchOverview, READ_ESSENTIAL, READ_DETAIL, sessionFor, apLinks, fortigateLinks, cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };

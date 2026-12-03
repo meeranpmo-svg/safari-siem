@@ -49,6 +49,10 @@ test('live status comes from the records; unmeasured steps say confirm; nothing 
   assert.equal(wm.steps.find((x) => x.id === 'warranty').status.n, 1);
   const n = (await s.call('GET', '/role-workflows/network?cadence=daily', undefined, VIEW)).json;
   assert.equal(n.steps.find((x) => x.id === 'seen').status.state, 'none', 'no network devices: said, not ok');
+  // a step's page as the organisation has it (brand pageFor): never a switched-off page; an H3C estate's Cisco pages → H3C Switch Manager
+  const BR = require('../engine/brand'), nm = (await s.call('GET', '/role-workflows/network?cadence=monthly', undefined, VIEW)).json, off = new Set(BR.pages_off || []);
+  assert.ok(nm.steps.every((x) => !off.has(String(x.page).replace(/\.html.*$/, ''))), 'no step opens a page that is off: ' + nm.steps.map((x) => x.page).join(','));
+  if (off.has('cisco-update')) assert.equal(nm.steps.find((x) => x.id === 'eol').page, BR.pageFor('cisco-update.html'));
   const v = (await s.call('GET', '/role-workflows/virt?cadence=daily', undefined, VIEW)).json;
   assert.equal(v.steps.find((x) => x.id === 'duty').status.n, 1, 'the AI Virtualization Administrator\'s critical item');
   const g = (await s.call('GET', '/role-workflows/grc?cadence=daily', undefined, VIEW)).json;

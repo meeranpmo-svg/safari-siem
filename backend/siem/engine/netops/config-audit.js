@@ -30,6 +30,7 @@ function createConfigAudit({ inventory, cli, state, log, now = Date.now }) {
     const t = now(), out = { read: 0, failed: 0, skipped: 0 };
     for (const d of inventory.list()) {
       if (!VENDORS.has(d.vendor)) continue;
+      if (opt.only && d.id !== opt.only) continue;   // one device now (a person's Back up now)
       if (out.read + out.failed >= MAX_PER_RUN) break;
       const prev = col.get(d.id);
       if (!opt.force && prev && prev.at && t - prev.at < DAY - 3600000) { out.skipped++; continue; }
