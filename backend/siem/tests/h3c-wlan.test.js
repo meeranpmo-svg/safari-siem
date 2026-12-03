@@ -278,7 +278,7 @@ test('software versions (patch management): "display version" and "display wlan 
     assert.equal(x.controllers[0].system.release, 'R5447P03'); assert.equal(x.aps.find((p) => p.name === 'AP-05').version, 'E2470P01');
     assert.ok(x.sections.version.parsed && x.sections.apver.parsed);
     await e.deps.h3cWlan.read('wx-syn');   // the 10-minute poll: no version commands, the versions kept
-    assert.equal(runs.length, 2); assert.equal(runs[1].length, W.READS.length, 'the poll within 6 h reads without the version commands');
+    assert.equal(runs.length, 2); assert.deepEqual(runs[1], W.READS.map((x) => x[1]).concat(W.LOAD_READS.map((x) => x[1])), 'the poll within 6 h reads without the version commands (the controller\'s CPU / memory instead)');
     x = (await e.api.call('GET', U, { role: 'viewer', user: 'vera.syn' })).body;
     assert.equal(x.controllers[0].system.release, 'R5447P03', 'versions kept between version reads');
     // an output the parser does not recognise: "not parsed" with its note, no version

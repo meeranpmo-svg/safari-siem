@@ -1,5 +1,12 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Wireless</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-wlan.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Wireless</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-fleet.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- The ONE place for the wireless: the Controllers card (each WX controller worst first - reachable, the read (interrupted shown calm),
+     CPU / memory ("not read" when absent), software against the patch baseline, APs up / total, clients (counts), last configuration
+     backup, change account, changes on / off, open plans, where it syncs; "+ Add controller" (the onboarding assistant - one at a
+     time: a site has one or two controllers, so no bulk add); Maintain: Sync now, Test (display version only), Back up now (a read),
+     Firmware plan (a manual four-eyes plan, a person installs), Set the change account / Switch changes on (the Settings forms)) and
+     the Access points table worst first with filters by group, model, state and controller (engine h3c-wlan.js controllerOverview,
+     apFleet). -->
 <!-- H3C Wireless over /api/soc/netops/h3c-wlan (engine/netops/h3c-wlan.js): the H3C wireless controller (WX series) and its access
      points - KPIs, a heat map on the organisation's floor plans (ESTIMATED from a path-loss model calibrated with the controller's
      measurements - not a site survey), AP / radio detail, findings with what to do, recommended changes and the channel plan
@@ -18,6 +25,8 @@
 .est{font-size:11.5px;color:#e3b341;margin:6px 0 0}.adv{border:1px solid rgba(127,140,160,.25);border-radius:9px;padding:8px 10px;margin:0 0 8px}.adv b{display:block}
 .fnd{list-style:none;margin:0;padding:0}.fnd li{padding:7px 4px;border-bottom:1px solid rgba(127,140,160,.18)}.fnd li:last-child{border-bottom:0}
 .ans{white-space:pre-wrap;border:1px solid rgba(127,140,160,.25);border-radius:9px;padding:10px;margin-top:8px}
+.ovt td,.ovt th{white-space:nowrap;font-size:12px;padding:5px 6px}.ovt td.w{white-space:normal;min-width:140px}.ovt .acts button{font-size:11px;padding:2px 7px;margin:1px 2px 1px 0}
+#ctc h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#ctc h2 .sp{flex:1}
 th[data-sort]{cursor:pointer}th[data-sort]:hover{text-decoration:underline}tr.ck{cursor:pointer}tr.ck:hover td{background:rgba(127,140,160,.08)}
 .off{border:1px solid rgba(227,179,65,.5);background:rgba(227,179,65,.08);border-radius:9px;padding:8px 10px;margin:0 0 10px;font-size:13px}
 input[type=text],input[type=number],input[type=password],select,textarea{background:#0d1117;color:inherit;border:1px solid rgba(127,140,160,.35);border-radius:7px;padding:5px 8px;font:inherit}
@@ -27,6 +36,8 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
 <div id="empty" hidden class="card"></div>
 <div id="main" hidden>
  <section class="card wst" id="wst" hidden aria-live="polite"><div id="wsb"></div></section>
+ <section class="card" id="ctc"><h2>Controllers <span class="c" id="ctn"></span><span class="sp"></span><a class="btn" id="addwlc" hidden>+ Add controller</a></h2><div class="tw" id="cto"></div><div id="ctfw"></div>
+  <p class="sm mut">Changes stay four-eyes: radio, AP and SSID changes are cw-wlan-* plans; a firmware upgrade is a manual plan a person carries out in its window. An AP reboot is a manual plan from the AP box.</p></section>
  <div id="ctl" class="sm mut" style="margin:0 0 8px"></div>
  <div class="k" id="kp"></div>
  <div class="g2">
@@ -43,7 +54,7 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
   <section class="card"><h2>Recommended changes <span class="c">from the findings - propose one; a different person approves</span></h2><div id="adv"></div></section>
  </div>
  <section class="card"><h2>Channel plan <span class="c">current against recommended - greedy colouring over the neighbour graph (2.4 GHz 1 / 6 / 11; 5 GHz non-overlapping)</span></h2><div class="tw" id="plan"></div></section>
- <section class="card"><h2>Access points <span class="c" id="apCnt"></span></h2><div class="flt"><input type="text" id="apq" placeholder="Search AP, model, group, IP" aria-label="Search access points"><select id="apst" aria-label="State"><option value="">All states</option><option value="up">Up</option><option value="down">Down</option><option value="attention">Needs attention</option></select></div><div class="tw" id="aps"></div></section>
+ <section class="card"><h2>Access points <span class="c" id="apCnt"></span></h2><div class="flt"><input type="text" id="apq" placeholder="Search AP, model, group, IP" aria-label="Search access points"><select id="apst" aria-label="State"><option value="">All states</option><option value="up">Up</option><option value="down">Down</option><option value="attention">Needs attention</option></select><select id="apgrp" aria-label="AP group"><option value="">All groups</option></select><select id="apmod" aria-label="Model"><option value="">All models</option></select><select id="apctl" aria-label="Controller"><option value="">All controllers</option></select></div><div class="tw" id="aps"></div></section>
  <section class="card"><h2>Radios</h2><div class="tw" id="radios"></div></section>
  <div class="g2">
   <section class="card"><h2>SSIDs (service templates) <span class="c">clients counted - no identity</span></h2><div id="ssids"></div></section>
@@ -62,7 +73,7 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
 (function () {
   'use strict';
   var $ = function (i) { return document.getElementById(i); }, V = null, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
-  var can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; }, SEL = null, SORT = { k: 'name', d: 1 }, MODE = null, PICK = null, SCALE = [], DRAG = null, IMG = null;
+  var can = function (r) { return (RANK[ME.role] || 0) >= RANK[r]; }, SEL = null, SORT = { k: 'worst', d: 1 }, MODE = null, PICK = null, SCALE = [], DRAG = null, IMG = null;
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function req(m, u, b, raw) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u.indexOf('/dashboards') === 0 ? u : '/api/soc' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true;
     if (raw) x.setRequestHeader('Content-Type', raw.type || 'application/octet-stream'); else if (b) x.setRequestHeader('Content-Type', 'application/json');
@@ -80,7 +91,7 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
     $('main').hidden = true; $('empty').hidden = true; $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'H3C Wireless is not installed on the SIEM yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function draw() {
     $('readb').hidden = !(V.configured && can('operator'));
-    if (!V.configured) { $('main').hidden = true; $('empty').hidden = false; $('empty').innerHTML = '<h2>No wireless controller yet</h2><p class="sm">' + esc(V.note) + '</p><p class="sm"><a href="connections.html#cn-h3cwlc">Integration Hub → H3C wireless controllers →</a></p>'; return; }
+    if (!V.configured) { $('main').hidden = true; $('empty').hidden = false; $('empty').innerHTML = '<h2>No wireless controller yet</h2><p class="sm">' + esc(V.note) + '</p><p class="sm">' + (can('admin') && window.zybFleet ? '<a class="btn" id="addwlc0" href="' + esc(window.zybFleet.addLink('h3c-wlc')) + '">+ Add controller</a> ' : '') + '<a href="connections.html#cn-h3cwlc">Integration Hub → H3C wireless controllers →</a></p>'; return; }
     $('empty').hidden = true; $('main').hidden = false; $('up').textContent = V.at ? 'read ' + ago(V.at) : 'not read yet';
     $('ctl').innerHTML = V.controllers.map(function (c) { return '<b>' + esc(c.name) + '</b> ' + esc(c.ip) + ' · ' + (c.ssh ? (c.hostkey ? 'SSH read-only, host key trusted' : 'SSH host key NOT trusted yet - confirm it in the Integration Hub') : 'no SSH login') + ' · ' + (c.write_login ? 'change account set' : 'no change account') + (c.error ? ' · <span style="color:#ff7b72">last read failed: ' + esc(c.error) + '</span>' : c.at ? ' · read ' + esc(ago(c.at)) : ' · not read yet')
       // a read that ran out of session time keeps what it read: say which view was slow or not read, and how long each command took
@@ -92,7 +103,7 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
       + tile('Busiest radio', K.busiest ? K.busiest.util_pct + '%' : '–', K.busiest ? K.busiest.ap + ' · ' + K.busiest.band : 'no utilisation read', K.busiest && K.busiest.util_pct >= 70 ? 'warn' : 'ok')
       + tile('Co-channel overlaps', K.cochannel, 'radios sharing a channel with a neighbour', K.cochannel ? 'warn' : 'ok') + tile('Weak-signal clients', K.weak_pct == null ? '–' : K.weak_pct + '%', 'below 15 dB SNR', K.weak_pct >= 20 ? 'warn' : 'ok')
       + tile('Findings', K.findings, 'to look at', K.findings ? 'warn' : 'ok') + tile('Foreign radios', K.rogues, 'heard by your APs, not managed', K.rogues ? 'warn' : 'ok');
-    drawFindings(); drawAdvice(); drawPlan(); drawAps(); drawRadios(); drawSsids(); drawClients(); drawFloors(); drawChanges(); drawAi(); drawSettings(); loadTrends();
+    drawCtl(); if (!NOB) loadNob(); if (!PATCH) loadPatch(); drawFindings(); drawAdvice(); drawPlan(); drawAps(); drawRadios(); drawSsids(); drawClients(); drawFloors(); drawChanges(); drawAi(); drawSettings(); loadTrends();
     if (SEL) drawAp(SEL);
     $('note').textContent = V.note || '';
     var sec = V.sections || {}, np = Object.keys(sec).filter(function (k) { return !sec[k].parsed; });
@@ -136,11 +147,56 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
     $('plan').innerHTML = table(['AP', 'Band', 'Channel now', 'Recommended', 'Width now', 'Width recommended', ''], P.map(function (p, i) { var ch = p.recommended !== p.current;
       return '<tr><td><b>' + esc(p.ap) + '</b></td><td>' + esc(p.band) + '</td><td>' + esc(p.current) + (p.conflict_now ? ' ' + pill('overlap', 'medium') : '') + '</td><td>' + (ch ? '<b>' + esc(p.recommended) + '</b>' : esc(p.recommended)) + '</td><td>' + esc(p.width_current || '–') + '</td><td>' + esc(p.width_recommended || '–') + '</td><td>' + (ch && can('operator') ? '<button type="button" class="sm" data-plan="' + i + '">Propose</button>' : '') + '</td></tr>'; }), 'No radio read yet.'); }
   function apHealth(a) { var R = (V.radios || []).filter(function (r) { return r.ap === a.name; }); return a.state === 'down' ? 'down' : R.some(function (r) { return r.health === 'attention'; }) ? 'attention' : a.state === 'up' ? 'up' : a.state; }
-  function drawAps() { var q = $('apq').value.toLowerCase(), st = $('apst').value;
-    var L = (V.aps || []).map(function (a) { return Object.assign({ health: apHealth(a) }, a); }).filter(function (a) { return (!q || (a.name + ' ' + a.model + ' ' + a.group + ' ' + a.ip).toLowerCase().indexOf(q) >= 0) && (!st || (st === 'attention' ? a.health === 'attention' : a.state === st)); });
-    L.sort(function (x, y) { var a = x[SORT.k], b = y[SORT.k]; return (a == null ? -1 : b == null ? 1 : typeof a === 'number' ? a - b : String(a).localeCompare(String(b))) * SORT.d; });
-    $('apCnt').textContent = L.length + ' of ' + (V.aps || []).length;
-    $('aps').innerHTML = table([['AP', 'name'], ['State', 'state'], ['Model', 'model'], ['Group', 'group'], ['IP', 'ip'], ['Clients', 'clients'], 'Health'], L.map(function (a) { return '<tr class="ck" data-ap="' + esc(a.name) + '"><td><b>' + esc(a.name) + '</b></td><td>' + pill(a.state, a.state) + '</td><td>' + esc(a.model) + '</td><td>' + esc(a.group || '–') + '</td><td>' + esc(a.ip || '–') + '</td><td>' + n(a.clients) + '</td><td>' + pill(a.health, a.health) + '</td></tr>'; }), V.at ? 'No access point matches.' : 'The controller has not been read yet.'); }
+  // every AP, worst first by default (engine apFleet: down first, its findings, the busiest radio) - sortable, filters by group, model,
+  // state and controller; the software against the administrator's baseline from Unified Patch Management (when it answers)
+  function opts(id, list, all) { var el = $(id), cur = el.value; el.innerHTML = '<option value="">' + esc(all) + '</option>' + list.map(function (x) { return '<option' + (x === cur ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join(''); }
+  var PATCH = null;   // name → { status, fix } from /api/itam/patching (wireless class)
+  function loadPatch() { var x = new XMLHttpRequest(); x.open('GET', '/api/itam/patching'); x.withCredentials = true; x.timeout = 45000; x.zybQuiet = true;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not readable: no baseline column */ } PATCH = {}; if (x.status === 200 && j && j.items) j.items.filter(function (i) { return i.class === 'wireless'; }).forEach(function (i) { PATCH[i.name] = { status: i.status, fix: i.fix_version || '' }; }); if (V && V.configured) { drawAps(); drawCtl(); } };
+    x.onerror = x.ontimeout = function () { PATCH = {}; /* Unified Patch Management did not answer: the column says so */ }; x.send(); }
+  function baseHtml(name, v) { var p = PATCH && PATCH[name]; if (!v) return '<span class="mut">not read</span>'; if (!PATCH) return esc(v); if (!p || p.status === 'not_measured') return esc(v) + ' <span class="pill low" title="no baseline set in Unified Patch Management">no baseline</span>';
+    return esc(v) + ' ' + pill(p.status === 'current' ? 'on baseline' : p.status + (p.fix ? ' → ' + p.fix : ''), p.status === 'current' ? 'up' : 'medium'); }
+  function drawAps() { var q = $('apq').value.toLowerCase(), st = $('apst').value, gr = $('apgrp').value, mo = $('apmod').value, ct = $('apctl').value;
+    var FL = {}; (V.ap_fleet || []).forEach(function (x) { FL[x.name] = x; });
+    var all = (V.aps || []).map(function (a) { var f = FL[a.name] || {}; return Object.assign({ health: apHealth(a), worst: -(f.score || 0), findings: f.findings || 0, busy: f.busiest ? f.busiest.util_pct : null, busyBand: f.busiest ? f.busiest.band : '' }, a); });
+    opts('apgrp', all.map(function (a) { return a.group; }).filter(function (x, i, A) { return x && A.indexOf(x) === i; }).sort(), 'All groups');
+    opts('apmod', all.map(function (a) { return a.model; }).filter(function (x, i, A) { return x && A.indexOf(x) === i; }).sort(), 'All models');
+    opts('apctl', (V.controllers || []).map(function (c) { return c.id; }), 'All controllers');
+    var L = all.filter(function (a) { return (!q || (a.name + ' ' + a.model + ' ' + a.group + ' ' + a.ip).toLowerCase().indexOf(q) >= 0) && (!st || (st === 'attention' ? a.health === 'attention' : a.state === st)) && (!gr || a.group === gr) && (!mo || a.model === mo) && (!ct || a.controller === ct); });
+    L.sort(function (x, y) { var a = x[SORT.k], b = y[SORT.k]; return (a == null ? -1 : b == null ? 1 : typeof a === 'number' ? a - b : String(a).localeCompare(String(b))) * SORT.d || String(x.name).localeCompare(String(y.name)); });
+    $('apCnt').textContent = L.length + ' of ' + (V.aps || []).length + (SORT.k === 'worst' ? ' · worst first' : '');
+    $('aps').innerHTML = table([['AP', 'name'], ['State', 'state'], ['Model', 'model'], ['Group', 'group'], ['IP', 'ip'], ['Software', 'version'], ['Clients', 'clients'], ['Busiest radio', 'busy'], ['Findings', 'findings'], ['Health', 'worst']], L.map(function (a) { return '<tr class="ck" data-ap="' + esc(a.name) + '"><td><b>' + esc(a.name) + '</b></td><td>' + pill(a.state, a.state) + '</td><td>' + esc(a.model) + '</td><td>' + esc(a.group || '–') + '</td><td>' + esc(a.ip || '–') + '</td><td>' + baseHtml(a.name, a.version) + '</td><td>' + n(a.clients) + '</td><td>' + (a.busy == null ? '–' : esc(a.busy + '% ' + a.busyBand)) + '</td><td>' + (a.findings ? pill(String(a.findings), 'medium') : '–') + '</td><td>' + pill(a.health, a.health) + '</td></tr>'; }), V.at ? 'No access point matches.' : 'The controller has not been read yet.'); }
+  // ---------- the controllers (engine controllerOverview) + where each syncs (the onboarding assistant) + Maintain ----------
+  var NOB = null, NOBM = { ok: '✓', stale: '•', failing: '✗', interrupted: '⏸', 'not read': '○', off: '–' };
+  function loadNob() { return req('GET', '/netops/net-onboard').then(function (j) { NOB = {}; (j.devices || []).forEach(function (d) { NOB[d.id] = d; }); drawCtl(); }, function () { NOB = {}; drawCtl(); /* the assistant is not answering: said in the column */ }); }
+  function drawCtl() {
+    var O = V.controllers_overview || [], RD = { ok: ['ok', 'up'], partly: ['partly read', 'medium'], interrupted: ['interrupted - read again shortly', 'low'], failed: ['read fails', 'down'], 'not read': ['not read yet', 'low'], 'no login': ['no login / host key', 'medium'] };
+    $('addwlc').hidden = !can('admin'); $('addwlc').href = window.zybFleet ? window.zybFleet.addLink('h3c-wlc') : 'connections.html#cn-h3cwlc';
+    $('ctn').textContent = O.length + ' controller(s)' + ((V.settings || {}).changes_enabled ? ' · changes on' : ' · changes off');
+    var pc = function (v) { return v == null ? '<span class="mut">not read</span>' : '<b style="color:' + (v >= 85 ? '#ff7b72' : 'inherit') + '">' + esc(v) + '%</b>'; };
+    $('cto').innerHTML = table(['Controller', 'State', 'CPU · memory', 'Software', 'APs up', 'Clients', 'Last backup', 'Change account', 'Plans', 'Where it syncs', 'Maintain'], O.map(function (c) { var rd = RD[c.read] || [c.read, 'low'], A = NOB && NOB[c.id] ? NOB[c.id].areas || [] : null, k = esc(c.id), act = '';
+      if (can('operator')) act += '<button type="button" data-wmsync="' + k + '">Sync now</button><button type="button" data-wmtest="' + k + '">Test</button><button type="button" data-wmbk="' + k + '">Back up now</button><button type="button" data-wmfw="' + k + '">Firmware plan</button>';
+      if (can('admin')) act += (c.change_account ? '' : '<button type="button" data-wmacct="' + k + '">Set the change account</button>') + (c.changes_on ? '' : '<button type="button" data-wmon="' + k + '">Switch changes on</button>');
+      return '<tr><td><b>' + esc(c.name) + '</b><div class="sm mut">' + esc([c.site, c.ip, c.model].filter(Boolean).join(' · ')) + '</div></td><td class="w">' + (c.state === 'down' ? pill('not reachable', 'down') : c.state === 'up' ? pill('up', 'up') : pill('unknown', 'low')) + ' <span title="' + esc(c.read_note || '') + '">' + pill(rd[0], rd[1]) + '</span>' + (c.read_at ? '<div class="sm mut">read ' + esc(ago(c.read_at)) + '</div>' : '') + '</td>'
+        + '<td>' + pc(c.cpu) + ' · ' + pc(c.mem) + '</td><td>' + baseHtml(c.name, c.version) + '</td><td>' + (c.aps == null ? '<span class="mut">not read</span>' : esc(c.aps_up + ' / ' + c.aps)) + '</td><td>' + (c.clients == null ? '–' : n(c.clients)) + '</td>'
+        + '<td>' + pill(c.backup.state, c.backup.state === 'ok' ? 'up' : 'medium') + (c.backup.at ? ' <span class="sm mut">' + esc(ago(c.backup.at)) + '</span>' : '') + '</td><td>' + (c.change_account ? pill('set', 'up') : pill('not set', 'low')) + ' ' + (c.changes_on ? pill('changes on', 'up') : pill('changes off', 'low')) + '</td>'
+        + '<td>' + (c.plans_open.length ? c.plans_open.map(function (p) { return '<span class="pill" title="' + esc(p.title) + '">' + esc(p.id) + '</span>'; }).join('') : '–') + '</td><td class="w">' + (!NOB ? '…' : !A ? '<span class="sm mut">not in the assistant</span>' : A.map(function (a) { return '<span class="sm" title="' + esc(a.label + ': ' + (a.detail || a.state)) + '">' + esc(a.label) + ' ' + esc(NOBM[a.state] || '?') + '</span>'; }).join(' ')) + '</td><td class="acts">' + act + '</td></tr>'; }),
+      'No controller yet.').replace('<table>', '<table class="ovt">');
+  }
+  function maintainCtl(t) {
+    var id = ['data-wmsync', 'data-wmtest', 'data-wmbk', 'data-wmfw', 'data-wmacct', 'data-wmon', 'data-wmfwgo'].map(function (a) { return t.getAttribute(a); }).filter(Boolean)[0], enc = encodeURIComponent(id), done = function () { t.disabled = false; }, bad = function (e) { done(); toast(e.message, true); };
+    if (t.hasAttribute('data-wmsync')) { t.disabled = true; return req('POST', '/netops/net-onboard/devices/' + enc + '/sync').then(function (r) { toast(id + ': ' + (r.note || 'syncing every area in the background')); setTimeout(loadNob, 3000); done(); }, bad); }
+    if (t.hasAttribute('data-wmtest')) { t.disabled = true; return req('POST', '/netops/net-onboard/devices/' + enc + '/login-test').then(function (r) { toast(id + ': ' + (r.state === 'pass' ? 'test passed - ' : 'test: ') + (r.detail || r.state)); done(); }, bad); }
+    if (t.hasAttribute('data-wmbk')) { t.disabled = true; return req('POST', '/netops/h3c-wlan/controllers/' + enc + '/backup').then(function () { toast(id + ': configuration read and kept (secrets removed)'); done(); return load(); }, bad); }
+    if (t.hasAttribute('data-wmfw')) { $('ctfw').innerHTML = '<div class="card" style="margin:10px 0"><h3>Firmware plan for ' + esc(id) + ' <span class="c">a manual plan: a different person approves, the engineer installs the image in the window</span></h3><div class="flt">'
+      + '<label class="sm">Target release<input id="wfT" placeholder="R5447P05" maxlength="12"></label><label class="sm">Maintenance window<input id="wfW" type="datetime-local"></label><label class="sm" style="flex:1;min-width:240px">Why (the approver reads this)<input id="wfR" maxlength="600"></label>'
+      + '<button type="button" data-wmfwgo="' + esc(id) + '">Propose</button></div></div>'; $('wfT').focus(); return; }
+    if (t.hasAttribute('data-wmfwgo')) { t.disabled = true; return req('POST', '/netops/h3c-wlan/changes', { controller: id, action: 'upgrade', target: $('wfT').value.trim(), window: ($('wfW').value || '').slice(0, 16), reason: $('wfR').value.trim() })
+      .then(function (p) { toast(p.id + ' proposed - waiting for a different person to approve'); $('ctfw').innerHTML = ''; done(); return load(); }, bad); }
+    if (t.hasAttribute('data-wmacct') || t.hasAttribute('data-wmon')) { $('setc').hidden = false; $('setc').scrollIntoView({ block: 'start' }); var f = $(t.hasAttribute('data-wmacct') ? 'wUser' : 'sChg'); if (f) f.focus(); }
+  }
+  document.addEventListener('click', function (e) { var t = e.target && e.target.closest && e.target.closest('[data-wmsync],[data-wmtest],[data-wmbk],[data-wmfw],[data-wmacct],[data-wmon],[data-wmfwgo]'); if (t) { e.stopPropagation(); maintainCtl(t); } }, true);
+  ['apgrp', 'apmod', 'apctl'].forEach(function (i) { $(i).addEventListener('change', function () { if (V) drawAps(); }); });
   function drawRadios() { $('radios').innerHTML = table(['AP', 'Radio', 'Band', 'State', 'Channel', 'Width', 'Power', 'Utilisation', 'Noise', 'Retries', 'Clients', 'Weak', 'Issues'], (V.radios || []).map(function (r) {
     return '<tr class="ck" data-ap="' + esc(r.ap) + '"><td><b>' + esc(r.ap) + '</b></td><td>' + esc(r.rid) + '</td><td>' + esc(r.band) + '</td><td>' + pill(r.state, r.state) + '</td><td>' + esc(r.channel == null ? '–' : r.channel) + (r.auto_channel ? ' (auto)' : '') + '</td><td>' + esc(r.width == null ? '–' : r.width + ' MHz') + '</td><td>' + esc(r.power == null ? '–' : r.power + ' dBm') + '</td><td>' + esc(r.util_pct == null ? '–' : r.util_pct + '%') + '</td><td>' + esc(r.noise_dbm == null ? '–' : r.noise_dbm + ' dBm') + '</td><td>' + esc(r.retry_pct == null ? '–' : r.retry_pct + '%') + '</td><td>' + n(r.clients) + '</td><td>' + n(r.weak_clients) + '</td><td class="sm">' + esc((r.issues || []).join(', ') || '–') + '</td></tr>'; }), 'No radio read yet.'); }
   function drawSsids() { var C = (V.clients && V.clients.by_ssid) || {}, P = V.psk || {};

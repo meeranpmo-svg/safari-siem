@@ -53,6 +53,12 @@
  *   POST   {P}/netops/h3c-wlan/changes                 operator   {controller, type, params, reason} | {controller, action:
  *                                                                 reboot|rename, ap, new_name?, reason}               audited
  *   POST   {P}/netops/h3c-wlan/ask                     operator   {question} the AI Wireless Engineer (read only; proposes)
+ *   POST   {P}/netops/h3c-wlan/controllers/:id/backup  operator   the configuration read now (display current-configuration,
+ *                                                                 secrets removed - the switches' NCM capture)            audited
+ *   POST   {P}/netops/h3c-wlan/changes {action: upgrade, target, window} - a MANUAL firmware plan (four-eyes; a person installs)
+ * The one place for the wireless: view().controllers_overview (each controller worst first: reachable, the read, CPU / memory
+ * from display cpu-usage / display memory - "not read" when absent, software, APs up / total, clients, backup, the change account,
+ * changes on / off, open plans) and view().ap_fleet (every AP worst first: state, findings, the busiest radio, clients).
  * Approve / run: the network change routes ({P}/netops/changes/:id/decide and /execute).
  */
 const fs = require('node:fs');
@@ -74,6 +80,10 @@ const VENDOR = 'h3c-comware';
 // (every client in detail, the RRM history) last; a view not read in time keeps its last good read, marked stale
 const READS = [['aps', 'display wlan ap all'], ['radios', 'display wlan ap all radio'], ['addresses', 'display wlan ap all address'], ['templates', 'display wlan service-template verbose'],
   ['neighbors', 'display wlan ap-neighbor all'], ['clients', 'display wlan client verbose'], ['rrm', 'display wlan rrm-history ap all']];
+// the controller's own load: read-only display commands already on the CLI allow-list for Comware, parsed as for the switches. A
+// session takes at most 10 commands, so they ride in the reads WITHOUT the version commands (every 10 minutes but the 6-hourly
+// one); in between the last reading is kept with its time
+const LOAD_READS = [['cpu', 'display cpu-usage'], ['mem', 'display memory']];
 // software versions for Unified Patch Management (netops/patch-feed.js): the controller's own and each AP's - in the SAME session
 // as the read above, every 6 hours (and on a person's Read now); in between the last parsed versions are kept
 const VER_READS = [['version', 'display version'], ['apver', 'display wlan ap all verbose']], VER_MS = 6 * 3600000;
@@ -91,7 +101,7 @@ const median = (a) => { const s = a.filter(Number.isFinite).sort((x, y) => x - y
 const rkey = (ap, rid) => ap + '#' + rid;
 
 /* ---------------------------------------------------------------- the read → a snapshot (pure) */
-function snapshot(outputs, at, prevVersions) {
+function snapshot(outputs, at, prevVersions, prevLoad) {
   const o = (k) => outputs[k] == null ? '' : outputs[k];
   const A = WP.aps(o('aps')), AD = WP.addresses(o('addresses')), R = WP.radios(o('radios')), C = WP.clients(o('clients')), T = WP.templates(o('templates')), N = WP.neighbors(o('neighbors'));
   // versions: parsed from this read when it carried the version commands, else the last parsed ones (null = never read yet)
@@ -122,7 +132,9 @@ function snapshot(outputs, at, prevVersions) {
   const rogues = nb.filter((x) => !x.managed && /rogue|unknown|interfering|external|^$/.test(x.type || '')).map((x) => ({ bssid: x.bssid, ssid: x.ssid, channel: x.channel, rssi_dbm: x.rssi_dbm, heard_by: x.ap }));
   const sections = {}; for (const [k, t] of [['aps', A], ['addresses', AD], ['radios', R], ['clients', C], ['templates', T], ['neighbors', N]]) sections[k] = { parsed: t.parsed, rows: t.rows.length, note: t.note };
   if (V) { sections.version = { parsed: V.system.parsed, rows: V.system.parsed ? 1 : 0, note: V.system.note }; sections.apver = Object.assign({}, V.apver); }
-  return { at, system: V ? Object.assign({ at: V.at }, V.system) : null, versions: V, aps, radios, templates: T.rows, neighbors: nb.filter((x) => x.managed).map((x) => ({ ap: x.ap, rid: x.rid, neighbor: x.neighbor, channel: x.channel, rssi_dbm: x.rssi_dbm })), rogues, clients: agg, sections };
+  const HP = require('./h3c'), cpu = HP.parseCpu(o('cpu')), mem = HP.parseMem(o('mem'));   // null = not read (an error answer or nothing): said, never guessed
+  const load = outputs.cpu !== undefined || outputs.mem !== undefined ? { at, cpu_pct: cpu ? cpu.pct : null, mem_pct: mem ? mem.pct : null } : prevLoad || null;
+  return { at, load, system: V ? Object.assign({ at: V.at }, V.system) : null, versions: V, aps, radios, templates: T.rows, neighbors: nb.filter((x) => x.managed).map((x) => ({ ap: x.ap, rid: x.rid, neighbor: x.neighbor, channel: x.channel, rssi_dbm: x.rssi_dbm })), rogues, clients: agg, sections };
 }
 
 /* ---------------------------------------------------------------- analysis (pure) */
@@ -242,6 +254,40 @@ function calibrate(snap, floors, wallDb) {
 }
 
 /* ---------------------------------------------------------------- the service */
+/* ---------------------------------------------------------------- the one-place overview (pure) */
+// the controllers, worst first: reachable, the read (ok / partly / failed / interrupted - calm / not read / no login), CPU and
+// memory ("not read" when the controller did not answer them), software, APs up / total and clients (counts), the last
+// configuration backup (the daily read-only capture covers Comware WX like the switches), the change account, changes on / off,
+// open plans. ctl: view().controllers rows + { reach, aps, aps_up, clients, backup, backup_at, plans }
+function controllerOverview(rows, { changesEnabled = false } = {}) {
+  const out = (rows || []).map((c) => {
+    const read = c.interrupted_at ? 'interrupted' : c.error ? 'failed' : !c.at ? (c.ssh && c.hostkey ? 'not read' : 'no login') : c.warning ? 'partly' : 'ok';
+    const L = c.load || {}, sys = c.system || {};
+    let score = 0; const why = [], w = (n, t) => { score += n; why.push(t); };
+    if (c.reach === 'down') w(1000, 'not reachable'); if (read === 'failed') w(300, 'the read fails'); if (read === 'no login') w(150, 'no read-only login / host key');
+    if (c.aps != null && c.aps_up != null && c.aps - c.aps_up > 0) w(100 + 10 * (c.aps - c.aps_up), (c.aps - c.aps_up) + ' AP(s) not up');
+    if ((L.cpu_pct != null && L.cpu_pct >= 85) || (L.mem_pct != null && L.mem_pct >= 90)) w(80, 'CPU / memory high');
+    if (c.backup && c.backup !== 'ok') w(30, 'configuration backup ' + c.backup); if (read === 'partly') w(20, 'partly read'); if (read === 'not read') w(20, 'not read yet');
+    if ((c.plans || []).length) w(5, c.plans.length + ' plan(s) open');
+    return { id: c.id, name: c.name, ip: c.ip, site: c.site || '', state: c.reach || 'unknown', read, read_at: c.at || null, read_note: read === 'interrupted' ? 'interrupted by a restart of the platform - read again shortly' : read === 'failed' ? String(c.error).slice(0, 200) : read === 'partly' ? String(c.warning).slice(0, 200) : '',
+      cpu: L.cpu_pct == null ? null : L.cpu_pct, mem: L.mem_pct == null ? null : L.mem_pct, model: sys.model || '', version: sys.release || sys.version || '', aps: c.aps == null ? null : c.aps, aps_up: c.aps_up == null ? null : c.aps_up, clients: c.clients == null ? null : c.clients,
+      backup: { state: c.backup || 'never', at: c.backup_at || null }, change_account: !!c.write_login, changes_on: !!changesEnabled, plans_open: (c.plans || []).slice(0, 10), score, why };
+  });
+  out.sort((a, b) => b.score - a.score || String(a.name).localeCompare(String(b.name)));
+  return out;
+}
+// every AP, worst first: state (down first), findings on it, the busiest radio's utilisation, clients; filters on the page
+function apFleet(aps, radios, findings) {
+  const F = {}; for (const f of findings || []) { const m = /(?:^|:)([A-Za-z0-9_.-]{1,64})(?:#|$)/.exec(String(f.id || '')); const k = f.ap || (m && m[1]); if (k) (F[k] = F[k] || []).push(f); }
+  const R = {}; for (const r of radios || []) if (r.util_pct != null && (!R[r.ap] || r.util_pct > R[r.ap].util_pct)) R[r.ap] = { util_pct: r.util_pct, band: r.band };
+  const rank = { critical: 4, high: 3, medium: 2, low: 1 };
+  const out = (aps || []).map((a) => { const f = F[a.name] || [], busy = R[a.name] || null, sev = f.reduce((m, x) => Math.max(m, rank[x.severity] || 0), 0);
+    const score = (a.state === 'up' ? 0 : 1000) + sev * 50 + f.length * 5 + (busy ? Math.round(busy.util_pct / 10) : 0);
+    return { name: a.name, controller: a.controller || '', group: a.group || '', model: a.model || '', state: a.state || 'unknown', version: a.version || '', clients: a.clients == null ? null : a.clients, busiest: busy, findings: f.length, worst: sev ? Object.keys(rank).find((k) => rank[k] === sev) : null, score }; });
+  out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  return out;
+}
+
 function createH3cWlan(deps) {
   const N = deps.netopsInstance, state = deps.state, L = deps.log || { info() {}, warn() {} }, now = deps.now || Date.now, config = deps.config || {};
   if (!N || !state) throw new Error('h3c-wlan needs netops and state');
@@ -272,7 +318,7 @@ function createH3cWlan(deps) {
   async function readOnce(d, by) {
     const t = now(), outputs = {}, last = SN.get(d.id) || null;
     // the version reads ride in the same session: due every 6 h, or when a person presses Read now
-    const verDue = !last || !last.versions || t - (last.versions.at || 0) >= VER_MS || (by && !/^system:/.test(by)), list = verDue ? READS.concat(VER_READS) : READS;
+    const verDue = !last || !last.versions || t - (last.versions.at || 0) >= VER_MS || (by && !/^system:/.test(by)), list = verDue ? READS.concat(VER_READS) : READS.concat(LOAD_READS);
     const r = await cli.run(d.id, list.map((x) => x[1]), { by: by || 'system:h3c-wlan', via: 'h3c-wlan', session_s: 300, max_cmds: list.length });
     const raw = verDue ? {} : Object.fromEntries(Object.entries((last && last.raw) || {}).filter(([c]) => VER_READS.some((x) => x[1] === c)));
     const lastRaw = (last && last.raw) || {}, good = (o) => !!o && !/^% Error:/.test(o), timings = [], stale = [];
@@ -282,7 +328,7 @@ function createH3cWlan(deps) {
       if (failed && good(lastRaw[cmd])) { outputs[k] = lastRaw[cmd]; raw[cmd] = lastRaw[cmd]; stale.push(cmd); return; }   // keep the last good read of this view
       outputs[k] = failed ? '% Error: ' + (x.skipped || x.error) : String(x.output || ''); raw[cmd] = outputs[k].slice(0, RAW_MAX);
     });
-    const s = snapshot(outputs, t, verDue ? null : last.versions);
+    const s = snapshot(outputs, t, verDue ? null : last.versions, last && last.load);
     const slow = timings.filter((x) => x.state !== 'ok'), warn = slow.length ? slow.map((x) => x.command + ': ' + (x.state === 'skipped' ? 'not run in time' : x.why.slice(0, 120))).join(' · ') + (stale.length ? ' - kept the last good read of ' + stale.length + ' view(s)' : '') : '';
     SN.put(Object.assign({ id: d.id, error: '', warning: warn, timings, stale, raw }, s));
     // hourly samples per radio (the last read of each hour), kept 8 days - the ML baseline and the trends
@@ -306,7 +352,7 @@ function createH3cWlan(deps) {
       // an error stored before restart-interrupted reads were told apart ("killed by SIGTERM") is shown as interrupted too
       const legacy = !!(s && s.error && CLI.isInterrupted(s.error)), intAt = s && (s.interrupted_at || (legacy ? s.error_at || s.at : null)) || null;
       return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: legacy ? '' : s && s.error || '',
-        interrupted_at: intAt && (!s.at || intAt >= s.at) ? intAt : null, interrupted_note: intAt && (!s.at || intAt >= s.at) ? CLI.INTERRUPTED : '', warning: s && s.warning || '', timings: s && s.timings || null, sections: s && s.sections || null, system: s && s.system || null }; });
+        interrupted_at: intAt && (!s.at || intAt >= s.at) ? intAt : null, interrupted_note: intAt && (!s.at || intAt >= s.at) ? CLI.INTERRUPTED : '', warning: s && s.warning || '', timings: s && s.timings || null, sections: s && s.sections || null, system: s && s.system || null, load: s && s.load || null }; });
     // one controller is the usual case; with more, their APs are listed together (AP names are unique per controller)
     const snaps = cs.map((d) => SN.get(d.id)).filter((s) => s && s.aps);
     const merged = snaps.length ? { aps: [].concat(...snaps.map((s) => s.aps.map((a) => Object.assign({ controller: s.id }, a)))), radios: [].concat(...snaps.map((s) => s.radios.map((r) => Object.assign({ controller: s.id }, r)))),
@@ -317,11 +363,18 @@ function createH3cWlan(deps) {
     const radios = A.radios, sm = merged ? merged.clients : null, weak = sm ? (sm.snr.poor || 0) : 0, known = sm ? (sm.snr.good || 0) + (sm.snr.fair || 0) + (sm.snr.poor || 0) : 0;
     const busiest = radios.filter((r) => r.util_pct != null).sort((a, b) => b.util_pct - a.util_pct)[0] || null;
     const plans = changes.list().filter((c) => cs.some((d) => d.id === c.device)).slice(0, 50).map((c) => ({ id: c.id, title: c.title, status: c.status, risk: c.risk, source: c.source, proposed_by: c.proposed_by, requested_by: c.requested_by || '', decided_by: c.decided_by || '', proposed_at: c.proposed_at, decided_at: c.decided_at || null, commands: c.commands, rollback: c.rollback, task: c.task ? c.task.type : null, run: c.run ? { status: c.run.status, by: c.run.by, steps: (c.run.steps || []).map((s) => ({ name: s.name, ok: s.ok, detail: s.detail })) } : null }));
-    return { configured: true, at: merged ? merged.at : null, controllers: list, settings: publicSettings(S),
+    // the controllers overview: each controller's own APs / clients, reachability (the poller), the daily configuration backup (NCM
+    // covers Comware WX), open plans; and every AP worst first for the AP fleet view
+    const ncm = (() => { try { const v = N.ncm ? N.ncm.view() : null; return new Map(((v && v.devices) || []).map((x) => [x.id, x])); } catch (e) { L.warn('h3c-wlan: ncm view failed', { err: String(e.message).slice(0, 160) }); return new Map(); } })();
+    const open = changes.list().filter((c) => ['proposed', 'approved', 'executing'].includes(c.status));
+    const ov = controllerOverview(list.map((c) => { const s = SN.get(c.id) || {}, snap = N.poller && N.poller.snapshot ? N.poller.snapshot(c.id) : null, nc = ncm.get(c.id) || {};
+      return Object.assign({}, c, { reach: !snap ? (c.at ? 'up' : 'unknown') : snap.ok === false ? 'down' : 'up', aps: s.aps ? s.aps.length : null, aps_up: s.aps ? s.aps.filter((a) => a.state === 'up').length : null, clients: s.clients ? s.clients.total : null,
+        backup: nc.backup || 'never', backup_at: nc.last_read || null, plans: open.filter((p) => p.device === c.id).map((p) => ({ id: p.id, title: p.title, status: p.status })) }); }), { changesEnabled: S.changes_enabled });
+    return { configured: true, at: merged ? merged.at : null, controllers: list, controllers_overview: ov, settings: publicSettings(S),
       kpis: { aps: merged ? merged.aps.length : 0, aps_up: merged ? merged.aps.filter((a) => a.state === 'up').length : 0, clients: sm ? sm.total : 0, busiest: busiest ? { ap: busiest.ap, band: busiest.band, util_pct: busiest.util_pct } : null,
         cochannel: A.findings.filter((f) => /^cc:/.test(f.id)).length, weak_pct: known ? Math.round(weak / known * 100) : null, findings: A.findings.length, rogues: merged ? merged.rogues.length : 0 },
       aps: merged ? merged.aps : [], radios, templates: merged ? merged.templates : [], neighbors: merged ? merged.neighbors : [], rogues: merged ? merged.rogues : [], clients: sm, sections: merged ? merged.sections : null,
-      findings: A.findings, advice: A.advice, channel_plan: A.plan, floors, model: calibrate(merged, floors, S.wall_db), changes: plans,
+      findings: A.findings, advice: A.advice, channel_plan: A.plan, ap_fleet: apFleet(merged ? merged.aps : [], radios, A.findings), floors, model: calibrate(merged, floors, S.wall_db), changes: plans,
       changes_status: { enabled: !!S.changes_enabled, reason: S.changes_enabled ? '' : 'Wireless changes are switched off: proposals are stored and approved, nothing runs on the controller until an administrator switches changes on.' },
       psk: Object.fromEntries(Object.entries(pskAll()).map(([k, v]) => [k, { set: !!v.key, by: v.by, at: v.at }])), ai: AI.status(), types: TYPES,
       note: 'Read from the controller with fixed display commands. Client numbers are counts - no client identity is kept. Coverage on the floor plans is estimated from a path-loss model calibrated with the controller\'s measurements - not a site survey.' };
@@ -381,6 +434,17 @@ function createH3cWlan(deps) {
   function propose(b, by, opts = {}) {
     const d = ctl(b.controller), reason = String(b.reason || '').trim().slice(0, 1000);
     if (reason.length < 5) throw err(400, 'reason: say why (at least 5 characters)');
+    // a firmware plan for the controller (its APs follow the controller's image): a MANUAL plan - four-eyes like every plan, the
+    // engineer installs the image in the window, the next read (display version, every 6 h or Read now) shows the new release
+    if (b.action === 'upgrade') {
+      const tg = String(b.target || '').trim(), win = String(b.window || '').trim();
+      if (!/^R\d{4}(P\d{2})?$/i.test(tg)) throw err(400, 'target: the Comware release, e.g. R5447P05');
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(win)) throw err(400, 'window: the maintenance window YYYY-MM-DDTHH:MM - the upgrade restarts the controller and its APs');
+      const s = SN.get(d.id) || {}, cur = (s.system && (s.system.release || s.system.version)) || 'unknown';
+      return changes.propose({ device: d.id, title: `Upgrade ${d.name} to ${tg.toUpperCase()} (H3C wireless - manual, window ${win.replace('T', ' ')})`, reason, risk: 'high', source: opts.source || 'user', requested_by: opts.requested_by,
+        commands: [`In the window ${win.replace('T', ' ')}: back up the configuration (save; copy the .cfg off the controller)`, `copy the ${tg.toUpperCase()} image to flash: and set it as the main startup image (boot-loader file flash:/<image>.ipe all main)`, 'reboot - the APs reconnect and take the matching AP image from the controller (they restart once)', `then Read now here: display version must show ${tg.toUpperCase()}`],
+        rollback: [`set the previous image (${cur}) as the main startup image and reboot; restore the saved configuration if needed`], prechecks: ['display version - the running release', 'display wlan ap all - every AP up before the window', 'the release notes: the AP models are supported'] }, by);
+    }
     if (b.action) {
       const ap = String(b.ap || ''); if (!APN.test(ap)) throw err(400, 'ap: an AP name');
       if (b.action === 'reboot') return changes.propose({ device: d.id, title: `Reboot ${ap} (H3C wireless - manual)`, reason, risk: 'medium', source: opts.source || 'user', requested_by: opts.requested_by,
@@ -388,7 +452,7 @@ function createH3cWlan(deps) {
       if (b.action === 'rename') { const nn = String(b.new_name || ''); if (!APN.test(nn)) throw err(400, 'new_name: letters, digits _ . - (max 64)');
         return changes.propose({ device: d.id, title: `Rename ${ap} to ${nn} (H3C wireless - manual)`, reason, risk: 'low', source: opts.source || 'user', requested_by: opts.requested_by,
           commands: [`On ${d.name}: rename the AP ${ap} to ${nn} (web interface: Wireless → AP management, or the CLI of this release) - the SIEM does not push renames: the command differs between WX releases`, 'then place the AP again on its floor plan here (the placement follows the name)'], rollback: [`rename ${nn} back to ${ap}`], prechecks: [] }, by); }
-      throw err(400, 'action: reboot or rename');
+      throw err(400, 'action: reboot, rename or upgrade');
     }
     if (!TYPES.includes(b.type)) throw err(400, 'type: one of ' + TYPES.join(', '));
     if (opts.source === 'ai' && !AI_TYPES.includes(b.type)) throw err(403, 'the AI cannot propose ' + b.type);
@@ -492,8 +556,18 @@ function register(api, deps) {
   api.route('PUT', `${B}/floors/:id`, wrap(deps, 'admin', (ctx) => { const f = X.editFloor(ctx.params.id, ctx.body, ctx.user); audit(ctx, 'netops.h3cwlan.floor.edit', f.id, { name: f.name, metres_per_pixel: f.metres_per_pixel }); return f; }));
   api.route('PUT', `${B}/floors/:id/placement`, wrap(deps, 'operator', (ctx) => { const r = X.place(ctx.params.id, ctx.body, ctx.user); audit(ctx, 'netops.h3cwlan.place', r.ap, { floor: r.floor, placement: r.placement }); return r; }));
   api.route('DELETE', `${B}/floors/:id`, wrap(deps, 'admin', (ctx) => { const r = X.removeFloor(ctx.params.id); audit(ctx, 'netops.h3cwlan.floor.remove', r.removed, {}); return r; }));
+  // Maintain → Back up now: the read-only configuration capture of THIS controller (display current-configuration, secrets removed;
+  // config-audit.js / ncm.js, the same as the switches) - nothing is written to the controller
+  api.route('POST', `${B}/controllers/:id/backup`, wrap(deps, 'operator', async (ctx) => {
+    body(ctx.body).done(); const id = idP(ctx); X.raw(id);   // 404 for anything not a wireless controller
+    const N = deps.netopsInstance; if (!N || !N.configAudit) throw err(503, 'configuration backups are not on this SIEM');
+    const r = await N.configAudit.run({ force: true, only: id }); audit(ctx, 'netops.h3cwlan.backup', id, r);
+    if (r.failed) throw err(502, 'the configuration was not read - see the controller\'s backup state (Network Configuration Management)');
+    if (!r.read) throw err(409, 'no read-only SSH login or trusted host key - the configuration cannot be read yet');
+    return r;
+  }));
   api.route('POST', `${B}/changes`, wrap(deps, 'operator', (ctx) => { const b = ctx.body || {};
-    const v = body(b).str('controller', { required: true, max: 40, re: /^[a-z0-9][a-z0-9-]{1,39}$/, msg: 'controller: a controller id' }).str('type', { max: 40 }).str('action', { max: 10 }).str('ap', { max: 64 }).str('new_name', { max: 64 }).str('reason', { required: true, max: 1000 }).done();
+    const v = body(b).str('controller', { required: true, max: 40, re: /^[a-z0-9][a-z0-9-]{1,39}$/, msg: 'controller: a controller id' }).str('type', { max: 40 }).str('action', { max: 10 }).str('ap', { max: 64 }).str('new_name', { max: 64 }).str('target', { max: 12 }).str('window', { max: 16 }).str('reason', { required: true, max: 1000 }).done();
     if (b.params !== undefined && (b.params === null || typeof b.params !== 'object' || Array.isArray(b.params))) throw err(400, 'params must be an object');
     if (b.params) v.params = JSON.parse(JSON.stringify(b.params));
     const p = X.propose(v, ctx.user); audit(ctx, 'netops.h3cwlan.propose', p.id, { controller: v.controller, type: v.type || v.action, params: p.task ? p.task.params : null }); return p; }));   // the validated parameters only (a key is never one)
@@ -502,4 +576,4 @@ function register(api, deps) {
   if (!deps.noTimers) { const job = guard('netops.h3cwlan.poll', () => X.pollAll()); const tick = async () => { try { await job(); } finally { const t = setTimeout(tick, POLL_MS); if (t.unref) t.unref(); } }; const t0 = setTimeout(tick, 90000); if (t0.unref) t0.unref(); }
 }
 
-module.exports = { register, createH3cWlan, snapshot, analyse, channelPlan, neighborGraph, calibrate, baselineOf, READS, VER_READS, TYPES, AI_TYPES, DEFAULTS };
+module.exports = { register, createH3cWlan, controllerOverview, apFleet, LOAD_READS, snapshot, analyse, channelPlan, neighborGraph, calibrate, baselineOf, READS, VER_READS, TYPES, AI_TYPES, DEFAULTS };
