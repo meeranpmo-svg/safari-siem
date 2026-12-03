@@ -79,6 +79,8 @@ function png(w, h) {
     await p.click('#chg [data-dec="approved"]'); ok(await wait(p, () => /approved/.test(document.getElementById('chg').textContent) && !!document.querySelector('#chg [data-run]')), 'approved by a different person');
     ok(await p.$eval('#chg [data-run]', (b) => b.disabled), 'Run is disabled while changes are off');
     await p.fill('#wUser', 'zyb-rw'); await p.fill('#wPass', 'Write-1-synthetic'); await p.click('#wSave'); await wait(p, () => /change account set/.test(document.getElementById('ctl').textContent));
+    // each command of the controller read is listed with its time (from the field: a read past 300 s said nothing about which view was slow)
+    ok(/Command times: ap all /.test(await p.textContent('#ctl')) && /client verbose/.test(await p.textContent('#ctl')), 'the controller line lists each command of the read with its time');
     await p.check('#sChg'); await p.click('#sSave'); ok(await wait(p, () => !document.querySelector('#chg [data-run]').disabled), 'changes switched on by an administrator');
     ok(!(await p.content()).includes('Write-1-synthetic'), 'the change account password is not on the page');
     await p.click('#chg [data-run]'); ok(await wait(p, () => /validated/.test(document.getElementById('chg').textContent)), 'run → verified');

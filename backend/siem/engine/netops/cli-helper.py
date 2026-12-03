@@ -18,7 +18,7 @@ One JSON request on stdin, one JSON answer on stdout. The password never appears
   {"op": "reload", ..., "minutes" | "cancel": true} -> {"ok": true}   "reload in N" (scheduled) or "reload cancel"
 Errors: {"ok": false, "kind": "missing|auth|timeout|hostkey-changed|hostkey-unknown|refused|input|error", "error": "..."}
 """
-import base64, hashlib, json, os, re, socket, sys, tempfile
+import base64, hashlib, json, os, re, socket, sys, tempfile, time
 
 
 def out(obj):
@@ -198,10 +198,21 @@ def main():
                             break
                 out({"ok": True, "output": o[-2000:]})
                 return 0
+            # a session deadline (deadline_s from cli.js, under its own kill timer): no command is STARTED when too little time is
+            # left, and each command's wait is cut to what remains - so the session always answers with what it read, instead of
+            # being killed with nothing (from the field: "the SSH session took longer than 300 s" lost every table of the read)
+            t_start = time.time()
+            deadline = float(req.get("deadline_s") or 0)
+            per = float(req.get("read_timeout") or 60)
             for c in cmds:
+                left = deadline - (time.time() - t_start) if deadline > 0 else per + 10
+                if left < 8:
+                    results.append({"command": c, "skipped": "not run: the session's %d s were used by the commands before it" % int(deadline), "ms": 0})
+                    continue
+                t_cmd = time.time()
                 try:
-                    o = conn.send_command(c, read_timeout=float(req.get("read_timeout") or 60))
-                    r = {"command": c, "output": o}
+                    o = conn.send_command(c, read_timeout=max(5.0, min(per, left - 5)))
+                    r = {"command": c, "output": o, "ms": int((time.time() - t_cmd) * 1000)}
                     if req.get("textfsm"):
                         try:  # parse the output already read - the command is not sent a second time
                             try:
@@ -215,7 +226,13 @@ def main():
                             pass
                     results.append(r)
                 except Exception as e:
-                    results.append({"command": c, "error": str(e)[:300]})
+                    results.append({"command": c, "error": str(e)[:300], "ms": int((time.time() - t_cmd) * 1000)})
+                    try:  # what the timed-out command still prints must not be read as the next command's output
+                        conn.write_channel("\x03")
+                        time.sleep(1)
+                        conn.clear_buffer()
+                    except Exception:
+                        pass  # the channel is gone: the next command reports its own error
         out({"ok": True, "prompt": prompt, "results": results})
     except NetmikoAuthenticationException:
         return fail("auth", "login refused: wrong username / password, or the account may not log in over SSH")

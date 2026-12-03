@@ -292,17 +292,21 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     busy.add(d.id); active++;
     const t0 = Date.now();
     let r;
+    const sessionS = Math.min(600, Math.max(cfg().session_timeout_s || 150, Number(session_s) || 0));
     try {
+      // deadline_s: the helper stops starting commands before this process's kill timer, and answers with what it read (the login
+      // and connect take up to ~20 s of the session, hence the margin)
       r = await exec({ op: 'run', host: d.ip, port: s.port || 22, device_type: DEVICE_TYPE[d.vendor], username: s.username, password: s.password, secret: s.secret || '',
-        known_host: { type: k.type, key: k.key }, commands: cmds, textfsm: !!textfsm, timeout: 20, read_timeout: cfg().read_timeout_s || 60 },
-        Math.min(600, Math.max(cfg().session_timeout_s || 150, Number(session_s) || 0)) * 1000);
+        known_host: { type: k.type, key: k.key }, commands: cmds, textfsm: !!textfsm, timeout: 20, read_timeout: cfg().read_timeout_s || 60, deadline_s: Math.max(30, sessionS - 30) },
+        sessionS * 1000);
     } finally { busy.delete(d.id); active--; }
     const ms = Date.now() - t0;
     const entry = { id: 'cl-' + t0.toString(36) + Math.random().toString(36).slice(2, 6), at: t0, device: d.id, name: d.name, by: by || '', via: via || 'portal', commands: cmds, ok: !!r.ok, ms, error: r.ok ? '' : String(r.error || '').slice(0, 300) };
     record(entry);
     L.info('netops cli', Object.assign({ device: d.id, by, via: entry.via, commands: cmds.length, ok: entry.ok, ms }, entry.ok ? {} : { err: entry.error.slice(0, 200) }));   // why a session failed (the helper's message - no secret: the login is never in it)
     if (!r.ok) throw new CliError(r.kind === 'auth' || /^hostkey/.test(r.kind || '') ? 409 : r.kind === 'missing' ? 503 : 502, r.error || 'SSH session failed', r.kind);
-    const results = (r.results || []).map((x) => Object.assign({ command: x.command }, x.error ? { error: x.error } : { output: redact(String(x.output || '').slice(0, 200000)) }, x.parsed ? { parsed: JSON.parse(redact(JSON.stringify(x.parsed))) } : {}));
+    const results = (r.results || []).map((x) => Object.assign({ command: x.command }, x.skipped ? { skipped: String(x.skipped).slice(0, 200) } : x.error ? { error: x.error } : { output: redact(String(x.output || '').slice(0, 200000)) },
+      Number.isFinite(x.ms) ? { ms: x.ms } : {}, x.parsed ? { parsed: JSON.parse(redact(JSON.stringify(x.parsed))) } : {}));
     return { device: d.id, name: d.name, prompt: r.prompt || '', results, ms };
   }
 

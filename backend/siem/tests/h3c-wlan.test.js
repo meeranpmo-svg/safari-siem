@@ -289,3 +289,34 @@ test('software versions (patch management): "display version" and "display wlan 
     assert.ok(x.findings.some((f) => f.id === 'parse:version') && x.findings.some((f) => f.id === 'parse:apver'), 'said as not parsed');
   } finally { e.done(); }
 });
+
+test('a read past the session deadline keeps what it read: essentials first, a view not read in time keeps its last good read (stale), each command timed', async () => {
+  // from the field: "the SSH session took longer than 300 s" - the whole read was lost and nobody could see which command was slow
+  assert.deepEqual(W.READS.slice(0, 3).map((x) => x[0]), ['aps', 'radios', 'addresses'], 'the AP list and radios are read first');
+  assert.deepEqual(W.READS.slice(-2).map((x) => x[0]), ['clients', 'rrm'], 'the heavy views last');
+  let mode = 'ok', deadlines = [];
+  const e = await setup({ wrap: (fn) => async (req, timeoutMs) => {
+    if (req.op !== 'run') return fn(req, timeoutMs);
+    deadlines.push([req.deadline_s, timeoutMs]);
+    const r = await fn(req, timeoutMs); if (mode === 'ok' || !r.ok) return r;
+    // the helper ran out of time: the client view timed out, the RRM history (and the version reads) were never started
+    r.results = r.results.map((x, i) => (/client verbose/.test(x.command) ? { command: x.command, error: 'Pattern not detected: \'<WX2880X-SYN>\' in output', ms: 55000 }
+      : /rrm-history|display version|ap all verbose/.test(x.command) ? { command: x.command, skipped: 'not run: the session\'s 270 s were used by the commands before it', ms: 0 } : Object.assign({ ms: 1200 + i }, x)));
+    return r;
+  } });
+  try {
+    const call = () => e.api.call('POST', U + '/controllers/wx-syn/read', { role: 'operator', user: 'omar.syn' });
+    let r = await call(); assert.equal(r.status, 200, JSON.stringify(r.body));
+    const first = (await e.api.call('GET', U, { role: 'operator', user: 'omar.syn' })).body, clients0 = first.kpis.clients;
+    assert.equal(deadlines[0][0], 270, 'the helper is told to finish 30 s before the 300 s kill'); assert.equal(deadlines[0][1], 300000);
+    mode = 'slow'; r = await call(); assert.equal(r.status, 200, 'a partly read session is not a failed read: ' + JSON.stringify(r.body));
+    assert.match(r.body.warning, /display wlan client verbose: Pattern not detected/); assert.match(r.body.warning, /display wlan rrm-history ap all: not run in time/);
+    assert.match(r.body.warning, /kept the last good read of \d view\(s\)/);
+    const tm = Object.fromEntries(r.body.timings.map((x) => [x.command, x])); assert.equal(tm['display wlan client verbose'].state, 'failed'); assert.equal(tm['display wlan client verbose'].ms, 55000);
+    assert.equal(tm['display wlan rrm-history ap all'].state, 'skipped'); assert.equal(tm['display wlan ap all'].state, 'ok');
+    const v = (await e.api.call('GET', U, { role: 'operator', user: 'omar.syn' })).body, c = v.controllers[0];
+    assert.equal(c.error, '', 'no error: the read answered'); assert.match(c.warning, /not run in time/); assert.ok(Array.isArray(c.timings) && c.timings.length >= 7, 'each command\'s time is shown');
+    assert.equal(v.kpis.clients, clients0, 'the client view kept its last good read instead of dropping to zero');
+    assert.ok(v.kpis.aps > 0, 'the APs read in time are there');
+  } finally { e.done(); }
+});

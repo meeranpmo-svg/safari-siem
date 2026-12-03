@@ -979,7 +979,7 @@
        {act:'syncnow',label:'Sync now',icon:'refresh',role:'operator',when:function(r){return r.ssh&&r.hostkey;}}],
      load:function(){return req(this.api,'GET','/netops/h3c-wlan').then(function(v){if(!v||!v.configured)return [];return (v.controllers||[]).map(function(c){
        var errs=c.error?[c.error]:!c.ssh?['no SSH login - press Add SSH login']:!c.hostkey?['SSH host key not trusted yet - press Confirm host key']:[];
-       return {id:c.id,name:c.name,ssh:!!c.ssh,hostkey:!!c.hostkey,ip:c.ip,info:'Comware WLAN · '+(c.ip||'')+(c.site?' · '+c.site:'')+' · '+(c.ssh?'SSH read-only'+(c.hostkey?' (host key trusted)':' (host key NOT trusted)'):'no SSH')+(c.write_login?' · change account set':'')+(c.at?' · '+((v.kpis||{}).aps||0)+' APs, '+((v.kpis||{}).clients||0)+' clients':''),cred:!!c.ssh,last:c.at||errs.length?{at:c.at||Date.now(),errors:errs}:null};});});},
+       return {id:c.id,name:c.name,ssh:!!c.ssh,hostkey:!!c.hostkey,ip:c.ip,info:'Comware WLAN · '+(c.ip||'')+(c.site?' · '+c.site:'')+' · '+(c.ssh?'SSH read-only'+(c.hostkey?' (host key trusted)':' (host key NOT trusted)'):'no SSH')+(c.write_login?' · change account set':'')+(c.at?' · '+((v.kpis||{}).aps||0)+' APs, '+((v.kpis||{}).clients||0)+' clients':'')+(c.warning?' · partly read: '+c.warning:''),cred:!!c.ssh,last:c.at||errs.length?{at:c.at||Date.now(),errors:errs}:null};});});},
      form:function(cur){return [
        {k:'name',label:'Name',placeholder:'WX2880X-HQ',required:true,value:cur?cur.name:'',hint:'the device id is made from it (letters, digits and -)'},
        {k:'ip',label:'Management IP',placeholder:'10.20.30.2',required:true,value:cur?cur.ip:''},

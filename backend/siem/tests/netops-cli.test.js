@@ -247,3 +247,45 @@ test('redact: SNMP trap / inform communities (Cisco and Comware) and wireless ke
   for (const [i, o] of cases) assert.equal(redact(i), o);
   assert.ok(!/SynComm|SynWifiKey/.test(redact(cases.map((c) => c[0]).join('\n'))), 'no community or key survives');
 });
+
+test('cli-helper.py keeps to its session deadline: no command started too late, each one timed, the buffer cleared after a timeout', () => {
+  // a stand-in netmiko / paramiko on PYTHONPATH (the helper's real logic runs; only the SSH library is replaced): each command
+  // takes the seconds in SLOW, and one that is given less time than it needs raises like Netmiko's ReadTimeout
+  const { spawnSync } = require('node:child_process'), path = require('node:path'), fs = require('node:fs'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-fakenm-'));
+  fs.mkdirSync(path.join(dir, 'netmiko')); fs.writeFileSync(path.join(dir, 'paramiko.py'), '');
+  fs.writeFileSync(path.join(dir, 'netmiko', 'exceptions.py'), 'class NetmikoAuthenticationException(Exception): pass\nclass NetmikoTimeoutException(Exception): pass\n');
+  fs.writeFileSync(path.join(dir, 'netmiko', '__init__.py'), [
+    'import json, os, time',
+    'SLOW = json.loads(os.environ.get("SLOW", "{}"))',
+    'LOG = os.environ["FAKE_LOG"]',
+    'class ConnectHandler:',
+    '    def __init__(self, **k): pass',
+    '    def __enter__(self): return self',
+    '    def __exit__(self, *a): return False',
+    '    def find_prompt(self): return "<WX-SYN>"',
+    '    def write_channel(self, d): open(LOG, "a").write("ctrl-c\\n")',
+    '    def clear_buffer(self): open(LOG, "a").write("cleared\\n")',
+    '    def send_command(self, c, read_timeout=60):',
+    '        need = SLOW.get(c, 0.05)',
+    '        if need > read_timeout:',
+    '            time.sleep(read_timeout); raise Exception("Pattern not detected in output (read_timeout %.0f)" % read_timeout)',
+    '        time.sleep(need); return "output of " + c',
+  ].join('\n') + '\n');
+  const log = path.join(dir, 'log.txt'); fs.writeFileSync(log, '');
+  const helper = path.join(__dirname, '../engine/netops/cli-helper.py');
+  const cmds = ['display wlan ap all', 'display wlan client verbose', 'display wlan ap all radio', 'display wlan rrm-history ap all'];
+  // deadline 16 s: the first is quick, the second needs 30 s (cut to the 11 s left, times out), then too little is left to start the rest
+  const t0 = Date.now();
+  const r = spawnSync('python3', [helper], { input: JSON.stringify({ op: 'run', host: '192.0.2.10', port: 22, username: 'u', password: 'p', device_type: 'hp_comware', known_host: { type: 'ssh-ed25519', key: 'AAAA' },
+    commands: cmds, timeout: 5, read_timeout: 60, deadline_s: 16 }), encoding: 'utf8', env: Object.assign({}, process.env, { PYTHONPATH: dir, SLOW: JSON.stringify({ 'display wlan client verbose': 30 }), FAKE_LOG: log }), timeout: 60000 });
+  const took = Date.now() - t0, j = JSON.parse(r.stdout);
+  assert.equal(j.ok, true, r.stdout + r.stderr);
+  const by = Object.fromEntries(j.results.map((x) => [x.command, x]));
+  assert.equal(by['display wlan ap all'].output, 'output of display wlan ap all'); assert.ok(Number.isFinite(by['display wlan ap all'].ms), 'each command timed');
+  assert.match(by['display wlan client verbose'].error, /Pattern not detected/); assert.ok(by['display wlan client verbose'].ms >= 9000 && by['display wlan client verbose'].ms < 16000, 'its wait was cut to the time left: ' + by['display wlan client verbose'].ms);
+  assert.match(by['display wlan ap all radio'].skipped, /not run: the session/); assert.match(by['display wlan rrm-history ap all'].skipped, /not run/);
+  assert.ok(took < 25000, 'the helper answered inside its deadline (plus the buffer clear): ' + took + ' ms');
+  assert.match(fs.readFileSync(log, 'utf8'), /ctrl-c\ncleared/, 'after the timeout the rest of that output is cleared, not read as the next command');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -69,8 +69,10 @@ const SF = require('../secretfile');
 const { writeJsonAtomic } = require('../onboard/store');
 
 const VENDOR = 'h3c-comware';
-const READS = [['aps', 'display wlan ap all'], ['addresses', 'display wlan ap all address'], ['radios', 'display wlan ap all radio'], ['clients', 'display wlan client verbose'],
-  ['templates', 'display wlan service-template verbose'], ['neighbors', 'display wlan ap-neighbor all'], ['rrm', 'display wlan rrm-history ap all']];
+// in order of importance - the session has a deadline (cli.js deadline_s), so what matters most is read first and the heavy views
+// (every client in detail, the RRM history) last; a view not read in time keeps its last good read, marked stale
+const READS = [['aps', 'display wlan ap all'], ['radios', 'display wlan ap all radio'], ['addresses', 'display wlan ap all address'], ['templates', 'display wlan service-template verbose'],
+  ['neighbors', 'display wlan ap-neighbor all'], ['clients', 'display wlan client verbose'], ['rrm', 'display wlan rrm-history ap all']];
 // software versions for Unified Patch Management (netops/patch-feed.js): the controller's own and each AP's - in the SAME session
 // as the read above, every 6 hours (and on a person's Read now); in between the last parsed versions are kept
 const VER_READS = [['version', 'display version'], ['apver', 'display wlan ap all verbose']], VER_MS = 6 * 3600000;
@@ -269,13 +271,20 @@ function createH3cWlan(deps) {
     const verDue = !last || !last.versions || t - (last.versions.at || 0) >= VER_MS || (by && !/^system:/.test(by)), list = verDue ? READS.concat(VER_READS) : READS;
     const r = await cli.run(d.id, list.map((x) => x[1]), { by: by || 'system:h3c-wlan', via: 'h3c-wlan', session_s: 300, max_cmds: list.length });
     const raw = verDue ? {} : Object.fromEntries(Object.entries((last && last.raw) || {}).filter(([c]) => VER_READS.some((x) => x[1] === c)));
-    list.forEach(([k, cmd], i) => { const x = r.results[i] || {}; outputs[k] = x.error ? '% Error: ' + x.error : String(x.output || ''); raw[cmd] = outputs[k].slice(0, RAW_MAX); });
+    const lastRaw = (last && last.raw) || {}, good = (o) => !!o && !/^% Error:/.test(o), timings = [], stale = [];
+    list.forEach(([k, cmd], i) => {
+      const x = r.results[i] || {}, failed = !!(x.error || x.skipped);
+      timings.push({ command: cmd, ms: Number.isFinite(x.ms) ? x.ms : null, state: x.skipped ? 'skipped' : x.error ? 'failed' : 'ok', why: x.skipped || x.error || '' });
+      if (failed && good(lastRaw[cmd])) { outputs[k] = lastRaw[cmd]; raw[cmd] = lastRaw[cmd]; stale.push(cmd); return; }   // keep the last good read of this view
+      outputs[k] = failed ? '% Error: ' + (x.skipped || x.error) : String(x.output || ''); raw[cmd] = outputs[k].slice(0, RAW_MAX);
+    });
     const s = snapshot(outputs, t, verDue ? null : last.versions);
-    SN.put(Object.assign({ id: d.id, error: '', raw }, s));
+    const slow = timings.filter((x) => x.state !== 'ok'), warn = slow.length ? slow.map((x) => x.command + ': ' + (x.state === 'skipped' ? 'not run in time' : x.why.slice(0, 120))).join(' · ') + (stale.length ? ' - kept the last good read of ' + stale.length + ' view(s)' : '') : '';
+    SN.put(Object.assign({ id: d.id, error: '', warning: warn, timings, stale, raw }, s));
     // hourly samples per radio (the last read of each hour), kept 8 days - the ML baseline and the trends
     const hr = Math.floor(t / HOUR) * HOUR, prev = (SM.get(d.id) || { rows: [] }).rows.filter((x) => t - x.t < KEEP_MS && x.t !== hr);
     SM.put({ id: d.id, rows: prev.concat(s.radios.map((x) => ({ t: hr, ap: x.ap, rid: x.rid, band: x.band, util: x.util_pct, clients: x.clients }))) });
-    return { aps: s.aps.length, radios: s.radios.length, clients: s.clients.total, sections: s.sections };
+    return { aps: s.aps.length, radios: s.radios.length, clients: s.clients.total, sections: s.sections, warning: warn, timings };
   }
   async function pollAll() {
     for (const d of controllers()) {
@@ -290,7 +299,7 @@ function createH3cWlan(deps) {
     const S = settings(), cs = controllers();
     if (!cs.length) return { configured: false, note: 'No H3C wireless controller yet. An administrator adds it in the Integration Hub → H3C wireless controllers: its management IP and a read-only SSH user (on the WX2880X: local-user zyb-ro class manage · service-type ssh · authorization-attribute user-role network-operator), then confirms its SSH host key.', settings: publicSettings(S) };
     const list = cs.map((d) => { const s = SN.get(d.id) || null, cred = inventory.credentialSummary(d.id);
-      return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: s && s.error || '', sections: s && s.sections || null, system: s && s.system || null }; });
+      return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: s && s.error || '', warning: s && s.warning || '', timings: s && s.timings || null, sections: s && s.sections || null, system: s && s.system || null }; });
     // one controller is the usual case; with more, their APs are listed together (AP names are unique per controller)
     const snaps = cs.map((d) => SN.get(d.id)).filter((s) => s && s.aps);
     const merged = snaps.length ? { aps: [].concat(...snaps.map((s) => s.aps.map((a) => Object.assign({ controller: s.id }, a)))), radios: [].concat(...snaps.map((s) => s.radios.map((r) => Object.assign({ controller: s.id }, r)))),
