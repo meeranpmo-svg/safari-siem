@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Wireless</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Wireless</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-wlan.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- H3C Wireless over /api/soc/netops/h3c-wlan (engine/netops/h3c-wlan.js): the H3C wireless controller (WX series) and its access
      points - KPIs, a heat map on the organisation's floor plans (ESTIMATED from a path-loss model calibrated with the controller's
@@ -9,6 +9,9 @@
 .g2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1100px){.g2{grid-template-columns:1fr}}
 .mut{color:#8b93a4}.sm{font-size:12px}.cv{position:relative;height:230px}.tw{max-height:420px;overflow:auto}
 .flt{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.wst{border-left:4px solid rgba(127,140,160,.5)}.wst.ok{border-left-color:#3fb950}.wst.warn{border-left-color:#e3b341}.wst.bad{border-left-color:#ff7b72}
+.wst .vd{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.wst .big{font-size:20px;font-weight:700}.wst .g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:10px}
+.wst .g3>div{background:rgba(127,140,160,.08);border-radius:8px;padding:8px 10px}.wst h3{margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#8b93a4}.wst ul{margin:4px 0 0;padding-left:18px}
 .pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18)}.pill.high,.pill.down,.pill.rejected,.pill.execution-failed{background:rgba(255,123,114,.18);color:#ff7b72}.pill.medium,.pill.proposed,.pill.attention{background:rgba(227,179,65,.18);color:#e3b341}.pill.ok,.pill.up,.pill.validated,.pill.approved{background:rgba(47,212,122,.16);color:#2fd47a}.pill.low{background:rgba(88,166,255,.15);color:#58a6ff}
 .map{position:relative;border:1px solid rgba(127,140,160,.25);border-radius:10px;overflow:hidden;background:#0d1117;min-height:120px}.map img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}.map canvas{position:absolute;left:0;top:0;width:100%;height:100%;cursor:crosshair}
 .legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;margin:6px 0 0}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-2px}
@@ -23,6 +26,7 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
 <div id="err"></div>
 <div id="empty" hidden class="card"></div>
 <div id="main" hidden>
+ <section class="card wst" id="wst" hidden aria-live="polite"><div id="wsb"></div></section>
  <div id="ctl" class="sm mut" style="margin:0 0 8px"></div>
  <div class="k" id="kp"></div>
  <div class="g2">
@@ -83,6 +87,7 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
       + (c.warning ? '<div class="sm" style="color:#e3b341">Partly read: ' + esc(c.warning) + '</div>' : '')
       + (c.interrupted_at ? '<div class="sm mut ctl-int">⏸ The last read was interrupted by a restart of the SIEM service (e.g. an update) - not a fault of the controller; it is read again shortly. Shown: the last complete read.</div>' : '')
       + (c.timings && c.timings.length ? '<div class="sm mut">Command times: ' + c.timings.map(function (t) { return esc(t.command.replace(/^display wlan /, '') + ' ' + (t.state === 'skipped' ? 'not run' : t.ms == null ? '–' : (t.ms / 1000).toFixed(1) + ' s') + (t.state === 'failed' ? ' (failed)' : '')); }).join(' · ') + '</div>' : ''); }).join('<br>');
+    drawStatus();
     var K = V.kpis; $('kp').innerHTML = tile('Access points', K.aps_up + ' / ' + K.aps, 'up / total', K.aps && K.aps_up < K.aps ? 'bad' : K.aps ? 'ok' : '') + tile('Clients', n(K.clients), 'associated now (counts)', '')
       + tile('Busiest radio', K.busiest ? K.busiest.util_pct + '%' : '–', K.busiest ? K.busiest.ap + ' · ' + K.busiest.band : 'no utilisation read', K.busiest && K.busiest.util_pct >= 70 ? 'warn' : 'ok')
       + tile('Co-channel overlaps', K.cochannel, 'radios sharing a channel with a neighbour', K.cochannel ? 'warn' : 'ok') + tile('Weak-signal clients', K.weak_pct == null ? '–' : K.weak_pct + '%', 'below 15 dB SNR', K.weak_pct >= 20 ? 'warn' : 'ok')
@@ -92,6 +97,36 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
     $('note').textContent = V.note || '';
     var sec = V.sections || {}, np = Object.keys(sec).filter(function (k) { return !sec[k].parsed; });
     if (np.length) $('ctl').insertAdjacentHTML('beforeend', '<div class="sm" style="color:#e3b341;margin-top:4px">Not parsed from this controller: ' + esc(np.join(', ')) + ' - nothing from those sections is shown (an administrator compares them under Settings → Show the raw read).</div>');
+  }
+  // Wireless status at a glance (the same verdict as the wireless card on Operations Command, Network Estate, FortiGate Administration
+  // ... - zyb-wlan.js summary): healthy / needs a look / APs down; how fresh the data is (read, partly read, interrupted, failed); the
+  // Wi-Fi in one line; whether the controller can be MANAGED from here yet (change account, changes switched on, approvals waiting);
+  // the three things to do first. Counts only - no client identity.
+  function drawStatus() {
+    var S = window.zybWlan ? window.zybWlan.summary(V) : null; if (!S || !S.configured) { $('wst').hidden = true; return; }
+    var c = (V.controllers || [])[0] || {}, K = S.kpis, set = V.settings || {}, el = $('wst');
+    el.hidden = false; el.className = 'card wst ' + (S.tone || '');
+    var fresh = c.interrupted_at ? '⏸ interrupted by a SIEM restart - showing the last complete read' + (c.at ? ' (' + ago(c.at) + ')' : '') + '; read again shortly'
+      : c.error ? 'last read failed: ' + c.error : c.warning ? 'partly read ' + (c.at ? ago(c.at) : '') + ' - ' + c.warning : c.at ? 'read ' + ago(c.at) : 'not read yet - press Read now';
+    var health = !S.read ? ['Not read yet - the figures appear after the first read.'] : [
+      (K.availability_pct == null ? '' : K.availability_pct + '% of APs up') + ' (' + K.aps_up + ' / ' + K.aps + (K.aps_down ? ', ' + K.aps_down + ' down: ' + S.aps.filter(function (a) { return a.state !== 'up'; }).slice(0, 5).map(function (a) { return a.name; }).join(', ') : '') + ')',
+      n(K.clients) + ' client(s) now' + (K.staff || K.guest ? ' - ' + K.staff + ' staff, ' + K.guest + ' guest' + (K.other ? ', ' + K.other + ' other' : '') : ''),
+      K.busy_radios + ' busy radio(s)' + (K.busiest ? ' - busiest ' + K.busiest.ap + ' ' + K.busiest.band + ' ' + K.busiest.util_pct + '%' : '') + ' · ' + K.cochannel + ' co-channel overlap(s)',
+      (K.weak_pct == null ? 'signal not read' : K.weak_pct + '% of clients on a weak signal') + ' · ' + K.rogues + ' foreign / rogue radio(s) · ' + K.open_ssids + ' open SSID(s)' + (S.open_ssids.length ? ' (' + S.open_ssids.join(', ') + ')' : '')];
+    var ready = c.ssh && c.hostkey && S.read && c.write_login && set.changes_enabled;
+    var manage = [
+      (c.ssh && c.hostkey ? '✓ read-only login and host key' : '✗ ' + (!c.ssh ? 'no read-only SSH login - Integration Hub → Add network device' : 'host key not trusted - Integration Hub → Confirm host key')),
+      (S.read ? '✓ read from the controller' : '✗ not read yet - Read now'),
+      (c.write_login ? '✓ change account set' : '✗ no change account - set one below (a separate login that may change WLAN settings)'),
+      (set.changes_enabled ? '✓ wireless changes switched on' : '✗ wireless changes are off - an administrator switches them on in Settings'),
+      K.changes_waiting + ' change(s) waiting for a second person\'s approval'];
+    var todo = S.findings.filter(function (f) { return f.sev === 'high' || f.sev === 'medium'; }).slice(0, 3);
+    $('wsb').innerHTML = '<div class="vd"><span class="big">Wi-Fi: ' + esc(S.state) + '</span>' + pill(ready ? 'ready to manage' : 'read-only', ready ? 'ok' : '') + '<span class="sm mut">' + esc(fresh) + '</span></div>'
+      + '<div class="g3"><div><h3>Health</h3><ul class="sm">' + health.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>'
+      + '<div><h3>Managing it from here</h3><ul class="sm">' + manage.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>'
+      + '<div><h3>Do first</h3>' + (todo.length ? '<ul class="sm">' + todo.map(function (f) { return '<li>' + pill(f.sev, f.sev) + ' ' + esc(f.t) + (f.todo ? '<div class="mut">' + esc(f.todo) + '</div>' : '') + '</li>'; }).join('') + '</ul>'
+        : '<p class="sm mut">' + (S.read ? 'Nothing high or medium - the findings below list the rest.' : 'After the first read.') + '</p>') + '</div></div>'
+      + '<p class="sm mut" style="margin:8px 0 0">Changes are proposals a different named person approves; the controller is changed only when changes are switched on and the change account is set.</p>';
   }
   function drawFindings() { var F = V.findings || [];
     $('fnd').innerHTML = F.length ? F.map(function (f) { return '<li>' + pill(f.severity, f.severity) + ' <b>' + esc(f.title) + '</b>' + (f.ap ? ' <button type="button" class="sm" data-ap="' + esc(f.ap) + '">Show</button>' : '') + ((f.evidence || []).length ? '<div class="sm mut">' + esc(f.evidence.join(' · ')) + '</div>' : '') + '<div class="sm">' + esc((f.todo || []).join(' · ')) + '</div></li>'; }).join('') : '<li class="mut">Nothing stands out' + (V.at ? '' : ' - the controller has not been read yet') + '.</li>'; }

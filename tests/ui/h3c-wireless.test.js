@@ -63,6 +63,13 @@ function png(w, h) {
     await p.click('#readb'); ok(await wait(p, () => /5 \/ 6/.test(document.getElementById('kp').textContent)), 'read: 5 of 6 APs up');
     const kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
     ok(/Clients 16/.test(kp) && /82%/.test(kp) && /AP-05/.test(kp) && /Co-channel overlaps 2/.test(kp) && /Weak-signal clients 25%/.test(kp) && /Foreign radios 1/.test(kp), 'KPIs: ' + kp.slice(0, 260));
+    // Wireless status at a glance: the same verdict as the other pages' wireless card (an AP down → red), how fresh the data is, the
+    // Wi-Fi in one line, whether it can be managed from here (read-only until a change account is set and changes are switched on)
+    const wst = (await p.textContent('#wsb')).replace(/\s+/g, ' ');
+    ok(!(await p.$eval('#wst', (e) => e.hidden)) && await p.$eval('#wst', (e) => e.classList.contains('bad')) && /Wi-Fi: 1 AP\(s\) down/.test(wst), 'status: an AP down is red: ' + wst.slice(0, 200));
+    ok(/83% of APs up \(5 \/ 6, 1 down: AP-03\)/.test(wst) && /16 client\(s\) now - 10 staff, 6 guest/.test(wst) && /read just now/.test(wst), 'status: availability, the AP down, clients by kind, data fresh: ' + wst.slice(0, 400));
+    ok(/read-only/.test(wst) && /✗ no change account/.test(wst) && /✗ wireless changes are off/.test(wst) && /✓ read-only login and host key/.test(wst), 'status: why it is read-only, and what to do');
+    ok(/Do first/.test(wst) && /AP-03 is not running/.test(wst), 'status: the first thing to do');
     const fnd = await p.textContent('#fnd'); ok(/AP-03 is not running/.test(fnd) && /shares channel 6/.test(fnd) && /only 1, 6 and 11/.test(fnd) && /weak signal/.test(fnd), 'findings with what to do');
     ok(/channel 6 → 1/.test(await p.textContent('#adv')) && /power 20 → 17 dBm/.test(await p.textContent('#adv')), 'recommended changes with their reasons');
     ok(/Safari-Staff img src=x/.test(await p.textContent('#ssids')) && !(await p.$('#ssids img')) && !(await p.evaluate(() => window.__xss)), 'a hostile SSID stays text (markup characters removed at read)');
@@ -79,6 +86,7 @@ function png(w, h) {
     await p.click('#chg [data-dec="approved"]'); ok(await wait(p, () => /approved/.test(document.getElementById('chg').textContent) && !!document.querySelector('#chg [data-run]')), 'approved by a different person');
     ok(await p.$eval('#chg [data-run]', (b) => b.disabled), 'Run is disabled while changes are off');
     await p.fill('#wUser', 'zyb-rw'); await p.fill('#wPass', 'Write-1-synthetic'); await p.click('#wSave'); await wait(p, () => /change account set/.test(document.getElementById('ctl').textContent));
+    ok(await wait(p, () => /✓ change account set/.test(document.getElementById('wsb').textContent)) && /read-only/.test(await p.textContent('#wsb')) && /✗ wireless changes are off/.test(await p.textContent('#wsb')), 'status: the change account counted; still read-only while changes are off');
     // each command of the controller read is listed with its time (from the field: a read past 300 s said nothing about which view was slow)
     ok(/Command times: ap all /.test(await p.textContent('#ctl')) && /client verbose/.test(await p.textContent('#ctl')), 'the controller line lists each command of the read with its time');
     // a read interrupted by a restart of the SIEM service (the engine kept interrupted_at, not an error): a calm note, the last read stays shown
@@ -86,6 +94,7 @@ function png(w, h) {
       await p.reload(); await p.waitForSelector('#ctl .ctl-int'); ok(/interrupted by a restart of the SIEM service/.test(await p.textContent('#ctl .ctl-int')) && /AP-0/.test(await p.textContent('body')), 'interrupted: a calm note, the last read still shown');
       sn.put(r0); await p.reload(); await p.waitForSelector('#ctl'); }
     await p.check('#sChg'); await p.click('#sSave'); ok(await wait(p, () => !document.querySelector('#chg [data-run]').disabled), 'changes switched on by an administrator');
+    ok(await wait(p, () => /ready to manage/.test(document.getElementById('wsb').textContent)) && /✓ wireless changes switched on/.test(await p.textContent('#wsb')), 'status: ready to manage once the change account is set and changes are on');
     ok(!(await p.content()).includes('Write-1-synthetic'), 'the change account password is not on the page');
     await p.click('#chg [data-run]'); ok(await wait(p, () => /validated/.test(document.getElementById('chg').textContent)), 'run → verified');
     ok(JSON.stringify(wx.S.configs[0]) === JSON.stringify(['wlan ap AP-02', ' radio 2', '  channel 1', ' quit', 'quit']), 'the exact lines pushed: ' + JSON.stringify(wx.S.configs[0]));
