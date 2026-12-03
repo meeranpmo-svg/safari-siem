@@ -64,6 +64,18 @@ const dlpView = (o) => Object.assign({ at: NOW, window_h: 24, role: 'operator', 
   types: [{ type: 'saudi_id', name: 'Saudi National ID', findings: 2, items: 52 }], trend: [], errors: {},
   top_users: [{ user: 'omar.syn@safari.syn', max_risk: 82 }], proposals: [{ id: 'DLPA-00001', label: 'Customers.xlsx', proposed_by: 'nora.syn', status: 'proposed' }],
   note: 'Indicators for a person to review, not proof.' }, o || {});
+// network device onboarding summary (GET /api/soc/netops/onboarding/summary, the engine's shape) - SYNTHETIC; null = not installed (404)
+let NOBV = null;
+const nobView = (o) => Object.assign({ at: NOW, total: 5, onboarded: 2, in_progress: 1, failing: 2, interrupted: 1,
+  by_type: { 'h3c-switch': { total: 2, onboarded: 1, in_progress: 0, failing: 1 }, 'h3c-wlc': { total: 1, onboarded: 1, in_progress: 0, failing: 0 }, fortigate: { total: 2, onboarded: 0, in_progress: 1, failing: 1 }, other: { total: 0, onboarded: 0, in_progress: 0, failing: 0 } },
+  by_area: { switch_manager: { label: 'Switch Manager', ok: 1, stale: 0, failing: 1, off: 0, interrupted: 0 }, port_map: { label: 'Port Map', ok: 1, stale: 1, failing: 0, off: 0, interrupted: 0 }, wireless: { label: 'Wireless', ok: 0, stale: 1, failing: 0, off: 0, interrupted: 1 },
+    cert: { label: 'Certificate', ok: 1, stale: 0, failing: 1, off: 0, interrupted: 0 }, syslog: { label: 'Syslog', ok: 1, stale: 0, failing: 0, off: 4, interrupted: 0 } },
+  failing_devices: [{ id: 'fgt-bad', name: 'FGT-<img src=x onerror=window.__xss=1>', type: 'fortigate', step: 'hostkey', area: 'Certificate', reason: 'The SIEM does not trust the FortiGate\'s certificate (synthetic).', next: 'Re-pin certificate (step 5).', link: 'connections.html?onboard=fgt-bad&step=hostkey#netonboard' },
+    { id: 'sw-a', name: 'SW-A-SYN', type: 'h3c-switch', step: 'credentials', area: 'Switch Manager', reason: 'No read-only login is saved.', next: 'Save the login (step 4).', link: 'connections.html?onboard=sw-a&step=credentials#netonboard' },
+    { id: 'sw-b', name: 'SW-B-SYN', type: 'h3c-switch', step: 'reach', area: 'Patch', reason: 'No answer.', next: 'Allow the platform server.', link: 'javascript:alert(1)' },
+    { id: 'sw-c', name: 'SW-C-SYN', type: 'h3c-switch', step: 'reach', area: 'Patch', reason: 'Fourth (not shown).', next: '', link: 'connections.html?onboard=sw-c&step=reach#netonboard' }],
+  in_progress_devices: [{ id: 'fgt-new', name: 'FGT-NEW-SYN', type: 'fortigate', step: 'login', step_label: 'Login test' }],
+  calm: [{ id: 'wx-riyadh-ho', name: 'WX-riyadh-ho', areas: ['Wireless'], note: 'the read was interrupted - the SIEM service was stopped or restarted (e.g. during an update) while it ran; it will be read again shortly' }] }, o || {});
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -76,6 +88,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
     if (u === '/api/soc/dlp') return DLPV ? json(200, DLPV) : json(404, { error: 'not found' });
+    if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     if (API[u]) return json(200, API[u]);
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
@@ -243,6 +256,31 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   DLPV = dlpView({ role: 'viewer', named: false, top_users: { hidden: true }, proposals: 1 }); WHOROLE = 'viewer'; await back();
   ok(/5 open finding\(s\)/.test(await p.textContent('#p-dlp')), 'a viewer sees the DLP counts');
   WHOROLE = 'operator'; DLPV = null;
+  // network device onboarding: no tile before the summary exists; the tile N / M (red: failing), the panel with counts per state and
+  // type and the calm interrupted read, the stacked bars per area, at most 3 failing devices on the attention list with their fix and the
+  // assistant step, a hostile device name as text, a link that is not the assistant's never used
+  ok(!/Network devices onboarded/.test(await p.$eval('#kp', (e) => e.innerText)), 'no onboarding tile before the summary is there');
+  NOBV = nobView(); await back();
+  { const kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/Network devices onboarded 2 \/ 5 2 failing · 1 in progress/.test(kp) && await p.$eval('#kp .t[data-go="connections.html#netonboard"]', (t) => /bad/.test(t.className)).catch(() => false), 'the onboarding tile: 2 / 5, red with failing devices, opens the assistant section'); }
+  const nob = await p.textContent('#p-netob');
+  ok(/2 onboarded · 1 in progress · 2 failing of 5 network device\(s\) · H3C switches 1\/2, WX controllers 1\/1, FortiGates 0\/2 · 1 read\(s\) interrupted by a restart - read again shortly/.test(nob), 'the panel: counts per state and type, the interrupted read calm: ' + nob);
+  ok(await p.$eval('#c-netob', (c) => { const ch = window.Chart && window.Chart.getChart(c); return !!ch && ch.data.labels.join(',') === 'Switch Manager,Port Map,Wireless,Syslog,Certificate' && ch.data.datasets.map((d) => d.label).join(',') === 'OK,Stale,Failing'; }), 'stacked bars per area: OK / stale / failing');
+  { const na = await p.$$eval('#att .act', (L) => L.filter((a) => /Network onboarding · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go')]));
+    ok(na.length === 3, 'at most 3 failing devices on the attention list: ' + na.length);
+    ok(na.some((x) => /FGT-<img src=x onerror=window.__xss=1>: Certificate - The SIEM does not trust the FortiGate's certificate/.test(x[0]) && /Re-pin certificate \(step 5\)/.test(x[0]) && x[1] === 'connections.html?onboard=fgt-bad&step=hostkey#netonboard'), 'a failing device: its area, the plain reason, the fix and the assistant step');
+    ok(na.some((x) => /SW-B-SYN/.test(x[0]) && x[1] === 'connections.html#netonboard'), 'a link that is not the assistant\'s is never used');
+    ok(!na.some((x) => /WX-riyadh-ho/.test(x[0])), 'the interrupted read is not on the attention list'); }
+  ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#att img')) && !(await p.$('#kp img')), 'a hostile device name stays text');
+  // only in progress / stale: amber; all synced: green
+  NOBV = nobView({ failing: 0, onboarded: 4, failing_devices: [], calm: [], interrupted: 0 }); await back();
+  ok(await p.$eval('#kp .t[data-go="connections.html#netonboard"]', (t) => /warn/.test(t.className)).catch(() => false), 'in progress: an amber tile');
+  NOBV = nobView({ total: 3, onboarded: 3, in_progress: 0, failing: 0, interrupted: 0, failing_devices: [], in_progress_devices: [], calm: [], by_area: { switch_manager: { label: 'Switch Manager', ok: 2, stale: 0, failing: 0, off: 0, interrupted: 0 } } }); await back();
+  ok(await p.$eval('#kp .t[data-go="connections.html#netonboard"]', (t) => /\bok\b/.test(t.className)).catch(() => false) && /3 \/ 3/.test(await p.$eval('#kp', (e) => e.innerText)), 'all onboarded and syncing: a green tile');
+  // no network device yet: what to do, no tile
+  NOBV = nobView({ total: 0, onboarded: 0, in_progress: 0, failing: 0, interrupted: 0, by_type: {}, by_area: {}, failing_devices: [], in_progress_devices: [], calm: [] }); await back();
+  ok(/No network device yet - Integration Hub → Add network device/.test(await p.textContent('#p-netob')) && !/Network devices onboarded \d/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'no device yet: the empty state, no tile');
+  NOBV = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

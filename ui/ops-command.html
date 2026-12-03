@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-netonboard.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -68,6 +68,9 @@
     // Data Loss Prevention: open findings by risk and channel, proposals waiting for approval (counts only - names stay on DLP
     // Detection & Response for operators, audited)
     { id: 'dlp', name: 'Data Loss Prevention', page: 'dlp-center.html', get: function () { return S.req('GET', '/dlp'); } },
+    // network device onboarding (the Integration Hub assistant): onboarded / in progress / failing, per area syncing - counts and
+    // device names (infrastructure), the failing ones with the plain reason and a link to the assistant step
+    { id: 'netob', name: 'Network devices onboarded', page: 'connections.html', get: function () { return S.req('GET', '/netops/onboarding/summary'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   // performance (from the field: slow pages, "the server took too long"): the heavy aggregates (servers in the SIEM, browsing,
@@ -325,6 +328,23 @@
           DS.attention.slice(0, 3).forEach(function (a) { att.push({ sev: a.sev, src: 'DLP', t: a.t, fix: a.todo, page: 'dlp-center.html' }); }); } }
     }
 
+    // Network device onboarding (SRC[20]): onboarded / in progress / failing, per area OK / stale / failing, the failing devices with the
+    // assistant step that fixes them; a read interrupted by a restart of the SIEM service is calm (read again shortly), never failing
+    var rn = R.netob;
+    if (on(SRC[20]) && rn && window.zybNetOnboard) {
+      if (!rn.ok) { if (rn.e && rn.e.status !== -1) g.push(note('netob', 'Network devices onboarded', why(rn.e), 'connections.html#netonboard')); }
+      else { var NS = window.zybNetOnboard.summary(rn.v);
+        if (NS && NS.empty) g.push(note('netob', 'Network devices onboarded', NS.note, 'connections.html#netonboard'));
+        else if (NS) { var NK = NS.kpis; k.netob = NS.tile.v; k.netobc = NS.tile.tone; k.netobs = NS.tile.sub;
+          g.push(panel('netob', 'Network devices onboarded', k.netobc, NK.onboarded + ' onboarded · ' + NK.in_progress + ' in progress · ' + NK.failing + ' failing of ' + NK.total + ' network device(s)' +
+            (NS.types.length ? ' · ' + NS.types.map(function (t) { return t.label + ' ' + t.onboarded + '/' + t.total; }).join(', ') : '') +
+            (NS.calm.length ? ' · ' + NS.calm.length + ' read(s) interrupted by a restart - read again shortly' : ''), 'connections.html#netonboard'));
+          later.push(function () { var A = NS.areas.filter(function (a) { return a.ok + a.stale + a.failing; });
+            if (!A.length) return C.empty($('c-netob'), 'No area read yet - Sync now in the Integration Hub assistant');
+            C.bars($('c-netob'), A.map(function (a) { return a.label; }), [{ label: 'OK', data: A.map(function (a) { return a.ok; }), color: C.color('ok') }, { label: 'Stale', data: A.map(function (a) { return a.stale; }), color: C.color('warn') }, { label: 'Failing', data: A.map(function (a) { return a.failing; }), color: C.color('crit') }], { stacked: true, horizontal: true, onClick: function () { go('connections.html#netonboard'); } }); });
+          NS.attention.slice(0, 3).forEach(function (a) { att.push({ sev: a.sev, src: 'Network onboarding', t: a.t, fix: a.todo, page: a.page }); }); } }
+    }
+
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -334,8 +354,8 @@
       later.push(function () { if (!wk.length) return C.empty($('c-wk'), 'No open work - every engineer is clear'); C.bars($('c-wk'), wk.map(shortEng), [{ label: 'High / critical', data: wk.map(function (e) { return work[e].high; }), color: C.color('crit') }, { label: 'Other', data: wk.map(function (e) { return work[e].other; }), color: C.color('acc') }], { stacked: true, horizontal: true, onClick: function (i) { go('ai-team.html#engineer=' + encodeURIComponent(wk[i])); } }); }); }
 
     $('kp').innerHTML = S.tile('FortiGates healthy', k.fw, 'of the fleet', k.fwc) + S.tile('Endpoints at risk', k.risky, 'Network Access Control', k.rc) + S.tile('NDR detections', k.ndr, 'last run', k.nc) +
-      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '') + (k.dperf ? S.tile('Dynamics 365 p95', k.dperf, k.dperfs, k.dperfc) : '') + (k.wlan ? S.tile('Wi-Fi APs up', k.wlan, k.wlans, k.wlanc) : '') + (k.dlp ? S.tile('DLP open findings', k.dlp, k.dlps, k.dlpc) : '');
-    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []).concat(k.wlan ? ['h3c-wireless.html'] : []).concat(k.dlp ? ['dlp-center.html'] : []);
+      S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '') + (k.dperf ? S.tile('Dynamics 365 p95', k.dperf, k.dperfs, k.dperfc) : '') + (k.wlan ? S.tile('Wi-Fi APs up', k.wlan, k.wlans, k.wlanc) : '') + (k.dlp ? S.tile('DLP open findings', k.dlp, k.dlps, k.dlpc) : '') + (k.netob ? S.tile('Network devices onboarded', k.netob, k.netobs, k.netobc) : '');
+    var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? 'fortigate-fleet.html' : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []).concat(k.wlan ? ['h3c-wireless.html'] : []).concat(k.dlp ? ['dlp-center.html'] : []).concat(k.netob ? ['connections.html#netonboard'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
     if (window.Chart && window.Chart.getChart) [].forEach.call(document.querySelectorAll('#grid canvas'), function (c) { var ch = window.Chart.getChart(c); if (ch) ch.destroy(); });
     $('grid').innerHTML = g.join('');
