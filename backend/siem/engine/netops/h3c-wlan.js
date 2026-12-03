@@ -66,6 +66,7 @@ const pid = (v, re, msg) => { const x = String(v == null ? '' : v); if (!re.test
 const { guard } = require('../util/errors');
 const G = require('../util/ai-guard');
 const SF = require('../secretfile');
+const CLI = require('./cli');
 const { writeJsonAtomic } = require('../onboard/store');
 
 const VENDOR = 'h3c-comware';
@@ -262,7 +263,10 @@ function createH3cWlan(deps) {
   const reading = new Map();
   function read(id, by) {
     const d = ctl(id), cur = reading.get(d.id); if (cur) return cur;
-    const p = readOnce(d, by).finally(() => { if (reading.get(d.id) === p) reading.delete(d.id); });
+    // a read cut short by the SIEM service stopping / restarting is not the controller's error: the last good data stays, the time
+    // is kept as interrupted_at (a calm note on the pages) and the catch-up after the start reads it again (net-onboard.js)
+    const p = readOnce(d, by).catch((e) => { if (CLI.isInterrupted(e)) { const s = SN.get(d.id) || { id: d.id }; SN.put(Object.assign({}, s, { id: d.id, interrupted_at: now() })); } throw e; })
+      .finally(() => { if (reading.get(d.id) === p) reading.delete(d.id); });
     reading.set(d.id, p); return p;
   }
   async function readOnce(d, by) {
@@ -290,7 +294,7 @@ function createH3cWlan(deps) {
     for (const d of controllers()) {
       if (!inventory.credentialSummary(d.id).ssh || !cli.hostKey(d.id)) continue;
       const s = SN.get(d.id); if (s && now() - s.at < POLL_MS - 30000) continue;
-      try { await read(d.id); } catch (e) { if (e && (e.status === 429 || e.code === 429)) continue; /* a person's session to it is running: not an error of the controller - the next poll reads it */ const p = SN.get(d.id) || { id: d.id }; SN.put(Object.assign({}, p, { id: d.id, error: String(e.message).slice(0, 300), error_at: now() })); if (L.every) L.every('h3cwlan.poll.' + d.id, 3600000, 'warn', 'h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); else L.warn('h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
+      try { await read(d.id); } catch (e) { if (e && (e.status === 429 || e.code === 429)) continue; if (CLI.isInterrupted(e)) continue; /* kept as interrupted_at by read(), not as the controller's error */ /* a person's session to it is running: not an error of the controller - the next poll reads it */ const p = SN.get(d.id) || { id: d.id }; SN.put(Object.assign({}, p, { id: d.id, error: String(e.message).slice(0, 300), error_at: now() })); if (L.every) L.every('h3cwlan.poll.' + d.id, 3600000, 'warn', 'h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); else L.warn('h3c-wlan: read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
     }
   }
 
@@ -299,7 +303,10 @@ function createH3cWlan(deps) {
     const S = settings(), cs = controllers();
     if (!cs.length) return { configured: false, note: 'No H3C wireless controller yet. An administrator adds it in the Integration Hub → H3C wireless controllers: its management IP and a read-only SSH user (on the WX2880X: local-user zyb-ro class manage · service-type ssh · authorization-attribute user-role network-operator), then confirms its SSH host key.', settings: publicSettings(S) };
     const list = cs.map((d) => { const s = SN.get(d.id) || null, cred = inventory.credentialSummary(d.id);
-      return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: s && s.error || '', warning: s && s.warning || '', timings: s && s.timings || null, sections: s && s.sections || null, system: s && s.system || null }; });
+      // an error stored before restart-interrupted reads were told apart ("killed by SIGTERM") is shown as interrupted too
+      const legacy = !!(s && s.error && CLI.isInterrupted(s.error)), intAt = s && (s.interrupted_at || (legacy ? s.error_at || s.at : null)) || null;
+      return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: legacy ? '' : s && s.error || '',
+        interrupted_at: intAt && (!s.at || intAt >= s.at) ? intAt : null, interrupted_note: intAt && (!s.at || intAt >= s.at) ? CLI.INTERRUPTED : '', warning: s && s.warning || '', timings: s && s.timings || null, sections: s && s.sections || null, system: s && s.system || null }; });
     // one controller is the usual case; with more, their APs are listed together (AP names are unique per controller)
     const snaps = cs.map((d) => SN.get(d.id)).filter((s) => s && s.aps);
     const merged = snaps.length ? { aps: [].concat(...snaps.map((s) => s.aps.map((a) => Object.assign({ controller: s.id }, a)))), radios: [].concat(...snaps.map((s) => s.radios.map((r) => Object.assign({ controller: s.id }, r)))),

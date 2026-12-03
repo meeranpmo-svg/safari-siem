@@ -22,6 +22,7 @@
  *             silent source said nothing about why. No Genian NAC is a source that is NOT USED, not a broken one.
  * PDPL: MAC, IP and host names identify people's devices - the list is analysts and above; a viewer sees the counts.
  */
+const CLIM = require('./cli');
 const DAY = 86400000, HOUR = 3600000;
 const low = (s) => String(s == null ? '' : s).toLowerCase();
 const hex = (m) => { const h = low(m).replace(/[^0-9a-f]/g, ''); return h.length === 12 ? h : ''; };
@@ -159,8 +160,8 @@ function createRogue({ inventory, poller, state, portmap, now } = {}) {
     let reads = []; try { reads = state.collection('portmap_reads').all(); } catch (e) { reads = []; /* port map not installed */ }
     const readAt = new Map(reads.map((r) => [r.id, r.at]));
     const switches = sw.map((d) => {
-      const L = last(d.id), at = readAt.get(d.id) || null, error = !d.readable ? d.why : (L && !L.ok ? L.error : '');
-      return { id: d.id, name: d.name, ip: d.ip || '', site: d.site || '', readable: !!d.readable, at: iso(at), ok: !!d.readable && !!at && !(L && !L.ok && L.at > iso(at)), error: clip(error, 300), fix: error ? (d.readable ? fixFor(error) : d.fix || '') : '', synced_at: L ? L.at : null };
+      const L = last(d.id), at = readAt.get(d.id) || null, intr = !!(L && (L.interrupted || CLIM.isInterrupted(L.error))), error = !d.readable ? d.why : (L && !L.ok && !intr ? L.error : '');
+      return { id: d.id, name: d.name, ip: d.ip || '', site: d.site || '', readable: !!d.readable, at: iso(at), ok: !!d.readable && !!at && !(L && !L.ok && !intr && L.at > iso(at)), error: clip(error, 300), fix: error ? (d.readable ? fixFor(error) : d.fix || '') : '', synced_at: L ? L.at : null, interrupted: intr && d.readable ? CLIM.INTERRUPTED : '' };
     });
     const nacDevs = devs.filter((d) => d.vendor === 'genian'), nac = !nacDevs.length ? { state: 'not used', note: 'No Genian NAC in the inventory: devices are not scored for "never seen by NAC".' }
       : { state: nacDevs.some((d) => poller.snapshot(d.id)) ? 'connected' : 'not read yet', note: '' };
@@ -172,7 +173,8 @@ function createRogue({ inventory, poller, state, portmap, now } = {}) {
     const devs = inventory.list(), fws = devs.filter((d) => FW_VENDORS.has(d.vendor));
     let sw = []; try { sw = portmap && typeof portmap.switchList === 'function' ? portmap.switchList().filter((d) => d.readable) : []; } catch (e) { sw = []; /* port map not installed */ }
     const progress = { started_at: new Date(clock()).toISOString(), by: who.user, firewalls: fws.length, switches: sw.length, done: 0, failed: 0 };
-    const put = (id, kind, ok, error) => { SYNC.put({ id, kind, ok, error: clip(error, 300), at: new Date(clock()).toISOString(), by: who.user }); progress.done++; if (!ok) progress.failed++; };
+    // a read cut short by the SIEM service stopping is kept as interrupted - a calm note, never the switch's error
+    const put = (id, kind, ok, error) => { const intr = !ok && CLIM.isInterrupted(error); SYNC.put({ id, kind, ok: intr ? null : ok, interrupted: intr || undefined, error: intr ? '' : clip(error, 300), at: new Date(clock()).toISOString(), by: who.user }); progress.done++; if (!ok && !intr) progress.failed++; if (intr) progress.interrupted = (progress.interrupted || 0) + 1; };
     const job = (async () => {
       await Promise.all(fws.map(async (d) => {
         if (!poller || typeof poller.pollDevice !== 'function') return put(d.id, 'firewall', false, 'the poller cannot poll on demand on this server');

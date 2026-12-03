@@ -332,6 +332,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('netops/fgt-logging.js');   // FortiGate Traffic Logging: rules that log all / security only / nothing, watched destinations (the DCs), logs arriving in the SIEM; four-eyes log-all proposals (after fmg-routes)
   if (state) routeModules.push('netops/estate.js');   // Network Estate & Licensing: firewalls, switches, FortiCare / FortiGuard licences, risk and renewals (read; after fmg-routes and netops)   // Network Map: the organisation's offices on a map of Saudi Arabia with firewall connectivity and ML flapping / outage (after fmg-routes: reads the fleet)   // NDR: beaconing, unusual outbound volume, lateral movement, new countries from the traffic logs - each against its own baseline   // FortiGate fleet through FortiManager: health, firmware, licences, SD-WAN link state, four-eyes changes
   if (state) routeModules.push('netops/patch-feed.js');   // Patch feed: H3C switch / FortiGate / H3C wireless versions for IT Asset Management's Unified Patch Management (read; after h3c, h3c-wlan, fmg-routes)
+  if (state) routeModules.push('netops/net-onboard.js');   // Network device onboarding assistant (Integration Hub): checked steps, where each device syncs, Sync now, troubleshooter, catch-up after a restart (after h3c, h3c-wlan, patch-feed)
   if (state) routeModules.push('soc/flow-analytics-routes.js'); // NetFlow Analytics: NetFlow v5/v9, IPFIX, sFlow collector (UDP) + traffic analytics (after netops: speeds; after reports: SMTP)
   routeModules.push('soc/email-ad.js');   // Email & AD Command: one overview of mail flow, mailboxes, the mailbox audit, AD / Entra ID, licences and Secure Score - health scores, ML, read-only AI (last: reads the instances the modules above register)
   // what happened to each route module, kept in a file for the updater's summary (journald may drop lines in a start burst)
@@ -357,6 +358,9 @@ async function main({ configPath, installSignals = true } = {}) {
       const force = setTimeout(() => { log.error('shutdown timed out — forcing exit'); process.exit(1); }, 25000);
       force.unref();
       const step = async (name, fn) => { try { await fn(); } catch (e) { log.error('shutdown step failed', { step: name, err: e }); } };
+      // first: the network device reads running now (SSH helpers) cannot survive the stop - their devices are marked interrupted, so the
+      // pages explain it calmly and the catch-up after the next start reads them again (netops/cli.js stop, netops/net-onboard.js)
+      if (deps.netopsInstance && deps.netopsInstance.cli && typeof deps.netopsInstance.cli.stop === 'function') await step('netops-cli', () => deps.netopsInstance.cli.stop());
       await step('syslog', () => syslog.stop());
       await step('hardening', () => hardening.flush());
       await step('pii', () => piiShares.flush());

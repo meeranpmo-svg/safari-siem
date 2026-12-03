@@ -150,6 +150,12 @@ const CATALOGUE = {
 };
 const DEVICE_TYPE = { 'cisco-ios': 'cisco_ios', 'cisco-asa': 'cisco_asa', 'h3c-comware': 'hp_comware' };
 const MAX_CMDS = 8, HOSTKEY_TTL = 10 * 60 * 1000;
+// a read cut short by the SIEM service stopping or restarting (Fix 1 of the onboarding work): kind 'interrupted', never stored as the
+// device's error; the device is read again soon after the engine starts (net-onboard.js catch-up)
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+const INTERRUPTED = 'the read was interrupted - the SIEM service was stopped or restarted (e.g. during an update) while it ran; it will be read again shortly';
+// a stored error from before this classification ("helper failed: no answer - killed by SIGTERM") means the same
+const isInterrupted = (x) => !!x && (x.kind === 'interrupted' || /killed by SIG(?:TERM|INT|HUP)\b|the read was interrupted - the SIEM service/.test(String(x.message || x.error || x)));
 
 class CliError extends Error { constructor(code, msg, kind) { super(msg); this.code = code; this.kind = kind || ''; } }
 
@@ -220,7 +226,10 @@ function realRunner(config) {
     child.on('error', (e) => fin({ ok: false, kind: 'missing', error: e.code === 'ENOENT' ? 'Python 3 is not installed on the SIEM server' : e.message }));
     // from the field: "helper failed: no answer" - the helper ended without a word. Say HOW it ended: a signal (SIGSYS = a system
     // call the service's sandbox refuses, SIGKILL = memory / the time limit), or its exit code - and how much it printed
+    // SIGTERM / SIGINT / SIGHUP never come from this process (its own time limit is SIGKILL above): the SIEM service was stopped or
+    // restarted (systemd signals the whole cgroup, e.g. during deploy / update-safari.sh) while the read ran - not a device error
     child.on('close', (code, signal) => { try { fin(JSON.parse(out)); } catch (e) {
+      if (STOP_SIGNALS.includes(signal)) return fin({ ok: false, kind: 'interrupted', error: INTERRUPTED });
       const last = err.trim().split('\n').pop(), how = signal ? 'killed by ' + signal + (signal === 'SIGSYS' ? ' (a system call the sentra-siem service sandbox refuses - SystemCallFilter)' : '') : 'exit code ' + code;
       fin({ ok: false, kind: 'error', error: 'helper failed: ' + (last ? last.slice(0, 240) + ' (' + how + ')' : 'no answer - ' + how + (out ? ', ' + out.length + ' bytes that are not the expected JSON' : '')) }); } });
     child.stdin.end(JSON.stringify(req));
@@ -230,7 +239,10 @@ function realRunner(config) {
 function createCli({ inventory, state, config, log, runner } = {}) {
   if (!inventory || !state) throw new Error('cli needs inventory and state');
   const L = log || { info() {}, warn() {} };
-  const keys = state.collection('netops_ssh_hostkeys'), runs = state.collection('netops_cli_log');
+  const keys = state.collection('netops_ssh_hostkeys'), runs = state.collection('netops_cli_log'), intr = state.collection('netops_cli_interrupted');
+  const running = new Map();   // device id → { via, by, at, commands } while its SSH session runs (the shutdown hook marks them interrupted)
+  let stopping = false;
+  const markInterrupted = (id, via, at) => intr.put({ id, via: via || '', at: at || Date.now() });
   const exec = runner || realRunner(config);
   const pending = new Map(), busy = new Set();
   let probe = null, probeAt = 0, active = 0;
@@ -289,8 +301,10 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     if (!k) throw new CliError(409, `the SSH host key of ${d.name} is not trusted yet - an administrator reads and trusts it under SSH host key`, 'hostkey-unknown');
     if (busy.has(d.id)) throw new CliError(429, `another SSH session to ${d.name} is running - try again in a moment`);
     if (active >= (cfg().max_sessions || 3)) throw new CliError(429, 'too many SSH sessions running - try again in a moment');
+    if (stopping) throw new CliError(503, INTERRUPTED, 'interrupted');
     busy.add(d.id); active++;
     const t0 = Date.now();
+    running.set(d.id, { via: via || 'portal', by: by || '', at: t0, commands: cmds.length });
     let r;
     const sessionS = Math.min(600, Math.max(cfg().session_timeout_s || 150, Number(session_s) || 0));
     try {
@@ -299,12 +313,14 @@ function createCli({ inventory, state, config, log, runner } = {}) {
       r = await exec({ op: 'run', host: d.ip, port: s.port || 22, device_type: DEVICE_TYPE[d.vendor], username: s.username, password: s.password, secret: s.secret || '',
         known_host: { type: k.type, key: k.key }, commands: cmds, textfsm: !!textfsm, timeout: 20, read_timeout: cfg().read_timeout_s || 60, deadline_s: Math.max(30, sessionS - 30) },
         sessionS * 1000);
-    } finally { busy.delete(d.id); active--; }
+    } finally { busy.delete(d.id); active--; running.delete(d.id); }
+    if (stopping && !r.ok) r = { ok: false, kind: 'interrupted', error: INTERRUPTED };   // the helper died with the service
     const ms = Date.now() - t0;
     const entry = { id: 'cl-' + t0.toString(36) + Math.random().toString(36).slice(2, 6), at: t0, device: d.id, name: d.name, by: by || '', via: via || 'portal', commands: cmds, ok: !!r.ok, ms, error: r.ok ? '' : String(r.error || '').slice(0, 300) };
     record(entry);
     L.info('netops cli', Object.assign({ device: d.id, by, via: entry.via, commands: cmds.length, ok: entry.ok, ms }, entry.ok ? {} : { err: entry.error.slice(0, 200) }));   // why a session failed (the helper's message - no secret: the login is never in it)
-    if (!r.ok) throw new CliError(r.kind === 'auth' || /^hostkey/.test(r.kind || '') ? 409 : r.kind === 'missing' ? 503 : 502, r.error || 'SSH session failed', r.kind);
+    if (r.kind === 'interrupted') markInterrupted(d.id, entry.via, t0); else if (r.ok) { const x = intr.get(d.id); if (x && x.via === entry.via) intr.remove(d.id); }   // the same area read again: no longer interrupted
+    if (!r.ok) throw new CliError(r.kind === 'interrupted' ? 503 : r.kind === 'auth' || /^hostkey/.test(r.kind || '') ? 409 : r.kind === 'missing' ? 503 : 502, r.error || 'SSH session failed', r.kind);
     const results = (r.results || []).map((x) => Object.assign({ command: x.command }, x.skipped ? { skipped: String(x.skipped).slice(0, 200) } : x.error ? { error: x.error } : { output: redact(String(x.output || '').slice(0, 200000)) },
       Number.isFinite(x.ms) ? { ms: x.ms } : {}, x.parsed ? { parsed: JSON.parse(redact(JSON.stringify(x.parsed))) } : {}));
     return { device: d.id, name: d.name, prompt: r.prompt || '', results, ms };
@@ -341,8 +357,17 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     return f;
   }
 
-  return { hostKeyFull: (id) => { const k = keys.get(id); return k ? { type: k.type, key: k.key } : null; }, status, catalogue: (v) => (v ? { [v]: CATALOGUE[v] || [] } : CATALOGUE), check, fetchHostKey, trustHostKey, forgetHostKey, hostKey, run, facts,
+  // the engine is stopping (main.js shutdown, SIGTERM): the running helpers cannot be saved - their devices are marked interrupted so
+  // the pages explain it and the catch-up after the start reads them again; no new session starts from here on
+  function stop() {
+    stopping = true; const out = [];
+    for (const [id, x] of running) { markInterrupted(id, x.via, Date.now()); out.push({ device: id, via: x.via }); }
+    if (out.length) L.info('netops cli: reads interrupted by the shutdown', { devices: out.map((x) => x.device) });
+    return { interrupted: out };
+  }
+  const interrupted = (id) => { const x = intr.get(id); return x ? { at: x.at, via: x.via } : null; };
+  return { stop, interrupted, interruptedAll: () => intr.all().map((x) => ({ device: x.id, at: x.at, via: x.via })), clearInterrupted: (id) => intr.remove(id), running: () => [...running].map(([device, x]) => Object.assign({ device }, x)), hostKeyFull: (id) => { const k = keys.get(id); return k ? { type: k.type, key: k.key } : null; }, status, catalogue: (v) => (v ? { [v]: CATALOGUE[v] || [] } : CATALOGUE), check, fetchHostKey, trustHostKey, forgetHostKey, hostKey, run, facts,
     log: (limit) => runs.all().sort((a, b) => b.at - a.at).slice(0, Math.min(200, limit || 50)), supported: (vendor) => !!CATALOGUE[vendor] };
 }
 
-module.exports = { createCli, check, redact, CATALOGUE, CliError, DEVICE_TYPE, realRunner };
+module.exports = { createCli, check, redact, CATALOGUE, CliError, DEVICE_TYPE, realRunner, INTERRUPTED, STOP_SIGNALS, isInterrupted };

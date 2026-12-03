@@ -70,6 +70,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
 </div>
 
 <div id="sw" hidden>
+<div id="readnote" class="sm" hidden style="margin:0 0 8px"></div>
  <div class="g2">
   <section class="card"><div class="hero"><div id="sgauge"></div><div style="flex:1;min-width:260px"><div class="k" id="skp" style="margin:0"></div></div></div></section>
   <section class="card"><h2>What needs attention <span class="c">click for the fix</span></h2><ul class="ins" id="sfind"></ul></section>
@@ -265,6 +266,12 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
     panel();
     $('tsp').innerHTML = '<option value="">(any port)</option>' + s.ports.map(function (p) { return '<option value="' + esc(p.name) + '">' + esc(p.short + (p.description ? ' - ' + p.description : '')) + '</option>'; }).join('');
     $('tsc').hidden = !can('analyst');
+    // a partial read (the session's deadline - essentials first, the rest kept from the last good read) and an interrupted one (a restart
+    // of the SIEM service: not the switch's error) are said here, with each command's time
+    var rn = $('readnote'), tm = (s.timings || []).map(function (x) { return esc(x.command) + ' ' + (x.state === 'skipped' ? 'not run in time' : x.state === 'failed' ? 'failed' : x.ms != null ? (Math.round(x.ms / 100) / 10) + ' s' : ''); }).join(' · ');
+    rn.hidden = !(s.warning || s.interrupted_at);
+    rn.innerHTML = (s.interrupted_at ? '<div class="mut" id="rn-int">⏸ The last read was interrupted by a restart of the SIEM service (e.g. an update) - not a fault of the switch; it is read again shortly. The data below is from the last complete read.</div>' : '')
+      + (s.warning ? '<div style="color:#ffc14d" id="rn-part"><b>Partly read:</b> ' + esc(s.warning) + (s.stale && s.stale.length ? ' <span class="mut">(stale: ' + s.stale.map(esc).join(', ') + ')</span>' : '') + '</div>' : '') + (tm && (s.warning || s.interrupted_at) ? '<details><summary class="mut">Time per command</summary><div class="mut" id="rn-times">' + tm + '</div></details>' : '');
     $('readb').hidden = !can('operator'); $('up').textContent = s.read_at ? 'ports read ' + ago(s.read_at) : (s.can_read ? 'ports not read yet' : 'no SSH login - ports from SNMP only');
     tab();
   }
@@ -428,7 +435,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
     req('POST', '/netops/h3c/find', { q: q }).then(function (r) { $('fr').innerHTML = '<div class="verdict ' + (r.connected_at ? '' : 'medium') + '">' + esc(r.verdict) + '</div>' + (r.connected_at ? '<button type="button" data-sw="' + esc(r.connected_at.switch) + '" data-goport="' + esc(r.connected_at.port) + '">Open ' + esc(r.connected_at.name) + ' ' + esc(r.connected_at.short) + '</button>' : '')
       + (r.seen.length > 1 ? '<div class="sm mut" style="margin-top:6px">Also seen on: ' + esc(r.seen.filter(function (h) { return h !== r.connected_at; }).slice(0, 6).map(function (h) { return h.name + ' ' + h.short + (h.edge ? '' : ' (uplink)'); }).join(', ')) + '</div>' : ''); }, function (e) { $('fr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }); });
   $('fq').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('fb').click(); });
-  $('readb').addEventListener('click', function () { $('readb').disabled = true; req('POST', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/read').then(function (r) { flash('Read ' + r.ports + ' ports, ' + r.vlans + ' VLANs, ' + r.macs + ' MAC addresses.'); return openSwitch(S.id, true); }, say).then(function () { $('readb').disabled = false; }); });
+  $('readb').addEventListener('click', function () { $('readb').disabled = true; req('POST', '/netops/h3c/switches/' + encodeURIComponent(S.id) + '/read').then(function (r) { flash('Read ' + r.ports + ' ports, ' + r.vlans + ' VLANs, ' + r.macs + ' MAC addresses.' + (r.warning ? ' Partly read: ' + r.warning : '')); return openSwitch(S.id, true); }, say).then(function () { $('readb').disabled = false; }); });
   $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
     req('POST', '/netops/ask', { question: 'About the H3C switch ' + S.name + ' (device id ' + S.id + ', ' + S.ip + '): ' + q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>'; }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
   function keyClick(e) { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return false; return true; }

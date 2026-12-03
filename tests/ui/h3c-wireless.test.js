@@ -81,6 +81,10 @@ function png(w, h) {
     await p.fill('#wUser', 'zyb-rw'); await p.fill('#wPass', 'Write-1-synthetic'); await p.click('#wSave'); await wait(p, () => /change account set/.test(document.getElementById('ctl').textContent));
     // each command of the controller read is listed with its time (from the field: a read past 300 s said nothing about which view was slow)
     ok(/Command times: ap all /.test(await p.textContent('#ctl')) && /client verbose/.test(await p.textContent('#ctl')), 'the controller line lists each command of the read with its time');
+    // a read interrupted by a restart of the SIEM service (the engine kept interrupted_at, not an error): a calm note, the last read stays shown
+    { const sn = state.collection('h3cwlan_snap'), r0 = sn.get('wx-syn'); sn.put(Object.assign({}, r0, { interrupted_at: Date.now() + 1000 }));
+      await p.reload(); await p.waitForSelector('#ctl .ctl-int'); ok(/interrupted by a restart of the SIEM service/.test(await p.textContent('#ctl .ctl-int')) && /AP-0/.test(await p.textContent('body')), 'interrupted: a calm note, the last read still shown');
+      sn.put(r0); await p.reload(); await p.waitForSelector('#ctl'); }
     await p.check('#sChg'); await p.click('#sSave'); ok(await wait(p, () => !document.querySelector('#chg [data-run]').disabled), 'changes switched on by an administrator');
     ok(!(await p.content()).includes('Write-1-synthetic'), 'the change account password is not on the page');
     await p.click('#chg [data-run]'); ok(await wait(p, () => /validated/.test(document.getElementById('chg').textContent)), 'run → verified');

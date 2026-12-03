@@ -5,6 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { body: check } = require('../util/check');
 const { guard: guardJob } = require('../util/errors');
+const CLIM = require('./cli');
 const G = require('../util/ai-guard');
 const SCH = require('../util/ai-schema');
 /*
@@ -401,7 +402,7 @@ function createPortMap({ inventory, poller, cli, tasks, state, config, log, now,
       for (const d of switches()) {
         if (r.read + r.failed >= T.per_run) break;
         if (!canRead(d)) continue; const last = C.reads.get(d.id); if (last && clock() - last.at < T.every_h * 3600000 * 0.9) continue;
-        try { await read(d.id, 'system:portmap'); r.read++; } catch (e) { r.failed++; L.warn && L.warn('portmap read failed', { device: d.id, err: e.message }); }
+        try { await read(d.id, 'system:portmap'); r.read++; } catch (e) { if (CLIM.isInterrupted(e)) { r.interrupted = (r.interrupted || 0) + 1; continue; } /* the service is stopping: not a failure of the switch - read again after the start */ r.failed++; L.warn && L.warn('portmap read failed', { device: d.id, err: e.message }); }
       }
     } finally { jobState = { running: false, last: r }; }
     return r;

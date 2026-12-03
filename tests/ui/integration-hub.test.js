@@ -21,6 +21,38 @@ const ROOTPEM = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLVJPT1Q=\n-----END CER
 let SSO = { provider: 'Microsoft Entra ID', issuer: 'https://login.microsoftonline.com/synthetic/v2.0', clientId: 'cid', hasSecret: true, enabled: false, requireMfa: true, roleMap: { 'SENTRA-SOC-Operators': 'operator' } };
 let NEVTEST = { id: 'x', state: 'waiting', events_24h: 0, hosts: [], relay: { forwarded_since_start: 0, devices: 0 } };
 const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: false, exporters: [] }, FGD = [{ name: 'FGT-BR-SYN', host: 'br.fortiddns.example', port: 443, site: 'BR', api_key_set: true, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }, { name: 'FGT-NOKEY-SYN', host: 'nokey.fortiddns.example', port: 8443, api_key_set: false, tls_fingerprint: 'AB:'.repeat(31) + 'AB' }];
+
+// the network device onboarding assistant (netops/net-onboard.js), SYNTHETIC: types, devices with their steps and where they sync
+const NOBT = [{ type: 'h3c-switch', label: 'H3C switch (Comware)', roles: ['core', 'distribution', 'access'], role: 'access', access: 'ssh', port: 22 }, { type: 'h3c-wlc', label: 'H3C wireless controller (WX)', roles: ['wlc'], role: 'wlc', access: 'ssh', port: 22 }, { type: 'fortigate', label: 'FortiGate', roles: ['firewall'], role: 'firewall', access: 'api', port: 443 }];
+const NOBSTEPS = [['identity', 'Name, IP, site and role'], ['reach', 'Reachable from the platform server'], ['account', 'Read-only account on the device'], ['credentials', 'Credentials saved (sealed)'], ['hostkey', 'Host key / certificate trusted'], ['login', 'Login test'], ['logs', 'Logs to the SIEM (optional)'], ['sync', 'First sync into every area']];
+const NOBD = {}, NOBA = { reachTries: 0, syncPolls: 0 };
+const XSSNAME = 'DC-SW-<img src=x onerror="window.PWN=1">';
+function nobRow(x) {
+  const steps = NOBSTEPS.map(([k, l]) => Object.assign({ key: k, label: l, state: 'not checked', detail: '' }, x.st[k] || {}));
+  const req = ['identity', 'reach', 'account', 'credentials', 'hostkey', 'login'], cur = (steps.find((s) => req.includes(s.key) && s.state !== 'pass') || steps.find((s) => s.key === 'logs' && !['pass', 'skipped'].includes(s.state)) || steps.find((s) => s.key === 'sync' && s.state !== 'pass') || {}).key || null;
+  return { id: x.id, name: x.name, ip: x.ip, site: 'DC (synthetic)', role: 'core', type: x.type, type_label: NOBT.find((t) => t.type === x.type).label, status: x.status || (cur ? 'in_progress' : 'onboarded'), current: cur, steps, areas: x.areas || [], interrupted: [], sync: x.sync || null };
+}
+function nobStub(req, u, json, body) {
+  if (u === '/api/soc/netops/net-onboard' && req.method === 'GET') return json(200, { types: NOBT, steps: NOBSTEPS.map(([key, label]) => ({ key, label })), devices: Object.values(NOBD).map(nobRow) }), true;
+  if (u === '/api/soc/netops/net-onboard/start') return body((b) => { if (b.ip === '10.99.0.2') return json(400, { error: 'ip: 10.99.0.2 is already used by SW-SYN-CORE-01 - open that device in the assistant instead' });
+    const id = b.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'); NET.push({ id, name: b.name, vendor: 'h3c-comware', ip: b.ip, role: b.role, credentials: {} });
+    NOBD[id] = { id, name: b.name, ip: b.ip, type: b.type, st: { identity: { state: 'pass', detail: b.name + ' · ' + b.ip } } }; json(200, nobRow(NOBD[id])); }), true;
+  let m = /^\/api\/soc\/netops\/net-onboard\/devices\/([^/]+)(?:\/([a-z-]+))?$/.exec(u); if (!m) return false;
+  const x = NOBD[decodeURIComponent(m[1])]; if (!x) return json(404, { error: 'network device not found' }), true;
+  const act = m[2] || '';
+  if (!act) { if (x.sync && ++NOBA.syncPolls >= 2) { x.sync = null; x.st.sync = { state: 'pass', detail: 'every area syncing' }; x.areas = [{ key: 'switch_manager', label: 'Switch Manager', page: 'h3c-switches.html', state: 'ok', at: Date.now() - 60000, detail: 'S6520X · 7.1.070' }, { key: 'port_map', label: 'Port Map', page: 'switch-port-map.html', state: 'ok', at: Date.now(), detail: '1 MAC' }, { key: 'syslog', label: 'Syslog', page: 'connections.html#cn-onboard', state: 'off', detail: 'not set up', fix_step: 'logs', optional: true }]; }
+    return json(200, nobRow(x)), true; }
+  if (act === 'commands') return json(200, { device: x.id, type: x.type, platform_ip: '10.0.0.50', blocks: [{ id: 'account', step: 'account', title: 'Create the read-only SSH user (Comware 7, system view)', lines: ['system-view', 'local-user zyb-ro class manage', ' password simple <SSH_PASS>', ' service-type ssh', ' authorization-attribute user-role network-operator', ' quit', 'save force'], note: 'synthetic' },
+    { id: 'ssh-user', step: 'account', title: 'Only if the login is still refused', lines: ['ssh user zyb-ro service-type stelnet authentication-type password', 'line vty 0 63', ' authentication-mode scheme'] }, { id: 'syslog', step: 'logs', title: 'Syslog to the SIEM (optional)', lines: ['system-view', 'info-center loghost 10.0.0.50 port 5514 facility local7', 'quit'] }, { id: 'hostkey', step: 'hostkey', title: 'Compare the host key', lines: ['ssh -o UserKnownHostsFile=/dev/null zyb-ro@' + x.ip] }] }), true;
+  if (act === 'why') return json(200, { device: x.id, name: x.name, status: 'failing', ok: false, note: 'Rules in code - no AI.', findings: [{ area: 'Switch Manager', rule: 'timeout', step: 'reach', calm: false, cause: 'The device did not answer on its management port from the platform server <b>x</b>.', next: 'Allow the platform server (10.0.0.50) to the device on TCP 22.' }] }), true;
+  return body((b) => {
+    if (act === 'reach') { const r = ++NOBA.reachTries === 1 ? { state: 'fail', kind: 'timeout', detail: 'No answer from ' + x.ip + ':22 - the connection timed out.', fix: 'A firewall or the route between the platform server (10.0.0.50) and the device\'s management IP ' + x.ip + ' drops TCP 22.' } : { state: 'pass', detail: 'SSH answers on ' + x.ip + ':22' }; x.st.reach = r; return json(200, r); }
+    if (act === 'step') { x.st[b.step] = b.step === 'account' ? { state: 'pass', detail: 'confirmed' } : { state: 'skipped', detail: 'skipped' }; return json(200, x.st[b.step]); }
+    if (act === 'login-test') { x.st.login = { state: 'pass', detail: 'display version: S6520X-30QC-EI · 7.1.070' }; return json(200, x.st.login); }
+    if (act === 'sync') { x.sync = { started_at: Date.now(), total: 2, results: [{ area: 'switch_manager', label: 'Switch Manager', state: 'ok' }] }; NOBA.syncPolls = 0; return json(200, { started: true, running: x.sync, note: 'Reading Switch Manager, Port Map now' }); }
+    json(404, { error: 'no route' });
+  }), true;
+}
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0], json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -28,6 +60,8 @@ const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: fal
     // like the SIEM's server: a write that is not marked JSON is refused (a POST without a body included)
     if (req.method !== 'GET' && u.startsWith('/api/') && !/^application\/json/.test(req.headers['content-type'] || '')) { res.writeHead(415, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Content-Type must be application/json' })); }
     const body = (fn) => { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const j = b ? JSON.parse(b) : {}; calls.push([req.method, u, j]); fn(j); }); };
+    if (u.startsWith('/api/soc/netops/net-onboard') && nobStub(req, u, json, body) !== false) return;
+    if (/^\/api\/soc\/netops\/h3c\/switches\/[^/]+\/test$/.test(u)) return body(() => json(200, { ok: true, model: 'S6520X-30QC-EI', version: '7.1.070, Release 6616P01', ms: 1800 }));
     if (u === '/dashboards/whoami.json') return json(200, { user: 'syed', role: 'admin' });
     if (u === '/api/itam/virt' && req.method === 'GET') return json(200, { platforms: P.concat(NEW ? [NEW] : []), kinds: {}, sites: [] });
     if (u === '/api/itam/virt' && req.method === 'POST') return body((b) => { NEW = Object.assign(NEW || { id: 'vp_new', credentials_set: true }, { kind: b.kind, label: b.label, base_url: b.base_url, interval_min: b.interval_min, site: b.site }); json(200, { platform: NEW }); });
@@ -110,7 +144,7 @@ const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: fal
       sflow: ['system-view', 'sflow agent ip 10.99.0.2', 'sflow collector 1 ip 10.0.0.50 port 6343 description ZYBERON-FLOWS', 'interface Ten-GigabitEthernet1/0/49', ' sflow sampling-rate 4096', ' quit', 'quit', 'save force'], sflow_notes: ['1 in 4096 packets (synthetic).'], rollback_sflow: ['system-view', 'undo sflow collector 1', 'quit', 'save force'] } } });
     // H3C Wireless (synthetic): one controller, read-only login, host key trusted
     if (/^\/api\/soc\/netops\/h3c-wlan\/controllers\/[^/]+\/read$/.test(u) && req.method === 'POST') return body(() => json(200, { aps: 6, radios: 12, clients: 16 }));
-    if (u === '/api/soc/netops/h3c-wlan' && req.method === 'GET') return json(200, { configured: true, kpis: { aps: 6, clients: 16 }, controllers: [{ id: 'wx-syn', name: 'WX2880X-SYN', ip: '10.20.30.2', site: 'HQ', ssh: true, hostkey: true, write_login: false, at: Date.now(), error: '' }] });
+    if (u === '/api/soc/netops/h3c-wlan' && req.method === 'GET') return json(200, { configured: true, kpis: { aps: 6, clients: 16 }, controllers: [{ id: 'wx-syn', name: 'WX2880X-SYN', ip: '10.20.30.2', site: 'HQ', ssh: true, hostkey: true, write_login: false, at: Date.now() - 600000, error: '', interrupted_at: NOBA.wxi ? Date.now() : null }] });
     if (u === '/api/soc/netops/h3c' && req.method === 'GET') return json(200, { switches: NET.filter((d) => d.vendor === 'h3c-comware').map((d) => ({ id: d.id, name: d.name, ip: d.ip, site: d.site, role: d.role, reach: 'up', ssh: !!(d.credentials && d.credentials.ssh), snmp: !!(d.credentials && d.credentials.snmp), hostkey: !!d.ssh_hostkey, read_at: d.read_at || null, counts: { ports: d.read_at ? 96 : 0 }, vlans: d.read_at ? 14 : null })) });
     if (/^\/api\/soc\/netops\/h3c\/switches\/[^/]+\/read$/.test(u)) return body(() => { const d = NET.find((x) => u.includes('/' + x.id + '/')); if (d) d.read_at = Date.now(); json(200, { ports: 96, vlans: 14, macs: 1210 }); });
     if (/^\/api\/soc\/netops\/devices\/[^/]+$/.test(u) && req.method === 'GET') { const d = NET.find((x) => u.endsWith('/' + x.id)); return d ? json(200, { device: d }) : json(404, { error: 'device not found' }); }
@@ -608,6 +642,60 @@ const calls = [], GETS = {}; let NET = [], HW = [], OB = [], NF = { enabled: fal
     ok(await wait(() => /allow TCP 443/.test(document.getElementById('aians').innerText)), 'AI: answered');
     ok(aiAsked.length === 1 && aiAsked[0].question === 'About the Integration Hub (how the network security sources are connected): Why is FortiManager not connecting, and what exactly should be changed and where?', 'AI: the question: ' + JSON.stringify(aiAsked[0]));
     ok(!(await page.evaluate(() => window.PWN)) && /<img/.test(await page.textContent('#aians')) && /<img/.test(await page.textContent('#aiw')), 'AI: answer and work stay text');
+
+    // ---- network device onboarding: "Where it syncs" on the card, Fix opens the assistant at its step, copy buttons, the walk-through,
+    // "Why is this failing?", Test = a short read, an interrupted read shown calmly, a hostile device name stays text
+    NET.push({ id: 'dc-sw-syn', name: XSSNAME, vendor: 'h3c-comware', ip: '10.0.100.1', role: 'core', credentials: { ssh: 'user zyb-ro' }, ssh_hostkey: true, read_at: Date.now() - 300000 });
+    NOBD['dc-sw-syn'] = { id: 'dc-sw-syn', name: XSSNAME, ip: '10.0.100.1', type: 'h3c-switch', status: 'failing', st: { identity: { state: 'pass' }, reach: { state: 'pass' }, account: { state: 'pass' }, credentials: { state: 'pass' }, hostkey: { state: 'pass' }, login: { state: 'pass' } },
+      areas: [{ key: 'switch_manager', label: 'Switch Manager', page: 'h3c-switches.html', state: 'ok', at: Date.now() - 300000, detail: 'S6520X' }, { key: 'port_map', label: 'Port Map', page: 'switch-port-map.html', state: 'ok', at: Date.now() - 600000 },
+        { key: 'rogue', label: 'Rogue', page: 'rogue-detection.html', state: 'ok' }, { key: 'patch', label: 'Patch', page: 'patch-management.html', state: 'failing', detail: 'no SSH answer', fix_step: 'reach' }, { key: 'syslog', label: 'Syslog', page: 'connections.html', state: 'off', detail: 'not set up', fix_step: 'logs', optional: true }] };
+    NOBA.wxi = true;
+    await page.reload(); await page.waitForSelector('#cn-h3c .nob-syncs[data-nob-dev="dc-sw-syn"]');
+    { const sl = await txt('#cn-h3c .nob-syncs[data-nob-dev="dc-sw-syn"]');
+      ok(/Where it syncs: ?Switch Manager ✓ 5 min ago Port Map ✓ 10 min ago Rogue ✓ Patch ✗ failing Fix Syslog – not set up Fix Why is this failing\?/.test(sl), 'the "Where it syncs" line: ' + sl); }
+    ok(!(await page.evaluate(() => window.PWN)) && !(await page.$('#cn-h3c img')) && /DC-SW-<img src=x/.test(await txt('#cn-h3c')), 'a hostile device name stays text on the card');
+    ok(/DC-SW-<img/.test(await txt('#nob-list')) && /failing/.test(await txt('#nob-list')) && !(await page.$('#nob-list img')), 'the assistant section lists the device as failing, its name as text');
+    // the interrupted WX read: a calm note, counted connected, not in "needs attention"
+    { const wr = await txt('#cn-h3cwlc'); ok(/interrupted by a restart of the SIEM service - it is read again shortly/.test(wr) && /1\/1 connected/.test(wr) && !/WX2880X-SYN/.test(await page.$eval('#needs', (e) => e.innerText).catch(() => '')), 'interrupted read: calm, connected, not needing attention'); }
+    // Test on the card: display version only (the short read), never the full read
+    { const n0 = calls.filter((c) => /h3c\/switches\/dc-sw-syn\/read$/.test(c[1])).length;
+      await page.click('#cn-h3c [data-act="test"][data-id="dc-sw-syn"]'); ok(await wait(() => /Test passed: display version answered - S6520X-30QC-EI/.test(document.body.innerText)), 'Test: the short read and what it found');
+      ok(calls.some((c) => c[1] === '/api/soc/netops/h3c/switches/dc-sw-syn/test') && calls.filter((c) => /h3c\/switches\/dc-sw-syn\/read$/.test(c[1])).length === n0, 'Test calls /test, not /read'); }
+    // Fix on Syslog opens the assistant at step 7, with the device lines and copy buttons
+    await page.click('#cn-h3c .nob-syncs[data-nob-dev="dc-sw-syn"] [data-nob-fix][data-step="logs"]');
+    ok(await wait(() => { const b = document.querySelector('.nob-steps .btn-primary'); return b && /Logs to the SIEM/.test(b.textContent) && document.querySelector('[data-block="syslog"]'); }), 'Fix opens the assistant at the logs step with the syslog lines');
+    await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } }); });
+    await page.click('[data-nob-copy="syslog"]'); ok(await wait(() => /info-center loghost 10\.0\.0\.50 port 5514/.test(window.__copied || '')) && await wait(() => /Copied/.test(document.body.innerText)), 'Copy puts the lines on the clipboard');
+    await page.click('#modal [data-close]'); ok(await wait(() => document.getElementById('ov').style.display === 'none'), 'the assistant closes');
+    // "Why is this failing?": cause and next step, escaped; it opens the assistant at that step
+    await page.click('#cn-h3c [data-nob-why="dc-sw-syn"]'); ok(await wait(() => /Cause: The device did not answer/.test((document.getElementById('nob-why') || {}).innerText || '')), 'Why is this failing: the cause');
+    ok(/<b>x<\/b>/.test(await txt('#nob-why')) && !(await page.$('#nob-why b b')) && /Next: Allow the platform server \(10\.0\.0\.50\)/.test(await txt('#nob-why')), 'cause and next step, as text');
+    await page.click('#nob-why [data-nob-fix][data-step="reach"]'); ok(await wait(() => { const b = document.querySelector('.nob-steps .btn-primary'); return b && /Reachable/.test(b.textContent); }), 'and opens the assistant at that step');
+    await page.click('#modal [data-close]'); await wait(() => document.getElementById('ov').style.display === 'none');
+    // the walk-through for a new H3C switch: every step checked by the platform
+    await page.click('#netonboard [data-nob-add="h3c-switch"]'); await page.waitForSelector('#nob-id');
+    await page.fill('#nob-id [name=name]', 'SW-SYN-NEW'); await page.fill('#nob-id [name=ip]', '10.99.0.2'); await page.click('#nob-id-save');
+    ok(await wait(() => /ip: 10\.99\.0\.2 is already used by SW-SYN-CORE-01/.test((document.getElementById('nob-msg') || {}).textContent || '')), 'step 1: a duplicate IP refused with the field named');
+    await page.fill('#nob-id [name=ip]', '10.99.0.77'); await page.click('#nob-id-save');
+    ok(await wait(() => { const b = document.querySelector('.nob-steps .btn-primary'); return b && /Reachable/.test(b.textContent); }), 'step 1 passed: on to reachability');
+    const st = calls.filter((c) => c[1] === '/api/soc/netops/net-onboard/start').pop(); ok(st && st[2].type === 'h3c-switch' && st[2].name === 'SW-SYN-NEW' && st[2].ip === '10.99.0.77' && st[2].confirm_public === false, 'start: what was sent ' + JSON.stringify(st && st[2]));
+    await page.click('[data-nob-act="reach"]'); ok(await wait(() => /firewall or the route between the platform server \(10\.0\.0\.50\)/.test(document.getElementById('nob-panel').innerText) && /fail/.test(document.getElementById('nob-panel').innerText)), 'step 2: a timeout with the fix naming the platform server');
+    await page.click('[data-nob-act="reach"]'); ok(await wait(() => { const b = document.querySelector('.nob-steps .btn-primary'); return b && /Read-only account/.test(b.textContent); }), 'step 2 passed: on to the account');
+    ok(await wait(() => document.querySelectorAll('#nob-cmds [data-nob-copy]').length === 2 && /authorization-attribute user-role network-operator/.test(document.getElementById('nob-cmds').innerText)), 'step 3: the account commands, each block with a copy button');
+    await page.click('[data-nob-act="account-done"]'); await page.waitForSelector('#nob-cred');
+    await page.fill('#nob-cred [name=password]', 'Synthetic-ro-1'); await page.click('#nob-cred [type=submit]');
+    ok(await wait(() => { const b = document.querySelector('.nob-steps .btn-primary'); return b && /Host key/.test(b.textContent); }), 'step 4 saved: on to the host key');
+    const nobCr = calls.find((c) => c[1] === '/api/soc/netops/devices/sw-syn-new/credentials'); ok(nobCr && nobCr[2].ssh.username === 'zyb-ro' && nobCr[2].ssh.password === 'Synthetic-ro-1', 'credentials through the existing route');
+    ok(!/Synthetic-ro-1/.test(await page.content()), 'the password is not left on the page');
+    await page.click('[data-nob-act="readkey"]'); ok(await wait(() => /SHA256:SyntheticH3cHostKey/.test((document.getElementById('nob-key') || {}).innerText || '')), 'step 5: the host key shown to compare');
+    await page.click('[data-nob-act="trust"]'); await wait(() => /Host key trusted/.test(document.body.innerText)); ok(calls.some((c) => c[1] === '/api/soc/netops/devices/sw-syn-new/ssh/trust' && c[2].fingerprint === 'SHA256:SyntheticH3cHostKey0123456789abcdefABCDEF'), 'step 5: trusted through the existing admin route');
+    await page.click('[data-nob-act="login"]'); ok(await wait(() => /Login test passed: display version: S6520X/.test((document.getElementById('nob-msg') || {}).textContent || '')), 'step 6: the login test');
+    await page.click('[data-nob-go="logs"]'); await page.waitForSelector('[data-nob-act="logs-skip"]'); await page.click('[data-nob-act="logs-skip"]');
+    ok(await wait(() => !!document.querySelector('[data-nob-act="sync"]')), 'step 7 skipped: on to the sync');
+    await page.click('[data-nob-act="sync"]'); ok(await wait(() => /Syncing: 1 of 2/.test(document.body.innerText)), 'step 8: progress shown');
+    ok(await wait(() => !!document.querySelector('#nob-check tr[data-area="port_map"]') && !document.getElementById('nob-run'), 20000), 'step 8: the checklist once the sync finished');
+    ok(!!(await page.$('#nob-check a[href="h3c-switches.html"]')) && !!(await page.$('#nob-check a[href="switch-port-map.html"]')) && /not set up/.test(await txt('#nob-check')), 'the checklist: each area with its state and a link');
+    await page.click('#modal [data-close]');
     // a viewer
     const v = await browser.newPage(); await v.route('**/dashboards/whoami.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"user":"vera","role":"viewer"}' }));
     await v.goto('http://127.0.0.1:' + srv.address().port + '/dashboards/connections.html?standalone=1'); await v.waitForSelector('#cn-virt');

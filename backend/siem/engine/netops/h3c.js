@@ -42,6 +42,7 @@
 const { HttpError, wrap, audit, prefixOf } = require('../soc/routeutil');
 const { body, param } = require('../util/check');
 const { guard } = require('../util/errors');
+const CLIM = require('./cli');
 
 const VENDOR = 'h3c-comware';
 const LONG = { Eth: 'Ethernet', GE: 'GigabitEthernet', XGE: 'Ten-GigabitEthernet', WGE: 'Twenty-FiveGigE', FGE: 'FortyGigE', HGE: 'HundredGigE', BAGG: 'Bridge-Aggregation', MGE: 'M-GigabitEthernet', 'M-GE': 'M-GigabitEthernet' };
@@ -49,8 +50,19 @@ const SHORT = Object.fromEntries(Object.entries(LONG).filter(([k]) => k !== 'MGE
 // Ethernet / Eth: the 100 Mbit/s ports of older Comware 5 switches (S3100, S5120-SI ...)
 const PORT_RE = /^(GigabitEthernet|Ten-GigabitEthernet|Twenty-FiveGigE|FortyGigE|HundredGigE|Bridge-Aggregation|Ethernet|GE|XGE|WGE|FGE|HGE|BAGG|Eth)(\d+(?:\/\d+){0,3})$/i;   // up to 4 numbers: member/slot/subslot/port on an IRF of chassis (S7500X)
 const MAC_RE = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/;
-const READ_A = ['display interface brief', 'display vlan brief', 'display lldp neighbor-information list', 'display mac-address', 'display stp brief', 'display link-aggregation summary', 'display arp', 'display irf'];
-const READ_B = ['display stp tc', 'display power', 'display fan', 'display environment', 'display version', 'display cpu-usage', 'display memory'];   // CPU / memory: so SNMP is optional
+// The switch read (from the field: dc-sw-core, a core switch - "the SSH session took longer than 150 s": its MAC and ARP tables are
+// thousands of lines, and the old first session held them with six other commands under the default 150 s). Two FIXED sessions,
+// what matters most first: the essentials (version, ports, VLANs, neighbours, IRF, CPU, memory, STP) - then the detail, the heaviest
+// tables last. Each session has a time budget for its command count (at most 600 s, like the wireless controller); the helper stops
+// starting commands before its deadline and answers with what it read. A view that failed, was not run in time or whose session
+// failed keeps its last good read, marked stale; each command's time is kept and shown ("partly read: ...").
+const READ_ESSENTIAL = ['display version', 'display interface brief', 'display vlan brief', 'display lldp neighbor-information list', 'display irf', 'display cpu-usage', 'display memory', 'display stp brief'];
+const READ_DETAIL = ['display link-aggregation summary', 'display power', 'display fan', 'display environment', 'display stp tc', 'display arp', 'display mac-address'];
+const sessionFor = (n) => Math.min(600, 60 + 30 * n);   // 8 commands → 300 s, 7 → 270 s
+// which stored fields each command fills (a stale view keeps these from the last good read)
+const VIEW_FIELDS = { 'display interface brief': ['ports', 'diag'], 'display vlan brief': ['vlans'], 'display lldp neighbor-information list': ['lldp'], 'display mac-address': ['macs', 'mac_ports'],
+  'display stp brief': ['stp'], 'display link-aggregation summary': ['agg', 'agg_members'], 'display arp': ['arp'], 'display irf': ['irf'], 'display stp tc': ['tc'], 'display power': ['power'], 'display fan': ['fans'],
+  'display environment': ['temps'], 'display version': ['version'], 'display cpu-usage': ['cpu'], 'display memory': ['mem'] };
 const ACTIONS = { enable: 'cw-port-enable', disable: 'cw-port-shutdown', bounce: 'cw-port-bounce', description: 'cw-port-description', vlan: 'cw-port-access-vlan', 'vlan-create': 'cw-vlan-create' };
 const KINDS = ['port-down', 'slow', 'errors', 'loop'];
 const VERIFY_MS = 48 * 3600000;
@@ -471,28 +483,62 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
   const canRead = (d) => !!(cli && inventory.credentialSummary(d.id).ssh && cli.hostKey(d.id));
   const backups = () => { try { const v = N.ncm ? N.ncm.view() : null; return new Map(((v && v.devices) || []).map((x) => [x.id, x.backup])); } catch (e) { L.warn('h3c: ncm view failed', { err: String(e.message).slice(0, 200) }); return new Map(); } };
 
-  async function read(id, by) {
-    const d = sw(id);
+  // reads of one switch share ONE run: a read asked for while another runs (the 30-minute read, Read now, Sync now, the catch-up after
+  // a restart) waits for it and gets its result instead of being refused with "another SSH session is running"
+  const reading = new Map();
+  function read(id, by) {
+    const d = sw(id), cur = reading.get(d.id); if (cur) return cur;
+    const p = readOnce(d, by).finally(() => { if (reading.get(d.id) === p) reading.delete(d.id); });
+    reading.set(d.id, p); return p;
+  }
+  async function readOnce(d, by) {
     if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key - an administrator adds them (Integration Hub → H3C switches, or AI Network Engineer → Devices → ${d.name})`), { status: 409 });
-    let a, b;
-    try { a = await cli.run(d.id, READ_A, { by, via: 'h3c' }); b = await cli.run(d.id, READ_B, { by, via: 'h3c' }); }
-    catch (e) { errs.put({ id: d.id, at: clock(), error: String(e.message || e).slice(0, 300) }); throw e; }
-    const o = (r, i) => ((r.results[i] || {}).output || ''), prev = col.get(d.id) || {};
-    let briefOut = o(a, 0), ports = parseBrief(briefOut);
-    if (!ports.length && REFUSED.test(briefOut)) { const v5 = await cli.run(d.id, ['display brief interface'], { by, via: 'h3c' }); briefOut = o(v5, 0); ports = parseBrief(briefOut); }   // Comware 5
-    const macs = parseMacs(o(a, 3)), agg = parseAgg(o(a, 5));
+    const prev = col.get(d.id) || {}, outputs = {}, timings = [], stale = [];
+    const failMark = (cmds, why) => cmds.forEach((c) => timings.push({ command: c, ms: null, state: 'failed', why: String(why).slice(0, 200) }));
+    let a;
+    try { a = await cli.run(d.id, READ_ESSENTIAL, { by, via: 'h3c', session_s: sessionFor(READ_ESSENTIAL.length) }); }
+    catch (e) {
+      // the service stopping is not the switch's error: the last read stays, the time is kept (a calm note), the catch-up reads it again
+      if (CLIM.isInterrupted(e)) errs.put({ id: d.id, at: clock(), interrupted: true, error: '' });
+      else errs.put({ id: d.id, at: clock(), error: String(e.message || e).slice(0, 300), kind: e.kind || '' });
+      throw e;
+    }
+    let b = null, bErr = null;
+    try { b = await cli.run(d.id, READ_DETAIL, { by, via: 'h3c', session_s: sessionFor(READ_DETAIL.length) }); } catch (e) { bErr = e; /* the essentials are kept; the detail views stay at their last good read (stale) */ }
+    const take = (list, r) => list.forEach((c, i) => { const x = (r.results || [])[i] || {}; const bad = !!(x.error || x.skipped);
+      timings.push({ command: c, ms: Number.isFinite(x.ms) ? x.ms : null, state: x.skipped ? 'skipped' : x.error ? 'failed' : 'ok', why: String(x.skipped || x.error || '').slice(0, 200) });
+      if (!bad) outputs[c] = String(x.output || ''); });
+    take(READ_ESSENTIAL, a); if (b) take(READ_DETAIL, b); else failMark(READ_DETAIL, CLIM.isInterrupted(bErr) ? 'interrupted by a restart of the SIEM service' : bErr ? bErr.message : 'not read');
+    const o = (c) => outputs[c] || '';
+    let briefOut = o('display interface brief'), ports = parseBrief(briefOut);
+    if (!ports.length && REFUSED.test(briefOut)) { const v5 = await cli.run(d.id, ['display brief interface'], { by, via: 'h3c' }); briefOut = ((v5.results[0] || {}).output || ''); ports = parseBrief(briefOut); }   // Comware 5
+    const macs = parseMacs(o('display mac-address')), agg = parseAgg(o('display link-aggregation summary'));
     // MAC moves since the last read: the same MAC on another access port in the same VLAN (uplinks excluded: MACs travel over them)
     const up = new Set(ports.filter((x) => x.type && x.type !== 'access').map((x) => x.name)), was = new Map((prev.mac_ports || []).map((x) => [x.mac + '|' + x.vlan, x.port]));
     const moves = [];
-    for (const m of macs) { const p0 = was.get(m.mac + '|' + m.vlan); if (p0 && p0 !== m.port && !up.has(p0) && !up.has(m.port)) moves.push({ mac: m.mac, vlan: m.vlan, from: p0, to: m.port }); }
-    const rec = { id: d.id, at: clock(), by: by || '', ports, vlans: parseVlans(o(a, 1)), lldp: parseLldp(o(a, 2)), macs: macs.slice(0, 8000), stp: parseStp(o(a, 4)), agg,
-      agg_members: (o(a, 5).match(/\b(?:GE|XGE|WGE|FGE|HGE)\d+(?:\/\d+){2,3}/g) || []).map(longName), arp: parseArp(o(a, 6)).slice(0, 8000), irf: parseIrf(o(a, 7)), irf_prev: prev.irf && prev.irf.length ? prev.irf : null,
-      tc: parseTc(o(b, 0)), power: parseUnits(o(b, 1), 'PSU|Power(?:ID)?'), fans: parseUnits(o(b, 2), 'Fan(?:ID)?'), temps: parseTemps(o(b, 3)), version: parseVersion(o(b, 4)), cpu: parseCpu(o(b, 5)), mem: parseMem(o(b, 6)),
+    if (outputs['display mac-address'] !== undefined) for (const m of macs) { const p0 = was.get(m.mac + '|' + m.vlan); if (p0 && p0 !== m.port && !up.has(p0) && !up.has(m.port)) moves.push({ mac: m.mac, vlan: m.vlan, from: p0, to: m.port }); }
+    const rec = { id: d.id, at: clock(), by: by || '', ports, vlans: parseVlans(o('display vlan brief')), lldp: parseLldp(o('display lldp neighbor-information list')), macs: macs.slice(0, 8000), stp: parseStp(o('display stp brief')), agg,
+      agg_members: (o('display link-aggregation summary').match(/\b(?:GE|XGE|WGE|FGE|HGE)\d+(?:\/\d+){2,3}/g) || []).map(longName), arp: parseArp(o('display arp')).slice(0, 8000), irf: parseIrf(o('display irf')), irf_prev: prev.irf && prev.irf.length ? prev.irf : null,
+      tc: parseTc(o('display stp tc')), power: parseUnits(o('display power'), 'PSU|Power(?:ID)?'), fans: parseUnits(o('display fan'), 'Fan(?:ID)?'), temps: parseTemps(o('display environment')), version: parseVersion(o('display version')), cpu: parseCpu(o('display cpu-usage')), mem: parseMem(o('display memory')),
       moves: moves.slice(0, 50), mac_ports: macs.map((m) => ({ mac: m.mac, vlan: m.vlan, port: m.port })).slice(0, 8000), diag: ports.length ? null : briefDiag(briefOut) };
+    // a view not read this time keeps its last good read (stale), never an empty table
+    for (const t of timings) if (t.state !== 'ok' && prev.at) { const f = VIEW_FIELDS[t.command] || []; if (f.some((k) => prev[k] !== undefined && prev[k] !== null)) { for (const k of f) if (prev[k] !== undefined) rec[k] = prev[k]; stale.push(t.command); } }
+    if (stale.includes('display interface brief') && rec.ports && rec.ports.length) rec.diag = null;
+    const slow = timings.filter((x) => x.state !== 'ok');
+    rec.timings = timings; rec.stale = stale;
+    rec.warning = slow.length ? slow.map((x) => x.command + ': ' + (x.state === 'skipped' ? 'not run in time' : x.why.slice(0, 120))).filter((v, i, A) => A.indexOf(v) === i).slice(0, 4).join(' · ') + (slow.length > 4 ? ' (+' + (slow.length - 4) + ' more)' : '') + (stale.length ? ' - kept the last good read of ' + stale.length + ' view(s)' : '') : '';
     col.put(rec); errs.remove(d.id);
     if (rec.diag) L.warn('h3c read: no port in the answer', { device: d.id, code: rec.diag.code });
-    L.info('h3c read', { device: d.id, by, ports: ports.length, macs: macs.length, moves: moves.length });
+    L.info('h3c read', { device: d.id, by, ports: ports.length, macs: macs.length, moves: moves.length, partly: slow.length });
     return rec;
+  }
+  // the Integration Hub's Test: ONE short read-only command in its own short session - never the full read
+  async function test(id, by) {
+    const d = sw(id);
+    if (!canRead(d)) throw Object.assign(new Error(`${d.name}: no read-only SSH login or trusted host key yet - add the login and confirm the host key first`), { status: 409 });
+    const r = await cli.run(d.id, ['display version'], { by, via: 'h3c-test' }), x = r.results[0] || {}, v = parseVersion(x.output || '');
+    if (x.error || x.skipped) throw Object.assign(new Error('display version: ' + (x.error || x.skipped)), { status: 502 });
+    return { ok: true, model: v.model || '', version: v.version || '', ms: r.ms };
   }
   async function portDetail(id, port, by) {
     const d = sw(id), name = longName(port);
@@ -537,7 +583,10 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
       const uplinkUtil = ports.filter((p) => p.uplink && p.util != null).reduce((m, p) => Math.max(m, p.util), null);
       const temp = sys.temp_c != null ? sys.temp_c : rd && rd.temps && rd.temps.length ? Math.max(...rd.temps.map((x) => x.temp)) : null;
       return { id: d.id, name: d.name, ip: d.ip, site: d.site || 'Unassigned', role: d.role || '', criticality: d.criticality || 2, model: f.model, version: f.version, serials: (d.cli_facts && d.cli_facts.serials) || [],
-        reach, polled_at: snap ? snap.at : null, read_at: rd ? rd.at : null, can_read: canRead(d), backup: bk.get(d.id) || 'never', read_error: ((e) => (e && (!rd || e.at > rd.at) ? e.error : null))(errs.get(d.id)),
+        reach, polled_at: snap ? snap.at : null, read_at: rd ? rd.at : null, can_read: canRead(d), backup: bk.get(d.id) || 'never', read_error: ((e) => (e && !e.interrupted && !CLIM.isInterrupted(e.error) && (!rd || e.at > rd.at) ? e.error : null))(errs.get(d.id)),
+        read_kind: ((e) => (e && !e.interrupted && (!rd || e.at > rd.at) ? e.kind || '' : ''))(errs.get(d.id)),
+        interrupted_at: ((e) => (e && (e.interrupted || CLIM.isInterrupted(e.error)) && (!rd || e.at > rd.at) ? e.at : null))(errs.get(d.id)),
+        warning: rd && rd.warning || '', timings: rd && rd.timings || null, stale: rd && rd.stale || [],
         ssh: !!(inventory.credentialSummary(d.id) || {}).ssh, snmp: !!(inventory.credentialSummary(d.id) || {}).snmp, hostkey: !!(cli && cli.hostKey(d.id)),
         system: { cpu_pct: sys.cpu_pct == null ? null : Math.round(sys.cpu_pct), mem_pct: sys.mem_pct == null ? null : Math.round(sys.mem_pct), temp_c: temp, uptime_s: sys.uptime_s == null ? null : sys.uptime_s, source: sys.source },
         counts: { ports: ports.length, up: c('up') + c('err') + c('hot'), down: c('down'), adm: c('adm'), err: c('err'), hot: c('hot'), uplinks: ports.filter((p) => p.uplink).length },
@@ -601,7 +650,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     for (const d of switches()) {
       if (n >= 10) break; const r = col.get(d.id);
       if (!canRead(d) || (r && t - r.at < 25 * 60000)) continue;
-      n++; try { await read(d.id, 'system:h3c-auto'); } catch (e) { log && log.every ? log.every('h3c.auto.' + d.id, 3600000, 'warn', 'h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }) : L.warn('h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
+      n++; try { await read(d.id, 'system:h3c-auto'); } catch (e) { if (CLIM.isInterrupted(e)) continue; /* the service is stopping: kept as interrupted, read again after the start */ log && log.every ? log.every('h3c.auto.' + d.id, 3600000, 'warn', 'h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }) : L.warn('h3c auto read failed', { device: d.id, err: String(e.message).slice(0, 200) }); }
     }
     try { verifyFw(); } catch (e) { L.warn('h3c: firmware verification failed', { err: String(e.message).slice(0, 200) }); }
     return { read: n };
@@ -706,7 +755,7 @@ function createH3c({ N, state, log, now, localIp, platformIp, siemIp, config: cf
     verifyFw();
     return Object.assign({}, plans.get(id), { read_errors: errors });
   }
-  return { fleet, view, read, portDetail, setup, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead, firmware, setTargets, proposeFw, decideFw, markFw, verifyFw, checkFw };
+  return { fleet, view, read, test, portDetail, setup, troubleshoot: (id, kind, port, role) => troubleshoot(view(id, role), kind, port), find, propose, autoRead, firmware, setTargets, proposeFw, decideFw, markFw, verifyFw, checkFw };
 }
 
 function register(api, deps) {
@@ -730,7 +779,13 @@ function register(api, deps) {
   api.route('POST', `${P}/netops/h3c/switches/:id/read`, wrap(deps, 'operator', async (ctx) => {
     const sid = id(ctx); audit(ctx, 'netops.h3c.read', sid, {});
     const r = await H.read(sid, ctx.user);
-    return { ok: true, at: r.at, ports: r.ports.length, vlans: r.vlans.length, macs: r.macs.length, moves: r.moves.length };
+    return { ok: true, at: r.at, ports: r.ports.length, vlans: r.vlans.length, macs: r.macs.length, moves: r.moves.length, warning: r.warning, timings: r.timings, stale: r.stale };
+  }));
+  // Test (Integration Hub): display version only, in a short session
+  api.route('POST', `${P}/netops/h3c/switches/:id/test`, wrap(deps, 'operator', async (ctx) => {
+    body(ctx.body).done(); const sid = id(ctx);
+    try { const r = await H.test(sid, ctx.user); audit(ctx, 'netops.h3c.test', sid, { ok: true, ms: r.ms }); return r; }
+    catch (e) { audit(ctx, 'netops.h3c.test', sid, { ok: false, kind: e.kind || '', error: String(e.message).slice(0, 200) }); throw e; }
   }));
   api.route('POST', `${P}/netops/h3c/switches/:id/port`, wrap(deps, 'operator', async (ctx) => {
     const sid = id(ctx), b = body(ctx.body).str('port', { max: 40, required: true }).done();
@@ -788,4 +843,4 @@ function register(api, deps) {
   }));
 }
 
-module.exports = { apLinks, fortigateLinks, cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };
+module.exports = { READ_ESSENTIAL, READ_DETAIL, sessionFor, apLinks, fortigateLinks, cwRel, cwCmp, fwSteps, register, createH3c, setupCommands, longName, shortName, macNorm, parseBrief, briefDiag, parseCpu, parseMem, sysOf, parseVlans, parseLldp, parseMacs, parseArp, parseStp, parseTc, parseAgg, parseIrf, parseUnits, parseTemps, parseVersion, parsePortDetail, portsOf, findingsOf, troubleshoot, ACTIONS, KINDS };

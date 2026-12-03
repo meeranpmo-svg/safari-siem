@@ -22,7 +22,7 @@ async function wireOf() { const W = await wlan(), v = (await W.get('viewer')).bo
   return require(path.resolve(__dirname, '../../backend/siem/engine/netops/h3c.js')).apLinks(
     [{ id: 'hq-core-01', ports: [{ name: 'GigabitEthernet1/0/10', state: 'down' }] }, { id: 'hq-fl1-acc', ports: [{ name: 'GigabitEthernet1/0/5', state: 'up' }] }],
     [{ id: 'hq-core-01', name: 'HQ-CORE-01', lldp: [{ port: 'GigabitEthernet1/0/10', system: 'AP-03' }] }, { id: 'hq-fl1-acc', name: 'HQ-FL1-ACC', lldp: [{ port: 'GigabitEthernet1/0/5', system: 'ap-05.wlan.example' }] }], v); }
-let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false, SIEMUP = true; const siemQ = [];
+let PARTIAL = false; let WHO = { user: 'nora.syn', role: 'operator' }, posted = [], EMPTY = false, NOPORTS = false, SIEMUP = true; const siemQ = [];
 function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], sites: [], insights: [], kpis: Object.assign({}, FLEET.kpis, { switches: 0, score: null }) });
   const f = JSON.parse(JSON.stringify(FLEET)); f.switches[1].name = XSS;
   // the FortiGate the core connects to (synthetic): attention, CPU high; another not seen by any switch
@@ -33,7 +33,7 @@ function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], si
   f.insights.push({ severity: 'medium', text: '1 FortiGate(s) these switches connect to need attention: FGT-SYN-HQ (attention - CPU 91 %)', filter: 'fortigate' });
   if (WIRE) { f.wireless = { at: WIRE.at, items: WIRE.items, summary: WIRE.summary }; for (const sw of f.switches) sw.aps = WIRE.by_switch[sw.id] || []; }
   return f; }
-function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || []; if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
+function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || []; if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (PARTIAL && id === 'hq-fl2-acc') Object.assign(v, { warning: 'display stp brief: not run in time · display mac-address: the SSH session took longer than 270 s - kept the last good read of 2 view(s) ' + XSS, stale: ['display stp brief', 'display mac-address'], interrupted_at: Date.now(), timings: [{ command: 'display interface brief', ms: 95000, state: 'ok' }, { command: 'display stp brief', ms: 0, state: 'skipped' }] }); if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
 (async () => {
   const SIDEN = {};
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -157,6 +157,11 @@ function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || 
     await p.click('#panel .pt'); ok(!(await p.$('#drawer [data-act]')) && !(await p.$('#pdb')), 'a viewer has no change or read buttons'); await p.close();
     NOPORTS = true; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])'); await p.waitForSelector('#noports');
     ok(/No ports: the last read failed: Authentication failed/.test(await p.textContent('#noports')) && /local-user/.test(await p.textContent('#noports')) && !(await p.evaluate(() => window.PWN)), 'no ports: why, and what to check (as text)'); await p.close(); NOPORTS = false;
+    // a partial read (essentials first, the rest kept from the last good read) and a read interrupted by a restart: said calmly, with each command's time
+    PARTIAL = true; p = await open('?standalone=1#hq-fl2-acc', '#sw:not([hidden])'); await p.waitForSelector('#readnote:not([hidden])');
+    ok(/Partly read: display stp brief: not run in time/.test(await p.textContent('#rn-part')) && /stale: display stp brief, display mac-address/.test(await p.textContent('#rn-part')), 'partly read: what and which views are stale');
+    ok(/interrupted by a restart of the SIEM service/.test(await p.textContent('#rn-int')) && /display interface brief 95 s · display stp brief not run in time/.test(await p.textContent('#rn-times')), 'interrupted said calmly; the time per command');
+    ok(!(await p.evaluate(() => window.PWN)) && !(await p.$('#readnote img')), 'the note stays text'); await p.close(); PARTIAL = false;
     // Dynamics 365: everything slower at once - the switch findings that can slow every path, to rule in or out (a button opens
     // the switch); one person slower - their PC and access port, a count, no name; not connected - what to connect
     DPX.cleanup(); DPX = dynPerf({ everything: true }); p = await open(); await p.waitForSelector('#dps:not([hidden])'); let dq = await p.textContent('#dps');
