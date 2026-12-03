@@ -301,6 +301,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('netops/synthetic-routes.js'); // Synthetic Monitoring & Apdex, WLC feed, health by device type (after netops: uses deps.netopsInstance)
   if (state) routeModules.push('netops/dynamics-diag.js'); // Dynamics 365 slowness: cause from the synthetic checks, the FortiGates and their SSL inspection; four-eyes fix
   if (state) routeModules.push('netops/dynamics-perf.js'); // Dynamics 365 performance per user / form, slow queries, batch - from its Application Insights telemetry (read only)
+  if (state) routeModules.push('netops/dynamics-365.js'); // Dynamics 365: one place - verdict, performance, diagnosis, service health, licences, sign-ins, network path, incidents to the partner / Microsoft, read-only AI (after synthetic, dynamics-diag, dynamics-perf)
   if (state) routeModules.push('netops/h3c.js');   // H3C Switch Manager: fleet, front panel, guided troubleshooting, four-eyes port changes (after netops)
   if (state) routeModules.push('netops/h3c-wlan.js');   // H3C Wireless: WX controller over read-only SSH, APs / radios / clients (counts), heat map, channel plan, four-eyes radio / SSID changes (after netops)
   if (state) routeModules.push('collect/webhook-ingest.js');  // inbound webhooks POST /ingest/webhook/<name> (own token + HMAC); admin config /collect/webhooks

@@ -133,7 +133,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   // with what to do - and no person's name (an operator's view carries them; the summary never shows them)
   ok(/Dynamics 365 p95 1,600 ms p95 form load · normally 1,500 ms/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the Dynamics performance tile');
   const dpp = await p.textContent('#p-dperf');
-  ok(/One form is slow for everyone who opens it/.test(dpp) && /1 slow form\(s\) · 2 slow quer\(ies\) · 1 person\(s\) slower than usual · 1 heavy batch job\(s\) in business hours/.test(dpp) && await p.$eval('#p-dperf', (e) => e.getAttribute('data-go')) === 'dynamics-performance.html', 'the Dynamics performance panel: where, counts');
+  ok(/One form is slow for everyone who opens it/.test(dpp) && /1 slow form\(s\) · 2 slow quer\(ies\) · 1 person\(s\) slower than usual · 1 heavy batch job\(s\) in business hours/.test(dpp) && await p.$eval('#p-dperf', (e) => e.getAttribute('data-go')) === 'dynamics-365.html', 'the Dynamics performance panel: where, counts; it opens the Dynamics 365 hub');
   const dpa = await p.$$eval('#att .act', (L) => L.filter((a) => /Dynamics 365 · /.test(a.textContent)).map((a) => a.textContent).join('\n'));
   ok(/A form is slower than its own normal/.test(dpa) && /Ask the Dynamics partner to trace this form/.test(dpa) , 'Dynamics findings with what to do on the attention list');
   ok(!/nora\.syn|omar\.syn|sara\.syn/.test(dpp + dpa), 'no person named in the Dynamics panel or findings');

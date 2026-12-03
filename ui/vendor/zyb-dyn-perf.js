@@ -3,7 +3,7 @@
  * Switch Manager - READ ONLY. From the Dynamics 365 telemetry in Application Insights (GET /api/soc/netops/dynamics/perf,
  * engine/netops/dynamics-perf.js): each form and each person against their own 7 days, slow queries, batch jobs.
  *   zybDynPerf.load()        → Promise<view | null>   (null when not readable: not installed, refused, failed)
- *   zybDynPerf.summary(view) → null | { configured, note, state, tone, tile{v,sub,tone}, where, sentence, page, kpis,
+ *   zybDynPerf.summary(view) → null | { configured, note, state, tone, tile{v,sub,tone}, where, sentence, page (the Dynamics 365 hub), kpis,
  *                                       findings[{sev,t,todo,link}], forms[], queries[], batch[], hourly[] }
  * COUNTS ONLY: no person's name is ever in the summary, even when an operator's view carries the per-user rows (PDPL) -
  * who is on Dynamics 365 Performance, for operators, audited. */
@@ -37,7 +37,7 @@
     var high = F.some(function (f) { return f.severity === 'high'; }), tone = where === 'everything' || high ? 'bad' : where === 'normal' ? 'ok' : where === 'learning' ? '' : 'warn';
     var state = where === 'everything' ? 'slow' : where === 'form' ? 'a form slow' : where === 'user' ? 'one person slow' : where === 'learning' ? 'learning' : 'normal speed';
     var n = function (x) { return Number(x || 0).toLocaleString('en-US'); };
-    return { configured: true, note: v.note || '', state: state, tone: tone, where: where, sentence: SENT[where], page: where === 'everything' ? 'dynamics-diagnosis.html' : 'dynamics-performance.html',
+    return { configured: true, note: v.note || '', state: state, tone: tone, where: where, sentence: SENT[where], page: 'dynamics-365.html',   // the Dynamics 365 hub: verdict, performance, diagnosis, licences, sign-ins, network, incidents
       tile: { v: K.p95_ms != null ? n(K.p95_ms) + ' ms' : '–', sub: 'p95 form load' + (K.p95_normal != null ? ' · normally ' + n(K.p95_normal) + ' ms' : ''), tone: tone },
       kpis: { p95_ms: K.p95_ms == null ? null : K.p95_ms, p95_normal: K.p95_normal == null ? null : K.p95_normal, form_loads: K.form_loads || 0, slow_forms: K.slow_forms || 0, slow_queries: K.slow_queries || 0,
         users_slower: K.users_slower || 0, batch_in_business_hours: K.batch_in_business_hours || 0, errors: K.errors || 0 },

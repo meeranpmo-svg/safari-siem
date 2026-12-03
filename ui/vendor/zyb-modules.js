@@ -25,6 +25,8 @@
   CAT.push(["eam", "Assets & Licences", "Enterprise asset management", "Work orders, maintenance plans, spare stock, purchase requests, deploy and retire, with machine learning and an AI advisor", [], { sku: "itam", requires: ["itam"], added: "2026-11-21" }]);
   CAT.push(["workflow", "Command Center", "Workflow automation", "Business requests to the IT teams with ML routing, SLA breach risk, bottlenecks and demand forecasts; scheduled evidence requests", [], { sku: "itsm", added: "2026-11-21" }]);
   AREA.brisk = "brisk"; PAGE.eam = "eam"; PAGE["workflow-automation"] = "workflow";
+  // Dynamics 365 (the hub and its depth pages) is one subject: the Applications & performance module, wherever the menu puts it
+  ["dynamics-365", "dynamics-performance", "dynamics-diagnosis"].forEach(function (k) { PAGE[k] = "apps"; });
   ["Professional", "Enterprise"].forEach(function (k) { if (Array.isArray(SOLUTIONS[k])) ["eam", "workflow"].forEach(function (id) { if (SOLUTIONS[k].indexOf(id) < 0) SOLUTIONS[k].push(id); }); });
   ["Enterprise", "GRC, Audit & Privacy"].forEach(function (k) { if (Array.isArray(SOLUTIONS[k]) && SOLUTIONS[k].indexOf("brisk") < 0) SOLUTIONS[k].push("brisk"); });
   if (Array.isArray(SOLUTIONS["Servers & Infrastructure"]) && SOLUTIONS["Servers & Infrastructure"].indexOf("workflow") < 0) SOLUTIONS["Servers & Infrastructure"].push("workflow");

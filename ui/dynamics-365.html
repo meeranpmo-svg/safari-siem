@@ -1,0 +1,238 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dynamics 365</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- Dynamics 365 - one place to manage and monitor Microsoft Dynamics 365, over GET /api/soc/dynamics/overview (engine/netops/dynamics-365.js),
+     composed from what the platform already measures: the synthetic checks of the front door and the Microsoft sign-in, the Dynamics
+     telemetry in Application Insights, the last diagnosis, Microsoft service health, licences and sign-ins from Microsoft Graph, and the
+     firewall logs. Dynamics is Microsoft-hosted, so nothing here changes it: "manage" is raising an incident to the partner / Microsoft
+     with the evidence (operators, recorded and audited), licence clean-up through HR Offboarding / the Microsoft 365 admin centre, and
+     keeping the synthetic checks and connections in place. Names of licensed people: operators and above only (PDPL); viewers see
+     counts. Every value is escaped; model text stays text. The depth stays on Dynamics 365 Performance / Diagnosis / Synthetic Monitoring. -->
+<style>
+.mut{color:#8b93a4}.sm{font-size:12px}.cv{position:relative;height:220px}.cv.lo{height:180px}.tw{overflow-x:auto;max-width:100%}
+.g2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2>.card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.vd{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap}.vd .big{font-size:22px;font-weight:700;text-transform:capitalize;padding:6px 16px;border-radius:12px;background:rgba(127,140,160,.18)}
+.vd .big.ok{background:rgba(47,212,122,.16);color:#2fd47a}.vd .big.warn{background:rgba(227,179,65,.18);color:#e3b341}.vd .big.bad{background:rgba(255,123,114,.18);color:#ff7b72}
+.rs{margin:0;padding-left:18px;flex:1;min-width:220px}.rs li{margin:2px 0}.rs .bad{color:#ff7b72}.rs .warn{color:#e3b341}.rs .ok{color:#2fd47a}
+.links{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.links a{font-size:12px;padding:3px 10px;border:1px solid rgba(127,140,160,.35);border-radius:14px;text-decoration:none}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18)}.pill.ok{background:rgba(47,212,122,.16);color:#2fd47a}.pill.warn,.pill.stale{background:rgba(227,179,65,.18);color:#e3b341}.pill.bad,.pill.unavailable{background:rgba(255,123,114,.18);color:#ff7b72}
+.erp{font-size:12px;padding:3px 10px;border-radius:12px;background:rgba(88,166,255,.12);color:#58a6ff;display:inline-block;margin-top:4px}
+textarea{width:100%;box-sizing:border-box;min-height:180px;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace}.fm{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;align-items:end;margin-top:8px}.fm label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}.fm label.w{grid-column:1/-1}
+.ans{white-space:pre-wrap;background:rgba(127,140,160,.08);border-radius:10px;padding:10px 12px;margin-top:8px;font-size:13px}.qb{display:flex;gap:6px;flex-wrap:wrap}.qb input{flex:1;min-width:200px}
+.act h3{margin:10px 0 4px;font-size:14px}.act p{margin:4px 0}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Applications · Microsoft Dynamics 365</div><h1>Dynamics 365</h1><div class="mut sm">Manage and monitor Microsoft Dynamics 365 from one place: is it up and fast, where a slowdown sits, licences and sign-ins, the network path, and what to raise with the partner or Microsoft</div><div id="erp"></div></div><span class="sp"></span><span class="mut sm" id="up"></span><button type="button" id="rf">⟳ Refresh</button></div>
+<div id="err"></div>
+<div id="main" hidden>
+ <section class="card" id="vc"><h2>Status at a glance <span class="c">one verdict from the synthetic checks, the telemetry and Microsoft service health</span></h2><div class="vd" id="vd"></div>
+  <div class="links"><a href="dynamics-performance.html">Dynamics 365 Performance →</a><a href="dynamics-diagnosis.html">Dynamics 365 Diagnosis →</a><a href="synthetic.html">Synthetic Monitoring →</a><a href="connections.html">Integration Hub →</a></div></section>
+ <div class="k" id="kp"></div>
+ <section class="card"><h2>Sources <span class="c">how fresh each measurement is, and what to connect when it is not</span></h2><div class="tw" id="src"></div></section>
+ <div class="g2">
+  <section class="card"><h2>Front door and sign-in <span class="c">GET-only checks from this server</span></h2><div class="tw" id="chk"></div><div class="cv lo"><canvas id="c-rt"></canvas></div><p class="sm mut" id="where"></p></section>
+  <section class="card"><h2>Microsoft service health <span class="c">Dynamics 365 / Power Platform</span></h2><div id="hl"></div></section>
+ </div>
+ <section class="card"><h2>Performance <span class="c">the last 24 hours against each form's own 7 days - summaries; the depth is on <a href="dynamics-performance.html">Dynamics 365 Performance</a></span></h2><div id="pf"></div>
+  <div class="g2"><div class="cv"><canvas id="c-h"></canvas></div><div class="cv"><canvas id="c-f"></canvas></div></div><div class="g2"><div class="tw" id="qs"></div><div class="tw" id="bt"></div></div></section>
+ <section class="card"><h2>Diagnosis <span class="c">where a slowdown sits - the service, the network path, one form or one PC</span></h2><div id="dg"></div></section>
+ <section class="card"><h2>Users and licences <span class="c">bought / assigned / free; licensed people with no sign-in for 30 / 90 days are waste</span></h2><div class="k" id="lk"></div>
+  <div class="g2"><div class="cv"><canvas id="c-lic"></canvas></div><div class="cv"><canvas id="c-waste"></canvas></div></div><div class="tw" id="ren"></div><div class="tw" id="ppl"></div><p class="sm mut" id="lnote"></p></section>
+ <section class="card"><h2>Sign-ins <span class="c">Entra sign-ins to the Dynamics apps per day, failures and countries</span></h2><div id="sa"></div><div class="g2"><div class="cv"><canvas id="c-si"></canvas></div><div class="cv"><canvas id="c-cty"></canvas></div></div><p class="sm mut" id="snote"></p></section>
+ <section class="card"><h2>Network path <span class="c">traffic to the Dynamics hosts and whether slowness is on our side or Microsoft's</span></h2><div id="side"></div><div class="cv"><canvas id="c-net"></canvas></div><p class="sm mut" id="nnote"></p></section>
+ <section class="card act" id="acts"><h2>Manage <span class="c">Dynamics is Microsoft-hosted SaaS: nothing here changes it</span></h2>
+  <h3>Raise to the partner / Microsoft</h3><p class="sm mut">The text below is built from the figures on this page. Copy it into the Microsoft support request (Power Platform admin center → Help + support, or Lifecycle Services → Support) or the partner's desk, then record the reference here.</p>
+  <textarea id="draft" readonly aria-label="Incident text"></textarea><div class="row" style="gap:8px;margin-top:6px"><button type="button" id="copy">Copy the text</button><span class="sm mut" id="subj"></span></div>
+  <div id="raise"></div><div class="tw" id="incs"></div>
+  <h3>Licence clean-up</h3><p class="sm">Reclaiming a licence is not done here: a leaver's licences go back through <a href="hr-offboarding.html">HR Offboarding</a> (a second administrator approves); anything else is removed by a person in the <a href="https://admin.microsoft.com/" rel="noopener noreferrer" target="_blank">Microsoft 365 admin centre</a>. The whole tenant: <a href="m365-licences.html">M365 Licences &amp; Security</a>.</p>
+  <h3>Synthetic checks</h3><div id="syn"></div>
+  <h3>Connections</h3><p class="sm">Application Insights: <a href="dynamics-performance.html">Dynamics 365 Performance → Settings</a> (administrators). Microsoft Graph (licences, sign-ins, service health): the Microsoft 365 card in the <a href="connections.html">Integration Hub</a>. Firewall logs: the FortiGate cards there.</p>
+ </section>
+ <section class="card" id="aic" hidden><h2>Ask about Dynamics <span class="c">read only - it explains and drafts; a person decides what to raise</span></h2><div class="qb" id="aiq"></div><div class="qb" style="margin-top:6px"><input id="aiin" maxlength="4000" placeholder="Ask about Dynamics 365…" aria-label="Question"><button type="button" class="btn ai sm" id="aigo">Ask</button></div><div id="aia"></div></section>
+ <p class="mut sm" id="note"></p>
+</div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, V = null, REN = null, INC = null, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, ORG = window.ZYB_ORG || {};
+  function can(r) { return (RANK[(V && V.role) || 'viewer'] || 0) >= RANK[r]; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function pill(t, c) { return '<span class="pill ' + esc(c || '') + '">' + esc(t) + '</span>'; }
+  function n(x) { return x == null ? '–' : Number(x).toLocaleString('en-US'); }
+  function ms(x) { return x == null ? '–' : x >= 10000 ? (x / 1000).toFixed(1) + ' s' : n(x) + ' ms'; }
+  function ago(s) { return s == null ? '–' : s < 90 ? s + ' s ago' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago'; }
+  function tile(l, v, s, c, go) { return '<div class="t ' + esc(c || '') + '"' + (go ? ' data-go="' + esc(go) + '" tabindex="0" role="link"' : '') + '><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function table(h, rows, empty) { return rows.length ? '<table><thead><tr>' + h.map(function (x) { return '<th>' + esc(x) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<p class="mut sm">' + esc(empty) + '</p>'; }
+  function off(part) { return '<p class="sm">' + pill(part.state === 'unavailable' ? 'unavailable' : part.state === 'not-run' ? 'not run' : 'not connected', part.state === 'unavailable' ? 'unavailable' : '') + ' ' + esc(part.why || part.connect || '') + (part.permission ? ' <span class="mut">(' + esc(part.permission) + ')</span>' : '') + '</p>'; }
+  function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, u); x.withCredentials = true; x.timeout = 120000; x.zybQuiet = true; if (m !== 'GET') x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || (x.status === 404 ? 'Dynamics 365 is not on this SIEM yet - run the platform update.' : 'HTTP ' + x.status)), { status: x.status })); };
+    x.onerror = x.ontimeout = function () { bad(new Error('The SIEM is not reachable')); }; x.send(m !== 'GET' ? JSON.stringify(b || {}) : null); }); }
+  function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 6000); }
+  var C = function () { return window.zybCharts && window.Chart ? window.zybCharts : null; };
+  function chart(id, fn, empty) { var c = C(), el = $(id); if (!el) return; if (!c) return; try { if (empty) c.empty(el, empty); else fn(c, el); } catch (e) { c.empty(el, 'This chart could not be drawn'); /* a chart never breaks the page */ } }
+  var hm = function (t) { return new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); };
+  var VT = { healthy: 'ok', slow: 'warn', down: 'bad', unknown: '' }, VL = { healthy: 'healthy', slow: 'slow', down: 'down', unknown: 'not measured' };
+  var SIDE = { network: 'our network', microsoft: 'Microsoft', both: 'both', inside: 'inside Dynamics', normal: 'normal', unknown: 'not known' };
+
+  // the brand's ERP context (brand.json "erp"): what the organisation runs and where it is going - never hard-coded here
+  (function () { var E = ORG.erp; if (!E || !E.current) return; $('erp').innerHTML = '<span class="erp">ERP: ' + esc(E.current) + (E.target ? (E.state === 'migrating' ? ' - migrating to ' : ' - next: ') + esc(E.target) : '') + '</span>'; })();
+
+  function drawTop() {
+    var v = V.verdict, st = V.status, pf = V.performance, L = V.licences, S = V.signins, H = V.health, sd = (V.network && V.network.side) || {};
+    $('up').textContent = (V.cached ? 'cached · ' : '') + 'read ' + hm(V.at);
+    $('vd').innerHTML = '<div class="big ' + esc(VT[v.state] || '') + '" id="verdict">' + esc(VL[v.state] || v.state) + '</div><ul class="rs">' + v.reasons.map(function (r) { return '<li class="' + esc(r.tone) + '">' + esc(r.text) + ' <span class="mut sm">(' + esc(r.source) + ')</span></li>'; }).join('') + '</ul>';
+    var fr = st.state === 'ok' ? st.front : null, K = pf.state === 'ok' ? pf.kpis : null, hb = H.state === 'ok' ? H.services.filter(function (s) { return !/operational/i.test(s.status); }) : null;
+    $('kp').innerHTML = tile('Verdict', VL[v.state] || v.state, v.reasons[0] ? v.reasons[0].source : '', VT[v.state], '')
+      + tile('Availability 24 h', fr && fr.avail_24h != null ? fr.avail_24h + '%' : '–', fr ? '7 days: ' + (fr.avail_7d != null ? fr.avail_7d + '%' : '–') : 'no front-door check', fr && fr.avail_24h != null ? (fr.avail_24h >= 99.5 ? 'ok' : fr.avail_24h >= 95 ? 'warn' : 'bad') : '', 'synthetic.html')
+      + tile('Microsoft sign-in', st.state === 'ok' && st.signin ? st.signin.status : '–', st.state === 'ok' && st.signin && st.signin.avail_24h != null ? st.signin.avail_24h + '% in 24 h' : 'no sign-in check', st.state === 'ok' && st.signin ? (st.signin.status === 'down' ? 'bad' : st.signin.status === 'up' ? 'ok' : 'warn') : '', 'synthetic.html')
+      + tile('Form load p95', K ? ms(K.p95_ms) : '–', K ? (K.p95_normal != null ? 'normally ' + ms(K.p95_normal) : 'learning its normal') : 'Application Insights not connected', K && K.p95_normal && K.p95_ms > K.p95_normal * 1.5 ? 'warn' : K ? 'ok' : '', 'dynamics-performance.html')
+      + tile('Where it sits', SIDE[sd.side] || '–', sd.from ? 'from the ' + sd.from : '', sd.side === 'network' || sd.side === 'microsoft' || sd.side === 'both' ? 'warn' : sd.side === 'normal' ? 'ok' : '', 'dynamics-diagnosis.html')
+      + tile('Service health', hb ? (hb.length ? hb.length + ' degraded' : 'operational') : '–', H.state === 'ok' ? (hb.length ? 'not operational · ' : '') + (H.issues.length ? H.issues.length + ' open issue(s)' : 'no open issue') : 'not read', hb ? (hb.length ? 'warn' : 'ok') : '', '')
+      + tile('Licence waste', L.state === 'ok' ? n(L.kpis.waste) : '–', L.state === 'ok' ? 'disabled + 90 days idle, of ' + n(L.kpis.assigned) + ' assigned' : 'licences not read', L.state === 'ok' ? (L.kpis.waste ? 'warn' : 'ok') : '', '')
+      + tile('Sign-ins yesterday', S.state === 'ok' && S.anomaly.state === 'ok' ? n(S.anomaly.n) : '–', S.state === 'ok' ? (S.anomaly.state === 'ok' ? (S.anomaly.unusual || S.anomaly.fail_unusual || 'usual') : 'learning (' + S.anomaly.have + ' of ' + S.anomaly.need + ' days)') : 'sign-ins not read', S.state === 'ok' && S.anomaly.state === 'ok' ? (S.anomaly.unusual || S.anomaly.fail_unusual ? 'warn' : 'ok') : '', '');
+    $('src').innerHTML = table(['Source', 'State', 'Last read', 'What to connect'], V.sources.map(function (s) { return '<tr><td><b>' + esc(s.label) + '</b></td><td>' + pill(s.state.replace('-', ' '), s.state === 'ok' ? 'ok' : s.state) + '</td><td>' + esc(ago(s.age_s)) + '</td><td class="sm">' + esc(s.connect) + (s.permission ? ' <span class="mut">(' + esc(s.permission) + ')</span>' : '') + '</td></tr>'; }), '');
+    $('note').textContent = V.note || '';
+  }
+  function drawStatus() {
+    var st = V.status, H = V.health;
+    if (st.state !== 'ok') { $('chk').innerHTML = off(st); $('where').textContent = ''; chart('c-rt', null, 'No synthetic check of Dynamics 365 yet'); }
+    else {
+      $('chk').innerHTML = table(['Check', 'Status', '24 h', '7 d', 'p95', 'Last error'], st.checks.map(function (c) { return '<tr><td><b>' + esc(c.name) + '</b><div class="sm mut">' + esc(c.host) + '</div></td><td>' + pill(c.status, c.status === 'up' ? 'ok' : c.status === 'down' ? 'bad' : 'warn') + '</td><td>' + esc(c.avail_24h == null ? '–' : c.avail_24h + '%') + '</td><td>' + esc(c.avail_7d == null ? '–' : c.avail_7d + '%') + '</td><td>' + ms(c.p95_ms) + '</td><td class="sm">' + esc(c.last_error || '') + '</td></tr>'; }), '');
+      var w = st.where || {}; $('where').textContent = w.text ? 'Where the time goes (last 2 hours against its own 7 days): ' + w.text : '';
+      var R = st.runs || [];
+      chart('c-rt', function (c, el) { c.bars(el, R.map(function (x) { return hm(x.at); }), [{ label: 'Network round trip (ms)', data: R.map(function (x) { return x.rtt; }), color: c.color('acc') }, { label: 'Service wait (ms)', data: R.map(function (x) { return x.wait; }), color: c.color('purple') }], { stacked: true }); }, R.length ? null : 'No timed run yet');
+    }
+    $('hl').innerHTML = H.state !== 'ok' ? off(H) : (H.services.length ? table(['Service', 'Status'], H.services.map(function (s) { return '<tr><td>' + esc(s.service) + '</td><td>' + pill(s.status, /operational/i.test(s.status) ? 'ok' : /interruption/i.test(s.status) ? 'bad' : 'warn') + '</td></tr>'; }), '') : '<p class="sm mut">' + esc(H.note) + '</p>')
+      + (H.state === 'ok' ? (H.issues.length ? '<p class="sm"><b>Open issues</b></p><ul class="sm">' + H.issues.map(function (i) { return '<li>' + esc(i.service) + ': ' + esc(i.title) + ' <span class="mut">' + esc(i.classification || '') + (i.start ? ' · since ' + esc(String(i.start).slice(0, 16).replace('T', ' ')) : '') + '</span></li>'; }).join('') + '</ul>' : '<p class="sm mut">No open Microsoft issue for Dynamics 365.</p>') : '');
+  }
+  function drawPerf() {
+    var pf = V.performance;
+    if (pf.state !== 'ok') { $('pf').innerHTML = off(pf); $('qs').innerHTML = ''; $('bt').innerHTML = ''; chart('c-h', null, 'Connect Application Insights to see form loads'); chart('c-f', null, 'Connect Application Insights to see the forms'); return; }
+    var K = pf.kpis || {};
+    $('pf').innerHTML = '<div class="k">' + tile('Form loads', n(K.form_loads), 'last 24 hours', '') + tile('Forms slower than normal', n(K.slow_forms), 'against their own 7 days', K.slow_forms ? 'warn' : 'ok') + tile('Slow queries', n(K.slow_queries), 'over the threshold', K.slow_queries ? 'warn' : 'ok')
+      + tile('Heavy batch in work hours', n(K.batch_in_business_hours), 'over a minute, 08-17', K.batch_in_business_hours ? 'warn' : 'ok') + tile('People slower than normal', n(K.users_slower), 'who: Dynamics 365 Performance (operators)', K.users_slower ? 'warn' : 'ok') + tile('Errors', n(K.errors), 'last 24 hours', '') + '</div>'
+      + (pf.findings.length ? '<ul class="sm">' + pf.findings.map(function (f) { return '<li>' + pill(f.severity, f.severity === 'high' ? 'bad' : f.severity === 'medium' ? 'warn' : '') + ' ' + esc(f.title) + (f.todo ? ' <span class="mut">- ' + esc(f.todo) + '</span>' : '') + '</li>'; }).join('') + '</ul>' : '<p class="sm mut">Nothing slower than its own normal in the last 24 hours.</p>');
+    var HH = pf.hourly || [], FF = (pf.forms || []).slice(0, 8);
+    chart('c-h', function (c, el) { c.area(el, HH.map(function (h) { return hm(h.t); }), [{ label: 'p95 ms', data: HH.map(function (h) { return h.p95_ms; }), color: c.color('warn') }, { label: 'Form loads', data: HH.map(function (h) { return h.loads; }), type: 'bar', color: c.color('teal') }], { title: 'Form load p95 per hour' }); }, HH.length ? null : 'No form load in the last 24 hours');
+    chart('c-f', function (c, el) { c.bars(el, FF.map(function (f) { return f.form; }), [{ label: 'p95 now (ms)', data: FF.map(function (f) { return f.p95_ms; }), color: c.color('crit') }, { label: 'Normal p95 (ms)', data: FF.map(function (f) { return f.p95_normal; }), color: c.color('acc') }], { horizontal: true }); }, FF.length ? null : 'No form measured');
+    $('qs').innerHTML = '<p class="sm"><b>Slow queries</b> <span class="mut">by total time</span></p>' + table(['Query', 'From', 'Runs', 'Average', 'Total'], pf.queries.map(function (q) { return '<tr><td class="sm">' + esc(q.id) + '</td><td>' + esc(q.context) + '</td><td>' + n(q.count) + '</td><td>' + ms(q.avg_ms) + '</td><td><b>' + ms(q.total_ms) + '</b></td></tr>'; }), 'No query over the threshold.');
+    $('bt').innerHTML = '<p class="sm"><b>Batch jobs and errors</b></p>' + table(['Batch job', 'Runs', 'In work hours', 'Average', 'Failures'], pf.batch.map(function (b) { return '<tr><td>' + esc(b.name) + '</td><td>' + n(b.runs) + '</td><td>' + n(b.business_hours_runs) + '</td><td>' + ms(b.avg_ms) + '</td><td>' + (b.failures ? pill(n(b.failures), 'bad') : '0') + '</td></tr>'; }), 'No batch job in 24 hours.')
+      + (pf.exceptions.length ? '<p class="sm">Errors: ' + pf.exceptions.map(function (e) { return esc(e.type) + ' ×' + n(e.count); }).join(' · ') + '</p>' : '');
+  }
+  function drawDiag() {
+    var d = V.diagnosis;
+    $('dg').innerHTML = d.state !== 'ok' ? off(d) + '<p class="sm"><a href="dynamics-diagnosis.html">Dynamics 365 Diagnosis →</a></p>'
+      : '<p>' + pill(d.verdict, d.verdict === 'inside-dynamics' ? 'warn' : d.verdict === 'not-measured' ? '' : 'warn') + ' <span class="sm mut">run ' + esc(String(d.at || '').slice(0, 16).replace('T', ' ')) + '</span></p>'
+        + d.causes.map(function (c) { return '<div class="sm" style="margin:4px 0"><b>' + esc(c.title) + '</b> <span class="mut">(' + esc(c.confidence) + ')</span><ul>' + c.evidence.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul></div>'; }).join('')
+        + '<p class="sm"><a href="dynamics-diagnosis.html">Dynamics 365 Diagnosis →</a> (the fixes, and a FortiGate change a second person approves)</p>';
+  }
+  function dynRen() { var rows = (REN && REN.rows) || []; return rows.filter(function (r) { return /^(DYN365|D365|DYNAMICS|CRM)|DYN365|DYNAMICS_?365/i.test(r.part || ''); }); }
+  function drawLic() {
+    var L = V.licences;
+    if (L.state !== 'ok') { $('lk').innerHTML = ''; $('ppl').innerHTML = L.state === 'none' ? '<p class="sm mut">' + esc(L.note) + '</p>' : off(L); $('lnote').textContent = ''; chart('c-lic', null, L.state === 'none' ? 'No Dynamics 365 subscription' : 'Licences not read'); chart('c-waste', null, L.state === 'none' ? 'No Dynamics 365 subscription' : 'Licences not read'); drawRen(); return; }
+    var K = L.kpis, P = L.skus.filter(function (s) { return !s.free_sku; });
+    $('lk').innerHTML = tile('Bought', n(K.bought), 'Dynamics seats', '') + tile('Assigned', n(K.assigned), n(K.free) + ' free', '') + tile('Disabled accounts', n(K.disabled), 'still holding a licence', K.disabled ? 'bad' : 'ok') + tile('No sign-in 90 days', n(K.idle90), 'waste', K.idle90 ? 'bad' : 'ok') + tile('No sign-in 30 days', n(K.idle30), 'watch', K.idle30 ? 'warn' : 'ok')
+      + (K.unknown ? tile('Not judged yet', n(K.unknown), 'history ' + L.history.days + ' of 30 / 90 days', '') : '');
+    chart('c-lic', function (c, el) { c.bars(el, P.map(function (s) { return s.sku; }), [{ label: 'Assigned', data: P.map(function (s) { return s.assigned; }), color: c.color('acc') }, { label: 'Free', data: P.map(function (s) { return s.free; }), color: c.color('ok') }], { stacked: true, horizontal: true }); }, P.length ? null : 'No paid Dynamics subscription');
+    var inUse = Math.max(0, K.licensed_people - K.disabled - K.idle30 - K.unknown);
+    chart('c-waste', function (c, el) { c.ring(el, ['In use', 'No sign-in 30 days', 'No sign-in 90 days', 'Disabled', 'Not judged yet'], [inUse, K.idle30 - K.idle90, K.idle90, K.disabled, K.unknown], ['ok', 'warn', 'crit', 'pink', 'mute'], { v: n(K.waste), l: 'waste' }); }, K.licensed_people ? null : 'No licensed person read');
+    if (Array.isArray(L.rows)) $('ppl').innerHTML = '<p class="sm"><b>Licensed people</b> <span class="mut">shown to operators and administrators; viewing them is audited</span></p>' + table(['Person', 'Licence', 'Last Dynamics sign-in', 'Last sign-in anywhere', ''], L.rows.map(function (r) {
+      return '<tr><td><b>' + esc(r.name) + '</b><div class="sm mut">' + esc(r.upn) + '</div></td><td class="sm">' + esc(r.skus.join(', ')) + '</td><td>' + esc(r.last_dynamics ? String(r.last_dynamics).slice(0, 10) : 'not seen') + '</td><td>' + esc(r.last_any === undefined ? 'not read' : r.last_any ? String(r.last_any).slice(0, 10) : 'never') + '</td><td>'
+        + (r.waste === 'disabled' ? pill('disabled', 'bad') : r.waste === 'idle90' ? pill('90 days', 'bad') : r.waste === 'idle30' ? pill('30 days', 'warn') : r.waste === 'unknown' ? pill('not judged', '') : '') + (r.basis ? '<div class="sm mut">' + esc(r.basis) + '</div>' : '') + '</td></tr>'; }), 'No one holds a Dynamics licence.');
+    else $('ppl').innerHTML = '<p class="sm mut">' + esc(n(L.rows.count) + ' licensed people. Who has not signed in is personal data - shown to operators and administrators (PDPL); the counts above are for everyone.') + '</p>';
+    $('lnote').textContent = L.note + (L.history.judges_90 ? '' : ' The platform\'s Dynamics sign-in history covers ' + L.history.days + ' day(s) so far.');
+    drawRen();
+  }
+  // renewal dates from Microsoft 365 Licences → Renewals (IT Asset Management, /api/itam/m365-renewals); costs only for operators there
+  function drawRen() {
+    var R = dynRen(), L = V.licences, own = L.state === 'ok' ? L.skus.filter(function (s) { return !s.free_sku && s.renews; }) : [];
+    if (R.length) {
+      var price = {}; R.forEach(function (r) { if (r.price) price[r.part] = r.price; });
+      var waste = L.state === 'ok' && Array.isArray(L.rows) ? L.rows.filter(function (r) { return r.waste === 'disabled' || r.waste === 'idle90'; }) : [], money = 0, priced = false;
+      waste.forEach(function (r) { var p = r.skus.map(function (s) { return price[s] || 0; }).sort(function (a, b) { return b - a; })[0]; if (p) { money += p; priced = true; } });
+      $('ren').innerHTML = '<p class="sm"><b>Renewals</b> <span class="mut">from <a href="m365-licences.html">Microsoft 365 Licences</a> → Renewals</span></p>' + table(['Subscription', 'Seats', 'Assigned', 'Renews', 'Status'], R.map(function (r) { return '<tr><td>' + esc(r.name || r.part) + '</td><td>' + n(r.seats) + '</td><td>' + n(r.assigned) + '</td><td>' + esc(r.date ? String(r.date).slice(0, 10) + (r.days != null ? ' (' + r.days + ' days)' : '') : 'no date from Graph') + '</td><td>' + pill(r.status || 'Enabled', r.status === 'Enabled' ? 'ok' : 'warn') + '</td></tr>'; }), '')
+        + (priced ? '<p class="sm">The waste costs about <b>' + esc(Math.round(money).toLocaleString('en-US')) + ' ' + esc((REN.kpis && REN.kpis.currency) || '') + '</b> a month (prices entered in Microsoft 365 Licences).</p>' : can('operator') && waste.length ? '<p class="sm mut">Enter the Dynamics prices in Microsoft 365 Licences → Settings to see what the waste costs.</p>' : '');
+    } else if (own.length) $('ren').innerHTML = '<p class="sm"><b>Renewals</b> <span class="mut">from Microsoft Graph</span></p>' + table(['Subscription', 'Renews'], own.map(function (s) { return '<tr><td>' + esc(s.sku) + '</td><td>' + esc(s.renews + (s.days != null ? ' (' + s.days + ' days)' : '')) + '</td></tr>'; }), '');
+    else $('ren').innerHTML = REN === false ? '<p class="sm mut">Renewal dates: Microsoft 365 Licences → Renewals could not be read (IT Asset Management).</p>' : '';
+  }
+  function drawSign() {
+    var S = V.signins;
+    if (S.state !== 'ok') { $('sa').innerHTML = off(S); $('snote').textContent = ''; chart('c-si', null, 'Sign-ins not read'); chart('c-cty', null, 'Sign-ins not read'); return; }
+    var A = S.anomaly;
+    $('sa').innerHTML = A.state === 'ok' ? '<p class="sm">' + (A.unusual || A.fail_unusual ? pill('unusual', 'warn') + ' ' + esc([A.unusual, A.fail_unusual].filter(Boolean).join('; ')) : pill('usual', 'ok')) + ' <span class="mut">' + esc(A.day + ': ' + A.n + ' sign-in(s) (normally ' + A.normal + ', z ' + A.z + '), ' + A.fail + ' failed (normally ' + A.fail_normal + ', z ' + A.fail_z + ') - against ' + A.days + ' days') + '</span></p>'
+      : '<p class="sm">' + pill('learning', '') + ' ' + esc(A.why) + '</p>';
+    var D = S.per_day || [], CC = S.countries || [];
+    chart('c-si', function (c, el) { c.bars(el, D.map(function (d) { return d.day.slice(5) + (d.partial ? '*' : ''); }), [{ label: 'Successful', data: D.map(function (d) { return d.n - d.fail; }), color: c.color('ok') }, { label: 'Failed', data: D.map(function (d) { return d.fail; }), color: c.color('crit') }], { stacked: true }); }, D.length ? null : 'No Dynamics sign-in seen yet');
+    chart('c-cty', function (c, el) { c.bars(el, CC.map(function (x) { return x.country + (x.new ? ' (new)' : ''); }), [{ label: 'Sign-ins, 7 days', data: CC.map(function (x) { return x.n; }), color: c.color('purple') }], { horizontal: true }); }, CC.length ? null : 'No country in 7 days');
+    $('snote').textContent = S.note + ' History: ' + S.history_days + ' day(s); anomalies need ' + S.min_days + '. * = today so far.';
+  }
+  function drawNet() {
+    var N = V.network || {}, sd = N.side || {}, w = (N.latency && N.latency.where) || {};
+    $('side').innerHTML = '<p>' + pill(SIDE[sd.side] || 'not known', sd.side === 'normal' ? 'ok' : sd.side === 'unknown' ? '' : 'warn') + ' ' + esc(sd.text || '') + '</p>' + (w.rtt_now != null ? '<p class="sm mut">' + esc('Round trip ' + w.rtt_now + ' ms (normally ' + w.rtt_base + ' ms) · service wait ' + w.wait_now + ' ms (normally ' + w.wait_base + ' ms) - last 2 hours') + '</p>' : '');
+    if (N.state !== 'ok') { $('nnote').innerHTML = off(N); chart('c-net', null, N.state === 'no-data' ? 'No firewall log to the Dynamics hosts yet' : 'The log store did not answer'); return; }
+    var SR = N.series || [];
+    chart('c-net', function (c, el) { c.bars(el, SR.map(function (x) { return hm(x.t); }), [{ label: 'Requests to *.dynamics.com', data: SR.map(function (x) { return x.requests - x.blocked; }), color: c.color('teal') }, { label: 'Blocked', data: SR.map(function (x) { return x.blocked; }), color: c.color('crit') }], { stacked: true }); }, SR.length ? null : 'No request in 24 hours');
+    $('nnote').textContent = N.note + ' 24 h: ' + n(N.totals.requests) + ' requests, ' + n(N.totals.blocked) + ' blocked, up to ' + n(N.totals.peak_users) + ' people an hour' + (N.normal_day != null ? '; a normal day: ' + n(N.normal_day) + ' requests.' : '.');
+  }
+  function drawActs() {
+    var d = V.incident_draft || {}; $('draft').value = d.text || ''; $('subj').textContent = d.subject ? 'Subject: ' + d.subject : '';
+    $('raise').innerHTML = can('operator') ? '<form class="fm" id="rf2"><label>Raised to<select id="r-to"><option value="partner">the Dynamics partner</option><option value="microsoft">Microsoft support</option></select></label><label>Reference (case / ticket number)<input id="r-ref" maxlength="60" placeholder="e.g. 2612010040001234"></label>'
+      + '<label>Title<input id="r-title" maxlength="160"></label><label class="w">Note (optional)<input id="r-note" maxlength="2000"></label><label style="flex-direction:row;gap:6px;align-items:center"><input type="checkbox" id="r-sdp"> also open a ServiceDesk Plus request</label><button type="submit" class="pri" id="r-go">Record the incident</button></form>'
+      : '<p class="sm mut">Recording a raised incident is for operators and administrators.</p>';
+    if (can('operator')) $('r-title').value = d.subject || '';
+    $('incs').innerHTML = INC && INC.items.length ? '<p class="sm"><b>Raised from here</b></p>' + table(['Ref', 'When', 'To', 'Reference', 'Verdict'].concat(INC.named ? ['By'] : []), INC.items.map(function (x) {
+      return '<tr><td>' + esc(x.id) + '</td><td>' + esc(String(x.at).slice(0, 16).replace('T', ' ')) + '</td><td>' + esc(x.raised_to) + '</td><td>' + esc(x.reference) + (x.service_desk && x.service_desk.request_id ? ' <span class="mut sm">(SDP)</span>' : '') + '</td><td>' + esc(x.verdict) + '</td>' + (INC.named ? '<td>' + esc(x.by) + '</td>' : '') + '</tr>'; }), '') : '';
+    var st = V.status, ck = st.state === 'ok' ? st.checks : [];
+    $('syn').innerHTML = (ck.length ? table(['Check', 'Status', ''], ck.map(function (c) { return '<tr><td>' + esc(c.name) + '</td><td>' + pill(c.status, c.status === 'up' ? 'ok' : c.status === 'down' ? 'bad' : 'warn') + '</td><td>' + (can('operator') ? '<button type="button" class="sm" data-run="' + esc(c.id) + '">Run now</button>' : '') + '</td></tr>'; }), '') : '<p class="sm mut">No Dynamics 365 check yet.</p>')
+      + (can('admin') ? '<div class="fm"><label class="w">Your Dynamics 365 address (adds the front-door check and the Microsoft sign-in check; *.dynamics.com and login.microsoftonline.com go on the allowed hosts)<input id="dynh" placeholder="yourorg.operations.dynamics.com"></label><button type="button" class="pri" id="adddyn">Add / update the Dynamics 365 checks</button></div>' : '')
+      + '<p class="sm">Edit a check (interval, Apdex, expected status): <a href="synthetic.html">Synthetic Monitoring → Settings &amp; checks</a>' + (can('admin') ? '' : ' (administrators)') + '.</p>';
+  }
+  function drawAI() {
+    $('aic').hidden = !(V.ai && can('analyst'));
+    var Q = [['Is Dynamics 365 healthy right now, and if not, where does the problem sit?', 'Is it healthy?'], ['Draft the incident for the Dynamics partner with the evidence on this page.', 'Draft the partner incident'], ['How many Dynamics licences are wasted, and what should we do about them?', 'Licence waste'], ['Is anything unusual in the Dynamics sign-ins?', 'Sign-ins']];
+    $('aiq').innerHTML = Q.map(function (q, i) { return '<button type="button" class="btn ai sm" data-aiq="' + i + '" data-q="' + esc(q[0]) + '">' + esc(q[1]) + '</button>'; }).join('');
+  }
+  function draw() { drawTop(); drawStatus(); drawPerf(); drawDiag(); drawLic(); drawSign(); drawNet(); drawActs(); drawAI(); }
+  function ask(q) { if (!q) return; $('aia').innerHTML = '<div class="ans mut">Reading the figures…</div>';
+    req('POST', '/api/soc/dynamics/ask', { question: q }).then(function (r) { $('aia').innerHTML = '<div class="ans">' + esc(r.answer || '(no answer)') + '</div><div class="sm mut">read: ' + esc((r.steps || []).filter(function (s) { return s.ok; }).map(function (s) { return s.tool; }).join(', ') || 'nothing') + '</div>'; },
+      function (e) { $('aia').innerHTML = '<div class="ans">' + esc(e.message) + '</div>'; }); }
+  function loadInc() { return req('GET', '/api/soc/dynamics/incidents').then(function (j) { INC = j; }, function () { INC = null; /* the list is shown when it can be read */ }); }
+  function load(refresh) {
+    $('err').innerHTML = '';
+    var p = req('GET', '/api/soc/dynamics/overview' + (refresh ? '?refresh=1' : ''));
+    var r = REN === null ? req('GET', '/api/itam/m365-renewals').then(function (j) { REN = j; }, function () { REN = false; /* IT Asset Management not reachable: Graph's dates are shown */ }) : Promise.resolve();
+    return Promise.all([p, r, loadInc()]).then(function (a) { V = a[0]; $('main').hidden = false; draw(); },
+      function (e) { $('main').hidden = true; $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; });
+  }
+  function addChecks(b) {
+    var h = ($('dynh').value || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!/^[a-z0-9][a-z0-9-]{0,62}\.(operations|crm\d*|sandbox\.operations|businesscentral)\.dynamics\.com$/.test(h)) { toast('A Dynamics 365 address such as yourorg.operations.dynamics.com or yourorg.crm4.dynamics.com'); return; }
+    b.disabled = true;
+    req('GET', '/api/soc/netops/synthetic').then(function (sv) { var s = sv.settings || { allow: [] }, allow = (s.allow || []).slice(), need = ['*.dynamics.com', 'login.microsoftonline.com'].filter(function (x) { return allow.indexOf(x) < 0; });
+      return (need.length ? req('PUT', '/api/soc/netops/synthetic/settings', { allow: allow.concat(need), allow_private: !!s.allow_private, default_t_ms: s.default_t_ms || 500 }) : Promise.resolve()); })
+      .then(function () { return req('POST', '/api/soc/netops/synthetic/checks', { id: 'dyn365-' + h.split('.')[0].slice(0, 20), name: 'Dynamics 365 - ' + h, app: 'Microsoft Dynamics 365', url: 'https://' + h + '/', method: 'GET', follow_redirects: false, expect_status: [200, 302], interval_s: 120, timeout_ms: 15000, apdex_t_ms: 800 }); })
+      .then(function () { return req('POST', '/api/soc/netops/synthetic/checks', { id: 'ms-signin', name: 'Microsoft sign-in', app: 'Microsoft Dynamics 365', url: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration', method: 'GET', expect_status: [200], interval_s: 300, timeout_ms: 15000, apdex_t_ms: 800 }); })
+      .then(function () { toast('Dynamics 365 checks saved - the first runs are within 2 minutes'); return load(true); }, function (e) { toast(e.message); }).then(function () { b.disabled = false; });
+  }
+  function record(e) {
+    e.preventDefault(); var b = $('r-go'); b.disabled = true;
+    var body = { raised_to: $('r-to').value, reference: $('r-ref').value.trim() || undefined, title: $('r-title').value.trim() || undefined, note: $('r-note').value.trim() || undefined, service_desk: $('r-sdp').checked };
+    req('POST', '/api/soc/dynamics/incidents', body).then(function (r) { toast('Recorded as ' + r.id + (r.reference ? ' (' + r.reference + ')' : '')); return loadInc().then(drawActs); }, function (x) { toast(x.message); }).then(function () { if ($('r-go')) $('r-go').disabled = false; });
+  }
+  function copy() { var t = $('draft'); var done = function () { toast('Copied - paste it into the support request'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t.value).then(done, function () { t.select(); try { document.execCommand('copy'); done(); } catch (x) { toast('Select the text and copy it'); } });
+    else { t.select(); try { document.execCommand('copy'); done(); } catch (x) { toast('Select the text and copy it'); } } }
+  document.addEventListener('submit', function (e) { if (e.target && e.target.id === 'rf2') record(e); });
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-aiq],[data-run],[data-go],#adddyn,#copy,#aigo'); if (!t) return;
+    if (t.hasAttribute('data-aiq')) return ask(t.getAttribute('data-q'));
+    if (t.id === 'aigo') return ask($('aiin').value.trim());
+    if (t.id === 'copy') return copy();
+    if (t.id === 'adddyn') return addChecks(t);
+    if (t.hasAttribute('data-run')) { t.disabled = true; return req('POST', '/api/soc/netops/synthetic/checks/' + encodeURIComponent(t.getAttribute('data-run')) + '/run').then(function () { toast('Ran - the result is in'); return load(true); }, function (x) { toast(x.message); t.disabled = false; }); }
+    var g = t.getAttribute('data-go'); if (g && /^[a-z0-9-]+\.html$/.test(g)) location.href = g;
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target && e.target.id === 'aiin') ask(e.target.value.trim()); });
+  $('rf').addEventListener('click', function () { load(true); });
+  load(false);
+})();
+</script></body></html>

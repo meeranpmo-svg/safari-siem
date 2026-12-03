@@ -2807,6 +2807,23 @@ window.ZYB_NAV = [
     "g": "Applications"
    },
    {
+    "h": "dynamics-365.html",
+    "s": "Dynamics 365",
+    "t": "Dynamics 365 - manage and monitor Microsoft Dynamics 365 from one place",
+    "d": "Microsoft Dynamics 365 in one place: one verdict (healthy / slow / down) with its reasons from the synthetic checks, the Application Insights telemetry and Microsoft service health; availability 24 h / 7 d, where a slowdown sits, the slowest forms against their normal, licences bought / assigned / free and licensed people with no sign-in for 30 / 90 days, sign-ins and their anomalies, the network path; raise an incident to the partner / Microsoft with the evidence, licence clean-up through HR Offboarding, the synthetic checks; ask the AI (read only)",
+    "fw": {
+     "nca": [
+      "2-15",
+      "2-12",
+      "4-2"
+     ],
+     "pdpl": [
+      "Art. 19"
+     ]
+    },
+    "g": "Applications"
+   },
+   {
     "h": "business-services.html",
     "s": "Business Services",
     "t": "Business Services",
