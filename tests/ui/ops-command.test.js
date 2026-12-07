@@ -84,6 +84,9 @@ const sigView = (o) => Object.assign({ set_up: true, at: NOW, templates: { total
   approvals_waiting: { versions: 1, deployments: 1, total: 2 }, deployments: { running: 0, failed: 0 }, last_deploy: { at: '2026-12-06T10:00:00Z', ok: true, status: 'done' },
   last_readback: { at: '2026-12-07T06:00:00Z', ok: true, error_kind: null }, exo: { configured: true, ready: true, runner: { state: 'ok', at: '2026-12-07T06:00:00Z', why: null } },
   logo: { set: true, reachable: true, checked_at: '2026-12-07T06:00:00Z' }, throughput: null, directory: { users: 100, new_joiners: 2 } }, o || {});
+// Microsoft 365 backup summary (GET /api/itam/m365-backup/summary, the engine's shape) - SYNTHETIC counts (m365bk-stub.js); null = 404;
+// M365OFF = the page loads a scratch brand copy for an organisation without the module (no card, no request)
+const { m365View, offOrgJs } = require('./m365bk-stub'); let MBV = null, M365OFF = false; const mbQ = [];
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -99,6 +102,8 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/itam/email-signatures/summary') return SIGV ? json(200, SIGV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
+    if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? json(200, MBV) : json(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
+    if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(offOrgJs()); }
     if (API[u]) return json(200, API[u]);
     if (u.startsWith('/api/')) return json(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); res.end(); return; } res.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -315,6 +320,34 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   SIGV = sigView({ set_up: false, templates: { total: 0 } }); await back();
   ok(/Email signatures not set up yet - create a template and connect Exchange Online/.test(await p.textContent('#p-esig')) && !/Email signatures \d/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'not set up: the empty state, no tile');
   SIGV = null;
+  // Microsoft 365 backup: the tile (protected %, green / amber / red), the panel (coverage, RPO, last runs, storage, restore test,
+  // anomalies, approvals), the stacked bars per workload, at most 3 attention items into the right section; not set up: a note and no
+  // tile; module off (brand): no card and no request; a hostile target name stays text
+  ok(!/M365 backup/.test(await p.$eval('#kp', (e) => e.innerText)) && !(await p.$('#p-m365bk')), 'no backup card while the module answers 404');
+  MBV = m365View(); await back();
+  { const kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/M365 backup 98% protected · RPO 11 h/.test(kp) && await p.$eval('#kp .t[data-go="m365-backup.html"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'the backup tile: 98 % protected, green: ' + kp); }
+  { const mp = (await p.textContent('#p-m365bk')).replace(/\s+/g, ' ');
+    ok(/Mailboxes 116\/120 · OneDrive 118\/118 · SharePoint 28\/30 · RPO Mailboxes 10 h, OneDrive 10 h, SharePoint 11 h · last runs Mailboxes ok, OneDrive ok, SharePoint ok/.test(mp) && /restore test passed/.test(mp) && /full in 200 d/.test(mp) && /S3-SYN: no fill date yet, immutable/.test(mp), 'the backup panel: ' + mp);
+    ok(await p.$eval('#p-m365bk', (e) => e.getAttribute('data-go')) === 'm365-backup.html', 'the panel opens Microsoft 365 Backup'); }
+  ok(await p.$eval('#c-m365bk', (c) => { const ch = window.Chart && window.Chart.getChart(c); return !!ch && ch.data.labels.join(',') === 'Mailboxes,OneDrive,SharePoint' && ch.data.datasets.map((d) => d.label).join(',') === 'Native,Veeam,Both,None' && ch.data.datasets[3].data.join(',') === '4,0,2'; }), 'the stacked bars per workload (native / Veeam / both / none)');
+  ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#p-m365bk img')), 'a hostile target name stays text');
+  MBV = m365View({ anomalies: { open: 1, worst: 'critical', latest: [{ workload: 'sharepoint', at: NOW, severity: 'critical', pinned: true }] }, failed_scopes: 2, approvals_waiting: 1,
+    last_runs: [{ workload: 'mail', state: 'failed', failed_scopes: 2 }, { workload: 'onedrive', state: 'ok' }, { workload: 'sharepoint', state: 'ok' }] }); await back();
+  ok(await p.$eval('#kp .t[data-go="m365-backup.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'an anomaly / failures: a red tile');
+  { const ma = await p.$$eval('#att .act', (L) => L.filter((a) => /M365 backup · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go')]));
+    ok(ma.length === 3, 'at most 3 backup items on the attention list: ' + ma.length);
+    ok(ma[0] && /1 ransomware-like change pattern\(s\) in Microsoft 365 backup runs - SharePoint/.test(ma[0][0]) && ma[0][1] === 'm365-backup.html#anomalies' && /critical/.test(ma[0][0]), 'the ransomware flag first, to the anomalies section');
+    ok(ma.some((x) => /2 Microsoft 365 backup scope\(s\) failed/.test(x[0]) && x[1] === 'm365-backup.html#runs') && ma.some((x) => /1 Microsoft 365 restore \/ export request\(s\) waiting/.test(x[0]) && x[1] === 'm365-backup.html#requests'), 'failed scopes and approvals waiting, each to its section'); }
+  MBV = m365View({ restore_test: { state: 'due' }, storage: [{ id: 'nas1', label: 'NAS-SYN', kind: 'local', role: 'primary', reach: 'ok', days_to_full: 25, immutable: false }] }); await back();
+  ok(await p.$eval('#kp .t[data-go="m365-backup.html"]', (t) => /warn/.test(t.className)).catch(() => false), 'a restore test due / storage under 30 days: an amber tile');
+  MBV = m365View({ storage: [{ id: 'nas1', label: 'NAS-SYN', kind: 'local', role: 'primary', reach: 'ok', days_to_full: 9, immutable: false }] }); await back();
+  ok(await p.$eval('#kp .t[data-go="m365-backup.html"]', (t) => /bad/.test(t.className)).catch(() => false) && /Microsoft 365 backup storage is full in about 9 day/.test(await p.textContent('#att')), 'storage under 14 days: red, on the attention list');
+  MBV = m365View({ configured: false, note: 'Microsoft 365 Backup is not set up yet - connect the backup app and a storage target' }); await back();
+  ok(/not set up yet - connect the backup app and a storage target/.test(await p.textContent('#p-m365bk')) && !/M365 backup/.test(await p.$eval('#kp', (e) => e.innerText)), 'not set up: the note, no tile');
+  MBV = m365View(); M365OFF = true; const q0 = mbQ.length; await back();
+  ok(!(await p.$('#p-m365bk')) && !/M365 backup/.test(await p.$eval('#kp', (e) => e.innerText)) && mbQ.length === q0, 'module off (brand): no card, no tile, no request');
+  M365OFF = false; MBV = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

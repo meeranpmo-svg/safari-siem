@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-netonboard.js"></script><script src="vendor/zyb-emailsig.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-netonboard.js"></script><script src="vendor/zyb-emailsig.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -74,6 +74,9 @@
     // Email signatures (engine/email-signatures.js, vendor/zyb-emailsig.js - the shared 90 s memo): coverage, the ZYB-SIG- transport rules and
     // the mailbox signatures per state, data quality, approvals waiting - COUNTS ONLY (people stay on Email Signatures for operators, audited)
     { id: 'esig', name: 'Email signatures', page: 'email-signatures.html', get: function () { return window.zybEmailSig ? window.zybEmailSig.load().then(function (v) { if (v == null) throw Object.assign(new Error('not readable'), { status: 0 }); return v; }) : itam('/email-signatures/summary'); } },
+    // Microsoft 365 Backup (vendor/zyb-m365backup.js, the shared 90 s memo): coverage per workload, RPO, last runs, storage forecast,
+    // restore test, anomaly flags, approvals waiting - counts only; a module the brand does not switch on is off (pages_off): no card
+    { id: 'm365bk', name: 'Microsoft 365 backup', page: 'm365-backup.html', get: function () { return window.zybM365Backup ? window.zybM365Backup.load().then(function (v) { if (v == null) throw Object.assign(new Error('not available'), { status: -1 }); return v; }) : Promise.reject(Object.assign(new Error('off'), { status: -1 })); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   // performance (from the field: slow pages, "the server took too long"): the heavy aggregates (servers in the SIEM, browsing,
@@ -366,6 +369,25 @@
           ES.attention.slice(0, 3).forEach(function (a) { att.push({ sev: a.sev, src: 'Email signatures', t: a.t, fix: a.todo, page: a.page }); }); } }
     }
 
+    // Microsoft 365 backup (the SRC entry by its id): the tile (protected %, red on an anomaly / failures / RPO over target / storage under
+    // 14 days or not reachable, amber when partial / a restore test due / storage under 30 days), a panel with the coverage per workload
+    // as stacked bars, up to 3 attention items into the right section of Microsoft 365 Backup; not set up: a note, no tile
+    var SMB = SRC.filter(function (s) { return s.id === 'm365bk'; })[0], rmb = R.m365bk;
+    if (SMB && on(SMB) && rmb && rmb.ok && window.zybM365Backup) {
+      var MB = window.zybM365Backup.summary(rmb.v);
+      if (MB && !MB.configured) g.push(note('m365bk', 'Microsoft 365 backup', MB.note, 'm365-backup.html#settings'));
+      else if (MB) { k.m365bk = MB.tile.v; k.m365bkc = MB.tile.tone; k.m365bks = MB.tile.sub;
+        var rpoTxt = MB.rpo.filter(function (r) { return r.hours != null; }).map(function (r) { return r.label + ' ' + Math.round(r.hours) + ' h' + (r.over ? ' (over ' + r.target + ' h)' : ''); }).join(', ');
+        var stTxt = MB.storage.map(function (x) { return x.label + ': ' + (x.reach !== 'ok' ? x.reach : x.days == null ? 'no fill date yet' : 'full in ' + x.days + ' d') + (x.immutable ? ', immutable' : ''); }).join(' · ');
+        g.push(panel('m365bk', 'Microsoft 365 backup', MB.tone, MB.coverage.map(function (c) { return c.label + ' ' + (c.total - c.none) + '/' + c.total; }).join(' · ') + (rpoTxt ? ' · RPO ' + rpoTxt : '') +
+          ' · last runs ' + MB.runs.map(function (r) { return r.label + ' ' + r.state; }).join(', ') + (stTxt ? ' · ' + stTxt : '') + ' · restore test ' + MB.test.state +
+          (MB.anomalies.open ? ' · ' + MB.anomalies.open + ' anomaly flag(s)' : '') + (MB.waiting ? ' · ' + MB.waiting + ' approval(s) waiting' : ''), 'm365-backup.html'));
+        later.push(function () { var CV = MB.coverage.filter(function (c) { return c.total; });
+          if (!CV.length) return C.empty($('c-m365bk'), 'Nothing discovered yet - the first backup run lists the mailboxes, OneDrive and sites');
+          C.bars($('c-m365bk'), CV.map(function (c) { return c.label; }), [{ label: 'Native', data: CV.map(function (c) { return c.native; }), color: C.color('acc') }, { label: 'Veeam', data: CV.map(function (c) { return c.veeam; }), color: C.color('purple') }, { label: 'Both', data: CV.map(function (c) { return c.both; }), color: C.color('ok') }, { label: 'None', data: CV.map(function (c) { return c.none; }), color: C.color('crit') }], { stacked: true, horizontal: true, onClick: function () { go('m365-backup.html#coverage'); } }); });
+        MB.attention.slice(0, 3).forEach(function (a) { att.push({ sev: a.sev, src: 'M365 backup', t: a.t, fix: a.todo, page: a.page }); }); }
+    }
+
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -378,6 +400,8 @@
       S.tile('VMs running', k.vms, 'Hyper-V', k.vc) + S.tile('Phones registered', k.ph, 'Call Manager', k.pc) + S.tile('Aramco CCC readiness', k.cc, 'weighted score', k.ccc) + S.tile('Open AI work', k.work, 'all engineers', k.wc) + S.tile('Servers in SIEM', k.siem, 'sending logs', k.sc) + S.tile('EDR coverage', k.edr, 'CrowdStrike Falcon', k.ec) + (k.vpn ? S.tile('SSL VPN users now', k.vpn, k.vpns, k.vpnc) : '') + (k.fwu ? S.tile('Firmware on target', k.fwu, k.fwus, k.fwuc) : '') + (k.sso ? S.tile('Single sign-on', k.sso, k.ssos, k.ssoc) : '') + (k.dyn ? S.tile('Dynamics 365', k.dyn, k.dyns, k.dync) : '') + (k.ucl ? S.tile('Detection coverage', k.ucl, k.ucls, k.uclc) : '') + (k.web ? S.tile('Web requests 24 h', k.web, k.webs, k.webc) : '') + (k.dperf ? S.tile('Dynamics 365 p95', k.dperf, k.dperfs, k.dperfc) : '') + (k.wlan ? S.tile('Wi-Fi APs up', k.wlan, k.wlans, k.wlanc) : '') + (k.dlp ? S.tile('DLP open findings', k.dlp, k.dlps, k.dlpc) : '') + (k.netob ? S.tile('Network devices onboarded', k.netob, k.netobs, k.netobc) : '') + (k.esig ? S.tile('Email signatures', k.esig, k.esigs, k.esigc) : '');
     var TG = [SRC[0].page, SRC[1].page, SRC[2].page, SRC[3].page, SRC[4].page, SRC[5].page, 'ai-team.html', SRC[8].page, SRC[9].page].concat(k.vpn ? ['fortigate-admin.html'] : []).concat(k.fwu ? [FWR.fgt ? PGF('fortigate-fleet.html') : 'h3c-switches.html'] : []).concat(k.sso ? ['sso-access.html'] : []).concat(k.dyn ? ['synthetic.html'] : []).concat(k.ucl ? ['usecase-library.html'] : []).concat(k.web ? ['browsing-monitor.html'] : []).concat(k.dperf ? ['dynamics-performance.html'] : []).concat(k.wlan ? ['h3c-wireless.html'] : []).concat(k.dlp ? ['dlp-center.html'] : []).concat(k.netob ? ['connections.html#netonboard'] : []).concat(k.esig ? ['email-signatures.html'] : []);
     Array.prototype.forEach.call($('kp').querySelectorAll('.t'), function (t, i) { if (TG[i]) { t.setAttribute('data-go', TG[i]); t.title = 'Open ' + TG[i].replace(/\.html$/, ''); } });
+    // Microsoft 365 backup: its tile last (after the tiles above and their links), opening its page
+    if (k.m365bk) { $('kp').insertAdjacentHTML('beforeend', S.tile('M365 backup', k.m365bk, k.m365bks, k.m365bkc)); var tmb = $('kp').lastElementChild; if (tmb) { tmb.setAttribute('data-go', 'm365-backup.html'); tmb.title = 'Open m365-backup'; } }
     if (window.Chart && window.Chart.getChart) [].forEach.call(document.querySelectorAll('#grid canvas'), function (c) { var ch = window.Chart.getChart(c); if (ch) ch.destroy(); });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });
