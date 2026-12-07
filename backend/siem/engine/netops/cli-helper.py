@@ -147,7 +147,7 @@ def main():
             try:
                 sock and sock.close()
             except Exception:
-                pass
+                pass  # closing the probe socket failed: it is already gone, nothing to clean up
         return 0
 
     if op not in ("run", "config", "save", "copy", "reload"):
@@ -275,7 +275,7 @@ def main():
                             if isinstance(p, list):
                                 r["parsed"] = p
                         except Exception:
-                            pass
+                            pass  # TextFSM has no template for this command / platform: the raw output is still returned
                     results.append(r)
                 except Exception as e:
                     results.append({"command": c, "error": str(e)[:300], "ms": int((time.time() - t_cmd) * 1000)})
@@ -309,7 +309,7 @@ def main():
         try:
             os.unlink(khf)
         except Exception:
-            pass
+            pass  # the temporary known-hosts file is already gone: nothing to remove
     return 0
 
 

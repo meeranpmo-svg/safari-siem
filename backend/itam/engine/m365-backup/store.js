@@ -44,13 +44,13 @@ function decompress(alg, buf) {
   throw bad('unknown compression in a backup piece', 500);
 }
 function seal(key, aad, plain) {
-  const [alg, body] = compress(plain), iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const [alg, body] = compress(plain), iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   c.setAAD(Buffer.from(aad)); const ct = Buffer.concat([c.update(body), c.final()]);
   return Buffer.concat([MAGIC, Buffer.from([alg]), iv, c.getAuthTag(), ct]);
 }
 function open(key, aad, buf) {
   if (!buf || buf.length < 33 || !buf.subarray(0, 4).equals(MAGIC)) throw bad('not a backup piece (corrupted or foreign object)', 500);
-  const alg = buf[4], iv = buf.subarray(5, 17), tag = buf.subarray(17, 33), d = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  const alg = buf[4], iv = buf.subarray(5, 17), tag = buf.subarray(17, 33), d = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });   // a tag shorter than 16 bytes is refused
   d.setAAD(Buffer.from(aad)); d.setAuthTag(tag);
   let plain; try { plain = Buffer.concat([d.update(buf.subarray(33)), d.final()]); } catch (e) { throw bad('a backup piece failed authentication (altered, or the data key changed)', 500); }
   return decompress(alg, plain);
