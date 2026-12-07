@@ -3,6 +3,7 @@
 /* brand/index.js - the brand setting (brand.json) with the derived fields, for tools and page tests. */
 const fs = require('fs'), path = require('path');
 const BAD = /[<>&"'`\r\n]/;
+const EXCLUSIVE = Object.freeze({ 'm365-backup': ['m365-backup'] });
 function derive(raw, dir) {
   const b = Object.assign({}, raw);
   for (const k of ['name', 'short', 'name_ar', 'short_ar', 'domain', 'website', 'report_header', 'portal_host']) {
@@ -21,7 +22,10 @@ function derive(raw, dir) {
   // which face of the company look a person sees until they choose: "dark" (the default) or "light" (like the company website)
   b.company_look_default = b.company_look_default === 'light' ? 'light' : 'dark';
   b.frameworks = Array.isArray(b.frameworks) ? b.frameworks.map(String) : [];
-  for (const k of ['modules_off', 'pages_off', 'connections_off']) { b[k] = Array.isArray(b[k]) ? b[k].map(String) : []; if (b[k].some((x) => !/^[a-z0-9-]+$/.test(x))) throw new Error('brand.json: "' + k + '" holds module / page ids (lowercase letters, digits, hyphens)'); }
+  for (const k of ['modules_off', 'pages_off', 'connections_off', 'modules_on']) { b[k] = Array.isArray(b[k]) ? b[k].map(String) : []; if (b[k].some((x) => !/^[a-z0-9-]+$/.test(x))) throw new Error('brand.json: "' + k + '" holds module / page ids (lowercase letters, digits, hyphens)'); }
+  // modules made for one organisation (EXCLUSIVE, the same list as the engines' brand.js): off - with their pages - unless
+  // modules_on names them. Microsoft 365 Backup is Safari's: on in its brand.json, off for every other organisation.
+  for (const [id, pages] of Object.entries(EXCLUSIVE)) if (!b.modules_on.includes(id)) { if (!b.modules_off.includes(id)) b.modules_off.push(id); for (const pg of pages) if (!b.pages_off.includes(pg)) b.pages_off.push(pg); }
   // pages_alt: { "<page off>": "<page that does its job>" } - ids only, the alternative never itself the key (no loops)
   const alt = b.pages_alt == null ? {} : b.pages_alt;
   if (typeof alt !== 'object' || Array.isArray(alt)) throw new Error('brand.json: "pages_alt" is an object { "<page id>": "<page id>" }');
@@ -40,5 +44,5 @@ function derive(raw, dir) {
   return b;
 }
 const brand = derive(JSON.parse(fs.readFileSync(path.join(__dirname, 'brand.json'), 'utf8')), __dirname);
-Object.defineProperty(brand, 'derive', { value: derive });
+Object.defineProperty(brand, 'derive', { value: derive }); Object.defineProperty(brand, 'EXCLUSIVE', { value: EXCLUSIVE });
 module.exports = Object.freeze(brand);

@@ -25,6 +25,9 @@
     "pdpl",
     "ndmo"
   ],
+  "modules_on": [
+    "m365-backup"
+  ],
   "modules_off": [
     "fw-sama",
     "fw-ia",

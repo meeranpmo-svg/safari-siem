@@ -7,6 +7,8 @@
  * by tools/brand/apply-brand.js from brand/brand.json). A broken server file is refused loudly, never half-used.
  */
 const fs = require('fs'), path = require('path');
+// modules made for one organisation: off by default, on only when the brand lists them in modules_on (the same list as brand/index.js)
+const EXCLUSIVE = Object.freeze({ 'm365-backup': ['m365-backup'] });
 const BAD = /[<>&"'`\r\n]/, TEXT = ['name', 'short', 'name_ar', 'short_ar', 'domain', 'website', 'report_header', 'portal_host'];
 function check(b, from) {
   if (!b || typeof b !== 'object') throw new Error('brand: ' + from + ' is not an object');
@@ -25,6 +27,10 @@ function check(b, from) {
   out.logo = out.logo || ''; out.sector = String(out.sector || 'general');
   out.frameworks = Array.isArray(out.frameworks) ? out.frameworks.map(String) : [];
   out.modules_off = Array.isArray(out.modules_off) ? out.modules_off.map(String) : []; out.pages_off = Array.isArray(out.pages_off) ? out.pages_off.map(String) : [];
+  // modules made for one organisation (EXCLUSIVE): OFF unless the brand switches them on by name (modules_on) - a brand file that
+  // does not name them (any other organisation's /etc/sentra/brand.json) gets the module and its pages switched off
+  out.modules_on = Array.isArray(out.modules_on) ? out.modules_on.map(String).filter((x) => /^[a-z0-9-]+$/.test(x)) : [];
+  for (const [id, pages] of Object.entries(EXCLUSIVE)) if (!out.modules_on.includes(id)) { if (!out.modules_off.includes(id)) out.modules_off.push(id); for (const pg of pages) if (!out.pages_off.includes(pg)) out.pages_off.push(pg); }
   // pages_alt: the page that does the job of a switched-off page ({ "wireless": "h3c-wireless" }); ids only, never a loop
   const alt = out.pages_alt && typeof out.pages_alt === 'object' && !Array.isArray(out.pages_alt) ? out.pages_alt : {};
   out.pages_alt = {}; for (const [k, v] of Object.entries(alt)) if (/^[a-z0-9-]+$/.test(k) && typeof v === 'string' && /^[a-z0-9-]+$/.test(v) && k !== v) out.pages_alt[k] = v;
@@ -54,5 +60,5 @@ function pageFor(h, b) {
   return p === m[2] || off.has(p) ? s : m[1] + p + '.html' + m[3];
 }
 const brand = load();
-Object.defineProperty(brand, 'load', { value: load }); Object.defineProperty(brand, 'pageFor', { value: (h, b) => pageFor(h, b) }); Object.defineProperty(brand, 'ALT_BUILT_IN', { value: ALT_BUILT_IN }); Object.defineProperty(brand, 'check', { value: check });
+Object.defineProperty(brand, 'load', { value: load }); Object.defineProperty(brand, 'pageFor', { value: (h, b) => pageFor(h, b) }); Object.defineProperty(brand, 'ALT_BUILT_IN', { value: ALT_BUILT_IN }); Object.defineProperty(brand, 'check', { value: check }); Object.defineProperty(brand, 'EXCLUSIVE', { value: EXCLUSIVE });
 module.exports = Object.freeze(brand);

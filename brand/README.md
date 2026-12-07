@@ -24,6 +24,12 @@ Values are plain text: `< > & " ' \`` and line breaks are refused, because the n
 out of the Integration Hub for products the organisation does not use (ids as in `ui/connections.html`, e.g. `cloudflare`,
 `esg`, `esglog`). A card whose page is in `pages_off` is hidden too.
 
+`modules_on` switches on a module made for one organisation. Such modules (Microsoft 365 Backup, `m365-backup`) are listed in
+`EXCLUSIVE` in `brand/index.js` and in each engine's `brand.js`: they are OFF - the module in `modules_off`, its pages in
+`pages_off` - for every brand that does not name them in `modules_on`, so another organisation's `/etc/sentra/brand.json` never shows
+them, and the engine answers their routes with 404 "not part of this installation". Safari's `brand.json` has
+`"modules_on": ["m365-backup"]`.
+
 `pages_alt` names, for a page in `pages_off`, the page that does the same job here (`{"wireless": "h3c-wireless"}`: the
 organisation's wireless is H3C; `{"ai-ksc-engineer": "crowdstrike"}`: its endpoint protection is CrowdStrike Falcon, so the
 Operations wall and the Security Center show Falcon, never Kaspersky). Links and menu items to the switched-off page then open the alternative instead of a page
