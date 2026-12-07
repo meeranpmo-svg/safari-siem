@@ -37,6 +37,8 @@ const sigView = (o) => Object.assign({ set_up: true, templates: { total: 1, acti
   throughput: { mailboxes: 50, seconds: 100, per_minute: 30 } }, o || {});
 // DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404)
 let DLPV = null;
+// Azure Cloud Servers' summary (GET /api/itam/azure-cloud/summary) - SYNTHETIC (fixtures/azure-summary.js); null = not installed (404)
+let AZV = null; const AZF = require('./fixtures/azure-summary');
 const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 24, role: 'operator', named: true,
   kpis: { open: 4, high: 1, medium: 2, people: 3, exposed_files: 1, proposals_waiting: 1 },
   channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1],
@@ -72,6 +74,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/itam/email-signatures/summary') return SIGV ? j(200, SIGV) : j(404, { error: 'not here' });
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? j(200, MBV) : j(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { r.writeHead(200, { 'Content-Type': 'application/javascript' }); return r.end(offOrgJs()); }
+    if (u === '/api/itam/azure-cloud/summary') return AZV ? j(200, AZV) : j(404, { error: 'not here' });
     if (u === '/api/soc/dlp') return DLPV ? j(200, DLPV) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/dynamics/perf') return DPOFF ? j(404, { error: 'not here' }) : DPX.get(WHO.role).then((r) => j(r.status, r.body));
@@ -189,6 +192,20 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     DLPV = dlpView({ at: null, kpis: {}, channels: dlpView().channels.map((c) => Object.assign({}, c, { state: c.channel === 'camera' ? 'off' : 'not read', findings: 0, high: 0, connect: c.channel === 'camera' ? null : 'Forward the synthetic ' + c.channel + ' logs' })) });
     p = await open(); await p.waitForSelector('#dlc:not([hidden])');
     ok(/DLP is installed but has not read any source yet - first: Outbound email/.test(await p.textContent('#dl')) && !/DLP open findings/.test(await p.$eval('#kp', (e) => e.innerText)), 'DLP not read yet: what to connect, no tile'); await p.close(); DLPV = null;
+    // Azure: no engine → no card; not connected → one line and no tile; read → the tile (red: a management port open to the internet),
+    // the egress rows (TLS inspected named), the open-port rows with VM / NSG / rule as text, public IPs, VNets per region, the hybrid link
+    // "not read", links to the Maintain tabs
+    p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#azc', (x) => x.hidden) && !/Azure VMs/.test(await p.$eval('#kp', (e) => e.innerText)), 'no Azure summary: no card, no tile'); await p.close();
+    AZV = AZF.azNotConnected(); p = await open(); await p.waitForSelector('#azc:not([hidden])');
+    ok(/Azure is not connected yet - Integration Hub → Microsoft Azure \(Connect Azure\)/.test(await p.textContent('#az')) && !/Azure VMs/.test(await p.$eval('#kp', (e) => e.innerText)), 'Azure not connected: one line, no tile'); await p.close();
+    AZV = AZF.azView(); p = await open(); await p.waitForSelector('#azc:not([hidden])'); await p.waitForFunction(() => /Egress/.test(document.getElementById('az').textContent));
+    const azt = (await p.textContent('#az')).replace(/\s+/g, ' ');
+    ok(/Azure VMs 2 \/ 4 1 high risk/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && await p.$eval('#kp [data-az]', (t) => /bad/.test(t.className)), 'the Azure tile (red: a management port open to the internet)');
+    ok(await p.$eval('#az [data-azeg="login.microsoftonline.com"]', (r) => /ok/.test(r.textContent)) && await p.$eval('#az [data-azeg="management.azure.com"]', (r) => /TLS inspected/.test(r.textContent)), 'the egress rows: ok / TLS inspected');
+    ok((await p.$$('#az [data-azport]')).length === 1 && azt.includes(AZF.HOST_VM) && azt.includes(AZF.HOST_NSG + ' · allow-rdp') && /RDP 3389/.test(azt) && /1 VM\(s\) reachable from the internet/.test(azt), 'the open-port rows: VM, NSG and rule as text');
+    ok(/1 VM\(s\) with a public IP · 1 public IP\(s\) attached to nothing/.test(azt) && /VNets: 2 · uaenorth: 3 VM\(s\), 1 VNet\(s\)/.test(azt) && /Hybrid link \(VPN \/ ExpressRoute gateways\): not read/.test(azt) && /2 of 4 VM\(s\) running · 1 high risk · no backup 1 · critical patches 1 · approvals waiting 2/.test(azt), 'public IPs, VNets per region, hybrid not read, the counts: ' + azt.slice(0, 300));
+    ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#az img')) && !(await p.$('#az b[onclick]')) && await p.$eval('#az a[href="azure-cloud.html#maintain=ports"]', () => true).catch(() => false) && await p.$eval('#az a[href="azure-cloud.html#maintain=connection"]', () => true).catch(() => false), 'hostile names stay text; links to Open ports and Connection'); await p.close();
+    AZV = AZF.azClean(); p = await open(); await p.waitForSelector('#kp [data-az]'); ok(await p.$eval('#kp [data-az]', (t) => /\bok\b/.test(t.className)), 'all clear: a green Azure tile'); await p.close(); AZV = null;
     // Email signatures - the Exchange Online dependency: no engine → no card; the tile (red: a ZYB-SIG- rule missing), the runner failing
     // with why (a timeout reaching Exchange Online), the rules, the push and its throughput, the logo not reachable, data quality, links;
     // the runner refusing the sign-in; not set up → the empty state, no tile; a hostile template name stays text; counts only
