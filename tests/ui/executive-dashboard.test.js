@@ -46,9 +46,12 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
   const { dynPerf } = require('./dynperf-stub'); const DPS = { forms: dynPerf(), everything: dynPerf({ everything: true }), none: dynPerf({ configured: false }) }; let DPM = null;
   // H3C Wireless through the real engine over the simulated WX controller (synthetic); WLX null = not installed (404)
   const { wlan } = require('./wlan-stub'); let WLX = null;
+  // Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
+  const AZF = require('./fixtures/azure-summary'); let AZV = null;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
     if (u.pathname.startsWith('/api/itam/')) {
       const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
@@ -110,6 +113,18 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
     WLX = await wlan(); [w, okw] = await wlPage('access points available'); const wx = await w.textContent('#wl');
     ok(okw && /5 of 6 · 83%\s*access points available/.test(wx) && /10\s*staff devices now/.test(wx) && /6\s*guest devices now/.test(wx) && /75%\s*devices with a good signal/.test(wx) && /Who acts: the IT network team/.test(wx) && /AP-03 is not running/.test(wx), 'availability, staff / guest, good signal, who acts, issues: ' + wx.slice(0, 260));
     ok(!/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wx) && !(await w.evaluate(() => window.__xss)) && /not measured yet - today's share only/.test(wx), 'no client identity, no markup; no invented baseline'); await w.close(); WLX.cleanup(); WLX = null;
+    // Azure cloud: no module → no card; not connected → one quiet line; read → the statement and its reasons in plain words, servers running,
+    // the protection rates ("not measured" for a section not read), cost-saving counts and Advisor's own figure, changes waiting - counts only
+    const azPage = async (re) => { const a = await ctx.newPage(); a.on('pageerror', (x) => errs.push(x.message)); await a.goto(url); const oka = await wait(a, (x) => new RegExp(x).test((document.getElementById('az') || {}).textContent || ''), re); return [a, oka]; };
+    { const a0 = await ctx.newPage(); await a0.goto(url); await a0.waitForTimeout(800); ok(!(await a0.isVisible('#azcard')), 'no Azure module: no card'); await a0.close(); }
+    AZV = AZF.azNotConnected(); let [a, oka] = await azPage('Azure not connected yet'); ok(oka && !(await a.$('#az .v-bad')), 'Azure not connected: one quiet line, no alarm'); await a.close();
+    AZV = AZF.azView(); [a, oka] = await azPage('servers running'); const ax = (await a.$eval('#az', (x) => x.innerText)).replace(/\s+/g, ' ');
+    ok(oka && /at risk/.test(await a.textContent('#azv')) && /1 server reachable from the internet on remote-access ports \(remote desktop \/ SSH\); 1 server with a failed backup; 1 server waiting for critical security updates\./.test(ax), 'the statement and its three reasons in plain words: ' + ax.slice(0, 260));
+    ok(/2 of 4 servers running/.test(ax) && /50% servers backed up/.test(ax) && /75% servers without critical updates waiting/.test(ax) && /75% servers not open to the internet/.test(ax) && /2 changes waiting for approval/.test(ax), 'running, the protection rates, approvals');
+    ok(/2 unused disk\(s\) · 1 unused public address\(es\) · 1 server\(s\) stopped but still billed · 1 server\(s\) larger than needed · Azure Advisor reports possible savings of 120 USD a month/.test(ax), 'the cost-saving counts and Advisor\'s own figure');
+    ok(!/vm-<img|nsg-<b|sub-<script/.test(ax) && !(await a.evaluate(() => window.__xss)) && (await a.getAttribute('#azlink', 'href')) === 'azure-cloud.html', 'counts only, no markup; links Azure Cloud Servers'); await a.close();
+    AZV = AZF.azView({ backup: null }); [a, oka] = await azPage('servers running'); ok(/not measured\s*servers backed up/.test(await a.textContent('#az')), 'a section not read: "not measured", never 0 %'); await a.close();
+    AZV = AZF.azClean(); [a, oka] = await azPage('servers running'); ok(/healthy/.test(await a.textContent('#azv')) && /Nothing needs attention/.test(await a.textContent('#azv')), 'all clear: healthy'); await a.close(); AZV = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); await e.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n);
