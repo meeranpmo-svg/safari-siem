@@ -413,6 +413,27 @@ F['SENTRA-WFL-004'] = {
   neg: [...times(19, (i) => wf('Malicious Websites', 'blocked', { ts: T0 + i * 20000 })), ...times(25, (i) => wf('Games', 'blocked', { ts: T0 + i * 1000 })), ...times(20, (i) => wf('Phishing', 'blocked', { ts: T0 + i * 1000, src_ip: '10.1.30.' + i }))],
 };
 
+// FortiGate HA rules (detect/rules/fortigate-ha.json): FortiGate event logs, subtype ha, as parse/fortigate.js files them (msg → message,
+// logdesc / ha_role / sn / hbdev / sync_status kept in fields). The wording of real HA log lines differs between FortiOS versions -
+// these lines are synthetic, the rules match the words, not a logid.
+const fha = (msg, f, o) => ev(Object.assign({ src_type: 'fortigate', category: 'system', action: 'event', host: 'FGT-HA-SYN-A', message: msg }, o || {}, { fields: Object.assign({ type: 'event', subtype: 'ha' }, f || {}) }));
+F['SENTRA-FHA-001'] = {
+  pos: [fha('HA primary changed from FGT-HA-SYN-A to FGT-HA-SYN-B', { logdesc: 'HA primary changed', ha_role: 'primary', sn: 'FGSYN00000000B' }), fha('Virtual cluster 1 member state moved to master', { logdesc: 'Virtual cluster member state moved' }, { host: 'FGT-HA-SYN-C' })],
+  neg: [fha('Virtual cluster member joined', { logdesc: 'Virtual cluster member joined' }), ev({ src_type: 'fortigate', category: 'system', message: 'HA primary changed (synthetic, not an ha subtype)', fields: { subtype: 'system' } })],
+};
+F['SENTRA-FHA-002'] = {
+  pos: [fha('Virtual cluster member FGT-HA-SYN-B left the cluster', { logdesc: 'Virtual cluster member left', sn: 'FGSYN00000000B' }), fha('HA peer lost', { logdesc: 'HA peer lost' }, { host: 'FGT-HA-SYN-C' })],
+  neg: [fha('Virtual cluster member joined', { logdesc: 'Virtual cluster member joined' }), fha('Heartbeat lost on ha1, peer down', { logdesc: 'Heartbeat device interface down', hbdev: 'ha1' })],
+};
+F['SENTRA-FHA-003'] = {
+  pos: [fha('Heartbeat device interface ha1 down', { logdesc: 'Heartbeat device interface down', hbdev: 'ha1' }), fha('HA heartbeat lost from peer FGSYN00000000B', { logdesc: 'HA heartbeat lost' }, { host: 'FGT-HA-SYN-C' })],
+  neg: [fha('Heartbeat device interface ha1 up', { logdesc: 'Heartbeat device interface up', hbdev: 'ha1' })],
+};
+F['SENTRA-FHA-004'] = {
+  pos: [fha('Configuration of the member FGSYN00000000B is out of sync', { logdesc: 'Synchronization status changed', sync_status: 'out of sync' }), fha('HA checksum mismatch with the primary', { logdesc: 'HA checksum mismatch' }, { host: 'FGT-HA-SYN-C' })],
+  neg: [fha('Configuration of the member FGSYN00000000B is in sync', { logdesc: 'Synchronization status changed', sync_status: 'in sync' })],
+};
+
 // the SIEM pipeline canary (engine/ops/canary.js): its own labelled test line - never a look-alike from a real device
 F['SENTRA-OPS-900'] = {
   pos: [ev({ host: 'siem-canary', event_code: 'ZYB-CANARY', src_type: 'json', message: (ZYB_ORG.short + ' SIEM pipeline canary CNY-SYN1'), fields: { canary_run: 'CNY-SYN1' } })],

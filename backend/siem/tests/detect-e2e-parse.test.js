@@ -56,6 +56,22 @@ test('FortiGate web filter lines: risky categories let through, a host retrying 
   for (const id of ['SENTRA-WFL-001', 'SENTRA-WFL-002', 'SENTRA-WFL-003', 'SENTRA-WFL-004']) assert.ok(fired.has(id), `${id} not fired (fired: ${[...fired].join(', ')})`);
 });
 
+test('FortiGate HA event lines (type=event subtype=ha): failover, member lost, heartbeat lost, out of sync - through the real parser', { skip: !haveParser && 'core parser not present' }, () => {
+  // synthetic lines in the FortiGate key=value format; the logid values are placeholders - the rules match the words, not a logid
+  const ha = (t, dev, kv) => `<185>date=2026-09-29 time=${t} devname="${dev}" devid="FGSYN00000000A" logid="0108099999" type="event" subtype="ha" level="critical" vd="root" eventtime=${1790676000 + Number(t.slice(-2))} ${kv}`;
+  const lines = [
+    ha('13:00:01', 'FGT-HA-SYN-A', 'logdesc="HA primary changed" msg="HA primary changed from FGSYN00000000A to FGSYN00000000B" ha_role="primary" sn="FGSYN00000000B"'),
+    ha('13:00:02', 'FGT-HA-SYN-B', 'logdesc="Virtual cluster member left" msg="Virtual cluster member FGT-HA-SYN-A left the cluster" sn="FGSYN00000000A"'),
+    ha('13:00:03', 'FGT-HA-SYN-B', 'logdesc="Heartbeat device interface down" msg="Heartbeat device interface ha1 down" hbdev="ha1"'),
+    ha('13:00:04', 'FGT-HA-SYN-B', 'logdesc="Synchronization status changed" msg="Configuration of the member FGSYN00000000A is out of sync" sync_status="out of sync"'),
+  ];
+  const fired = run(lines, { src_type: 'fortigate' });
+  for (const id of ['SENTRA-FHA-001', 'SENTRA-FHA-002', 'SENTRA-FHA-003', 'SENTRA-FHA-004']) assert.ok(fired.has(id), `${id} not fired (fired: ${[...fired].join(', ')})`);
+  // a member joining and a heartbeat coming back are not alerts
+  const quiet = run([ha('13:01:01', 'FGT-HA-SYN-A', 'logdesc="Virtual cluster member joined" msg="Virtual cluster member joined"'), ha('13:01:02', 'FGT-HA-SYN-A', 'logdesc="Heartbeat device interface up" msg="Heartbeat device interface ha1 up" hbdev="ha1"')], { src_type: 'fortigate' });
+  assert.ok(![...quiet].some((id) => /^SENTRA-FHA-/.test(id)), 'no HA alert on a join / heartbeat up: ' + [...quiet].join(', '));
+});
+
 test('Windows agent JSON events', { skip: !haveParser && 'core parser not present' }, () => {
   const w = (id, ed, extra) => JSON.stringify(Object.assign({ Channel: 'Security', ProviderName: 'Microsoft-Windows-Security-Auditing', EventID: id, Computer: 'DC01.corp.local', TimeCreated: '2026-09-29T10:00:00Z', EventData: ed }, extra || {}));
   const lines = [

@@ -6,7 +6,7 @@
  *   interfaces [{name, alias, admin:'up'|'down', oper:'up'|'down', speed_mbps, in_octets, out_octets (strings — 64-bit),
  *                in_errors, out_errors, in_discards, out_discards}]
  *   tunnels [{name, type:'ipsec'|'overlay', peer, status:'up'|'down', in_bytes, out_bytes}]
- *   ha {enabled, mode, state, peer_state, in_sync}
+ *   ha {enabled, mode, state, peer_state, in_sync} - FortiGate: the full HA read of fgt-ha.js parseHa() (members, sync, settings, links)
  *   neighbors [{proto:'bgp'|'ospf', peer, state, up:boolean, remote_as}]
  *   paths [{name, member, status, latency_ms, jitter_ms, loss_pct}]          SD-WAN health checks / overlay paths
  *   users [{user, ip, group, method, bytes, duration_s}]                      FortiGate signed-in firewall users (route map, user level)
@@ -25,6 +25,7 @@ const net = require('node:net');
 const { createSnmp, str } = require('./snmp');
 const { getJSON, getRaw } = require('./http');
 const X = require('./xml');
+const FHA = require('./fgt-ha');
 
 /* ---------------- reachability (system ping, no shell) */
 function ping(ip, { count = 5, timeoutMs = 8000 } = {}) {
@@ -133,11 +134,13 @@ async function fortigate(dev, cred) {
     const r = (await q('/api/v2/monitor/vpn/ipsec')).results || [];
     out.tunnels = r.map((t) => { const p = t.proxyid || []; return { name: t.name, type: 'ipsec', peer: t.rgwy || '', status: p.length && p.some((x) => x.status === 'up') ? 'up' : 'down', in_bytes: t.incoming_bytes || 0, out_bytes: t.outgoing_bytes || 0 }; });
   });
+  // HA (fgt-ha.js): the members, their sync and the settings - three GETs, each caught on its own (a profile without System read
+  // access, or a FortiOS without the endpoint, is "not read" with what to give the profile); the mode is read, never assumed
   await step('ha', async () => {
-    const peers = (await q('/api/v2/monitor/system/ha-peer')).results || [];
-    if (!peers.length || peers.length < 2) { out.ha = { enabled: peers.length > 1, mode: peers.length > 1 ? 'a-p' : 'standalone', in_sync: null }; return; }
-    let sync = null; try { const c = (await q('/api/v2/monitor/system/ha-checksums')).results || []; const sums = c.map((x) => x.checksum && x.checksum.all).filter(Boolean); sync = sums.length > 1 ? sums.every((s) => s === sums[0]) : null; } catch (e) { /* older FortiOS */ }
-    out.ha = { enabled: true, mode: 'cluster', state: 'members ' + peers.length, peer_state: peers.map((p) => p.hostname).join(', '), in_sync: sync };
+    const R = { self: { serial: out.system.serial, hostname: out.system.name, firmware: out.system.version }, interfaces: out.interfaces || [] };
+    for (const k of ['peer', 'checksums', 'config']) { try { R[k] = { results: (await q(FHA.PATHS[k])).results }; } catch (e) { R[k] = { error: String(e.message || e) }; } }
+    out.ha = FHA.parseHa(R, Date.now());
+    if (R.peer.error !== undefined && R.config.error !== undefined) throw new Error(R.peer.error);   // nothing of HA read: said once in the errors
   });
   await step('sdwan', async () => {
     const r = (await q('/api/v2/monitor/virtual-wan/health-check')).results || {};

@@ -134,7 +134,8 @@
       if (ST2.last_error) att.push({ sev: 'high', src: 'Firewall', t: 'The last FortiGate poll had errors: ' + String(ST2.last_error).slice(0, 300), fix: 'Integration Hub → FortiGate: check the address, the HTTPS admin port, the API key and its trusted hosts (Test there says which)', page: 'connections.html' });
       if (stale) att.push({ sev: 'medium', src: 'Firewall', t: 'The FortiGates were last polled ' + Math.round((Date.now() - pollAt) / 60000) + ' minutes ago', fix: 'The poll runs every 10 minutes: check the SIEM engine is running (sudo systemctl status sentra-siem) and press Poll now on FortiGate Fleet', page: PGF('fortigate-fleet.html') });
       var VPC = /^(vpn-no-mfa|local-no-2fa|token-locked|token-expiring)$/;
-      (r.v.findings || []).slice(0, 40).forEach(function (x) { var v = VPC.test(x.code || ''); att.push({ sev: x.severity, src: v ? 'SSL VPN' : 'Firewall', t: x.device + ': ' + x.title, fix: x.fix, page: v ? 'fortigate-admin.html' : src.page }); }); }
+      // HA findings (code ha-*: member lost, failover, out of sync, split brain ...) open the HA section of FortiGate Administration
+      (r.v.findings || []).slice(0, 40).forEach(function (x) { var v = VPC.test(x.code || ''), ha = /^ha-/.test(x.code || ''); att.push({ sev: x.severity, src: v ? 'SSL VPN' : ha ? 'FortiGate HA' : 'Firewall', t: x.device + ': ' + x.title, fix: x.fix, page: v ? 'fortigate-admin.html' : ha ? 'fortigate-admin.html#ha' : src.page }); }); }
     r = R.nac; src = SRC[1];
     if (!on(src)) { /* not used */ } else if (!r.ok) g.push(note('nac', src.name, why(r.e), src.page));
     else if (!r.v.total) g.push(note('nac', src.name, 'No endpoint seen yet - it learns from the FortiGates and the switch port maps.', src.page));

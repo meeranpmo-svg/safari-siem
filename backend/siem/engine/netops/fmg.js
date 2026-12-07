@@ -41,6 +41,7 @@
  *     .propose(p, by) .decide(id, decision, by, comment) .run(id, by) .markDone(id, by, note) .refreshTask(id) .changes()
  */
 const H = require('./http');
+const FHA = require('./fgt-ha');
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$/;          // FortiManager device / ADOM / package names
 const SERIAL = /^[A-Z0-9]{6,20}$/;
@@ -468,9 +469,13 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
         try { const g = await dget(d, '/api/v2/cmdb/system/global'), gr = (g && g.results) || {}; dev.geo = gps(gr['gui-device-latitude'], gr['gui-device-longitude']); } catch (e) { dev.geo = null; /* the position is optional: the map places this FortiGate by its names instead */ }
         // every reading at once (the firmware offer only when due): a save that polls at once stays inside the portal's time limit
         const o = devs.get(dev.id), fwDue = !(o && o.fw && NOW() - Date.parse(o.fw.at) < FW_EVERY);
-        const paths = [MON.res, MON.ipsec, MON.sdwan, MON.lic, MON.dev, C().sslvpn === false ? null : MON.ssl, C().sslvpn === false ? null : MON.tok, C().sslvpn === false ? null : MON.usr, fwDue ? MON.fw : null];
-        const [a, b, c, e, f, g1, g2, g3, g4] = await Promise.all(paths.map((pp) => (pp ? dget(d, pp).then((x) => ({ response: x }), (er) => ({ error: er.message })) : Promise.resolve(undefined))));
+        // + the HA read (fgt-ha.js): members, sync, settings and the interface links - GETs only, each answer or error on its own
+        const paths = [MON.res, MON.ipsec, MON.sdwan, MON.lic, MON.dev, C().sslvpn === false ? null : MON.ssl, C().sslvpn === false ? null : MON.tok, C().sslvpn === false ? null : MON.usr, fwDue ? MON.fw : null, FHA.PATHS.peer, FHA.PATHS.checksums, FHA.PATHS.config, FHA.PATHS.interfaces];
+        const [a, b, c, e, f, g1, g2, g3, g4, h1, h2, h3, h4] = await Promise.all(paths.map((pp) => (pp ? dget(d, pp).then((x) => ({ response: x }), (er) => ({ error: er.message })) : Promise.resolve(undefined))));
         Object.assign(R, { res: a, ips: b, sdwan: c, lic: e, dev: C().endpoints === false ? undefined : f, ssl: g1, tok: g2, usr: g3, fw: g4 });
+        const hr = (x) => (x && x.response ? { results: x.response.results } : { error: x ? x.error : 'no answer' });
+        dev.ha = FHA.parseHa({ peer: hr(h1), checksums: hr(h2), config: hr(h3), interfaces: h4 && h4.response ? h4.response.results : [], self: { serial: dev.serial, hostname: dev.hostname, firmware: dev.firmware } }, NOW());
+        if (dev.ha.enabled) { dev.ha_mode = dev.ha.mode; dev.ha_members = dev.ha.members.map((m) => ({ name: m.hostname || m.serial, serial: m.serial, role: m.role === 'primary' ? 'primary' : 'secondary', status: 'up' })); }
       } catch (e) { errors.push(d.name + ': ' + e.message); L.warn('fortigate (direct): poll failed', { device: d.name, err: e.message }); }
       out.push({ dev, R });
     }

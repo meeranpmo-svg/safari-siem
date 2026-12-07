@@ -9,7 +9,10 @@
      read directly: up / down, CPU, memory, sessions, FortiOS against the target, licences, HA, tunnels, SD-WAN, last backup, open
      plans, the read's certificate / key with Re-pin - worst first, filters), "+ Add firewalls" (the onboarding assistant), Bulk add
      (names and IPs; each key entered per device in the assistant), Firmware targets per model, and Maintain: back up now, firmware
-     plan, licences, Re-pin - every change a four-eyes plan. -->
+     plan, licences, Re-pin - every change a four-eyes plan.
+     High availability (/api/soc/netops/fortigate-ha, engine/netops/fgt-ha.js; #ha opens it): per cluster the members side by side
+     with the primary, sync ticks, heartbeat links up / down and the monitored interfaces, the settings, a 90-day failover timeline,
+     findings with the GUI fix, what was not read; changes are manual four-eyes plans a person applies in the FortiGate GUI. -->
 <style>
 .g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
 .mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-f]{cursor:pointer}.k .t[data-f]:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
@@ -32,6 +35,10 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
 .ovt td,.ovt th{white-space:nowrap;font-size:12px;padding:5px 6px}.ovt td.w{white-space:normal;min-width:150px}.ovt .acts button,.ovt .acts a{font-size:11px;padding:2px 7px;margin:1px 2px 1px 0}
 #ovc h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#ovc h2 .sp{flex:1}.bulkres li{margin:3px 0}
 .siemp{display:inline-block;font-size:10.5px;font-weight:600;padding:0 6px;border-radius:8px;background:rgba(127,140,160,.15);white-space:nowrap;margin-left:4px}.siemp.ok{background:rgba(47,179,68,.18);color:#6fdd8b}.siemp.warn{background:rgba(245,159,0,.18);color:#ffc14d}.siemp.bad{background:rgba(229,72,77,.18);color:#ff8a8e}
+#hac h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#hac h2 .sp{flex:1}.hacl{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:12px;margin:0 0 12px}.hacl.critical{border-color:rgba(255,123,114,.6)}.hacl.high{border-color:rgba(240,136,62,.55)}
+.hacl h3{margin:0 0 4px;font-size:15px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.hag{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px}@media(max-width:1000px){.hag{grid-template-columns:1fr}}
+.hadg svg{width:100%;height:auto;max-height:260px}.hatl svg{width:100%;height:90px}.haset td,.haset th{font-size:12px;padding:3px 6px;text-align:left}.hafd{padding:6px 4px;border-bottom:1px solid rgba(127,140,160,.15)}.hafd:last-child{border-bottom:0}.hafd .w{font-size:12px;color:#8b93a4;margin:2px 0}
+.hapl{font-size:12px;padding:5px 0;border-top:1px dashed rgba(127,140,160,.25)}.hapl input{font-size:12px;width:180px}.hanr li{margin:3px 0}.haform{display:grid;gap:6px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(127,140,160,.08)}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network security · FortiGate</div><h1 id="h1">FortiGate Administration</h1><div class="mut sm" id="sub">Every FortiGate - health, firmware, licences, rule base, audit and what to do next - each change approved by a second person</div></div><span class="sp"></span>
  <span class="muted" id="up"></span><button type="button" id="back" hidden>← All FortiGates</button><a class="btn" href="firewall-audit.html">Firewall audit</a><button type="button" id="pollb" hidden>⟳ Poll now</button><button type="button" id="auditb" hidden>Run the audit</button></div>
@@ -41,6 +48,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
   <div id="bulk" hidden></div><div id="tgt" hidden></div>
   <div class="flt"><input id="ovq" placeholder="Search name, site, model, FortiOS" aria-label="Search the fleet overview"><select id="ovf" aria-label="Show"><option value="">All FortiGates</option><option value="down">Down</option><option value="api">Read failing (key / certificate)</option><option value="fw">FortiOS behind the target</option><option value="lic">Licences expired or due in 30 days</option><option value="vpn">Tunnels / SD-WAN down</option><option value="backup">No backup in 2 days</option><option value="plans">Plans open</option></select><select id="ovv" aria-label="Connected"><option value="">Any connection</option><option value="direct">Standalone (address / DDNS)</option><option value="lan">LAN (management IP)</option><option value="fmg">FortiManager</option></select><span class="sm mut" id="ovs"></span></div>
   <div class="tw" id="ov"></div></section>
+ <section class="card" id="hac" hidden><h2>High availability (HA) <span class="c" id="han"></span><span class="sp"></span><span class="sm mut">read only - a change is a manual plan a second person approves and a person applies in the FortiGate GUI</span></h2><div id="hak" class="k" style="margin:0 0 10px"></div><div id="ha"></div></section>
  <div class="g2"><section class="card"><div class="k" id="kp" style="margin:0"></div></section><section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section></div>
  <section class="card" id="certc" hidden><h2>Certificates on the FortiGates <span class="c">each FortiGate's HTTPS / API certificate from the SSL / TLS certificate scans - expiry, issuer, trusted or self-signed - and whether the platform's pin still matches it</span></h2><div id="cert"></div></section>
  <section class="card" id="wlc" hidden><h2>Wi-Fi behind the FortiGates <span class="c">the H3C wireless controller: access points, staff and guest devices, open SSIDs and foreign radios - client counts only; read only</span></h2><div id="wl"></div></section>
@@ -430,7 +438,10 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
       var st = r.up === false ? '<span class="pill down">down</span>' : r.up ? '<span class="pill ' + esc(r.health === 'ok' ? 'ok' : r.health) + '">' + esc(r.health === 'ok' ? 'up' : 'up · ' + r.health) + '</span>' : '<span class="pill low">unknown</span>';
       var fw = r.firmware ? esc(r.firmware) + (r.firmware_state === 'behind' ? ' <span class="pill high">behind ' + esc(r.target) + '</span>' : r.firmware_state === 'on target' ? ' <span class="pill ok">on target</span>' : ' <span class="pill low" title="no target set for ' + esc(r.model || 'this model') + '">no target</span>') : '<span class="mut">not read</span>';
       var lic = !r.licences.read ? '<span class="mut">not read</span>' : r.licences.expired ? '<span class="pill critical">' + esc(r.licences.expired) + ' expired</span>' : r.licences.next ? (r.licences.due30 ? '<span class="pill medium">' : '<span class="pill ok">') + esc(r.licences.next.name + ' ' + (r.licences.next.days) + ' d') + '</span>' : '<span class="mut">no date</span>';
-      var ha = r.ha.mode && r.ha.mode !== 'standalone' && r.ha.mode !== 'unknown' ? esc(r.ha.mode) + (r.ha.down ? ' <span class="pill down">' + esc(r.ha.down) + ' down</span>' : '') : '<span class="mut">' + esc(r.ha.mode || '–') + '</span>';
+      // HA (fgt-ha.js): mode · members up / total · sync · last failover; the cell opens the HA section
+      var ha = r.ha.mode && r.ha.mode !== 'standalone' && r.ha.mode !== 'unknown' ? '<a href="#ha" data-hago="' + esc(r.ha.cluster || '') + '">' + esc(r.ha.mode) + '</a> ' + esc((r.ha.up != null ? r.ha.up : r.ha.members - (r.ha.down || 0)) + '/' + r.ha.members)
+        + (r.ha.split_brain ? ' <span class="pill critical">split brain</span>' : r.ha.down ? ' <span class="pill down">' + esc(r.ha.down) + ' down</span>' : '') + (r.ha.in_sync === false ? ' <span class="pill high">out of sync</span>' : r.ha.in_sync === true ? ' <span class="pill ok">sync</span>' : '')
+        + (r.ha.last_failover ? '<div class="sm mut">failover ' + esc(String(r.ha.last_failover).replace('T', ' ').slice(0, 16)) + '</div>' : '') : '<span class="mut">' + esc(r.ha.mode === 'standalone' ? 'no HA' : r.ha.mode || '–') + '</span>';
       var tun = r.tunnels.up + r.tunnels.down ? esc(r.tunnels.up) + ' up' + (r.tunnels.down ? ' · <b style="color:#ff7b72">' + esc(r.tunnels.down) + ' down</b>' : '') : '<span class="mut">none</span>';
       var sd = r.sdwan ? esc(r.sdwan.members) + ' member(s)' + (r.sdwan.down ? ' · <b style="color:#ff7b72">' + esc(r.sdwan.down) + ' down</b>' : '') + (r.sdwan.out_of_sla ? ' · ' + esc(r.sdwan.out_of_sla) + ' out of SLA' : '') : '<span class="mut">not read</span>';
       var bk = r.backup ? esc(ago(r.backup.checked_at)) + (r.backup.outside ? ' <span class="pill medium">changed outside</span>' : '') : '<span class="pill low">none yet</span>';
@@ -494,7 +505,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
     if (t.id === 'tgtsave') return tgtSave(); maintain(t); });
   function loadFleet() { if (!ACL) loadAcl(); return req('GET', '/netops/fortigate-admin').then(function (j) { V = j; ME.role = j.role || ME.role; $('fleet').hidden = false; $('dev').hidden = true; $('back').hidden = true; $('h1').textContent = 'FortiGate Administration'; $('sub').textContent = FMG() ? 'Every FortiGate - through FortiManager, standalone or on the LAN: health, firmware, licences, rule base, audit and what to do next - each change approved by a second person' : 'Every FortiGate, managed here directly (no FortiManager): health, firmware, licences, rule base, audit and what to do next - each change approved by a second person';
     $('pollb').hidden = $('auditb').hidden = !can('operator'); if (!FMG() && !((V.status || {}).standalone)) $('pollb').hidden = true; /* LAN FortiGates only: the network poller reads them */ $('askc').hidden = !can('operator'); $('aiview').hidden = can('operator'); $('aist').textContent = j.ai && j.ai.enabled ? 'Reads the FortiGates and the audit; a change is only ever a plan a second person approves.' : 'AI not available: ' + ((j.ai && j.ai.reason) || '');
-    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawOv(); drawFleet(); aiWork(); loadDp(); loadWl(); loadCerts(); },
+    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawOv(); drawFleet(); aiWork(); loadDp(); loadWl(); loadCerts(); loadHa(); },
     function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'FortiGate Administration is not on this server yet - run the platform update.' : e.status === 503 ? e.message : e.message) + '</div></div>'; }); }
   function openDev(name, keep) { return req('GET', '/netops/fortigate-admin/devices/' + encodeURIComponent(name)).then(function (j) { D = j; if (!keep) { TAB = 'rules'; RF = ''; RQ = ''; } $('fleet').hidden = true; $('dev').hidden = false; $('back').hidden = false; if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name); drawDev(); aiDraw(); drawDevCert(); }, say); }
   // the AI Security Administrator's open work (the AI Firewall Engineer's patrol): the whole fleet, or the FortiGate that is open
@@ -507,6 +518,102 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
       + '<p class="sm"><a href="ai-team.html#engineer=' + encodeURIComponent(AIWN) + '">All its work in AI Team →</a></p>'
       : '<div class="sm mut">Nothing open' + (one ? ' on ' + esc(one) : ' - every FortiGate it watches is fine') + '.</div>'; }
   document.addEventListener('click', function (ev) { var c = ev.target.closest && ev.target.closest('[data-aiq]'); if (c) { $('q').value = c.getAttribute('data-aiq'); $('q').focus(); } });
+
+  /* ---------- High availability (GET /netops/fortigate-ha, engine/netops/fgt-ha.js) - read only ----------
+     Per cluster: the members side by side (the primary marked, a sync tick each), heartbeat links drawn up / down between them, the
+     monitored interfaces; settings at a glance; the 90-day failover timeline (a chart); findings with the fix and a manual four-eyes
+     plan; what was not read and what to give the API admin's profile. Every value from the FortiGates goes through esc(). */
+  var HV = null, HAGO = false, HAF = '';
+  function loadHa() { return req('GET', '/netops/fortigate-ha').then(function (j) { HV = j; drawHa(); }, function (e) { HV = null; $('hac').hidden = false; $('han').textContent = '';
+    $('hak').innerHTML = ''; $('ha').innerHTML = '<div class="empty">' + esc(e.status === 404 ? 'HA monitoring is not on this SIEM yet - run the platform update.' : 'HA not read: ' + e.message) + '</div>'; }); }
+  function haTime(s) { return s ? esc(String(s).replace('T', ' ').slice(0, 16)) + ' UTC' : '–'; }
+  function haYes(v, on, off) { return v === true ? '<span class="pill ok">' + esc(on) + '</span>' : v === false ? '<span class="pill high">' + esc(off) + '</span>' : '<span class="mut">not read</span>'; }
+  // the diagram: members side by side, the primary marked, sync ticks, heartbeat links (configured, coloured by their link), monitored interfaces
+  function haDiagram(c) {
+    var M = c.members.slice(0, 4), n = Math.max(M.length, 1), W = 640, bw = 200, gap = n > 1 ? (W - n * bw) / (n - 1) : 0, x0 = n > 1 ? 0 : (W - bw) / 2, y = 20, bh = 104;
+    var hb = (c.settings && c.settings.hbdev) || [], prim = M.filter(function (m) { return m.role === 'primary'; })[0], hbOf = function (m) { return m.heartbeat || (prim && m.serial === prim.serial ? c.heartbeat : null) || []; };
+    var col = { up: '#2fd47a', down: '#ff7b72' }, o = '<svg viewBox="0 0 ' + W + ' ' + (y + bh + 60 + hb.length * 4) + '" role="img" aria-label="' + esc('HA cluster ' + c.name + ': ' + M.length + ' member(s)') + '" data-hadg="' + esc(c.id) + '">';
+    // heartbeat links between neighbouring members, one line per configured heartbeat interface
+    for (var i = 0; i + 1 < M.length; i++) hb.forEach(function (h, k) {
+      var st = [hbOf(M[i]), hbOf(M[i + 1])].map(function (L) { var f = L.filter(function (x) { return x.name === h.name; })[0]; return f ? f.link : null; }), link = st.indexOf('down') >= 0 ? 'down' : st.indexOf('up') >= 0 ? 'up' : null;
+      var ly = y + 30 + k * 16, xa = x0 + i * (bw + gap) + bw, xb = x0 + (i + 1) * (bw + gap);
+      o += '<line class="hb ' + (link || 'unknown') + '" data-hb="' + esc(h.name) + '" x1="' + xa + '" y1="' + ly + '" x2="' + xb + '" y2="' + ly + '" stroke="' + (col[link] || '#8b93a4') + '" stroke-width="3"' + (link === 'down' ? ' stroke-dasharray="6 4"' : '') + '/>'
+        + '<text x="' + ((xa + xb) / 2) + '" y="' + (ly - 4) + '" font-size="10" text-anchor="middle" fill="#8b93a4">' + esc(h.name + (link ? ' ' + link : '')) + '</text>'; });
+    if (!hb.length && M.length > 1) o += '<text x="' + (W / 2) + '" y="' + (y + 40) + '" font-size="11" text-anchor="middle" fill="#8b93a4">heartbeat not read</text>';
+    M.forEach(function (m, i) {
+      var x = x0 + i * (bw + gap), p = m.role === 'primary', s = m.in_sync === true ? '✓ in sync' : m.in_sync === false ? '✗ out of sync' : '? sync not read';
+      o += '<g class="mem' + (p ? ' primary' : '') + '" data-member="' + esc(m.serial) + '"><rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + bh + '" rx="10" fill="rgba(127,140,160,.08)" stroke="' + (p ? '#58a6ff' : 'rgba(127,140,160,.5)') + '" stroke-width="' + (p ? 3 : 1.5) + '"/>'
+        + '<text x="' + (x + 10) + '" y="' + (y + 20) + '" font-size="13" font-weight="700" fill="currentColor">' + esc(String(m.hostname || m.serial).slice(0, 26)) + '</text>'
+        + '<text x="' + (x + 10) + '" y="' + (y + 38) + '" font-size="11" fill="' + (p ? '#58a6ff' : '#8b93a4') + '">' + esc((p ? '★ PRIMARY' : m.role === 'secondary' ? 'secondary' : 'role not read') + (m.priority != null ? ' · priority ' + m.priority : '')) + '</text>'
+        + '<text x="' + (x + 10) + '" y="' + (y + 56) + '" font-size="11" fill="#8b93a4">' + esc(m.serial + (m.firmware ? ' · FortiOS ' + m.firmware : '')) + '</text>'
+        + '<text class="sync" x="' + (x + 10) + '" y="' + (y + 76) + '" font-size="12" fill="' + (m.in_sync === true ? '#2fd47a' : m.in_sync === false ? '#ff7b72' : '#8b93a4') + '">' + esc(s) + '</text>'
+        + '<text x="' + (x + 10) + '" y="' + (y + 94) + '" font-size="10" fill="#8b93a4">' + esc(m.read_as ? 'read as ' + m.read_as : 'seen through the cluster') + '</text></g>';
+      // monitored interfaces under each member (its own read; the primary's for the cluster when the member is not read itself)
+      var mon = m.monitored || (p ? c.monitored : []) || [];
+      mon.slice(0, 6).forEach(function (f, k) { var mx = x + 4 + (k % 3) * 66, my = y + bh + 10 + Math.floor(k / 3) * 22; o += '<g class="mon" data-mon="' + esc(f.name) + '"><rect x="' + mx + '" y="' + my + '" width="62" height="18" rx="9" fill="' + (f.link === 'up' ? 'rgba(47,212,122,.18)' : f.link === 'down' ? 'rgba(255,123,114,.22)' : 'rgba(127,140,160,.15)') + '"/><text x="' + (mx + 31) + '" y="' + (my + 13) + '" font-size="10" text-anchor="middle" fill="currentColor">' + esc(String(f.name).slice(0, 10)) + '</text></g>'; });
+    });
+    return o + '</svg>';
+  }
+  // the 90-day timeline: failovers, members lost / back, sync, HA log lines - one mark each, placed by its time
+  function haTimeline(c) {
+    var now = Date.now(), from = now - 90 * 864e5, W = 640, H = 80, X = function (t) { return 20 + (W - 40) * (t - from) / (now - from); };
+    var row = { failover: 18, 'member-lost': 34, 'member-back': 34, 'out-of-sync': 50, 'in-sync': 50, heartbeat: 66, state: 66, other: 66 }, col = { failover: '#ff7b72', 'member-lost': '#f0883e', 'member-back': '#2fd47a', 'out-of-sync': '#e3b341', 'in-sync': '#2fd47a', heartbeat: '#58a6ff', state: '#8b93a4', other: '#8b93a4' };
+    var o = '<svg viewBox="0 0 ' + W + ' ' + (H + 10) + '" role="img" aria-label="' + esc('HA timeline, 90 days: ' + c.timeline.filter(function (e) { return e.kind === 'failover'; }).length + ' failover(s)') + '" data-hatl="' + esc(c.id) + '">'
+      + '<line x1="20" y1="' + (H - 2) + '" x2="' + (W - 20) + '" y2="' + (H - 2) + '" stroke="rgba(127,140,160,.5)"/>';
+    [90, 60, 30, 0].forEach(function (d) { var x = X(now - d * 864e5); o += '<text x="' + x + '" y="' + (H + 9) + '" font-size="9" text-anchor="middle" fill="#8b93a4">' + (d ? d + ' d' : 'now') + '</text>'; });
+    ['failover', 'member', 'sync', 'logs'].forEach(function (l, i) { o += '<text x="2" y="' + (21 + i * 16) + '" font-size="8" fill="#8b93a4">' + l + '</text>'; });
+    c.timeline.forEach(function (e) { var t = Date.parse(e.at); if (!(t >= from)) return; var k = row[e.kind] != null ? e.kind : 'other';
+      o += '<circle class="ev ' + esc(k) + '" cx="' + X(t).toFixed(1) + '" cy="' + row[k] + '" r="' + (k === 'failover' ? 5 : 3.5) + '" fill="' + col[k] + '"><title>' + esc(haTime(e.at).replace(/&amp;/g, '&') + ' ' + k + ' ' + (e.from_name ? e.from_name + ' → ' + e.to_name : e.name || e.host || '') + (e.text ? ' - ' + e.text : '')) + '</title></circle>'; });
+    return o + '</svg>';
+  }
+  function haPlanForm(c, f) { return '<div class="haform" data-haform="' + esc(c.id + '|' + f.plan) + '"><b class="sm">' + esc(((HV.plan_types || {})[f.plan] || {}).title || f.plan) + ' - a manual plan</b><ol class="sm" style="margin:0;padding-left:18px">' + (((HV.plan_types || {})[f.plan] || {}).steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('')
+    + '</ol><textarea class="hareason" maxlength="600" placeholder="Why (at least 10 characters)"></textarea><label class="sm">Maintenance window <input type="datetime-local" class="hawin"></label><div><button type="button" data-hapgo="' + esc(c.id) + '" data-hatype="' + esc(f.plan) + '">Propose for approval</button> <span class="sm mut">a different person with the firewall approval scope approves; you apply it in the FortiGate GUI; the next read verifies it</span></div></div>'; }
+  function drawHa() {
+    var v = HV; if (!v) return; $('hac').hidden = false; var K = v.kpis || {};
+    $('han').textContent = (K.clusters || 0) + ' cluster(s) · ' + (K.standalone || 0) + ' without HA';
+    $('hak').innerHTML = tile('HA clusters', K.clusters, (K.members || 0) + ' members', '') + tile('Failovers (7 d)', K.failovers_7d, 'primary changed', K.failovers_7d ? 'warn' : 'ok') + tile('Out of sync', K.out_of_sync, 'members', K.out_of_sync ? 'bad' : 'ok')
+      + tile('Split brain', K.split_brain, 'clusters', K.split_brain ? 'bad' : 'ok') + tile('Critical / high', (K.critical || 0) + ' / ' + (K.high || 0), 'HA findings', K.critical ? 'bad' : K.high ? 'warn' : 'ok') + tile('HA logs', v.logs && v.logs.state === 'ok' ? v.logs.count : '–', v.logs && v.logs.state === 'ok' ? 'events, 90 days' : 'not in the SIEM', v.logs && v.logs.state === 'ok' ? 'ok' : '');
+    var cs = v.clusters || [], h = '';
+    if (!cs.length) h += '<div class="empty">' + esc((v.standalone || []).length || (v.not_read || []).length ? 'No HA cluster among the FortiGates read.' : 'No FortiGate HA read yet - add the FortiGates (+ Add firewalls) with a read-only API key; both members if each has its own management IP.') + '</div>';
+    cs.forEach(function (c) {
+      var S = c.settings, pr = c.members.map(function (m) { return (m.hostname || m.serial) + ' ' + (m.priority == null ? '?' : m.priority); }).join(' · ');
+      h += '<div class="hacl ' + esc(c.worst) + '" id="hacl-' + esc(c.id) + '" data-hacl="' + esc(c.id) + '"><h3><span>' + esc(c.name) + '</span><span class="pill">' + esc(c.mode || 'mode not read') + '</span>' + (c.split_brain ? '<span class="pill critical">split brain</span>' : '') + (c.site ? '<span class="sm mut">' + esc(c.site) + '</span>' : '') + '</h3>'
+        + '<div class="sm mut">' + esc('Read from ' + c.reads.map(function (r) { return r.name + ' (' + (r.via === 'lan' ? 'LAN' : r.via === 'direct' ? 'standalone' : 'FortiManager') + ')'; }).join(', ')) + ' · primary <b>' + esc(c.primary_name || 'not read') + '</b> · last failover ' + (c.last_failover ? haTime(c.last_failover.at) + esc(c.last_failover.from ? ' (' + c.last_failover.from + ' → ' + c.last_failover.to + ')' : '') : 'none seen') + '</div>'
+        + '<div class="hag"><div class="hadg">' + haDiagram(c) + '</div><div><table class="haset"><tbody>'
+        + '<tr><th>Mode</th><td>' + esc(c.mode || '–') + '</td></tr><tr><th>Group</th><td>' + esc((c.group_name || '–') + (c.group_id != null ? ' · id ' + c.group_id : '')) + '</td></tr>'
+        + '<tr><th>Session pickup</th><td>' + haYes(S ? S.session_pickup : null, 'on', 'off') + '</td></tr><tr><th>Override</th><td>' + (S ? (S.override ? '<span class="pill medium">on</span>' : S.override === false ? '<span class="pill ok">off</span>' : '–') : '<span class="mut">not read</span>') + '</td></tr>'
+        + '<tr><th>Priorities</th><td>' + esc(pr || '–') + '</td></tr><tr><th>Heartbeat</th><td>' + esc(S ? (S.hbdev.map(function (x) { return x.name + (x.priority != null ? ' ' + x.priority : ''); }).join(', ') || 'none') : 'not read') + '</td></tr>'
+        + '<tr><th>Monitored</th><td>' + esc(S ? (S.monitor.join(', ') || 'none') : 'not read') + '</td></tr>' + (S && S.uptime_diff_margin != null ? '<tr><th>Uptime margin</th><td>' + esc(S.uptime_diff_margin + ' s') + '</td></tr>' : '') + (S && S.unicast && S.unicast.on ? '<tr><th>Unicast heartbeat</th><td>' + esc('on ' + (S.unicast.peer || '')) + '</td></tr>' : '') + '</tbody></table></div></div>'
+        + '<h4 class="sm" style="margin:10px 0 2px">Failover timeline (90 days)</h4><div class="hatl">' + haTimeline(c) + '</div>'
+        + (c.timeline.length ? '<ul class="sm" style="margin:2px 0 6px;padding-left:18px">' + c.timeline.slice(0, 6).map(function (e) { return '<li>' + haTime(e.at) + ' · ' + esc(e.kind) + ' · ' + esc(e.from_name ? e.from_name + ' → ' + e.to_name : e.name || e.host || '') + (e.text ? ' - ' + esc(e.text) : '') + ' <span class="mut">(' + esc(e.source) + ')</span></li>'; }).join('') + '</ul>' : '<div class="sm mut">No failover, member change or HA log in 90 days.</div>')
+        + '<h4 class="sm" style="margin:10px 0 2px">Findings</h4>' + (c.findings.length ? c.findings.map(function (f) {
+          return '<div class="hafd" data-hacode="' + esc(f.code) + '"><span class="pill ' + esc(f.severity) + '">' + esc(f.severity) + '</span> <b>' + esc(f.title) + '</b><div class="w">' + esc(f.why) + '</div><div class="sm">Fix: ' + esc(f.fix) + '</div>'
+            + (f.add_secondary ? '<a class="btn sm" href="' + esc(f.add_secondary.link) + '">Add the secondary</a> ' : '') + (f.plan && can('operator') && !(v.plans || []).some(function (p) { return p.cluster === c.id && p.type === f.plan && /proposed|approved|verifying/.test(p.status); }) ? '<button type="button" class="sm" data-haplan="' + esc(c.id + '|' + f.plan) + '">Plan this change</button>' : '') + '<div data-haslot="' + esc(c.id + '|' + f.plan) + '"></div></div>'; }).join('') : '<div class="sm mut">Nothing to fix.</div>')
+        + haPlans(c) + (c.not_read.length ? '<h4 class="sm" style="margin:10px 0 2px">Not read</h4><ul class="sm hanr">' + c.not_read.map(function (x) { return '<li><b>' + esc(x.what) + '</b> on ' + esc(x.fortigate) + ': ' + esc(x.why) + ' - ' + esc(x.fix) + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+    });
+    if ((v.not_read || []).length) h += '<div class="hacl" id="hanr"><h3>HA not read</h3><ul class="sm hanr">' + v.not_read.map(function (x) { return '<li><b>' + esc(x.name) + '</b>: ' + x.items.map(function (i) { return esc(i.what + ' - ' + i.why + '. ' + i.fix); }).join(' · ') + '</li>'; }).join('') + '</ul></div>';
+    if ((v.standalone || []).length) h += '<div class="hacl" id="hastd"><h3>No HA <span class="sm mut">informational</span></h3><div class="sm">' + v.standalone.map(function (s) { return '<span class="pill">' + esc(s.name + (s.site ? ' · ' + s.site : '')) + '</span>'; }).join(' ') + '</div><div class="sm mut">' + esc(v.standalone[0].note) + '</div></div>';
+    $('ha').innerHTML = h;
+    if (HAGO) { HAGO = false; $('hac').scrollIntoView({ block: 'start' }); }
+  }
+  function haPlans(c) { var P = (HV.plans || []).filter(function (p) { return p.cluster === c.id; }); if (!P.length) return '';
+    return '<h4 class="sm" style="margin:10px 0 2px">Manual change plans</h4>' + P.map(function (p) { var mine = String(p.proposed_by).toLowerCase() === String(ME.user || '').toLowerCase(), act = '';
+      if (p.status === 'proposed' && can('operator') && !mine) act = '<input data-hacm="' + esc(p.id) + '" placeholder="comment (required to reject)" maxlength="400"> <button type="button" class="sm" data-hadec="approved" data-haid="' + esc(p.id) + '">Approve</button> <button type="button" class="sm" data-hadec="rejected" data-haid="' + esc(p.id) + '">Reject</button>';
+      else if (p.status === 'proposed' && mine) act = '<span class="mut">waiting for another person to approve</span>';
+      else if (p.status === 'approved' && can('operator')) act = '<input data-hanote="' + esc(p.id) + '" placeholder="what was done in the GUI" maxlength="400"> <button type="button" class="sm" data-haapplied="' + esc(p.id) + '">Mark applied</button>';
+      else if (p.status === 'verifying') act = '<span class="mut">waiting for the next read to show it</span>';
+      return '<div class="hapl" data-haplan-id="' + esc(p.id) + '"><span class="pill ' + esc(p.status) + '">' + esc(p.status) + '</span> <b>' + esc(p.id) + '</b> ' + esc(p.title) + ' <span class="mut">' + esc('by ' + p.proposed_by + (p.decided_by ? ' · ' + p.status + ' by ' + p.decided_by : '') + (p.window ? ' · window ' + p.window : '')) + '</span><div class="sm">' + esc(p.reason) + '</div><div>' + act + '</div></div>'; }).join(''); }
+  $('hac').addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-haplan],[data-hapgo],[data-hadec],[data-haapplied]'); if (!t) return;
+    if (t.hasAttribute('data-haplan')) { var k = t.getAttribute('data-haplan').split('|'), c = (HV.clusters || []).filter(function (x) { return x.id === k[0]; })[0]; if (!c) return; var slot = $('hac').querySelector('[data-haslot="' + CSS.escape(t.getAttribute('data-haplan')) + '"]'); if (slot) slot.innerHTML = haPlanForm(c, { plan: k[1] }); }
+    else if (t.hasAttribute('data-hapgo')) { var f = t.closest('.haform'), b = { type: t.getAttribute('data-hatype'), cluster: t.getAttribute('data-hapgo'), reason: f.querySelector('.hareason').value.trim() }, w = f.querySelector('.hawin').value; if (w) b.window = w.slice(0, 16);
+      t.disabled = true; req('POST', '/netops/fortigate-ha/plans', b).then(function (p) { flash(p.id + ' recorded - a different person approves it; nothing changes on the FortiGate until a person applies it in the GUI.'); return loadHa(); }, function (er) { t.disabled = false; say(er); }); }
+    else if (t.hasAttribute('data-hadec')) { var id = t.getAttribute('data-haid'), cm = ($('hac').querySelector('[data-hacm="' + CSS.escape(id) + '"]') || {}).value || '';
+      req('POST', '/netops/fortigate-ha/plans/' + encodeURIComponent(id) + '/decide', { decision: t.getAttribute('data-hadec'), comment: cm.trim() }).then(function (p) { flash(p.id + ' ' + p.status + '.'); return loadHa(); }, say); }
+    else if (t.hasAttribute('data-haapplied')) { var id2 = t.getAttribute('data-haapplied'), nt = ($('hac').querySelector('[data-hanote="' + CSS.escape(id2) + '"]') || {}).value || '';
+      req('POST', '/netops/fortigate-ha/plans/' + encodeURIComponent(id2) + '/applied', { note: nt.trim() }).then(function (p) { flash(p.id + ' marked applied - the next read verifies it.'); return loadHa(); }, say); }
+  });
+  $('ov').addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('[data-hago]'); if (!a) return; e.preventDefault(); var el = a.getAttribute('data-hago') && document.getElementById('hacl-' + a.getAttribute('data-hago')); (el || $('hac')).scrollIntoView({ block: 'start' }); });
 
   $('back').addEventListener('click', function () { history.replaceState(null, '', location.pathname + location.search); $('err').innerHTML = ''; loadFleet(); });
   $('fx').addEventListener('input', drawFleet);
@@ -538,6 +645,6 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
   $('askb').addEventListener('click', function () { var q = $('q').value.trim(); if (q.length < 3) return; if (D && !$('dev').hidden) q = 'About FortiGate ' + D.name + ': ' + q; $('askb').disabled = true; $('ans').innerHTML = '<div class="ans">Thinking…</div>';
     req('POST', '/netops/fortigate-admin/ask', { question: q }).then(function (r) { $('ans').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + (r.proposed && r.proposed.length ? '<p class="sm">Proposed for approval: ' + r.proposed.map(function (id) { var w = { FGCH: ['the Changes tab', ''], NAC: ['Network Access Control', 'fortigate-nac.html'], SUP: ['Network Detection (NDR)', 'ndr.html'] }[String(id).split('-')[0]]; return '<b>' + esc(id) + '</b>' + (w ? ' in ' + (w[1] ? '<a href="' + w[1] + '">' + esc(w[0]) + '</a>' : esc(w[0])) : ''); }).join(', ') + ' - a different person approves.</p>' : ''); if (D && !$('dev').hidden) openDev(D.name, true); }, function (e) { $('ans').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { $('askb').disabled = false; }); });
   req('GET', '/dashboards/whoami.json').then(function (w) { ME = w || ME; }, function () { /* not signed in here: the server refuses what the role may not do */ }).then(function () {
-    var h = decodeURIComponent((location.hash || '').slice(1)); loadFleet().then(function () { if (h && /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$/.test(h)) openDev(h); }); });
+    var h = decodeURIComponent((location.hash || '').slice(1)); loadFleet().then(function () { if (h === 'ha') { HAGO = true; if (HV) drawHa(); } else if (h && /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,62}$/.test(h)) openDev(h); }); });
 })();
 </script></body></html>

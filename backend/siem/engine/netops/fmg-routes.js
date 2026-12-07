@@ -8,7 +8,7 @@
  *   POST {P}/fortimanager/check              the connection layer by layer: address, DNS, TCP, certificate, key, sign-in, fleet; kept  admin
  *   POST {P}/fortimanager/test               sign in, list ADOMs and devices (read key)                                admin
  *   POST {P}/fortimanager/poll               poll now                                                                 operator
- *   GET  {P}/fortimanager/fleet              KPIs, devices with health + findings, models / firmware, SD-WAN links     viewer
+ *   GET  {P}/fortimanager/fleet              KPIs, devices with health + findings (+ the HA findings of fgt-ha.js), models / firmware, SD-WAN links  viewer
  *   POST {P}/fortimanager/direct/peek         {name} | {host, port}: a standalone FortiGate's certificate to confirm (TLS only)  admin
  *   GET  {P}/fortimanager/setup?ip=&fleet=1  syslog / NetFlow / sFlow commands for a FortiGate (fleet=1 or no ip: a template), the operator
  *                                            SIEM's address towards it and its ports filled in (netops/fgt-setup.js)
@@ -160,7 +160,13 @@ function register(api, deps) {
     body(ctx.body).done(); if (!(sec().api_key && (cfg.fortimanager || {}).base_url) && !((cfg.fortimanager || {}).direct || []).length) throw new HttpError(409, 'neither FortiManager nor a standalone FortiGate is connected - an administrator adds them in the Integration Hub');
     const s = await F.poll(); audit(ctx, 'netops.fortimanager.poll', '', { devices: s.devices, error: s.last_error ? 'yes' : 'no' }); return s;
   }));
-  api.route('GET', `${P}/fortimanager/fleet`, wrap(deps, null, () => F.fleet()));
+  // + the HA findings (fgt-ha.js, medium and above) on the same list - Operations Command's FortiGate attention items read it
+  api.route('GET', `${P}/fortimanager/fleet`, wrap(deps, null, () => {
+    const v = F.fleet(), H = deps.fgtHa;
+    if (H && typeof H.attention === 'function') { try { const hf = H.attention(); if (hf.length) { const SV = { critical: 4, high: 3, medium: 2, low: 1, info: 0 }; v.findings = hf.concat(v.findings || []).sort((a, b) => (SV[b.severity] || 0) - (SV[a.severity] || 0)).slice(0, 500); } v.ha_findings = hf.length; }
+      catch (e) { log.warn('fortimanager fleet: HA findings not added', { err: String(e.message).slice(0, 160) }); /* the fleet answers without them */ } }
+    return v;
+  }));
   // SSL VPN users connected now, users without a second factor, FortiToken holders: personal data - operators, each read audited
   api.route('GET', `${P}/fortimanager/sslvpn`, wrap(deps, 'operator', (ctx) => { const L = F.sslvpn(); audit(ctx, 'netops.sslvpn.read', '', { devices: L.length, sessions: L.reduce((n, x) => n + (x.sessions || []).length, 0) }); return { devices: L }; }));
   // the SIEM's address as the FortiGate sees it: configured (onboard.siem_ip), else the route's source address (a UDP "connect" sends nothing)

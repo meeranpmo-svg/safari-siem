@@ -262,6 +262,15 @@ function buildScenarios({ now = Date.now(), tag, rnd = Math.random } = {}) {
 
   // ================= Threat intel (needs the run's test IOC list: written by the live runner, built in offline)
   const intel = { domain: `${P}.invalid`, ip: `192.0.2.${pick(1, 254)}`, hash: crypto.createHash('sha256').update(`sentra-validation-${tag}`).digest('hex') };
+  // ================= FortiGate HA (event logs, subtype ha) - the cluster's own logs; the platform never fails a cluster over
+  {
+    const ha = (kv) => fgt(`logid="0108099999" type="event" subtype="ha" level="critical" ${kv} msg_tag="${P}"`);
+    add('fha-events', 'FortiGate HA: a failover, a member lost, a heartbeat lost and a member out of sync', 'FortiGate', ['SENTRA-FHA-001', 'SENTRA-FHA-002', 'SENTRA-FHA-003', 'SENTRA-FHA-004'], [
+      ha('logdesc="HA primary changed" msg="HA primary changed from FGVALIDATION1 to FGVALIDATION2" ha_role="primary"'),
+      ha('logdesc="Virtual cluster member left" msg="Virtual cluster member FGVALIDATION1 left the cluster"'),
+      ha('logdesc="Heartbeat device interface down" msg="Heartbeat device interface ha1 down" hbdev="ha1"'),
+      ha('logdesc="Synchronization status changed" msg="Configuration of the member FGVALIDATION1 is out of sync" sync_status="out of sync"')]);
+  }
   // ================= Web filtering (FortiGate utm/webfilter)
   {
     const wf = (ip, cat, act, h) => fgt(`logid="0316013057" type="utm" subtype="webfilter" eventtype="ftgd_allow" level="notice" srcip=${ip} dstip=${ext()} srcport=54000 dstport=443 proto=6 action="${act}" hostname="${h}.validation.example" url="/${P}" catdesc="${cat}" method="domain"`);

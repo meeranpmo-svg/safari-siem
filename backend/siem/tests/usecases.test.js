@@ -92,3 +92,16 @@ test('Dynamics 365 performance is listed beside the rules: running only when its
   }
   require('node:fs').rmSync(dir, { recursive: true, force: true });
 });
+
+test('FortiGate HA: the SENTRA-FHA rules are their own source family (FortiGate HA event logs) and listed by the Use Case Library', async () => {
+  const f = U.familyOf('SENTRA-FHA-001'); assert.equal(f && f.id, 'fw-ha'); assert.match(f.connect, /HA events/);
+  assert.equal(U.familyState(f, [{ kind: 'fortigate', type: 'fortigate', state: 'receiving' }]).state, 'active');
+  assert.equal(U.familyState(f, [{ kind: 'dc', type: 'windows', state: 'receiving' }]).state, 'not-connected');
+  const dir = tmpDir(), state = createState({ dir, log: quietLog });
+  const api = fakeApi({ realRanks: true }); U.register(api, { state, log: quietLog, config: {}, ch: { query: async () => [] }, onboard: { liveRows: async () => ({ rows: [{ kind: 'fortigate', type: 'fortigate', state: 'receiving' }] }) } });
+  const r = await api.call('GET', '/api/soc/soc/usecases', { role: 'viewer', user: 'vera.syn' });
+  const H = r.body.usecases.filter((u) => u.source === 'fw-ha');
+  assert.deepEqual(H.map((u) => u.id).sort(), ['SENTRA-FHA-001', 'SENTRA-FHA-002', 'SENTRA-FHA-003', 'SENTRA-FHA-004']);
+  assert.ok(H.every((u) => u.tactic === 'impact'));
+  require('node:fs').rmSync(dir, { recursive: true, force: true });
+});
