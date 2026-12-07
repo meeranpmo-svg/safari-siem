@@ -1,10 +1,14 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Azure Cloud Servers</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
-<!-- Azure Cloud Servers over /api/itam/azure-cloud (engine/azure-cloud.js): every Azure VM read through Resource Graph with a
-     Reader-only credential - power, size, IPs, exposure (management ports open to the internet), Azure Backup, patches, Defender
-     for Cloud, Advisor cost; a risk score with its reasons; what the AI noticed (rules over the data); servers missing from the
-     asset register added by an operator; start / stop / deallocate / restart proposed by an operator and approved by a different
-     administrator (four-eyes), sent with a separate action credential. Tags only for operators and above. -->
+<!-- Azure Cloud Servers over /api/itam/azure-cloud (engine/azure-cloud.js), Azure managed from one place: "Connect Azure" - the guided
+     assistant (engine/azure-connect.js: the app registration's portal clicks and CLI, the sealed credential, egress from the platform server,
+     the sign-in with the AADSTS code explained, subscriptions and Reader, optional data checks, the optional action app, the first read and
+     where Azure appears); the subscriptions strip; every VM worst first with filters (subscription, resource group, region, OS, power, risk,
+     backup, patch, Defender, tag) - power, risk with its reasons, backup, patches, Defender, open ports, cost, the asset register; what the AI
+     noticed (rules over the data); Maintain - lists to act on and MANUAL four-eyes plans (a person changes it in the Azure portal, the next
+     read verifies it); start / stop / deallocate / restart proposed by an operator and approved by a different administrator, sent with a
+     separate action credential; "Ask about Azure" (read-only tools, proposals on the asker's behalf only). Tags and people for operators and
+     above; a viewer sees the Maintain lists as counts. Nothing is shown before Azure is read - no sample servers. -->
 <style>
 .g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:0 0 12px}.g3 .card{margin:0}.cv{position:relative;height:230px}
 .mut{color:#8b93a4}.sm{font-size:12px}.ins{list-style:none;margin:0;padding:0}.ins li{display:flex;gap:10px;padding:8px 2px;border-bottom:1px solid rgba(127,140,160,.18)}.ins li:last-child{border-bottom:0}
@@ -14,22 +18,36 @@
 .frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;align-items:end}.frm label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
 .note{border-left:3px solid #f59f00;padding:6px 10px;border-radius:4px;background:rgba(245,159,0,.08);font-size:12.5px;margin:6px 0}
 .why{font-size:11.5px;color:#8b93a4;max-width:360px}
+.flt{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}.flt select,.flt input{font-size:12px;padding:4px 6px;max-width:190px}
+.steps{list-style:none;margin:0;padding:0;counter-reset:st}.steps>li{border:1px solid rgba(127,140,160,.22);border-radius:8px;margin:0 0 8px;padding:8px 10px}.steps>li.cur{border-color:#58a6ff}
+.sh{display:flex;gap:8px;align-items:center;cursor:pointer;background:none;border:0;width:100%;text-align:left;padding:0;color:inherit;font:inherit}.sh .n{width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:rgba(127,140,160,.2);font-size:12px;flex:none}
+.sb{margin:8px 0 2px 30px}.sb ol{margin:4px 0 8px 18px;padding:0}.sb ol li{margin:2px 0}
+pre.cli{white-space:pre-wrap;word-break:break-all;background:rgba(127,140,160,.12);border-radius:6px;padding:8px 10px;margin:4px 0;font-size:12px}
+.fix{border-left:3px solid #ff7b72;padding:6px 10px;border-radius:4px;background:rgba(255,123,114,.08);font-size:12.5px;margin:6px 0}
+.sstrip{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}.sstrip .s{border:1px solid rgba(127,140,160,.22);border-radius:8px;padding:8px 10px}
+.ans{white-space:pre-wrap;font-size:13px;margin-top:8px}
+textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
 </style></head><body><main>
-<div class="top"><div><div class="eb">Azure · cloud servers · four-eyes</div><h1>Azure Cloud Servers</h1><div class="mut sm">Every Azure virtual machine: exposure, backup, patches, Defender and cost - read-only through Resource Graph; power changes approved by a second person</div></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="rf" hidden>⟳ Refresh</button></div>
+<div class="top"><div><div class="eb">Azure · cloud servers · four-eyes</div><h1>Azure Cloud Servers</h1><div class="mut sm">Every Azure virtual machine in one place: exposure, backup, patches, Defender and cost - read-only through Resource Graph; changes approved by a second person</div></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="cxb" hidden>+ Connect Azure</button><button type="button" id="rf" hidden>⟳ Refresh</button></div>
 <div id="err"></div>
+<section class="card" id="cx" hidden><h2>Connect Azure <span class="c" id="cxs"></span></h2><div id="cxbody"></div></section>
 <div id="conn" hidden class="card"></div>
 <div id="main" hidden>
  <div class="k" id="kp"></div>
+ <section class="card" id="subc"><h2>Subscriptions <span class="c">VMs, risk and the Reader role per subscription</span></h2><div class="sstrip" id="subs"></div></section>
  <div class="g3">
   <section class="card"><h2>Power state <span class="c">running, stopped, deallocated</span></h2><div class="cv"><canvas id="cv-power"></canvas></div></section>
   <section class="card"><h2>Risk drivers <span class="c">servers affected</span></h2><div class="cv"><canvas id="cv-risk"></canvas></div></section>
   <section class="card"><h2>Servers per region <span class="c">Azure locations</span></h2><div class="cv"><canvas id="cv-region"></canvas></div></section>
  </div>
  <section class="card"><h2>What the AI noticed <span class="c">rules over the data</span></h2><ul class="ins" id="ins"></ul></section>
- <section class="card"><h2>Servers <span class="c" id="vc"></span></h2><div class="chips" id="chips"></div><div class="tw" id="vms"></div><div id="regb"></div></section>
+ <section class="card" id="fleet"><h2>Servers - worst first <span class="c" id="vc"></span></h2><div class="flt" id="flt"></div><div class="chips" id="chips"></div><div class="tw" id="vms"></div><div id="regb"></div></section>
+ <section class="card" id="maintain"><h2>Maintain <span class="c">what to act on - each change a four-eyes plan or the existing power proposal; the next read verifies it</span></h2><div class="tabs" id="mtabs" role="tablist"></div><div id="mbody"></div></section>
+ <section class="card" id="plansc"><h2>Manual plans <span class="c">a person proposes, another administrator approves, a person changes it in the Azure portal, the next read verifies it</span></h2><div class="tw" id="plans"></div></section>
  <section class="card"><h2>Changes &amp; approvals <span class="c">four-eyes: an operator proposes, another administrator approves</span></h2><div id="actn"></div><div class="tw" id="acts"></div></section>
  <section class="card"><h2>Paid for nothing <span class="c">disks and public IPs attached to nothing</span></h2><div class="tw" id="orph"></div></section>
  <section class="card"><h2>Defender secure score <span class="c">per subscription</span></h2><div class="tw" id="score"></div></section>
+ <section class="card" id="askc" hidden><h2>Ask about Azure <span class="c">read-only - it can only propose, on your behalf, for another administrator to approve</span></h2><textarea id="aq" maxlength="2000" placeholder="Which VMs are most at risk and why? What should we fix first?" aria-label="Question about Azure"></textarea><p><button type="button" id="ab">Ask</button> <span class="mut sm" id="as"></span></p><div id="aa"></div></section>
  <p class="mut sm" id="foot"></p>
 </div>
 <section class="card" id="setc" hidden><h2>Settings <span class="c">administrators</span></h2><div id="set"></div></section>
@@ -37,35 +55,87 @@
 <script>
 (function () {
   'use strict';
-  var $ = function (i) { return document.getElementById(i); }, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, V = null, F = 'all';
+  var $ = function (i) { return document.getElementById(i); }, ME = { user: '', role: 'viewer' }, RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 }, V = null, F = 'all', CX = null, CXOPEN = null, MT = 'backup', FL2 = {};
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function can(r) { return RANK[ME.role] >= RANK[r]; }
+  function pg(h) { return typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; }
   function req(m, u, b) { return new Promise(function (ok, bad) { var x = new XMLHttpRequest(); x.open(m, '/api/itam' + u); x.withCredentials = true; x.timeout = 180000; x.zybQuiet = true; if (b) x.setRequestHeader('Content-Type', 'application/json');
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status >= 200 && x.status < 300 && j) ok(j); else bad(Object.assign(new Error((j && j.error) || ('HTTP ' + x.status)), { status: x.status })); };
     x.onerror = x.ontimeout = function () { bad(Object.assign(new Error('IT Asset Management is not reachable'), { status: 0 })); }; x.send(b ? JSON.stringify(b) : null); }); }
   function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 5000); }
   function pill(t, c) { return '<span class="pill ' + (c || '') + '">' + esc(t) + '</span>'; }
   function tile(l, v, s, c) { return '<div class="t ' + (c || '') + '"><div class="l">' + esc(l) + '</div><div class="v">' + esc(v == null ? '–' : v) + '</div><div class="s">' + esc(s || '') + '</div></div>'; }
+  function tbl(h, rows) { return rows.length ? '<table><thead><tr>' + h.map(function (x) { return '<th>' + esc(x) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>' : ''; }
   var PW = { running: 'ok', stopped: 'warn', deallocated: '', starting: 'info', stopping: 'info', deallocating: 'info' };
   var FL = { all: ['All', function () { return true; }], exposed: ['Exposed', function (v) { return v.public_ips.length && v.open_ports.length; }], nobackup: ['No backup', function (v) { return !v.backup; }],
     patches: ['Critical patches', function (v) { return v.patches && v.patches.critical > 0; }], billed: ['Stopped, billed', function (v) { return v.power === 'stopped'; }], unreg: ['Not in register', function (v) { return !v.in_register; }] };
+  var ST = { pass: ['passed', 'ok'], fail: ['failed', 'bad'], warn: ['check', 'warn'], skipped: ['skipped', ''], 'not checked': ['not checked', ''] };
+  var BK = { ok: 'ok', old: 'warn', failed: 'bad', none: 'bad', 'not read': '' }, PT = { critical: 'bad', security: 'warn', other: '', current: 'ok', 'not assessed': '', 'not read': '' }, DF = { high: 'bad', findings: 'warn', healthy: 'ok', 'not read': '' };
 
   function settings() {
     var v = V, c = $('setc'); c.hidden = !can('admin'); if (!can('admin')) return;
     var opts = function (sel, empty) { return '<option value="">' + esc(empty) + '</option>' + (v.credentials || []).map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(x.label) + ' (' + esc(x.subscriptions || 'all') + ' subscriptions)</option>'; }).join(''); };
     var s = v.settings || {};
     $('set').innerHTML = (v.vault ? '' : '<div class="note">The credential vault is not available on this server.</div>')
-      + ((v.credentials || []).length ? '' : '<div class="note">No Azure credential yet. Add one in <a href="discovery-studio.html">Asset Discovery → Credentials</a> (kind Azure: tenant id, app client id, client secret, subscriptions). Give the app registration the <b>Reader</b> role.</div>')
+      + ((v.credentials || []).length ? '' : '<div class="note">No Azure credential yet. Use <b>+ Connect Azure</b> above: it walks you through the app registration and saves the credential sealed.</div>')
       + '<form id="sf" class="frm"><label>Read credential (Reader role)<select name="credential_id">' + opts(s.credential_id, '- choose -') + '</select></label>'
       + '<label>Action credential (Virtual Machine Contributor, optional)<select name="action_credential_id">' + opts(s.action_credential_id, '- none: changes cannot be sent -') + '</select></label>'
       + '<label>Read every (hours)<input name="refresh_hours" type="number" min="1" max="24" value="' + esc(s.refresh_hours || 6) + '"></label><button type="submit">Save</button></form>'
       + '<p class="mut sm">Two separate app registrations: the read one stays Reader-only; the action one is used only after a second administrator approves a change.</p>';
   }
 
+  /* ---------- the "Connect Azure" assistant (GET /azure-cloud/connect): each step checked by the platform, with a fix in plain words */
+  function copyBtn(t) { return '<button type="button" class="sm" data-copy="' + esc(t) + '">Copy</button>'; }
+  function cli(lines) { return lines.map(function (l) { return '<pre class="cli">' + esc(l) + '</pre>' + (/^#/.test(l) ? '' : copyBtn(l)); }).join(''); }
+  function ol(L) { return '<ol>' + L.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>'; }
+  function fixBox(s) { return s.state === 'fail' || s.state === 'warn' ? (s.fix ? '<div class="fix"><b>Fix:</b> ' + esc(s.fix) + (s.link && s.link.page ? ' <a href="' + esc(pg(s.link.page)) + '">' + esc(s.link.label) + ' →</a>' : '') + '</div>' : '') + (s.cli ? cli([s.cli]) : '') : ''; }
+  function stepBody(s) {
+    var G = CX.guide || {}, h = '', op = can('operator'), ad = can('admin'), res = s.detail ? '<p class="sm">' + esc(s.detail) + (s.at ? ' <span class="mut">· ' + esc(String(s.at).replace('T', ' ').slice(0, 16)) + (s.by ? ' · ' + esc(s.by) : '') + '</span>' : '') + '</p>' : '';
+    if (!op) return '<p class="mut sm">' + esc(ST[s.state] ? ST[s.state][0] : s.state) + ' - operators and administrators see the details.</p>';
+    if (s.key === 'app') { var A = G.app || {};
+      h = '<div class="note">' + esc(G.who_runs) + '</div><div class="note"><b>The secret:</b> ' + esc(G.secret_rule) + '</div><p class="sm">' + esc(A.needs) + '</p><b class="sm">In the Azure portal</b>' + ol(A.portal || [])
+        + '<b class="sm">Or, as an alternative, the Azure CLI</b><p class="mut sm">' + esc(A.cli_note) + '</p>' + cli(A.cli || [])
+        + (ad ? '<p><button type="button" data-cx="app-done">Done - the app exists with Reader</button></p>' : '<p class="mut sm">An administrator confirms this step.</p>'); }
+    else if (s.key === 'credentials') { var c = CX.connection;
+      h = (c ? '<p class="sm">Saved: tenant <code>' + esc(c.tenant_id) + '</code> · client <code>' + esc(c.client_id) + '</code> · ' + esc(c.subscriptions.length ? c.subscriptions.length + ' subscription(s) listed' : 'every subscription the app can see') + ' · the secret is sealed and never shown.</p>' : '')
+        + (ad ? '<form id="cxf" class="frm" autocomplete="off"><label>Directory (tenant) ID<input name="tenant_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="' + esc(c ? c.tenant_id : '') + '" required></label>'
+          + '<label>Application (client) ID<input name="client_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="' + esc(c ? c.client_id : '') + '" required></label>'
+          + '<label>Client secret - the VALUE (shown once in the portal)<input name="client_secret" type="password" autocomplete="new-password" placeholder="' + (c ? 'leave empty to keep the sealed one' : 'paste the Value, not the Secret ID') + '"></label>'
+          + '<label>Subscription IDs (optional, one per line; empty = every one the app sees)<textarea name="subscriptions" rows="2">' + esc(c ? c.subscriptions.join('\n') : '') + '</textarea></label><button type="submit">Save sealed</button></form>'
+          + '<p class="mut sm">Stored only in the platform\'s sealed vault (Asset Discovery credential, kind Azure). Never paste the secret anywhere else.</p>' : '<p class="mut sm">An administrator enters these.</p>'); }
+    else if (s.key === 'egress') h = '<p class="sm">From the platform server' + (G.platform_ip ? ' (' + esc(G.platform_ip) + ')' : '') + ': a TLS handshake to ' + esc((G.hosts || []).join(' and ')) + ' on port 443 - no credential is sent.</p>'
+      + (s.hosts ? tbl(['Host', 'Result', ''], s.hosts.map(function (x) { return [esc(x.host), pill(x.state === 'pass' ? 'reachable' : x.code, x.state === 'pass' ? 'ok' : 'bad'), esc(x.detail)]; })) : '') + '<p><button type="button" data-cx="egress">Check now</button></p>';
+    else if (s.key === 'signin') h = (s.code ? '<p class="sm">Microsoft answered <b>' + esc(s.code) + '</b>' + (s.microsoft ? ': <span class="mut">' + esc(s.microsoft) + '</span>' : '') + '</p>' : '') + '<p><button type="button" data-cx="signin">Test the sign-in</button></p>';
+    else if (s.key === 'subscriptions') h = (s.subs && s.subs.length ? tbl(['Subscription', 'Visible', 'Reader', 'In the list', 'What to do'], s.subs.map(function (x) { return [esc(x.name || x.id) + '<div class="mut sm">' + esc(x.id) + '</div>', x.visible ? 'yes' : pill('no', 'bad'), pill(x.reader === 'yes' ? 'Reader OK' : 'no Reader', x.reader === 'yes' ? 'ok' : 'bad'), x.in_list ? 'yes' : pill('not read', 'warn'),
+        x.fix ? '<details><summary>IAM steps</summary>' + ol(x.fix.portal) + cli([x.fix.cli]) + '</details>' : '']; })) : '') + '<p><button type="button" data-cx="subscriptions">Check the subscriptions</button></p>';
+    else if (s.key === 'data') h = (s.items ? tbl(['Data', 'State', 'What to do'], s.items.map(function (x) { return [esc(x.label), pill(x.state, x.state === 'present' || x.state === 'nothing to do' ? 'ok' : x.state === 'no permission' ? 'bad' : 'warn'), esc(x.fix || '')]; })) : '')
+      + '<p><button type="button" data-cx="data">Check the data</button>' + (ad ? ' <button type="button" data-cx="data-skip">Skip (optional)</button>' : '') + '</p>';
+    else if (s.key === 'action') { var X = G.action || {};
+      h = '<div class="note"><b>Optional.</b> ' + esc(X.why) + '</div><b class="sm">In the Azure portal</b>' + ol(X.portal || []) + '<b class="sm">Or the Azure CLI</b>' + cli(X.cli || [])
+        + (ad ? '<form id="cxa" class="frm" autocomplete="off"><label>Application (client) ID of ' + esc(X.name) + '<input name="client_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" required></label><label>Its client secret - the VALUE<input name="client_secret" type="password" autocomplete="new-password" required></label>'
+          + '<label>Tenant ID (empty = the same tenant)<input name="tenant_id"></label><button type="submit">Save sealed and test</button></form><p><button type="button" data-cx="action-skip">Skip - no power changes from here</button>' + (CX.actions_app ? ' <button type="button" data-cx="action">Re-test</button>' : '') + '</p>' : ''); }
+    else if (s.key === 'first_read') h = (s.places ? tbl(['Where Azure appears', 'State', ''], s.places.map(function (p) { return [p.page ? '<a href="' + esc(pg(p.page)) + '">' + esc(p.label) + '</a>' : esc(p.label), pill(p.state, p.state === 'ok' ? 'ok' : p.state === 'partly' || p.state === 'not yet' ? 'warn' : ''), esc(p.detail)]; })) : '')
+      + '<p><button type="button" data-cx="first_read">Read Azure now</button></p>';
+    return res + fixBox(s) + h;
+  }
+  function drawCx() {
+    if (!CX) return; var c = $('cx');
+    var open = CXOPEN || CX.current || 'first_read';
+    $('cxs').textContent = CX.done ? 'every step passed' : 'next: ' + ((CX.steps.filter(function (s) { return s.key === CX.current; })[0] || {}).label || '');
+    $('cxbody').innerHTML = '<ol class="steps">' + CX.steps.map(function (s, i) { var st = ST[s.state] || [s.state, ''];
+      return '<li data-step="' + esc(s.key) + '"' + (s.key === open ? ' class="cur"' : '') + '><button type="button" class="sh" data-cxo="' + esc(s.key) + '" aria-expanded="' + (s.key === open) + '"><span class="n">' + (i + 1) + '</span><b>' + esc(s.label) + '</b>' + (s.required ? '' : ' <span class="mut sm">optional</span>') + '<span class="sp"></span>' + pill(st[0], st[1]) + '</button>'
+        + (s.key === open ? '<div class="sb">' + stepBody(s) + '</div>' : '') + '</li>'; }).join('') + '</ol>';
+    c.hidden = false;
+  }
+  function loadCx(open) { return req('GET', '/azure-cloud/connect').then(function (j) { CX = j; if (open) CXOPEN = open; drawCx(); }, function (e) { $('cxbody').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; $('cx').hidden = false; }); }
+  function cxRun(step, b) { b.disabled = true; var t = b.textContent; b.textContent = 'Checking…';
+    return req('POST', '/azure-cloud/connect/check', { step: step }).then(function (j) { CX = j.view; CXOPEN = step === 'all' || (j.result && j.result.state === 'pass' && step !== 'first_read') ? null : step; drawCx();   /* passed: on to the next open step */ var r = j.result || {}; toast(step === 'all' ? 'Checks done' : (ST[r.state] ? ST[r.state][0] : r.state || 'done') + ': ' + (r.detail || ''));
+      if (step === 'first_read' || step === 'all') return load(); }, function (e) { toast(e.message); }).then(function () { b.disabled = false; b.textContent = t; }); }
+
   /* SIEM: does each Azure server send its logs to the SIEM - the same state as the on-premises server pages (POST
      /api/soc/netops/siem-presence by name and private IP: an agent or a forwarder on the VNet). A server should, so "none" is "not in SIEM";
      "?" when the SIEM does not answer. */
-  var SP = {}, SPAT = 0, SPC = { receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' }, SPL = { receiving: 'SIEM ✓', silent: 'SIEM silent', registered: 'set up, no logs', none: 'not in SIEM', unknown: 'SIEM ?' };
+  var SP = {}, SPAT = 0, SPL = { receiving: 'SIEM ✓', silent: 'SIEM silent', registered: 'set up, no logs', none: 'not in SIEM', unknown: 'SIEM ?' };
   function siemTip(x) { if (!x) return 'checking the SIEM…'; if (x.state === 'receiving') { var a = Math.round((Date.now() - x.last_log) / 60000); return 'logs arriving - last ' + (a < 90 ? a + ' min' : Math.round(a / 60) + ' h') + ' ago, ' + Number(x.events_24h || 0).toLocaleString() + ' in 24 h'; } return x.why || (x.state === 'unknown' ? 'the SIEM did not answer' : ''); }
   function siemHtml(x) { return pill(x ? SPL[x.state] || 'SIEM ?' : 'SIEM …', x ? ({ receiving: 'ok', silent: 'warn', registered: 'warn', none: 'bad' })[x.state] || '' : '').replace('<span ', '<span title="' + esc(siemTip(x)) + '" '); }
   function siemPaint() { [].forEach.call(document.querySelectorAll('[data-siem]'), function (el) { el.innerHTML = siemHtml(SP[el.getAttribute('data-siem')]); });
@@ -81,16 +151,95 @@
       else fail(r.status === 404 ? 'the SIEM on this platform does not have this check yet - run the platform update' : 'the SIEM answered ' + r.status); };
     r.onerror = r.ontimeout = function () { fail('the SIEM is not reachable from this page'); };
     r.send(JSON.stringify({ servers: L2.map(function (x) { var ip = (x.ips || []).filter(function (a) { return /^\d{1,3}(\.\d{1,3}){3}$/.test(a); })[0] || ''; return { name: String(x.name || '').slice(0, 253), ip: ip }; }) })); }
+
+  /* ---------- the overview's filters: the same rules as the engine's filterVms (tag only for operators) */
+  function lc(s) { return String(s == null ? '' : s).toLowerCase(); }
+  function match(v, f) { var tag = can('operator') ? String(f.tag || '').trim() : '', tk = lc(tag.split('=')[0]).trim(), tv = tag.indexOf('=') >= 0 ? lc(tag.slice(tag.indexOf('=') + 1)).trim() : null, q = lc(f.q).trim();
+    return (!f.subscription || v.subscription === f.subscription) && (!f.resource_group || lc(v.resource_group) === lc(f.resource_group)) && (!f.region || lc(v.location) === lc(f.region)) && (!f.os || v.os_family === f.os) && (!f.power || v.power === f.power)
+      && (!f.risk || v.risk_band === f.risk) && (!f.backup || v.backup_state === f.backup) && (!f.patch || v.patch_state === f.patch) && (!f.defender || v.defender_state === f.defender)
+      && (!tk || Object.keys(v.tags || {}).some(function (k) { return lc(k) === tk && (tv === null || lc(v.tags[k]) === tv); }))
+      && (!q || lc([v.name, (v.ips || []).join(' '), (v.public_ips || []).join(' '), v.size, v.os].join(' ')).indexOf(q) >= 0); }
+  function drawFilters() { var O = V.filters || {}, sel = function (k, label, L) { return '<select data-fl="' + k + '" aria-label="' + esc(label) + '"><option value="">' + esc(label) + ': all</option>' + (L || []).map(function (x) { var val = typeof x === 'object' ? x.id : x, t = typeof x === 'object' ? x.name : x; return '<option value="' + esc(val) + '"' + (FL2[k] === val ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select>'; };
+    $('flt').innerHTML = sel('subscription', 'Subscription', O.subscriptions) + sel('resource_group', 'Resource group', O.resource_groups) + sel('region', 'Region', O.regions) + sel('os', 'OS', O.os) + sel('power', 'Power', O.power) + sel('risk', 'Risk', O.risk)
+      + sel('backup', 'Backup', O.backup) + sel('patch', 'Patches', O.patch) + sel('defender', 'Defender', O.defender) + (can('operator') ? '<input data-fl="tag" type="search" placeholder="tag (key or key=value)" aria-label="Tag" value="' + esc(FL2.tag || '') + '" list="tagl"><datalist id="tagl">' + (O.tags || []).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>' : '')
+      + '<input data-fl="q" type="search" placeholder="Search name or IP" aria-label="Search" value="' + esc(FL2.q || '') + '">'; }
+
+  function drawVms() {
+    var v = V, op = can('operator'), L = v.vms.filter(FL[F][1]).filter(function (x) { return match(x, FL2); });
+    $('chips').innerHTML = Object.keys(FL).map(function (k) { return '<button type="button" data-f="' + k + '" aria-pressed="' + (F === k) + '">' + esc(FL[k][0]) + ' (' + v.vms.filter(FL[k][1]).length + ')</button>'; }).join('');
+    $('vc').textContent = L.length + ' of ' + v.vms.length;
+    $('vms').innerHTML = L.length ? '<table><thead><tr>' + (op ? '<th><input type="checkbox" id="all" aria-label="select all not in the register"></th>' : '') + '<th>Risk</th><th>Server</th><th>Power</th><th>Size</th><th>OS</th><th>IPs</th><th>SIEM</th><th>Backup</th><th>Patches</th><th>Defender</th><th>Ports</th><th>Cost</th><th>Why</th>' + (op ? '<th></th>' : '') + '</tr></thead><tbody>'
+      + L.map(function (x) { var rc = x.risk >= 40 ? 'h' : x.risk >= 15 ? 'm' : 'l';
+        return '<tr>' + (op ? '<td>' + (x.in_register ? '' : '<input type="checkbox" data-reg="' + esc(x.id) + '" aria-label="add ' + esc(x.name) + ' to the register">') + '</td>' : '')
+          + '<td><span class="risk ' + rc + '">' + esc(x.risk) + '</span></td><td><b>' + esc(x.name) + '</b><div class="mut sm">' + esc(x.subscription_name || x.subscription) + ' · ' + esc(x.resource_group) + ' · ' + esc(x.location) + '</div>' + (x.in_register ? pill('in register', 'ok') : pill('not in register', 'warn')) + (op && x.owner ? ' ' + pill('owner ' + x.owner) : '') + '</td>'
+          + '<td>' + pill(x.power, PW[x.power] || '') + '</td><td>' + esc(x.size || '–') + '</td><td>' + esc(x.os || x.os_type || '–') + (x.hybrid_benefit ? ' ' + pill('AHB', 'ok') : '') + '</td>'
+          + '<td>' + esc(x.ips.join(', ') || '–') + (x.public_ips.length ? '<div>' + pill('public ' + x.public_ips.join(', '), x.open_ports.length ? 'bad' : 'warn') + '</div>' : '') + '</td><td data-siem="' + esc(x.id) + '">' + siemHtml(SP[x.id]) + '</td>'
+          + '<td>' + (x.backup ? pill(x.backup_state === 'failed' ? (x.backup.health || 'failed') : x.backup.age_days != null ? x.backup.age_days + ' d' : (x.backup.health || 'yes'), BK[x.backup_state] || '') : pill(x.backup_state === 'not read' ? 'not read' : 'none', x.backup_state === 'not read' ? '' : 'bad')) + '</td>'
+          + '<td>' + (x.patches ? (x.patches.critical ? pill(x.patches.critical + ' critical', 'bad') + ' ' : '') + (x.patches.security ? pill(x.patches.security + ' security', 'warn') : '') + (!x.patches.critical && !x.patches.security ? pill('up to date', 'ok') : '') : '<span class="mut">' + esc(x.patch_state === 'not read' ? 'not read' : 'not assessed') + '</span>') + '</td>'
+          + '<td>' + (x.defender_state === 'not read' ? '<span class="mut">not read</span>' : x.defender.total ? pill(x.defender.total + (x.defender.high ? ' (' + x.defender.high + ' high)' : ''), DF[x.defender_state]) : pill('healthy', 'ok')) + '</td>'
+          + '<td>' + (x.open_ports.length ? x.open_ports.map(function (o) { return pill(o.label + ' ' + o.port, x.public_ips.length ? 'bad' : 'warn'); }).join(' ') : '–') + '</td>'
+          + '<td>' + ((x.cost || []).map(function (c) { return pill(c, 'warn'); }).join(' ') || '–') + '</td>'
+          + '<td class="why">' + esc(x.reasons.join('; ') || '–') + '</td>'
+          + (op ? '<td><select data-act="' + esc(x.id) + '" aria-label="propose a change for ' + esc(x.name) + '"><option value="">Propose…</option><option value="start">Start</option><option value="restart">Restart</option><option value="stop">Stop</option><option value="deallocate">Deallocate</option></select></td>' : '') + '</tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No server matches.</div>';
+    $('regb').innerHTML = op && v.totals.not_in_register ? '<p><button type="button" id="reg">Add the selected servers to the asset register</button> <span class="mut sm">site "Azure &lt;region&gt;", type server</span></p>' : '';
+    siemPaint();
+  }
+
+  /* ---------- Maintain: the lists to act on (viewers: counts only) */
+  var MTABS = [['backup', 'Backup'], ['patches', 'Patches'], ['defender', 'Defender'], ['ports', 'Open management ports'], ['cost', 'Cost clean-up'], ['register', 'Register missing VMs'], ['power', 'VM power'], ['connection', 'Connection']];
+  function planBtn(kind, target, port, label) { return can('operator') ? '<button type="button" class="sm" data-plan="' + esc(kind) + '" data-t="' + esc(target) + '"' + (port ? ' data-port="' + esc(port) + '"' : '') + '>' + esc(label || 'Plan…') + '</button>' : ''; }
+  function vmCell(x) { return '<b>' + esc(x.name) + '</b><div class="mut sm">' + esc(x.subscription_name) + ' · ' + esc(x.resource_group) + '</div>'; }
+  function maintainCounts(M) { var c = M; return tbl(['List', 'VMs / items'], [['Without backup', esc(c.backup.none)], ['Failed backups', esc(c.backup.failed)], ['Old backups', esc(c.backup.old)], ['Critical / security patches waiting', esc(c.patches.vms)], ['Defender findings', esc(c.defender.vms)],
+    ['Management ports open to any source', esc(c.ports)], ['Disks attached to nothing', esc(c.cost.orphan_disks)], ['Public IPs attached to nothing', esc(c.cost.orphan_ips)], ['Stopped but billed', esc(c.cost.stopped_billed)], ['Advisor right-size', esc(c.cost.rightsize)], ['Not in the asset register', esc(c.register)]])
+    + '<p class="mut sm">Counts only - operators and administrators see the servers and plan the changes.</p>'; }
+  function drawMaintain() {
+    var M = V.maintain; if (!M) { $('maintain').hidden = true; return; } $('maintain').hidden = false;
+    if (M.counts_only) { $('mtabs').innerHTML = ''; $('mbody').innerHTML = maintainCounts(M); return; }
+    var n = { backup: M.backup.none.length + M.backup.failed.length + M.backup.old.length, patches: M.patches.vms.length, defender: M.defender.vms.length, ports: M.ports.length, cost: M.cost.orphan_disks.length + M.cost.orphan_ips.length + M.cost.stopped_billed.length + M.cost.rightsize.length, register: M.register.length, power: (V.actions || []).filter(function (a) { return a.state === 'pending'; }).length, connection: CX ? CX.steps.filter(function (s) { return s.state === 'fail'; }).length : 0 };
+    $('mtabs').innerHTML = MTABS.map(function (t) { return '<button type="button" role="tab" data-mt="' + t[0] + '" class="' + (MT === t[0] ? 'on' : '') + '" aria-selected="' + (MT === t[0]) + '">' + esc(t[1]) + (n[t[0]] ? ' (' + n[t[0]] + ')' : '') + '</button>'; }).join('');
+    var h = '';
+    if (MT === 'backup') h = (M.backup.not_read ? '<div class="note">Azure Backup could not be read with the credential - nothing here means "not read", not "backed up".</div>' : '')
+      + tbl(['VM', 'Backup', ''], M.backup.none.map(function (x) { return [vmCell(x), pill('none', 'bad'), planBtn('backup-enable', x.id, null, 'Plan: enable backup')]; })
+        .concat(M.backup.failed.map(function (x) { return [vmCell(x), pill(x.health || x.state || 'failed', 'bad'), planBtn('backup-fix', x.id, null, 'Plan: fix the backup')]; }))
+        .concat(M.backup.old.map(function (x) { return [vmCell(x), pill((x.age_days != null ? x.age_days + ' days old' : 'never completed'), 'warn'), planBtn('backup-fix', x.id, null, 'Plan: fix the backup')]; }))) + (n.backup ? '<p class="mut sm">A person enables or fixes the backup in the Azure portal (Recovery Services vault); the next read verifies it. Nothing is written to Azure from here.</p>' : '<div class="empty">Every VM is backed up.</div>');
+    else if (MT === 'patches') h = tbl(['VM', 'Waiting', ''], M.patches.vms.map(function (x) { return [vmCell(x), (x.critical ? pill(x.critical + ' critical', 'bad') + ' ' : '') + (x.security ? pill(x.security + ' security', 'warn') : '') + (x.reboot_pending ? ' ' + pill('reboot pending') : ''), planBtn('patch-install', x.id, null, 'Plan: install in Update Manager')]; }))
+      + (M.patches.not_assessed.length ? '<p class="sm">' + M.patches.not_assessed.length + ' VM(s) not assessed by Update Manager: ' + esc(M.patches.not_assessed.map(function (x) { return x.name; }).join(', ')) + ' - switch on periodic assessment.</p>' : '')
+      + '<p class="sm">Every Azure VM in the asset register is also on <a href="' + esc(pg('patch-management.html')) + '">Unified Patch Management</a> with the other servers.</p>';
+    else if (MT === 'defender') h = (M.defender.not_read ? '<div class="note">Defender for Cloud could not be read with the credential.</div>' : '') + tbl(['VM', 'Findings', 'Top unhealthy findings', ''], M.defender.vms.map(function (x) { return [vmCell(x), pill(x.total + (x.high ? ' (' + x.high + ' high)' : ''), x.high ? 'bad' : 'warn'), esc(x.top.map(function (d) { return d.name + ' (' + d.severity + ')'; }).join('; ')), planBtn('defender-remediate', x.id, null, 'Plan: remediate')]; })) || '<div class="empty">No unhealthy Defender finding on a VM.</div>';
+    else if (MT === 'ports') h = tbl(['VM', 'Port', 'NSG · rule', 'Exposure', ''], M.ports.map(function (x) { return [vmCell(x), pill(x.label + ' ' + x.port, x.public ? 'bad' : 'warn'), esc((x.nsg || '?') + ' · ' + (x.rule || '?')), x.public ? 'public IP - open to the internet' : 'any source, no public IP', planBtn('nsg-close', x.id, x.port, 'Plan: close in the NSG')]; }))
+      + (M.ports.length ? '<p class="mut sm">A person changes the NSG rule in the Azure portal (source = the VPN or Azure Bastion); the next read verifies the port is closed.</p>' : '<div class="empty">No management port open to any source.</div>');
+    else if (MT === 'cost') h = '<p class="sm">Advisor sees <b>' + esc(M.cost.advisor_savings + ' ' + (M.cost.currency || '')) + '</b> a month of savings.</p>'
+      + tbl(['Kind', 'Name', 'Detail', ''], M.cost.orphan_disks.map(function (d) { return ['Disk attached to nothing', esc(d.name), esc(d.size_gb + ' GB · ' + (d.sku || '')), planBtn('disk-delete', d.id, null, 'Plan: delete')]; })
+        .concat(M.cost.orphan_ips.map(function (p) { return ['Public IP attached to nothing', esc(p.name), esc(p.ip || ''), planBtn('ip-release', p.id, null, 'Plan: release')]; }))
+        .concat(M.cost.stopped_billed.map(function (x) { return ['Stopped but billed', vmCell(x), 'compute still billed', can('operator') ? '<button type="button" class="sm" data-pw="deallocate" data-vm="' + esc(x.id) + '">Propose deallocate (four-eyes)</button>' : '']; }))
+        .concat(M.cost.rightsize.map(function (x) { return ['Advisor right-size', vmCell(x), esc((x.size || '?') + ' → ' + (x.target_sku || 'smaller / shut down') + (x.savings ? ' · ' + x.savings + ' ' + (x.currency || '') + ' a month' : '')), x.target_sku ? planBtn('rightsize', x.id, null, 'Plan: right-size') : '']; }))) || '<div class="empty">Nothing to clean up.</div>';
+    else if (MT === 'register') h = tbl(['VM', 'Power'], M.register.map(function (x) { return [vmCell(x), pill(x.power, PW[x.power] || '')]; })) + (M.register.length && can('operator') ? '<p><button type="button" id="regall">Add these ' + M.register.length + ' VM(s) to the asset register</button></p>' : M.register.length ? '' : '<div class="empty">Every VM is in the asset register.</div>');
+    else if (MT === 'power') h = '<p class="sm">Start / stop / deallocate / restart: choose <b>Propose…</b> on a server above. A different administrator approves it in <b>Changes &amp; approvals</b>, and only then is it sent to Azure with the separate action credential (Virtual Machine Contributor).</p>' + (V.actions_enabled ? '' : '<div class="note">No action credential yet - step 7 of Connect Azure (optional).</div>');
+    else if (MT === 'connection') h = (CX ? tbl(['Step', 'State'], CX.steps.map(function (s) { return [esc(s.label), pill((ST[s.state] || [s.state])[0], (ST[s.state] || [0, ''])[1])]; })) : '') + (can('operator') ? '<p><button type="button" data-cx="all">Re-run the checks</button> <button type="button" data-cxopen="1">Open Connect Azure</button></p>' : '');
+    $('mbody').innerHTML = h;
+  }
+  function drawPlans() {
+    var L = V.plans || [], op = can('operator');
+    $('plans').innerHTML = L.length ? tbl(['Plan', 'Change', 'Target', 'State', 'Check from the last read', 'People', ''], L.map(function (p) {
+      var mine = p.proposed_by && p.proposed_by === ME.user, dec = p.status === 'proposed' && can('admin') && !mine;
+      return [esc(p.id), esc(p.label) + (p.reason ? '<div class="mut sm">' + esc(p.reason) + '</div>' : '') + '<details><summary class="sm">Portal steps</summary>' + ol(p.steps || []) + '</details>', esc(p.target_name) + (p.port ? ' · port ' + esc(p.port) : '') + (p.to ? ' → ' + esc(p.to) : '') + (p.nsg ? '<div class="mut sm">' + esc(p.nsg + ' · ' + (p.rule || '')) + '</div>' : ''),
+        pill(p.status, p.status === 'verified' ? 'ok' : p.status === 'rejected' ? 'bad' : 'warn'), p.check ? esc((p.check.ok ? 'seen: ' : 'not yet: ') + p.check.why) : '<span class="mut">after approval</span>',
+        p.proposed_by ? esc('by ' + p.proposed_by + (p.via ? ' (through the AI)' : '') + (p.decided_by ? ' · ' + p.status + ' by ' + p.decided_by : '') + (p.done_by ? ' · done by ' + p.done_by : '')) : '',
+        dec ? '<button type="button" data-pd="approved" data-id="' + esc(p.id) + '">Approve</button> <button type="button" data-pd="rejected" data-id="' + esc(p.id) + '">Reject</button>' : p.status === 'proposed' && mine ? '<span class="mut sm">another administrator approves</span>' : p.status === 'approved' && op ? '<button type="button" data-pdone="' + esc(p.id) + '">Mark done</button>' : '']; })) : '<div class="empty">No plan yet. Plan a change from Maintain.</div>';
+  }
+
   function draw() {
     var v = V, C = window.zybCharts; settings();
-    $('up').textContent = v.at ? 'read ' + String(v.at).replace('T', ' ').slice(0, 16) + ' UTC' : ''; $('rf').hidden = !can('operator') || !v.configured;
-    if (!v.totals) { $('main').hidden = true; $('conn').hidden = false; $('conn').innerHTML = '<h2>' + (v.configured ? 'Not read yet' : 'Connect Azure') + '</h2><p>' + (v.configured ? 'Press Refresh to read the subscriptions.' : 'An administrator chooses the Azure credential below. Nothing is shown until Azure has been read - no sample servers.') + '</p>'; return; }
+    $('up').textContent = v.at ? 'read ' + String(v.at).replace('T', ' ').slice(0, 16) + ' UTC' : ''; $('rf').hidden = !can('operator') || !v.configured; $('cxb').hidden = !can('operator'); $('cxb').textContent = v.configured ? 'Connect Azure (steps)' : '+ Connect Azure';
+    if (!v.totals) { $('main').hidden = true; $('conn').hidden = false; $('conn').innerHTML = '<h2>' + (v.configured ? 'Not read yet' : 'Connect Azure') + '</h2><p>' + (v.configured ? 'Press Refresh to read the subscriptions (or step 8 of Connect Azure).' : 'Connect Azure walks you through it: the app registration in the Azure portal, the sealed credential, and a check of each step. Nothing is shown until Azure has been read - no sample servers.') + '</p>' + (can('operator') ? '<p><button type="button" data-cxopen="1">Open Connect Azure</button></p>' : ''); return; }
     $('conn').hidden = true; $('main').hidden = false;
     var T = v.totals, cur = T.currency || '';
     $('kp').innerHTML = tile('Servers', T.vms, T.subscriptions + ' subscription(s) · ' + T.regions + ' region(s)') + tile('Running', T.running, T.deallocated + ' deallocated')
       + tile('Exposed to the internet', T.exposed, 'management port on a public IP', T.exposed ? 'crit' : 'ok') + tile('No backup', T.no_backup, 'not in Azure Backup', T.no_backup ? 'warn' : 'ok')
       + tile('Critical patches', T.critical_patches, 'servers waiting', T.critical_patches ? 'crit' : 'ok') + tile('Secure score', T.secure_score == null ? '–' : T.secure_score + '%', 'Defender for Cloud', T.secure_score != null && T.secure_score < 60 ? 'warn' : '')
       + tile('Advisor savings', T.advisor_savings ? T.advisor_savings + ' ' + cur : '0', 'a month') + tile('Paid for nothing', T.orphan_disks + T.orphan_ips, T.orphan_disk_gb + ' GB of disks, ' + T.orphan_ips + ' IP(s)', T.orphan_disks + T.orphan_ips ? 'warn' : '') + '<div class="t" id="siemt"><div class="l">Logs in the SIEM</div><div class="v">…</div><div class="s">Azure servers</div></div>'; setTimeout(siemLoad, 0);
+    $('subs').innerHTML = (v.subscriptions || []).map(function (s) { return '<div class="s"><b>' + esc(s.name || s.id) + '</b><div class="mut sm">' + esc(s.id) + '</div><div class="sm">' + esc(s.vms) + ' VM(s)' + (s.high ? ' · ' + pill(s.high + ' high risk', 'bad') : '') + (s.max_risk ? ' · worst ' + esc(s.max_risk) : '') + (s.secure_score != null ? ' · score ' + esc(s.secure_score) + '%' : '') + '</div><div>'
+      + pill(s.reader === 'yes' ? 'Reader OK' : s.reader === 'read' ? 'read (Reader works)' : s.reader === 'no' ? 'no Reader' : 'Reader not checked', s.reader === 'yes' || s.reader === 'read' ? 'ok' : s.reader === 'no' ? 'bad' : '') + '</div></div>'; }).join('') || '<div class="empty">No subscription read.</div>';
     if (C) {
       C.ring($('cv-power'), v.by_power.map(function (x) { return x.name; }), v.by_power.map(function (x) { return x.n; }), v.by_power.map(function (x) { return x.name === 'running' ? 'ok' : x.name === 'stopped' ? 'warn' : 'mute'; }), { v: T.vms, l: 'servers' }, { title: 'Power state' });
       var RD = [['Exposed', T.exposed, 'crit'], ['No backup', T.no_backup, 'warn'], ['Critical patches', T.critical_patches, 'crit'], ['Defender high', T.defender_high, 'pink'], ['Stopped, billed', T.stopped_billed, 'purple'], ['Not in register', T.not_in_register, 'acc']];
@@ -98,47 +247,66 @@
       C.bars($('cv-region'), v.by_region.map(function (x) { return x.name; }), [{ label: 'Servers', data: v.by_region.map(function (x) { return x.n; }), color: 'teal' }], { title: 'Servers per region' });
     }
     $('ins').innerHTML = v.insights.length ? v.insights.map(function (i) { return '<li><span class="dot ' + esc(i.level) + '"></span><div><b>' + esc(i.title) + '</b><div class="mut sm">' + esc(i.detail) + '</div>' + (i.servers.length ? '<div class="sm">' + i.servers.map(function (s) { return pill(s); }).join(' ') + '</div>' : '') + '</div></li>'; }).join('') : '<li><span class="dot info"></span><div>Nothing stands out.</div></li>';
-    $('chips').innerHTML = Object.keys(FL).map(function (k) { return '<button type="button" data-f="' + k + '" aria-pressed="' + (F === k) + '">' + esc(FL[k][0]) + ' (' + v.vms.filter(FL[k][1]).length + ')</button>'; }).join('');
-    var L = v.vms.filter(FL[F][1]), op = can('operator'); $('vc').textContent = L.length + ' of ' + v.vms.length;
-    $('vms').innerHTML = L.length ? '<table><thead><tr>' + (op ? '<th><input type="checkbox" id="all" aria-label="select all not in the register"></th>' : '') + '<th>Risk</th><th>Server</th><th>Power</th><th>Size</th><th>OS</th><th>IPs</th><th>SIEM</th><th>Backup</th><th>Patches</th><th>Why</th>' + (op ? '<th></th>' : '') + '</tr></thead><tbody>'
-      + L.map(function (x) { var rc = x.risk >= 40 ? 'h' : x.risk >= 15 ? 'm' : 'l';
-        return '<tr>' + (op ? '<td>' + (x.in_register ? '' : '<input type="checkbox" data-reg="' + esc(x.id) + '" aria-label="add ' + esc(x.name) + ' to the register">') + '</td>' : '')
-          + '<td><span class="risk ' + rc + '">' + esc(x.risk) + '</span></td><td><b>' + esc(x.name) + '</b><div class="mut sm">' + esc(x.subscription_name || x.subscription) + ' · ' + esc(x.resource_group) + ' · ' + esc(x.location) + '</div>' + (x.in_register ? '' : pill('not in register', 'warn')) + (op && x.owner ? ' ' + pill('owner ' + x.owner) : '') + '</td>'
-          + '<td>' + pill(x.power, PW[x.power] || '') + '</td><td>' + esc(x.size || '–') + '</td><td>' + esc(x.os || x.os_type || '–') + (x.hybrid_benefit ? ' ' + pill('AHB', 'ok') : '') + '</td>'
-          + '<td>' + esc(x.ips.join(', ') || '–') + (x.public_ips.length ? '<div>' + pill('public ' + x.public_ips.join(', '), x.open_ports.length ? 'bad' : 'warn') + '</div>' : '') + '</td><td data-siem="' + esc(x.id) + '">' + siemHtml(SP[x.id]) + '</td>'
-          + '<td>' + (x.backup ? pill(x.backup.age_days != null ? x.backup.age_days + ' d' : (x.backup.health || 'yes'), x.backup.age_days != null && x.backup.age_days <= 2 ? 'ok' : 'warn') : pill('none', 'bad')) + '</td>'
-          + '<td>' + (x.patches ? (x.patches.critical ? pill(x.patches.critical + ' critical', 'bad') + ' ' : '') + (x.patches.security ? pill(x.patches.security + ' security', 'warn') : '') + (!x.patches.critical && !x.patches.security ? pill('up to date', 'ok') : '') : '<span class="mut">not assessed</span>') + '</td>'
-          + '<td class="why">' + esc(x.reasons.join('; ') || '–') + '</td>'
-          + (op ? '<td><select data-act="' + esc(x.id) + '" aria-label="propose a change for ' + esc(x.name) + '"><option value="">Propose…</option><option value="start">Start</option><option value="restart">Restart</option><option value="stop">Stop</option><option value="deallocate">Deallocate</option></select></td>' : '') + '</tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No server matches.</div>';
-    $('regb').innerHTML = op && v.totals.not_in_register ? '<p><button type="button" id="reg">Add the selected servers to the asset register</button> <span class="mut sm">site "Azure &lt;region&gt;", type server</span></p>' : '';
-    $('actn').innerHTML = v.actions_enabled ? '' : '<div class="note">Changes can be proposed and decided, but an administrator must choose an action credential (Settings) before an approved change can be sent to Azure.</div>';
+    drawFilters(); drawVms(); drawMaintain(); drawPlans();
+    $('actn').innerHTML = v.actions_enabled ? '' : '<div class="note">Changes can be proposed and decided, but an administrator must choose an action credential (Connect Azure, step 7) before an approved change can be sent to Azure.</div>';
     $('acts').innerHTML = v.actions.length ? '<table><thead><tr><th>When</th><th>Server</th><th>Change</th><th>Reason</th><th>Proposed by</th><th>State</th><th></th></tr></thead><tbody>' + v.actions.map(function (a) {
       var mine = a.proposed_by === ME.user, dec = a.state === 'pending' && can('admin') && !mine;
-      return '<tr><td>' + esc(String(a.at).replace('T', ' ').slice(0, 16)) + '</td><td>' + esc(a.vm_name) + '</td><td>' + esc(a.action) + '</td><td>' + esc(a.reason || '') + '</td><td>' + esc(a.proposed_by) + '</td><td>' + pill(a.state, a.state === 'sent' ? 'ok' : a.state === 'failed' ? 'bad' : a.state === 'pending' ? 'warn' : '') + (a.error ? '<div class="mut sm">' + esc(a.error) + '</div>' : '') + (a.decided_by ? '<div class="mut sm">by ' + esc(a.decided_by) + '</div>' : '') + '</td>'
+      return '<tr><td>' + esc(String(a.at).replace('T', ' ').slice(0, 16)) + '</td><td>' + esc(a.vm_name) + '</td><td>' + esc(a.action) + '</td><td>' + esc(a.reason || '') + '</td><td>' + esc(a.proposed_by) + (a.via ? ' <span class="mut sm">(through the AI)</span>' : '') + '</td><td>' + pill(a.state, a.state === 'sent' ? 'ok' : a.state === 'failed' ? 'bad' : a.state === 'pending' ? 'warn' : '') + (a.error ? '<div class="mut sm">' + esc(a.error) + '</div>' : '') + (a.decided_by ? '<div class="mut sm">by ' + esc(a.decided_by) + '</div>' : '') + '</td>'
         + '<td>' + (dec ? '<button type="button" data-dec="approve" data-id="' + esc(a.id) + '">Approve</button> <button type="button" data-dec="reject" data-id="' + esc(a.id) + '">Reject</button>' : a.state === 'pending' && mine ? '<span class="mut sm">another administrator approves</span>' : '') + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No changes proposed.</div>';
     var O = v.orphan_disks.map(function (d) { return '<tr><td>Disk</td><td>' + esc(d.name) + '</td><td>' + esc(d.size_gb + ' GB · ' + (d.sku || '')) + '</td><td>' + esc(d.resource_group || '') + '</td></tr>'; })
       .concat(v.orphan_ips.map(function (p) { return '<tr><td>Public IP</td><td>' + esc(p.name) + '</td><td>' + esc(p.ip || '') + '</td><td>' + esc(p.resource_group || '') + '</td></tr>'; }));
-    $('orph').innerHTML = O.length ? '<table><thead><tr><th>Kind</th><th>Name</th><th>Detail</th><th>Resource group</th></tr></thead><tbody>' + O.join('') + '</tbody></table><p class="mut sm">Delete in the Azure portal after checking - this page never deletes.</p>' : '<div class="empty">Nothing unattached.</div>';
+    $('orph').innerHTML = O.length ? '<table><thead><tr><th>Kind</th><th>Name</th><th>Detail</th><th>Resource group</th></tr></thead><tbody>' + O.join('') + '</tbody></table><p class="mut sm">Delete in the Azure portal after checking (Maintain → Cost clean-up plans it, four-eyes) - this page never deletes.</p>' : '<div class="empty">Nothing unattached.</div>';
     $('score').innerHTML = v.scores.length ? '<table><thead><tr><th>Subscription</th><th>Secure score</th></tr></thead><tbody>' + v.scores.map(function (s) { return '<tr><td>' + esc(s.name || s.subscription) + '</td><td>' + esc(s.pct == null ? '–' : s.pct + '%') + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">' + (v.sections.score && !v.sections.score.ok ? 'Defender for Cloud not readable (' + esc(v.sections.score.error) + ') - give the app the Security Reader role.' : 'No secure score - Defender for Cloud not enabled.') + '</div>';
+    $('askc').hidden = !can('operator');
     var failed = Object.keys(v.sections || {}).filter(function (k) { return !v.sections[k].ok; });
     $('foot').textContent = 'Read-only through Azure Resource Graph.' + (failed.length ? ' Not readable with this credential: ' + failed.join(', ') + '.' : '') + ' Risk is a score from the reasons shown - indicators, not proof.';
   }
 
-  function load() { return req('GET', '/azure-cloud').then(function (j) { V = j; $('err').innerHTML = ''; draw(); }, function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'Azure Cloud Servers is not installed in IT Asset Management yet - run the update.' : e.message) + '</div></div>'; }); }
+  function load() { return req('GET', '/azure-cloud').then(function (j) { V = j; CX = j.connect || CX; $('err').innerHTML = ''; draw(); if (!$('cx').hidden && can('operator')) return loadCx(); }, function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'Azure Cloud Servers is not installed in IT Asset Management yet - run the update.' : e.message) + '</div></div>'; }); }
+  function copy(t) { try { navigator.clipboard.writeText(t).then(function () { toast('Copied'); }, function () { toast('Select the text and copy it'); }); } catch (e) { toast('Select the text and copy it'); /* no clipboard in this browser */ } }
   document.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-f]'); if (t) { F = t.getAttribute('data-f'); draw(); return; }
+    var cp = e.target.closest('[data-copy]'); if (cp) { copy(cp.getAttribute('data-copy')); return; }
+    if (e.target.closest('[data-cxopen]') || e.target.id === 'cxb') { loadCx().then(function () { $('cx').scrollIntoView({ block: 'start' }); }); return; }
+    var co = e.target.closest('[data-cxo]'); if (co) { CXOPEN = co.getAttribute('data-cxo'); drawCx(); return; }
+    var cx = e.target.closest('[data-cx]'); if (cx) { var k = cx.getAttribute('data-cx');
+      if (k === 'app-done' || k === 'data-skip' || k === 'action-skip') { var st = k === 'app-done' ? { step: 'app', state: 'done' } : { step: k === 'data-skip' ? 'data' : 'action', state: 'skipped' };
+        req('POST', '/azure-cloud/connect/step', st).then(function (j) { CX = j; CXOPEN = null; drawCx(); toast('Saved'); }, function (x) { toast(x.message); }); return; }
+      cxRun(k, cx); return; }
+    var mt = e.target.closest('[data-mt]'); if (mt) { MT = mt.getAttribute('data-mt'); drawMaintain(); return; }
+    var t = e.target.closest('[data-f]'); if (t) { F = t.getAttribute('data-f'); drawVms(); return; }
     if (e.target.id === 'all') { document.querySelectorAll('[data-reg]').forEach(function (c) { c.checked = e.target.checked; }); return; }
-    if (e.target.id === 'reg') { var ids = [].map.call(document.querySelectorAll('[data-reg]:checked'), function (c) { return c.getAttribute('data-reg'); }); if (!ids.length) return toast('Select the servers first');
+    if (e.target.id === 'reg' || e.target.id === 'regall') { var ids = e.target.id === 'regall' ? V.maintain.register.map(function (x) { return x.id; }) : [].map.call(document.querySelectorAll('[data-reg]:checked'), function (c) { return c.getAttribute('data-reg'); }); if (!ids.length) return toast('Select the servers first');
       req('POST', '/azure-cloud/register', { ids: ids }).then(function (j) { toast(j.created.length + ' added to the asset register'); return load(); }, function (x) { toast(x.message); }); return; }
-    var d = e.target.closest('[data-dec]'); if (d) { var dec = d.getAttribute('data-dec'), note = window.prompt(dec === 'approve' ? 'Approve - note (optional)' : 'Reject - why?') ; if (note === null) return; d.disabled = true;
+    var pl = e.target.closest('[data-plan]'); if (pl) { var reason = window.prompt('Why this change? (at least 10 characters - another administrator approves, a person makes it in the Azure portal)'); if (!reason) return;
+      var b = { kind: pl.getAttribute('data-plan'), target: pl.getAttribute('data-t'), reason: reason }; if (pl.getAttribute('data-port')) b.port = Number(pl.getAttribute('data-port'));
+      req('POST', '/azure-cloud/plans', b).then(function (p) { toast('Plan ' + p.id + ' proposed - another administrator approves'); return load(); }, function (x) { toast(x.message); }); return; }
+    var pw = e.target.closest('[data-pw]'); if (pw) { var rs = window.prompt('Why deallocate this server? (a second administrator approves)'); if (!rs) return;
+      req('POST', '/azure-cloud/actions', { vm_id: pw.getAttribute('data-vm'), action: pw.getAttribute('data-pw'), reason: rs }).then(function () { toast('Proposed - waiting for another administrator'); return load(); }, function (x) { toast(x.message); }); return; }
+    var pd = e.target.closest('[data-pd]'); if (pd) { var dv = pd.getAttribute('data-pd'), cm = window.prompt(dv === 'approved' ? 'Approve - comment (optional)' : 'Reject - why?'); if (cm === null) return; pd.disabled = true;
+      req('POST', '/azure-cloud/plans/' + encodeURIComponent(pd.getAttribute('data-id')) + '/decide', { decision: dv, comment: cm }).then(function (p) { toast('Plan ' + p.status); return load(); }, function (x) { pd.disabled = false; toast(x.message); }); return; }
+    var pdn = e.target.closest('[data-pdone]'); if (pdn) { var nt = window.prompt('What was changed in the Azure portal?'); if (!nt) return;
+      req('POST', '/azure-cloud/plans/' + encodeURIComponent(pdn.getAttribute('data-pdone')) + '/done', { note: nt }).then(function () { toast('Marked done - the next read verifies it'); return load(); }, function (x) { toast(x.message); }); return; }
+    var d = e.target.closest('[data-dec]'); if (d) { var dec = d.getAttribute('data-dec'), note = window.prompt(dec === 'approve' ? 'Approve - note (optional)' : 'Reject - why?'); if (note === null) return; d.disabled = true;
       req('POST', '/azure-cloud/actions/' + encodeURIComponent(d.getAttribute('data-id')) + '/decide', { decision: dec, note: note }).then(function (j) { toast('Change ' + j.state); return load(); }, function (x) { d.disabled = false; toast(x.message); }); }
   });
-  document.addEventListener('change', function (e) { var s = e.target.closest('[data-act]'); if (!s || !s.value) return; var act = s.value, reason = window.prompt('Why ' + act + ' this server? (a second administrator approves)'); s.value = ''; if (!reason) return;
+  document.addEventListener('change', function (e) {
+    var fl = e.target.closest('[data-fl]'); if (fl) { FL2[fl.getAttribute('data-fl')] = fl.value; drawVms(); return; }
+    var s = e.target.closest('[data-act]'); if (!s || !s.value) return; var act = s.value, reason = window.prompt('Why ' + act + ' this server? (a second administrator approves)'); s.value = ''; if (!reason) return;
     req('POST', '/azure-cloud/actions', { vm_id: s.getAttribute('data-act'), action: act, reason: reason }).then(function () { toast('Proposed - waiting for another administrator'); return load(); }, function (x) { toast(x.message); }); });
-  document.addEventListener('submit', function (e) { if (e.target.id !== 'sf') return; e.preventDefault(); var f = e.target;
-    req('PUT', '/azure-cloud/settings', { credential_id: f.credential_id.value, action_credential_id: f.action_credential_id.value, refresh_hours: Number(f.refresh_hours.value) }).then(function (j) { V = j; draw(); toast('Saved'); }, function (x) { toast(x.message); }); });
-  $('rf').addEventListener('click', function () { var b = this; b.disabled = true; b.textContent = 'Reading Azure…'; req('POST', '/azure-cloud/refresh', {}).then(function (j) { V = j; draw(); toast('Read from Azure'); }, function (x) { toast(x.message); }).then(function () { b.disabled = false; b.textContent = '⟳ Refresh'; }); });
-  var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.onload = function () { try { var j = JSON.parse(w.responseText); ME = { user: String(j.user || ''), role: String(j.role || 'viewer').toLowerCase() }; } catch (e) { /* not JSON: viewer */ } load(); }; w.onerror = load; w.send();
+  document.addEventListener('input', function (e) { var fl = e.target.closest('input[data-fl]'); if (fl) { FL2[fl.getAttribute('data-fl')] = fl.value; drawVms(); var el = document.querySelector('input[data-fl="' + fl.getAttribute('data-fl') + '"]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } });
+  document.addEventListener('submit', function (e) { var f = e.target;
+    if (f.id === 'sf') { e.preventDefault(); req('PUT', '/azure-cloud/settings', { credential_id: f.credential_id.value, action_credential_id: f.action_credential_id.value, refresh_hours: Number(f.refresh_hours.value) }).then(function (j) { V = j; draw(); toast('Saved'); }, function (x) { toast(x.message); }); return; }
+    if (f.id === 'cxf') { e.preventDefault(); var b = { tenant_id: f.tenant_id.value.trim(), client_id: f.client_id.value.trim(), subscriptions: f.subscriptions.value.split(/[\s,]+/).filter(Boolean) }; if (f.client_secret.value) b.client_secret = f.client_secret.value;
+      req('POST', '/azure-cloud/connect/credentials', b).then(function (j) { f.client_secret.value = ''; CX = j; CXOPEN = null; drawCx(); toast('Saved sealed - next: check the egress'); return load(); }, function (x) { f.client_secret.value = ''; toast(x.message); }); return; }
+    if (f.id === 'cxa') { e.preventDefault(); var a = { client_id: f.client_id.value.trim(), client_secret: f.client_secret.value }; if (f.tenant_id.value.trim()) a.tenant_id = f.tenant_id.value.trim();
+      req('POST', '/azure-cloud/connect/action', a).then(function (j) { f.client_secret.value = ''; CX = j.view; CXOPEN = 'action'; drawCx(); toast(j.result.state === 'pass' ? 'Action app saved and chosen' : 'Saved, but the sign-in failed - see the fix'); return load(); }, function (x) { f.client_secret.value = ''; toast(x.message); }); } });
+  $('rf').addEventListener('click', function () { var b = this; b.disabled = true; b.textContent = 'Reading Azure…'; req('POST', '/azure-cloud/refresh', {}).then(function (j) { V = j; CX = j.connect || CX; draw(); toast('Read from Azure'); }, function (x) { toast(x.message); }).then(function () { b.disabled = false; b.textContent = '⟳ Refresh'; }); });
+  $('ab').addEventListener('click', function () { var q = $('aq').value.trim(), b = this; if (q.length < 5) return toast('Ask a question (at least 5 characters)'); b.disabled = true; $('as').textContent = 'Asking…';
+    req('POST', '/azure-cloud/ask', { question: q }).then(function (r) { $('aa').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + ((r.proposed || []).length ? '<div class="note">Recorded on your behalf for another administrator to approve: ' + esc(r.proposed.join(', ')) + '</div>' : '') + ((r.injection_signals || []).length ? '<div class="note">Some Azure text looked like an instruction to the AI - it was treated as data.</div>' : ''); $('as').textContent = ''; return (r.proposed || []).length ? load() : null; },
+      function (x) { $('as').textContent = ''; $('aa').innerHTML = '<div class="err">' + esc(x.message) + '</div>'; }).then(function () { b.disabled = false; }); });
+  var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.onload = function () { try { var j = JSON.parse(w.responseText); ME = { user: String(j.user || ''), role: String(j.role || 'viewer').toLowerCase() }; } catch (e) { /* not JSON: viewer */ }
+    load().then(function () { if (/[?&]connect=1/.test(location.search) && can('operator')) return loadCx().then(function () { $('cx').scrollIntoView({ block: 'start' }); }); if (/#maintain/.test(location.hash)) $('maintain').scrollIntoView(); }); };
+  w.onerror = function () { load(); }; w.send();
   setInterval(function () { if (!document.hidden) load(); }, 300000);
 })();
 </script></body></html>

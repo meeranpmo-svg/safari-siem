@@ -86,6 +86,8 @@ dialog label{display:block;font-size:12px;color:var(--d-mute);margin:10px 0 4px}
 <script>
 (function(){
   'use strict';
+  /* each asset's own page (Azure VMs: Azure Cloud Servers) through the brand helper */
+  function zp(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;}
   var esc=window.zybDetail.esc,$=function(id){return document.getElementById(id);},C=window.zybCharts;
   var ROLE='viewer',USER='',V=null,DLG=null,F={c:'',s:'',q:'',site:'',age:'',pv:null,eolb:'',out:false},VC='all';
   var ST={current:'current',behind:'behind',overdue:'overdue',eol:'end of life',not_measured:'not measured'},SK=['current','behind','overdue','eol','not_measured'];
@@ -121,7 +123,7 @@ dialog label{display:block;font-size:12px;color:var(--d-mute);margin:10px 0 4px}
   // ---------- a compliance ring per class with its counts
   function drawTiles(){
     $('tiles').innerHTML=V.classes.map(function(c){
-      var links=(c.links||[]).map(function(l){return '<a class="btn sm" href="'+esc(l.page)+'">'+esc(l.label)+' →</a>';}).join(' ');
+      var links=(c.links||[]).map(function(l){return '<a class="btn sm" href="'+esc(zp(l.page))+'">'+esc(l.label)+' →</a>';}).join(' ');
       return '<div class="tile" style="--kc:'+(c.pct==null?'#8b93a4':c.pct>=80?'#2fb344':c.pct>=50?'#f59f00':'#e5484d')+'"><h3><i class="ti '+esc(CICON[c.class]||'ti-box')+'"></i>'+esc(c.label)+'<span class="sp"></span><span class="sm mute">'+esc(c.total)+'</span></h3>'
         +'<div class="ring"><canvas id="ring-'+esc(c.class)+'" data-ring="'+esc(c.class)+'"></canvas></div>'
         +'<div class="chips">'+SK.map(function(k){return c[k]?'<button type="button" class="chip c-'+k+'" data-cf="'+esc(c.class)+'" data-sf="'+k+'">'+esc(c[k])+' '+esc(ST[k])+'</button>':'';}).join('')+'</div>'
@@ -190,7 +192,7 @@ dialog label{display:block;font-size:12px;color:var(--d-mute);margin:10px 0 4px}
         +'<td>'+(i.exception?'<span class="pill st-exc">excepted</span> ':'')+'<span class="pill st-'+esc(i.status)+'">'+esc(ST[i.status]||i.status)+'</span>'+(i.outlier?' <span class="pill st-out" title="'+esc(i.outlier.why)+'">outlier</span>':'')+(i.exception?'<div class="sm mute">until '+esc(String(i.exception.until).slice(0,10))+'</div>':'')+(i.plan?'<div class="sm mute">plan '+esc(i.plan.id||'')+' '+esc(i.plan.name||'')+' ('+esc(i.plan.status)+')</div>':'')+'</td>'
         +'<td class="sm">'+esc(i.train||i.platform)+'<div class="mute">'+esc(i.version||'version not recorded')+'</div>'+(i.parser_unverified?'<div class="mute">parser not yet verified</div>':'')+'</td>'
         +'<td class="sm">'+(i.days_behind!=null?'<b>'+esc(i.days_behind)+' d</b>':'<span class="mute">—</span>')+(i.fix_days!=null?'<div class="mute" title="'+esc(i.fix_from||'')+'">fix known '+esc(i.fix_days)+' d</div>':'')+'</td><td class="sig">'+sig+'</td>'
-        +'<td>'+(V.can_act&&!i.exception&&i.status!=='current'?'<button class="btn sm" type="button" data-exc="'+esc(i.key)+'">Exception…</button> ':'')+(i.page?'<a class="btn sm" href="'+esc(i.page)+'" title="'+esc(i.page_label)+'">Patch →</a>':'<span class="sm mute">'+esc(i.page_label)+'</span>')+'</td></tr>';}).join('')+'</tbody></table>':note(V.items.length?'No asset matches the filter.':'No server, desktop, network device, wireless controller, firewall or database is in the asset register or the SIEM yet. Add them in IT Asset Management, run Asset Discovery, or connect the devices to the SIEM (Integration Hub).');}
+        +'<td>'+(V.can_act&&!i.exception&&i.status!=='current'?'<button class="btn sm" type="button" data-exc="'+esc(i.key)+'">Exception…</button> ':'')+(i.page?'<a class="btn sm" href="'+esc(zp(i.page))+'" title="'+esc(i.page_label)+'">Patch →</a>':'<span class="sm mute">'+esc(i.page_label)+'</span>')+'</td></tr>';}).join('')+'</tbody></table>':note(V.items.length?'No asset matches the filter.':'No server, desktop, network device, wireless controller, firewall or database is in the asset register or the SIEM yet. Add them in IT Asset Management, run Asset Discovery, or connect the devices to the SIEM (Integration Hub).');}
   function drawExc(){var L=V.exceptions||[];
     $('exc').innerHTML=L.length?'<table><thead><tr><th>Exception</th><th>Asset</th><th>Why / compensating control</th><th>State</th><th></th></tr></thead><tbody>'+L.map(function(x){
       var st=x.state==='approved'?(x.active?'active until '+String(x.until).slice(0,10):'ended '+String(x.until).slice(0,10)):x.state;

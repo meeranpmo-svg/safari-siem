@@ -15,7 +15,8 @@ const ZYB_ORG = require('./brand');
  * switched on (brand pages_off): a page that is off is never linked.
  *   sources    Update Studio (servers: Endpoint Central, the agent, the hypervisor reads, the UPD-01..07 rules), Endpoint Central
  *              (desktops: missing / critical-missing patches, last contact), CrowdStrike Falcon (a sensor N-2 or older, where Falcon
- *              is connected), Cisco Update Manager (IOS / IOS-XE / NX-OS / ASA: target release, PSIRT advisories and their
+ *              is connected), Azure Update Manager (Azure VMs in the register, matched by name or private IP: critical / security
+ *              patches waiting from the Update Manager assessment read by Azure Cloud Servers - plans there), Cisco Update Manager (IOS / IOS-XE / NX-OS / ASA: target release, PSIRT advisories and their
  *              deadlines), the SIEM's patch feed (GET /api/soc/netops/patch-feed, 10 s time limit, kept 60 s; when the SIEM does
  *              not answer the H3C / FortiGate / wireless assets are "not measured: the SIEM is unavailable"):
  *                - H3C switches: Comware release against the target per model and the switch's open upgrade plan (H3C Switch Manager)
@@ -55,7 +56,7 @@ const CLASSES = ['server', 'desktop', 'network', 'wireless', 'firewall', 'databa
 const CLABEL = { server: 'Servers', desktop: 'Desktops & laptops', network: 'Switches & routers', wireless: 'Wireless (controllers & APs)', firewall: 'Firewalls', database: 'Databases' };
 // the page that patches an asset, by class and vendor - the first one the organisation has switched on (brand pages_off)
 const PAGES = {
-  server: [['update-studio.html', 'Update Studio']], desktop: [['desktop-patches.html', 'Desktop Patch Management']], database: [['databases.html', 'Databases']],
+  'server:azure': [['azure-cloud.html', 'Azure Cloud Servers - Update Manager plans']], server: [['update-studio.html', 'Update Studio']], desktop: [['desktop-patches.html', 'Desktop Patch Management']], database: [['databases.html', 'Databases']],
   'network:h3c': [['h3c-switches.html', 'H3C Switch Manager - firmware plans']], 'network:cisco': [['cisco-update.html', 'Cisco Update Manager']], network: [['lifecycle.html', 'End of life']],
   'firewall:fortigate': [['fortigate-admin.html', 'FortiGate Administration - firmware plans'], ['fortigate-fleet.html', 'FortiGate fleet']], 'firewall:cisco': [['cisco-update.html', 'Cisco Update Manager'], ['lifecycle.html', 'End of life']], firewall: [['lifecycle.html', 'End of life']],
   'wireless:h3c': [['h3c-wireless.html', 'H3C Wireless']], wireless: [['lifecycle.html', 'End of life']],
@@ -206,12 +207,15 @@ function createPatchHub(app, opts = {}) {
 
   // ---------- each source, read once per view; a missing or failing one is named, never filled in
   function sources() {
-    const out = { notes: {}, us: new Map(), ec: [], cisco: new Map(), db: [], vuln: new Map(), falcon: new Map() };
+    const out = { notes: {}, us: new Map(), ec: [], cisco: new Map(), db: [], vuln: new Map(), falcon: new Map(), azure: new Map(), azureIp: new Map() };
     const read = (k, fn) => { try { fn(); } catch (e) { out.notes[k] = 'read failed: ' + String(e.message).slice(0, 160); warnEvery(k, 'patching: ' + k + ' read failed', { err: clip(e.message, 160) }); } };
     read('update_studio', () => { const U = A().updateStudio; if (!U) { out.notes.update_studio = 'Update Studio is not installed'; return; } for (const s of U.model().servers || []) out.us.set(s.id, s); });
     read('endpoint_central', () => { const m = A().manageengine; if (!m) { out.notes.endpoint_central = 'the Endpoint Central integration is not installed'; return; } out.ec = m.computers().computers || []; });
     read('cisco', () => { const cu = A().ciscoUpdate; if (!cu) { if (pageOn('cisco-update.html')) out.notes.cisco = 'Cisco Update Manager is not installed'; return; } for (const d of cu.view().devices || []) out.cisco.set(lc(d.name), d); });
     read('falcon', () => { const f = A().falcon; if (!f || typeof f.view !== 'function') return; for (const h of f.view('viewer').hosts || []) if (h.hostname) out.falcon.set(short(h.hostname), h); });
+    // Azure VMs (azure-cloud.js): the Update Manager assessment per VM - matched to the register by name or private IP
+    read('azure', () => { const z = A().azureCloud; if (!z || typeof z.view !== 'function') return; const v = z.view('viewer'); if (v.sections && v.sections.patches && v.sections.patches.ok === false) out.notes.azure = 'Update Manager could not be read with the Azure credential (' + v.sections.patches.error + ')';
+      for (const x of v.vms || []) { if (x.name) out.azure.set(lc(x.name), x); for (const ip of x.ips || []) if (!out.azureIp.has(ip)) out.azureIp.set(ip, x); } });
     read('databases', () => { out.db = store.collection('db_inventory').all((r) => !r.error || (r.server && r.server.version)); });
     read('scanner', () => {
       const t = now(), P = policy();
@@ -373,6 +377,17 @@ function createPatchHub(app, opts = {}) {
           else if (c.missing === 0) add('current', 'Endpoint Central', 'no missing patch', 0);
         }
       }
+      if (cls === 'server') {
+        const z = S.azure.get(lc(a.name)) || S.azure.get(lc(a.hostname)) || ((a.mgmt_ip || a.ip) ? S.azureIp.get(a.mgmt_ip || a.ip) : null);
+        if (z) {
+          it.vendor = 'azure'; it.azure_vm = z.id;
+          const P = z.patches;
+          if (!P) add(null, 'Azure Update Manager', z.patch_state === 'not read' ? 'Update Manager not readable with the Azure credential' : 'not assessed by Update Manager - switch on periodic assessment for the VM', 0);
+          else if (P.critical > 0) add('behind', 'Azure Update Manager', P.critical + ' critical patch(es) waiting' + (P.security ? ', ' + P.security + ' security' : '') + (P.reboot_pending ? ' · reboot pending' : ''), Math.min(40, 10 * P.critical));
+          else if (P.security > 0) add('behind', 'Azure Update Manager', P.security + ' security patch(es) waiting' + (P.reboot_pending ? ' · reboot pending' : ''), Math.min(20, 4 * P.security));
+          else add('current', 'Azure Update Manager', 'no critical or security patch waiting' + (P.other ? ' (' + P.other + ' other)' : ''), 0);
+        }
+      }
       if (cls === 'server' || cls === 'desktop') {
         const h = S.falcon.get(short(a.hostname || a.name));
         if (h && h.behind != null && h.behind >= 2) add('behind', 'CrowdStrike Falcon', 'sensor ' + h.agent_version + ' is ' + h.behind + ' releases behind the newest on ' + h.platform + ' (N-2 or older)', 5);
@@ -448,6 +463,7 @@ function createPatchHub(app, opts = {}) {
       if (D.wireless && D.wireless.state === 'live') notes.wireless_parser = D.wireless.note; }
     // per source: how many assets it measures (a status) or mentions, and what to connect when it measures none
     const SRC = [['update_studio', 'Update Studio', ['Update Studio'], connectText('server')], ['endpoint_central', 'ManageEngine Endpoint Central', ['Endpoint Central'], connectText('desktop')],
+      ['azure', 'Azure Update Manager (Azure VMs)', ['Azure Update Manager'], 'connect Azure (Azure Cloud Servers -> Connect Azure), add the VMs to the asset register and switch on periodic assessment in Update Manager'],
       ['falcon', 'CrowdStrike Falcon (sensor versions)', ['CrowdStrike Falcon'], 'connect CrowdStrike Falcon (Security -> CrowdStrike Falcon) - only a sensor N-2 or older is counted'],
       pageOn('cisco-update.html') ? ['cisco', 'Cisco Update Manager', ['Cisco Update Manager'], 'give the AI Network Engineer an SSH login and set a target release (Cisco Update Manager)'] : null,
       ['siem_switches', 'H3C Switch Manager (SIEM)', ['H3C Switch Manager'], 'a read-only SSH login per H3C switch (Integration Hub -> H3C switches) and the target release per model (H3C Switch Manager -> Firmware)'],

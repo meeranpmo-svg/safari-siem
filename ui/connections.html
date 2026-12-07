@@ -774,6 +774,19 @@
        if(row&&row.scoped===false){setTimeout(function(){location.href='hyperv.html';},1200);return 'Remove this host under Hyper-V Servers → Hosts added (opening it now)';}
        return req(self.api,'POST','/discovery/hyperv/hosts/'+encodeURIComponent(id)+'/forget').then(function(){return 'Forgotten - the host reappears at its next report';});});} },
 
+   // Microsoft Azure: Azure Cloud Servers (engine/azure-cloud.js) reads the VMs through Resource Graph with a Reader app registration. "Connect
+   // Azure" opens the guided assistant on that page (engine/azure-connect.js: the portal clicks and CLI, the sealed credential, egress, sign-in
+   // with the AADSTS code explained, subscriptions and Reader, optional data checks, the optional action app, the first read). Test = the sign-in.
+   { id:'azure', icon:'brand-azure',tone:'azure', name:'Microsoft Azure (cloud servers)', group:'Servers & capacity', api:'/api/itam', detail:'azure-cloud.html', svc:'sentra-itam', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-itam/install/add-duty.sh"',
+     page:function(q){var h=typeof window.zybPageFor==='function'?window.zybPageFor('azure-cloud.html'):'azure-cloud.html';return h+(q||'');},
+     load:function(){return Promise.all([req(this.api,'GET','/azure-cloud/connect'),req(this.api,'GET','/azure-cloud')]).then(function(R){var c=R[0],v=R[1];if(!c.connected)return [];
+       var cur=(c.steps||[]).filter(function(s){return s.key===c.current;})[0],bad=(c.steps||[]).filter(function(s){return s.state==='fail';}),at=v.at?Date.parse(v.at):0;
+       return [{id:'azure',name:(c.connection&&c.connection.label)||'Azure',info:(c.connection?'tenant '+c.connection.tenant_id+' · ':'')+(v.vms||[]).length+' VM(s)'+((v.subscriptions||[]).length?' in '+v.subscriptions.length+' subscription(s)':'')+(c.done?' · every step passed':cur?' · next step: '+cur.label:''),
+         cred:true,last:bad.length?{at:at||Date.now(),errors:bad.map(function(s){return s.label+': '+(s.detail||'failed');})}:at?{at:at,errors:[]}:null}];});},
+     add:function(){location.href=this.page('?connect=1');},addLabel:'Connect Azure',addIcon:'wand',
+     test:function(){return req(this.api,'POST','/azure-cloud/connect/check',{step:'signin'}).then(function(r){var x=r.result||{};return x.state==='pass'?'Signed in to Azure - '+x.detail:'Sign-in failed: '+x.detail+(x.fix?' - Fix: '+x.fix:'')+' (Azure Cloud Servers → Connect Azure)';});},
+     sync:function(){return req(this.api,'POST','/azure-cloud/refresh',{}).then(function(v){return 'Read '+(v.vms||[]).length+' Azure VM(s)';});} },
+
    { id:'virt', icon:'server-2',tone:'blue', name:'Virtualization (vCenter / ESXi / Nutanix)', group:'Servers & capacity', api:'/api/itam', detail:'ai-virt-admin.html', svc:'sentra-itam', fix:'sudo bash "$(ls -td ~/sentra-update-*/ | head -n1)sentra-itam/install/add-virt.sh"',
      load:function(){return req(this.api,'GET','/virt').then(function(d){return (d.platforms||[]).map(function(p){
        // the latest of the last test and the last sync is what the connection is now; a sync older than 3 collection intervals is stale
@@ -1284,7 +1297,7 @@
   // a platform record (backup, storage) as a row: the latest of its test and sync; stale after three missed collection intervals
   function platRow(p){var y=p.last_sync,ya=y?Date.parse(y.at):0,t=p.last_test,ta=t?Date.parse(t.at):0,every=(p.interval_min||60)*60000,stale=!!(y&&y.ok&&Date.now()-ya>3*every);
     return {id:p.id,name:p.label,info:p.kind+(p.base_url?' · '+p.base_url:''),cred:!!p.credentials_set,last:ya>=ta&&y?{at:ya,errors:y.ok?[]:[y.error||'sync failed']}:t?{at:ta,errors:t.ok?[]:[t.message||t.error_class||'failed']}:null,stale:stale,staleWhy:stale?'last read '+ago(ya):''};}
-  var FEEDS={virt:[['virtualization.html','Virtualization'],['network-discovery.html','Asset Discovery'],['server-availability.html','Server Availability'],['capacity.html','Capacity'],['licence-audit.html','Licensing Audit'],['ai-virt-admin.html','AI Virtualization Admin']],
+  var FEEDS={azure:[['azure-cloud.html','Azure Cloud Servers'],['patch-management.html','Unified Patch Management'],['inventory.html','Asset register'],['capacity.html','Capacity'],['infra-command.html','Servers, Hyper-V & Azure']].map(function(f){return [typeof window.zybPageFor==='function'?window.zybPageFor(f[0]):f[0],f[1]];}),virt:[['virtualization.html','Virtualization'],['network-discovery.html','Asset Discovery'],['server-availability.html','Server Availability'],['capacity.html','Capacity'],['licence-audit.html','Licensing Audit'],['ai-virt-admin.html','AI Virtualization Admin']],
     zscaler:[['ai-zscaler-engineer.html','AI Zscaler Engineer'],['browsing-monitor.html','Browsing Traffic']],ksc:[['ai-ksc-engineer.html','AI Endpoint Protection Engineer'],['asset-coverage.html','Asset Coverage']],
     m365:[['m365.html','Microsoft 365'],['m365-security.html','Microsoft 365 Security'],['sharepoint.html','SharePoint & OneDrive'],['email-dashboard.html','E-mail']],sso:[['sso-access.html','SSO Access from AD'],['user-management.html','User Management']],
     admanage:[['ad-manage.html','AD Management'],['ad-audit.html','Active Directory Audit']],ad:[['user-management.html','User Management'],['ad-manage.html','AD Management'],['ad-audit.html','Active Directory Audit'],['access-reviews.html','Access Reviews'],['hr-onboarding.html','Joiners & leavers']],ec:[['desktop-patches.html','Desktop Patches'],['asset-coverage.html','Asset Coverage'],['tickets.html','Tickets']],

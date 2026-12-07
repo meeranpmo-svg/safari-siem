@@ -301,9 +301,10 @@ function registerDuty(srv, app, opts = {}) {
   const CCP = optional('./compliance-copilot');
   if (CCP) { app.addons.complianceCopilot = CCP.createCopilot(app, { now: opts.now, sdk: opts.copilotSdk, getKey: opts.copilotKey, aiOff: opts.copilotAiOff, registers: opts.copilotRegisters, budget: opts.copilotBudget }); CCP.registerCopilot(srv, app, app.addons.complianceCopilot); }
   // Azure Cloud Servers (engine/azure-cloud.js): Azure VMs read-only through Resource Graph - backup, Defender, patches, exposure,
-  // cost - with start / stop / deallocate / restart as four-eyes changes sent with a separate action credential
+  // cost - with start / stop / deallocate / restart as four-eyes changes sent with a separate action credential; the "Connect Azure"
+  // assistant (engine/azure-connect.js), the fleet overview, Maintain with manual four-eyes plans and "Ask about Azure"
   const AZC = optional('./azure-cloud');
-  if (AZC) { app.addons.azureCloud = AZC.createAzureCloud(app, { now: opts.now, request: opts.azureRequest, login_base: opts.azureLogin, arm_base: opts.azureArm }); AZC.registerAzureCloud(srv, app, app.addons.azureCloud, { noTimer: opts.noTimer }); }
+  if (AZC) { app.addons.azureCloud = AZC.createAzureCloud(app, { now: opts.now, request: opts.azureRequest, login_base: opts.azureLogin, arm_base: opts.azureArm, egressProbe: opts.azureEgress, sdk: opts.azureSdk, getKey: opts.azureKey }); AZC.registerAzureCloud(srv, app, app.addons.azureCloud, { noTimer: opts.noTimer }); }
   // Servers & Hyper-V Command Center (engine/infra-unified.js): physical servers, Hyper-V hosts and VMs, Hyper-V optimisation and Azure in one
   // view - risk to running work, N+1 failover, evacuation plans, the ML of each layer together, the AI Infrastructure Engineer
   const IFU = optional('./infra-unified');

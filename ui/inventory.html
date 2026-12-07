@@ -48,6 +48,9 @@ tr.rw{cursor:pointer}tr.rw:hover{background:rgba(255,255,255,.03)}.tw{overflow:a
 (function () {
   'use strict';
   var $ = function (i) { return document.getElementById(i); }, V = null, F = {}, ISSUE = '', SORT = { k: 'quality', asc: true }, PAGE = 0, PS = 100, SEL = {}, D = null, DT = 'rec';
+  /* an Azure VM (registered from Azure Cloud Servers: vendor Microsoft Azure, site "Azure <region>") is managed there - linked through the brand helper */
+  var isAz = function (r) { return /\bazure\b/i.test(String(r.vendor || '')) || /^azure\b/i.test(String(r.site || '')); };
+  var azLink = function (r) { return isAz(r) ? ' <a class="pill info" href="' + esc(typeof window.zybPageFor === 'function' ? window.zybPageFor('azure-cloud.html') : 'azure-cloud.html') + '" title="manage this Azure VM on Azure Cloud Servers">Azure VM →</a>' : ''; };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   var COLS = [['quality', 'Quality'], ['name', 'Name'], ['asset_tag', 'Tag'], ['type', 'Type'], ['status', 'Status'], ['site', 'Site'], ['department', 'Department'], ['owner', 'Owner'], ['vendor', 'Vendor'], ['model', 'Model'], ['serial', 'Serial'], ['mac', 'MAC'], ['ip', 'IP'], ['os', 'OS'], ['warranty_end', 'Warranty end'], ['support_end', 'Support end'], ['eol', 'End of life'], ['classification', 'Classification'], ['seen_days', 'Seen'], ['issues', 'Issues']];
   var SHOW = ['quality', 'name', 'type', 'status', 'site', 'owner', 'model', 'serial', 'mac', 'ip', 'warranty_end', 'eol', 'seen_days', 'issues'];
@@ -91,7 +94,7 @@ tr.rw{cursor:pointer}tr.rw:hover{background:rgba(255,255,255,.03)}.tw{overflow:a
     if (k === 'quality') return '<span class="q" style="' + qc(r.quality) + '" title="missing: ' + esc(r.missing.join(', ') || 'nothing') + '">' + r.quality + '</span>';
     if (k === 'issues') return r.issues.map(function (i) { var c = ISS[i] || ['', i]; return '<span class="pill ' + c[0] + '">' + esc(c[1]) + '</span>'; }).join('');
     if (k === 'seen_days') return r.seen_days == null ? '<span class="mut">never</span>' : r.seen_days === 0 ? 'today' : r.seen_days + ' d';
-    if (k === 'name') return '<b>' + esc(r.name || r.id) + '</b>';
+    if (k === 'name') return '<b>' + esc(r.name || r.id) + '</b>' + azLink(r);
     var v = r[k]; return v == null || v === '' ? '<span class="mut">–</span>' : esc(v);
   }
   function drawTable() {
@@ -122,7 +125,7 @@ tr.rw{cursor:pointer}tr.rw:hover{background:rgba(255,255,255,.03)}.tw{overflow:a
     if (DT === 'life') body = '<div class="sm">Now: <b>' + esc(a.status) + '</b></div><div class="f" style="margin-top:8px"><label>Reason (required)<input class="inp" id="l-why" placeholder="e.g. hardware failure, replaced by …"></label></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' + ACTIONS.map(function (x) { return '<button type="button" class="btn" data-life="' + x[0] + '">' + esc(x[1]) + '</button>'; }).join('') + '</div><div class="err" id="l-err"></div>';
     if (DT === 'hist') body = (D.lifecycle || []).slice().reverse().map(function (h) { return '<div class="sm" style="padding:4px 0;border-bottom:1px solid var(--d-line)"><b>' + esc(h.event) + '</b> · ' + esc(String(h.at).slice(0, 16).replace('T', ' ')) + ' · ' + esc(h.by) + (h.detail ? ' <span class="mut">' + esc(JSON.stringify(h.detail).slice(0, 160)) + '</span>' : '') + '</div>'; }).join('') || '<div class="empty">No history.</div>';
     $('drw').innerHTML = '<div style="display:flex;gap:8px;align-items:center"><h2 style="margin:0;flex:1">' + esc(a.name || a.id) + '</h2>' + (r.quality != null ? '<span class="q" style="' + qc(r.quality) + '">' + r.quality + '</span>' : '') + '<button type="button" class="btn" id="d-x" aria-label="Close">✕</button></div><div class="sm mut">' + esc(a.id) + ' · updated ' + esc(String(a.updated_at || '').slice(0, 16).replace('T', ' ')) + '</div>'
-      + '<div class="dt">' + [['rec', 'Record'], ['edit', 'Edit'], ['life', 'Lifecycle'], ['hist', 'History']].map(function (t) { return '<button type="button" data-dt="' + t[0] + '" class="' + (DT === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div>' + body;
+      + '<div class="dt">' + [['rec', 'Record'], ['edit', 'Edit'], ['life', 'Lifecycle'], ['hist', 'History']].map(function (t) { return '<button type="button" data-dt="' + t[0] + '" class="' + (DT === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div>' + (isAz(a) ? '<p class="sm">Azure VM - backup, patches, Defender, open ports, cost and power changes are managed on' + azLink(a) + '</p>' : '') + body;
     $('drw').hidden = false;
   }
   $('drw').addEventListener('click', function (e) {
