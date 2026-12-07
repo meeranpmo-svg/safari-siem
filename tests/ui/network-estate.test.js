@@ -27,6 +27,14 @@ let SSOCFG = { enabled: true, provider: 'ADFS', issuer: 'https://sts.synthetic.t
 const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf(), DPOFF = false;
 // H3C Wireless through the real engine over the simulated WX controller (synthetic); null = not installed (404)
 const { wlan } = require('./wlan-stub'); let WLX = null;
+// Email Signatures summary (GET /api/itam/email-signatures/summary, the engine's shape) - SYNTHETIC counts only; null = not installed (404)
+let SIGV = null;
+const sigView = (o) => Object.assign({ set_up: true, templates: { total: 1, active: 1, waiting_approval: 0, names: [{ id: 'T0001', name: 'Default <img src=x onerror=window.__xss=1>', method: 'transport', active: true }] },
+  transport: { rules: 2, in_sync: 1, drifted: 0, missing: 1, failed: 0, not_deployed: 0, extra_sig: 0 }, mailbox: { in_scope: 10, in_sync: 8, out_of_date: 2, failed: 0, not_deployed: 0 },
+  coverage: { in_scope: 50, applied: 40, pct: 80 }, data_quality: { users: 50, with_issue: 4, missing_title: 2, missing_department: 1, missing_phone: 1, missing_name_ar: 3, bad_phone: 1, pct_with_issue: 8 },
+  approvals_waiting: { versions: 0, deployments: 1, total: 1 }, deployments: { failed: 0 }, last_deploy: { at: '2026-12-06T10:00:00Z', ok: true }, last_readback: { at: '2026-12-07T06:00:00Z', ok: false, error_kind: 'timeout' },
+  exo: { ready: true, runner: { state: 'failed', at: '2026-12-07T06:00:00Z', why: 'timeout' } }, logo: { set: true, reachable: false, checked_at: '2026-12-07T06:00:00Z', why: 'HTTP 404' },
+  throughput: { mailboxes: 50, seconds: 100, per_minute: 30 } }, o || {});
 // DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404)
 let DLPV = null;
 const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 24, role: 'operator', named: true,
@@ -58,6 +66,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/soc/usecases') { NREAD.uc++; return j(200, UCV()); }
     // browsing per firewall (synthetic): the Riyadh FortiGate lets a risky category through; Jeddah sends no web-filter log
     if (u === '/api/soc/web/browsing') return j(200, { configured: true, totals: { requests: 12000, blocked_pct: 5 }, devices: [{ device: 'fw-syn-ruh', requests: 9000, blocked: 450, risky_allowed: 30, users: 120 }, { device: 'FGT-OTHER-SYN ' + XSS, requests: 10, blocked: 0, risky_allowed: 0, users: 1 }], apps: [{ app: 'YouTube' }, { app: 'Teams' }] });
+    if (u === '/api/itam/email-signatures/summary') return SIGV ? j(200, SIGV) : j(404, { error: 'not here' });
     if (u === '/api/soc/dlp') return DLPV ? j(200, DLPV) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/dynamics/perf') return DPOFF ? j(404, { error: 'not here' }) : DPX.get(WHO.role).then((r) => j(r.status, r.body));
@@ -175,6 +184,24 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     DLPV = dlpView({ at: null, kpis: {}, channels: dlpView().channels.map((c) => Object.assign({}, c, { state: c.channel === 'camera' ? 'off' : 'not read', findings: 0, high: 0, connect: c.channel === 'camera' ? null : 'Forward the synthetic ' + c.channel + ' logs' })) });
     p = await open(); await p.waitForSelector('#dlc:not([hidden])');
     ok(/DLP is installed but has not read any source yet - first: Outbound email/.test(await p.textContent('#dl')) && !/DLP open findings/.test(await p.$eval('#kp', (e) => e.innerText)), 'DLP not read yet: what to connect, no tile'); await p.close(); DLPV = null;
+    // Email signatures - the Exchange Online dependency: no engine → no card; the tile (red: a ZYB-SIG- rule missing), the runner failing
+    // with why (a timeout reaching Exchange Online), the rules, the push and its throughput, the logo not reachable, data quality, links;
+    // the runner refusing the sign-in; not set up → the empty state, no tile; a hostile template name stays text; counts only
+    p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#sgc', (x) => x.hidden) && !/Email signatures/.test(await p.$eval('#kp', (e) => e.innerText)), 'no signature engine: no card, no tile'); await p.close();
+    SIGV = sigView(); p = await open(); await p.waitForSelector('#sgc:not([hidden])'); await p.waitForFunction(() => /Exchange Online runner/.test(document.getElementById('sg').textContent));
+    const sgt = (await p.$eval('#sg', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/Email signatures 80%/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && await p.$eval('#kp [data-sg]', (t) => /bad/.test(t.className)), 'the signature tile (red: a rule missing)');
+    ok(/Exchange Online runner PowerShell from the platform server failing Exchange Online did not answer in time - check that the platform server reaches outlook\.office365\.com/.test(sgt), 'the runner: failing, a timeout to Exchange Online: ' + sgt.slice(0, 300));
+    ok(/Last read-back failed .* timeout/.test(sgt) && /ZYB-SIG- transport rules 1 in sync 1 missing/.test(sgt), 'the read-back and the rules in sync / missing');
+    ok(/8 in sync · 2 out of date · 0 failed · 0 not deployed/.test(sgt) && /last batch: 50 mailbox\(es\) in 100 s \(30 a minute\)/.test(sgt), 'the mailbox push and its throughput');
+    ok(/Hosted logo .*not reachable HTTP 404/.test(sgt) && /4 of 50 people miss something/.test(sgt) && /40 of 50 people have their signature \(80%\) · 1 approval\(s\) waiting/.test(sgt), 'the logo, data quality, coverage and approvals');
+    ok(await p.$eval('#sg a[href="email-signatures.html#deploy"]', () => true).catch(() => false) && await p.$eval('#sg a[href="email-signatures.html#quality"]', () => true).catch(() => false) && await p.$eval('#sg a[href="email-signatures.html#settings"]', () => true).catch(() => false), 'links to the Email Signatures sections');
+    ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#sg img')) && !/@/.test(sgt), 'no markup, counts only'); await p.close();
+    SIGV = sigView({ transport: { rules: 2, in_sync: 2, drifted: 0, missing: 0, failed: 0 }, mailbox: { in_scope: 10, in_sync: 10, out_of_date: 0, failed: 0, not_deployed: 0 }, approvals_waiting: { versions: 0, deployments: 0, total: 0 }, exo: { ready: true, runner: { state: 'failed', at: '2026-12-07T06:00:00Z', why: 'auth' } }, logo: { set: true, reachable: true, checked_at: '2026-12-07T06:00:00Z' } });
+    p = await open(); await p.waitForSelector('#sgc:not([hidden])'); await p.waitForFunction(() => /Exchange Online runner/.test(document.getElementById('sg').textContent));
+    ok(/Exchange Online refused the sign-in/.test(await p.textContent('#sg')) && /reachable/.test(await p.textContent('#sg')) && await p.$eval('#kp [data-sg]', (t) => /\bok\b/.test(t.className)), 'a sign-in refused is told apart from a timeout; all in sync: a green tile'); await p.close();
+    SIGV = sigView({ set_up: false, templates: { total: 0 } }); p = await open(); await p.waitForSelector('#sgc:not([hidden])');
+    ok(/Email signatures not set up yet/.test(await p.textContent('#sg')) && !(await p.$('#kp [data-sg]')), 'not set up: the empty state, no tile'); await p.close(); SIGV = null;
     const keepDyn = DYNV; DYNV = null; p = await open(); await p.waitForTimeout(800); ok(await p.$eval('#dync', (x) => x.hidden) && !/Dynamics 365/.test(await p.$eval('#kp', (e) => e.innerText)), 'no Dynamics check: no card, no tile'); await p.close(); DYNV = keepDyn;
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.waitForTimeout(600); ok(await p.$eval('#ssoc', (x) => x.hidden), 'a viewer: no sign-in card (neither is readable)'); await p.close();
     CONNECTED = false; p = await open(); ok(/Nothing connected yet/.test(await p.textContent('#none')) && /connect FortiManager/.test(await p.textContent('#none')), 'nothing connected: where to connect'); await p.close();
