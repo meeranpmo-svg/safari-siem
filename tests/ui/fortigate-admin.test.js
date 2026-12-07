@@ -45,6 +45,8 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     { id: 'FGCH-000003', type: 'policy-edit', title: 'Disable the rule 6', devices: [name], reason: 'shadowed (synthetic)', status: 'approved', proposed_by: 'omar.syn', decided_by: 'syed.syn', executed_here: true, history: [] },
     { id: 'FGCH-000004', type: 'firmware-upgrade', title: 'Upgrade FortiOS', devices: [name], version: '7.2.10', from: ['7.2.8'], window: '2026-12-05T02:00', reason: 'patch (synthetic) ' + XSS, rollback: 'previous image (synthetic)', path_note: null, offered: false, status: 'verifying', pending: [name], proposed_by: 'omar.syn', decided_by: 'syed.syn', executed_here: false, history: [] }];
   d.fw = { at: new Date().toISOString(), current: '7.2.8', latest: '7.4.7', latest_branch: '7.2.10', newer: ['7.4.7', '7.2.10'], offered: 2 }; d.adom = 'Sites'; d.sslvpn = { sessions: 3, users: 2, without_mfa: 1, local_users: 5, local_no_2fa: 1, tokens: { total: 10, assigned: 6, available: 3, locked: 1, expiring: 0 } }; return d; }
+// Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
+const AZF = require('./fixtures/azure-summary'); let AZV = null;
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -72,6 +74,7 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     if (u.pathname === '/api/itam/certs/scan' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { CERTP.push({ scan: JSON.parse(b || '{}') }); json(200, { ok: true }); }); return; }
     if (u.pathname === '/api/soc/netops/h3c-wlan') return WLM && WLS ? WLS[WLM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPAPI[DPM].call('GET', u.pathname, { role: WHO.role, user: WHO.user }).then((x) => json(x.status, x.body));
+    if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
     if (u.pathname.startsWith('/api/')) return json(500, { error: 'down (synthetic)' });
     fs.readFile(path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')), (err, d) => { if (err) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': u.pathname.endsWith('.js') ? 'application/javascript' : u.pathname.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -235,6 +238,20 @@ function dev(name) { const d = DEVV(name); if (d.rules && d.rules[3]) d.rules[3]
     p = await open('?standalone=1#FGT-HQ-01-POC', '#dev:not([hidden])'); ok(await p.waitForFunction(() => !document.getElementById('dcertc').hidden && /expiring/.test(document.getElementById('dcert').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'the device detail shows its certificate'); await p.close();
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); await p.waitForFunction(() => /expiring/.test(document.getElementById('cert').textContent), null, { timeout: 10000 }); ok(!(await p.$('#cert [data-certadd]')), 'a viewer sees the status, no add button'); await p.close();
     WHO = { user: 'nora.syn', role: 'operator' }; CERTM = null;
+    // Azure: no summary → no card; not connected → one quiet line; read → the egress per endpoint, TLS inspection seen with the SSL
+    // exemption, the VPN "not matched", the exposure counts; an egress timeout → the Policy & Objects plan text; the fleet still drawn
+    p = await open(); ok(await p.$eval('#azf', (x) => x.hidden), 'no Azure summary: no card'); await p.close();
+    AZV = AZF.azNotConnected(); p = await open(); ok(await p.waitForFunction(() => !document.getElementById('azf').hidden && /Azure not connected yet - Connect Azure/.test(document.getElementById('azfb').textContent), null, { timeout: 10000 }).then(() => true, () => false), 'Azure not connected: one quiet line'); await p.close();
+    AZV = AZF.azView(); p = await open(); await p.waitForFunction(() => /Exposure/.test(document.getElementById('azfb').textContent), null, { timeout: 10000 });
+    { const t = (await p.textContent('#azfb')).replace(/\s+/g, ' ');
+      ok(/login\.microsoftonline\.com ok · management\.azure\.com TLS inspected/.test(t) && /TLS inspection: seen - a re-signed certificate for management\.azure\.com\. Exempt login\.microsoftonline\.com and management\.azure\.com from SSL deep inspection/.test(t), 'egress and TLS inspection with the exemption: ' + t.slice(0, 300));
+      ok(/VPN to Azure: not matched/.test(t) && /1 Azure VM\(s\) with a management port open to the internet · 1 with a public IP/.test(t) && !(await p.$('#azfb [data-azfix]')), 'the VPN not matched, the exposure; no policy plan when only TLS inspection');
+      ok(!t.includes('vm-<img') && !(await p.evaluate(() => window.__xss)) && (await p.$$('#cards .fg')).length === 5, 'no markup; the fleet still drawn'); }
+    await p.close();
+    AZV = AZF.azView({ network: Object.assign({}, AZF.azView().network, { egress: { state: 'fail', at: new Date().toISOString(), hosts: [{ host: 'login.microsoftonline.com', state: 'fail', code: 'timeout' }, { host: 'management.azure.com', state: 'fail', code: 'timeout' }] } }) });
+    p = await open(); await p.waitForFunction(() => /Exposure/.test(document.getElementById('azfb').textContent), null, { timeout: 10000 });
+    ok(/Policy & Objects plan to propose on the FortiGate in front of .*login\.microsoftonline\.com \(FQDN\) and management\.azure\.com \(FQDN\); Add a policy - source .*service HTTPS, action accept/.test((await p.textContent('#azfb [data-azfix]')).replace(/\s+/g, ' ')) && /TLS inspection: not seen/.test(await p.textContent('#azfb')), 'an egress timeout: the Policy & Objects plan text');
+    await p.close(); AZV = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); fs.rmSync(dpDir, { recursive: true, force: true }); fs.rmSync(MDIR, { recursive: true, force: true }); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' fortigate-admin checks'); process.exit(bad ? 1 : 0);
