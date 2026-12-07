@@ -21,6 +21,8 @@ function png(w, h) {
   const raw = Buffer.alloc((w * 3 + 1) * h); for (let y = 0; y < h; y++) { raw[y * (w * 3 + 1)] = 0; for (let x = 0; x < w; x++) { const o = y * (w * 3 + 1) + 1 + x * 3, edge = x < 6 || y < 6 || x > w - 7 || y > h - 7; raw[o] = raw[o + 1] = raw[o + 2] = edge ? 60 : 225; } }
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
+// Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
+const AZF = require('./fixtures/azure-summary'); let AZV = null;
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wlan-ui-')), secrets = path.join(dir, 'secrets.json'); fs.writeFileSync(secrets, '{}');
   const state = await createState({ dir: path.join(dir, 'state') }), wx = fakeWx({ xss: true });
@@ -42,6 +44,7 @@ function png(w, h) {
       const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', async () => { const buf = Buffer.concat(chunks), isJson = /json/.test(req.headers['content-type'] || '') || !buf.length;
         const r = await api.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: isJson ? (buf.length ? JSON.parse(buf) : undefined) : buf }); json(r.status, r.body); }); return;
     }
+    if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
     const f = path.join(DASH, u.pathname.replace(/^\/dashboards\//, '/')); if (!f.startsWith(DASH)) { res.writeHead(403); return res.end(); }
     fs.readFile(f, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'application/javascript' : f.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(d); });
@@ -123,6 +126,16 @@ function png(w, h) {
     script = [{ content: [{ type: 'tool_use', id: 'a1', name: 'findings_and_advice', input: {} }], stop_reason: 'tool_use', usage: { input_tokens: 9, output_tokens: 3 } }, { content: [{ type: 'text', text: 'AP-03 is down and the lobby APs overlapped on channel 6 <b>fixed</b>.' }], stop_reason: 'end_turn', usage: { input_tokens: 9, output_tokens: 3 } }];
     await p.click('[data-aiq="0"]'); ok(await wait(p, () => /AP-03 is down/.test(document.getElementById('ai').textContent) && /read: findings_and_advice/.test(document.getElementById('ai').textContent)), 'the AI answers from its tools');
     ok(!(await p.$('#ai b')), 'model text stays text'); await p.close();
+    // the compact Azure card: no summary → no card; not connected → one quiet line; read → the verdict with two reasons, the egress, the VMs
+    // running, the FortiGate note with Browsing Traffic; a hostile VM name never reaches it; the status card, controllers and APs still drawn
+    p = await open(); await wait(p, () => /5 \/ 6/.test(document.getElementById('kp').textContent)); ok(await p.$eval('#azw', (x) => x.hidden), 'no Azure summary: no card'); await p.close();
+    AZV = AZF.azNotConnected(); p = await open(); ok(await wait(p, () => !document.getElementById('azw').hidden && /Azure not connected yet - Connect Azure/.test(document.getElementById('azwb').textContent)), 'Azure not connected: one quiet line'); await p.close();
+    AZV = AZF.azView(); p = await open(); ok(await wait(p, () => /VM\(s\) running/.test(document.getElementById('azwb').textContent)), 'the Azure card');
+    { const t = (await p.textContent('#azwb')).replace(/\s+/g, ' ');
+      ok(/at risk 1 server reachable from the internet on remote-access ports \(remote desktop \/ SSH\); 1 server with a failed backup · 2 of 4 VM\(s\) running/.test(t) && /login\.microsoftonline\.com ok · management\.azure\.com TLS inspected/.test(t) && /goes through the FortiGate - Browsing Traffic/.test(t), 'verdict, egress, VMs, the FortiGate note: ' + t.slice(0, 300));
+      ok(!t.includes('vm-<img') && !(await p.evaluate(() => window.__xss)) && await p.$eval('#azwb a[href="azure-cloud.html"]', () => true).catch(() => false) && await p.$eval('#azwb a[href="browsing-monitor.html"]', () => true).catch(() => false), 'no markup; links to Azure Cloud Servers and Browsing Traffic');
+      ok(await wait(p, () => /5 \/ 6/.test(document.getElementById('kp').textContent)) && (await p.$$('#cto table, #cto .t, #cto tr')).length > 0, 'the status card and controllers still drawn'); }
+    await p.close(); AZV = null;
     // a viewer: no actions
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); await wait(p, () => /5 \/ 6/.test(document.getElementById('kp').textContent));
     ok(await p.$eval('#readb', (x) => x.hidden) && !(await p.$('#adv [data-prop]')) && await p.$eval('#setc', (x) => x.hidden) && await p.$eval('#aic', (x) => x.hidden) && !(await p.$('[data-pick]')), 'viewer: no read, propose, settings, AI or placement'); await p.close();

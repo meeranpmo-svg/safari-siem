@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Wireless</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-fleet.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Wireless</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-fleet.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- The ONE place for the wireless: the Controllers card (each WX controller worst first - reachable, the read (interrupted shown calm),
      CPU / memory ("not read" when absent), software against the patch baseline, APs up / total, clients (counts), last configuration
@@ -38,6 +38,7 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
  <section class="card wst" id="wst" hidden aria-live="polite"><div id="wsb"></div></section>
  <section class="card" id="ctc"><h2>Controllers <span class="c" id="ctn"></span><span class="sp"></span><a class="btn" id="addwlc" hidden>+ Add controller</a></h2><div class="tw" id="cto"></div><div id="ctfw"></div>
   <p class="sm mut">Changes stay four-eyes: radio, AP and SSID changes are cw-wlan-* plans; a firmware upgrade is a manual plan a person carries out in its window. An AP reboot is a manual plan from the AP box.</p></section>
+ <section class="card" id="azw" hidden><h2>☁️ Azure <span class="c">Wi-Fi users reaching Azure-hosted services - counts only</span></h2><div id="azwb" class="sm"></div></section>
  <div id="ctl" class="sm mut" style="margin:0 0 8px"></div>
  <div class="k" id="kp"></div>
  <div class="g2">
@@ -87,7 +88,16 @@ input[type=text],input[type=number],input[type=password],select,textarea{backgro
   var n = function (x) { return x == null ? '–' : Number(x).toLocaleString('en-US'); };
   var ctlId = function () { return V && V.controllers && V.controllers[0] ? V.controllers[0].id : ''; };
 
-  function load() { $('err').innerHTML = ''; return req('GET', '/netops/h3c-wlan').then(function (v) { V = v; draw(); }, function (e) {
+  // Azure (zyb-azure.js), compact: the verdict with one or two reasons, the egress from the platform to the Azure endpoints, the VMs running;
+  // Wi-Fi client traffic to Azure goes through the FortiGate (Browsing Traffic). Not connected: one quiet line. Counts only.
+  function loadAz() { if (!window.zybAzure) return; window.zybAzure.load().then(function (v) { var u = v ? window.zybAzure.summary(v) : null, el = $('azwb'); if (!u) { $('azw').hidden = true; return; } $('azw').hidden = false;
+    var pg = function (h) { return typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; }, A = pg('azure-cloud.html');
+    if (!u.connected) { el.innerHTML = '<span class="mut">Azure not connected yet - <a href="' + esc(u.page) + '">Connect Azure</a></span>'; return; }
+    var E = (v.network || {}).egress, Vd = window.zybAzure.verdict(u);
+    el.innerHTML = (Vd ? '<p><span class="pill ' + esc(Vd.tone) + '">' + esc(Vd.state) + '</span> ' + esc(Vd.reasons.slice(0, 2).join('; ') || 'nothing needs attention') + ' · ' + esc(u.kpis.vms.running + ' of ' + u.kpis.vms.total + ' VM(s) running') + '</p>' : '<p class="mut">' + esc(u.note) + '</p>')
+      + '<p data-azeg="1">Egress from the platform to the Azure endpoints: ' + (E ? esc(E.hosts.map(function (h) { return h.host + ' ' + (h.state === 'pass' ? 'ok' : h.code === 'tls' ? 'TLS inspected' : h.code); }).join(' · ')) : '<span class="mut">not checked yet</span>') + '</p>'
+      + '<p class="mut">Wi-Fi client traffic to Azure goes through the FortiGate' + (window.ZYB_ORG && (window.ZYB_ORG.pages_off || []).indexOf('browsing-monitor') >= 0 ? '' : ' - <a href="' + esc(pg('browsing-monitor.html')) + '">Browsing Traffic</a>') + '. <a href="' + esc(A) + '">Azure Cloud Servers →</a></p>'; }); }
+  function load() { loadAz(); $('err').innerHTML = ''; return req('GET', '/netops/h3c-wlan').then(function (v) { V = v; draw(); }, function (e) {
     $('main').hidden = true; $('empty').hidden = true; $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'H3C Wireless is not installed on the SIEM yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function draw() {
     $('readb').hidden = !(V.configured && can('operator'));
