@@ -130,8 +130,9 @@ function createNotifyCenter(app, opts = {}) {
     try { const bu = A().budget; if (bu && bu.signals) { for (const x of bu.signals()) out.push(x); status.budget = { ok: true }; } const bi = A().budgetIntel; if (bi && bi.signals) { for (const x of bi.signals()) out.push(x); status.budget = { ok: true }; } } catch (e) { status.budget = { ok: false, error: s(e.message, 200) }; }   // the IT budget's year-end rollover nobody has checked yet, and an envelope likely to go over its ceiling (budget-intel)
     // capital below appetite, a stress that stays under 100 %, an ORSA past due; overdue model validations and committee actions;
     // a month's evidence pack not built or controls that got worse; tables past PDPL retention with no disposal recorded;
-    // the SIEM pipeline canary failing / stopped, or the SIEM not answering (engine/pipeline-health.js)
-    for (const k of ['ermCapital', 'ermGovernance', 'evidencePacks', 'pdplRetention', 'pipelineHealth']) { try { const g = A()[k]; if (g && g.signals) for (const x of g.signals()) out.push(x); } catch (e) { status.platform = { ok: false, error: k + ': ' + s(e.message, 200) }; } }
+    // the SIEM pipeline canary failing / stopped, or the SIEM not answering (engine/pipeline-health.js); Microsoft 365 Backup: a
+    // ransomware-like change pattern in a backup run, scopes that keep failing, storage full within 14 days, a failed restore test (counts)
+    for (const k of ['ermCapital', 'ermGovernance', 'evidencePacks', 'pdplRetention', 'pipelineHealth', 'm365Backup']) { try { const g = A()[k]; if (g && g.signals) for (const x of g.signals()) out.push(x); } catch (e) { status.platform = { ok: false, error: k + ': ' + s(e.message, 200) }; } }
     return { signals: out, status };
   }
 

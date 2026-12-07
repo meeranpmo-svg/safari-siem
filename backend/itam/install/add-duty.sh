@@ -72,6 +72,9 @@ install -m 644 -o root -g root "$SRCG" "$GCM"
 # the Exchange Online runner script (engine/exo.js runs it under PowerShell 7; add-exo-runtime.sh installs the module)
 if [ -f "$HERE/../engine/exo/exo-run.ps1" ]; then install -d -m 755 -o root -g root "$APP/engine/exo"; install -m 644 -o root -g root "$HERE/../engine/exo/exo-run.ps1" "$APP/engine/exo/exo-run.ps1"; fi
 if [ -f "$HERE/../engine/exo/spo-run.ps1" ]; then install -d -m 755 -o root -g root "$APP/engine/exo"; install -m 644 -o root -g root "$HERE/../engine/exo/spo-run.ps1" "$APP/engine/exo/spo-run.ps1"; fi
+# Microsoft 365 Backup (duty.js loads engine/m365-backup.js with optional()): its pieces in engine/m365-backup/ (Graph client, chunk store,
+# storage targets, scheduler, restore, VB365, analytics) are installed with it - a module without them would not load
+if [ -d "$HERE/../engine/m365-backup" ]; then install -d -m 755 -o root -g root "$APP/engine/m365-backup"; for f in "$HERE"/../engine/m365-backup/*.js; do install -m 644 -o root -g root "$f" "$APP/engine/m365-backup/"; done; fi
 # every module duty.js loads with optional('./x') is installed too - read from duty.js itself, so a new module cannot be left
 # off this list (that happened: CMDB Studio, Scope Studio, Compliance Assistant, SQL DBA and the database inventory were
 # never copied, optional() skipped them and their pages said "not installed" after every update)

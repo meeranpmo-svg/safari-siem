@@ -32,6 +32,9 @@
 0 backend/itam/engine/backup.js sentra-itam/engine/
 0 backend/itam/engine/backup-sources.js sentra-itam/engine/
 0 backend/itam/install/add-backup.sh sentra-itam/install/
+0 backend/itam/engine/m365-backup.js sentra-itam/engine/
+0 backend/itam/engine/m365-backup/*.js sentra-itam/engine/m365-backup/
+0 backend/itam/engine/m365-backup/*.js sentra-itam/engine-all/m365-backup/
 0 backend/itam/engine/sysadmin-sync.js sentra-itam/engine/
 0 backend/itam/install/add-sysadmin-sync.sh sentra-itam/install/
 0 backend/itam/engine/pentest.js sentra-itam/engine/

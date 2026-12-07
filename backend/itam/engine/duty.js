@@ -274,6 +274,10 @@ function registerDuty(srv, app, opts = {}) {
   // Veeam Backup & Replication (engine/veeam-manager.js): jobs, repositories, 3-2-1-1-0, malware events, four-eyes job actions, AI Backup Administrator
   const VBR = optional('./veeam-manager');
   if (VBR) { app.addons.veeam = VBR.createVeeamManager(app, { now: opts.now, sdk: opts.veeamSdk, getKey: opts.veeamKey, request: opts.veeamRequest, read: opts.veeamRead }); VBR.registerVeeam(srv, app, app.addons.veeam, { noTimer: opts.noTimer }); }
+  // Microsoft 365 Backup (engine/m365-backup.js): mailboxes, OneDrive and SharePoint backed up through Graph + Veeam Backup for Microsoft 365
+  // monitored; brand-gated (on only where the brand lists it in modules_on); four-eyes restores; AI over metadata only
+  const MBK = optional('./m365-backup');
+  if (MBK) { app.addons.m365Backup = MBK.createM365Backup(app, { now: opts.now, sdk: opts.m365bkSdk, getKey: opts.m365bkKey }); MBK.registerM365Backup(srv, app, app.addons.m365Backup, { noTimer: opts.noTimer }); }
   // Server hardware (engine/server-hardware.js): HPE c7000 / Synergy blades from OneView, every iLO and iDRAC server (Redfish, read-only), explainable ML, four-eyes
   // power / UID actions, AI HPE Blade Engineer - Hyper-V (app.addons.hypervManager) is looked up when read, so a blade shows its VMs
   const SHW = optional('./server-hardware');
