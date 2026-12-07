@@ -76,6 +76,14 @@ const nobView = (o) => Object.assign({ at: NOW, total: 5, onboarded: 2, in_progr
     { id: 'sw-c', name: 'SW-C-SYN', type: 'h3c-switch', step: 'reach', area: 'Patch', reason: 'Fourth (not shown).', next: '', link: 'connections.html?onboard=sw-c&step=reach#netonboard' }],
   in_progress_devices: [{ id: 'fgt-new', name: 'FGT-NEW-SYN', type: 'fortigate', step: 'login', step_label: 'Login test' }],
   calm: [{ id: 'wx-riyadh-ho', name: 'WX-riyadh-ho', areas: ['Wireless'], note: 'the read was interrupted - the SIEM service was stopped or restarted (e.g. during an update) while it ran; it will be read again shortly' }] }, o || {});
+// Email Signatures summary (GET /api/itam/email-signatures/summary, the engine's shape) - SYNTHETIC counts only; null = not installed (404)
+let SIGV = null;
+const sigView = (o) => Object.assign({ set_up: true, at: NOW, templates: { total: 2, active: 2, transport: 1, mailbox: 1, waiting_approval: 1, names: [{ id: 'T0001', name: 'Default <img src=x onerror=window.__xss=1>', method: 'transport', active: true }] },
+  transport: { rules: 2, in_sync: 1, drifted: 1, missing: 0, failed: 0, templates: 2, extra_sig: 0, not_deployed: 0 }, mailbox: { in_scope: 40, deployed: 30, in_sync: 25, out_of_date: 5, changed_in_outlook: 1, failed: 0, not_deployed: 10 },
+  coverage: { in_scope: 100, applied: 85, pct: 85, no_template: 0 }, data_quality: { users: 100, with_issue: 20, missing_title: 8, missing_department: 4, missing_phone: 6, missing_name_ar: 12, bad_phone: 3, mismatches: 2, pct_with_issue: 20 },
+  approvals_waiting: { versions: 1, deployments: 1, total: 2 }, deployments: { running: 0, failed: 0 }, last_deploy: { at: '2026-12-06T10:00:00Z', ok: true, status: 'done' },
+  last_readback: { at: '2026-12-07T06:00:00Z', ok: true, error_kind: null }, exo: { configured: true, ready: true, runner: { state: 'ok', at: '2026-12-07T06:00:00Z', why: null } },
+  logo: { set: true, reachable: true, checked_at: '2026-12-07T06:00:00Z' }, throughput: null, directory: { users: 100, new_joiners: 2 } }, o || {});
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -88,6 +96,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
     if (u === '/api/soc/dlp') return DLPV ? json(200, DLPV) : json(404, { error: 'not found' });
+    if (u === '/api/itam/email-signatures/summary') return SIGV ? json(200, SIGV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     if (API[u]) return json(200, API[u]);
@@ -281,6 +290,31 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   NOBV = nobView({ total: 0, onboarded: 0, in_progress: 0, failing: 0, interrupted: 0, by_type: {}, by_area: {}, failing_devices: [], in_progress_devices: [], calm: [] }); await back();
   ok(/No network device yet - Integration Hub → Add network device/.test(await p.textContent('#p-netob')) && !/Network devices onboarded \d/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'no device yet: the empty state, no tile');
   NOBV = null;
+  // Email signatures: no tile before the summary exists; the tile with the coverage (red: a ZYB-SIG- rule drifted), the panel with the
+  // counts per method, the stacked bars per method, at most 3 on the attention list linking to the right section; amber (out of date,
+  // approvals waiting), green; not set up: the empty state, no tile; a hostile template name stays text
+  ok(!/Email signatures/.test(await p.$eval('#kp', (e) => e.innerText)), 'no signature tile before the summary is there');
+  SIGV = sigView(); await back();
+  { const kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/Email signatures 85% 1\/2 rule\(s\) in sync · 25\/40 mailbox\(es\) · 2 waiting/.test(kp) && await p.$eval('#kp .t[data-go="email-signatures.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'the signature tile: coverage, red with a drifted rule: ' + kp.slice(-200)); }
+  const sg = (await p.textContent('#p-esig')).replace(/\s+/g, ' ');
+  ok(/85 of 100 people covered · rules: 1 in sync, 1 drifted · mailboxes: 25 in sync, 5 out of date · 20 with data gaps · 2 approval\(s\) waiting · last deployment 2026-12-06 ok · read-back 2026-12-07 ok/.test(sg) && await p.$eval('#p-esig', (e) => e.getAttribute('data-go')) === 'email-signatures.html', 'the signature panel: coverage, per method, data quality, approvals, last deployment / read-back: ' + sg);
+  ok(await p.$eval('#c-esig', (c) => { const ch = window.Chart && window.Chart.getChart(c); return !!ch && ch.data.labels.join(',') === 'Transport rules,Mailbox signatures' && ch.data.datasets.map((d) => d.label).join(',') === 'In sync,Out of date / drifted,Failed,Not deployed' && ch.data.datasets[1].data.join(',') === '1,5'; }), 'stacked bars per method: in sync / out of date / failed / not deployed');
+  { const sa = await p.$$eval('#att .act', (L) => L.filter((a) => /Email signatures · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go')]));
+    ok(sa.length === 3, 'at most 3 signature items on the attention list: ' + sa.length);
+    ok(sa.some((x) => /1 ZYB-SIG- transport rule\(s\) changed outside the platform/.test(x[0]) && x[1] === 'email-signatures.html#deploy'), 'a drifted rule, linking to Deployment');
+    ok(sa.some((x) => /5 mailbox signature\(s\) out of date/.test(x[0])) && sa.some((x) => /2 signature approval\(s\) waiting/.test(x[0])), 'out of date and approvals waiting'); }
+  ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#kp img')) && !(await p.$('#p-esig img')), 'a hostile template name stays text');
+  ok(!/\.syn@|corp\.syn/.test(sg), 'counts only on the panel');
+  SIGV = sigView({ transport: { rules: 2, in_sync: 2, drifted: 0, missing: 0, failed: 0, not_deployed: 0 } }); await back();
+  ok(await p.$eval('#kp .t[data-go="email-signatures.html"]', (t) => /warn/.test(t.className)).catch(() => false), 'out of date / approvals waiting: an amber tile');
+  { const sa = await p.$$eval('#att .act', (L) => L.filter((a) => /Email signatures · /.test(a.textContent)).map((a) => [a.textContent, a.getAttribute('data-go')]));
+    ok(sa.some((x) => /20 of 100 people miss details for their signature/.test(x[0]) && x[1] === 'email-signatures.html#quality'), 'a data-quality gap links to Data quality'); }
+  SIGV = sigView({ transport: { rules: 2, in_sync: 2, drifted: 0, missing: 0, failed: 0, not_deployed: 0 }, mailbox: { in_scope: 40, in_sync: 40, out_of_date: 0, failed: 0, not_deployed: 0 }, approvals_waiting: { versions: 0, deployments: 0, total: 0 }, data_quality: { users: 100, with_issue: 5 } }); await back();
+  ok(await p.$eval('#kp .t[data-go="email-signatures.html"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'all in sync: a green tile');
+  SIGV = sigView({ set_up: false, templates: { total: 0 } }); await back();
+  ok(/Email signatures not set up yet - create a template and connect Exchange Online/.test(await p.textContent('#p-esig')) && !/Email signatures \d/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'not set up: the empty state, no tile');
+  SIGV = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
