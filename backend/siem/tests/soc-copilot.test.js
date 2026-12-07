@@ -381,3 +381,39 @@ test('email signature status: counts and times only (no person, template or rule
   } finally { w4.cleanup(); }
   assert.equal(calls, 1);
 });
+
+test('Azure status: counts and states for analysts, VM names with the open SIEM alerts on the same host for operators, "not read" kept, not connected says Connect Azure; nothing proposed', async () => {
+  // Azure Cloud Servers' summary in the ITAM engine's shape - SYNTHETIC; a tag or an owner never in it, a planted field is dropped
+  const SUM = { connected: true, read: true, at: '2026-12-07T08:00:00.000Z', vms: { total: 4, running: 2, stopped: 1, deallocated: 1, other: 0 }, risk: { high: 1, medium: 1, low: 2 },
+    backup: { protected: 2, old: 0, none: 1, failed: 1 }, patches: { critical: 1, security: 1, current: 1, not_assessed: 1 }, defender: null, ports: { vms: 1, internet: 1 },
+    cost: { orphan_disks: 2, orphan_ips: 1, stopped_billed: 1, rightsize: 1, advisor_savings: 120, currency: 'USD' }, not_in_register: 2, approvals_waiting: { plans: 1, power: 1 },
+    subscriptions: { total: 2, reader_missing: 1, by_subscription: [{ name: 'Prod (synthetic)', vms: 4 }] }, errors: [{ section: 'defender', error: 'authz' }],
+    network: { public_ip_vms: 1, egress: { at: '2026-12-07T07:00:00.000Z', hosts: [{ host: 'login.microsoftonline.com', code: 'open' }, { host: 'management.azure.com', code: 'tls' }] },
+      open_ports: [{ vm: 'web-syn', port: 3389, label: 'RDP', nsg: 'nsg-syn', rule: 'allow-rdp', internet: true }] }, owner: 'owner.syn', tags: { owner: 'owner.syn' } };
+  const w = world({ azureSummary: async () => SUM }); try {
+    w.raise({ host: 'web-syn', summary: 'RDP brute force on web-syn (synthetic)' }); w.raise({ host: 'other-syn', summary: 'unrelated (synthetic)' });
+    w.set([turn([use('az1', 'azure_status', {})]), say('One Azure VM has RDP open to the internet.')]);
+    let r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Are any Azure VMs exposed to the internet?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'azure_status'), 'the tool is offered');
+    assert.match(w.calls[0].system, /azure_status/); assert.match(w.calls[0].system, /never propose a power change or a plan from here/);
+    let res = w.calls[1].messages.at(-1).content[0].content;
+    assert.match(res, /"internet":1/); assert.match(res, /"defender":null/, 'not read stays null, never 0'); assert.match(res, /"sections_not_read":\["defender"\]/); assert.match(res, /"code":"tls"/);
+    assert.match(res, /azure-cloud\.html#maintain=ports/); assert.match(res, /not detectable/);
+    assert.ok(!/web-syn|owner\.syn|Prod \(synthetic\)|nsg-syn|advisor_savings/.test(res), 'an analyst: counts and states only - no VM, tag, owner or subscription name');
+    w.set([turn([use('az2', 'azure_status', { focus: 'exposure' })]), say('web-syn: RDP open, one open SIEM alert on it.')]);
+    r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'operator', user: 'omar.syn', body: { question: 'Which Azure VM is exposed?' } });
+    res = w.calls[3].messages.at(-1).content[0].content;
+    assert.match(res, /"vm":"web-syn"/); assert.match(res, /"siem_open_alerts":1/, 'correlated with the SIEM alerts on the same host'); assert.ok(!/owner\.syn/.test(res), 'never a tag or owner');
+    assert.equal(r.body.proposals.length, 0, 'nothing proposed');
+  } finally { w.cleanup(); }
+  const w2 = world({ azureSummary: async () => ({ connected: false, read: false }) }); try {
+    w2.set([turn([use('az3', 'azure_status', {})]), say('Azure is not connected.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Azure?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /Azure is not connected - Connect Azure/);
+  } finally { w2.cleanup(); }
+  const w3 = world(); try {
+    w3.set([turn([use('az4', 'azure_status', {})]), say('Not available.')]);
+    await w3.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Azure?' } });
+    assert.match(w3.calls[1].messages.at(-1).content[0].content, /not linked to this SIEM/);
+  } finally { w3.cleanup(); }
+});

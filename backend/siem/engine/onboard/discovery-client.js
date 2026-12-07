@@ -72,6 +72,8 @@ function createDiscoveryClient({ config, log } = {}) {
     /* per-asset SIEM log coverage the inventory computes (log-flow assurance, onboard/assurance.js) - read only */
     async logCoverage(who) { return call('GET', '/log-coverage', who); },
     async contracts(who) { return call('GET', '/support-contracts', who, null, prefix.replace(/\/discovery$/, '')); },
+    /* Azure Cloud Servers: the summary (counts and states; VM / NSG names only in network.open_ports) for the SOC copilot - read only */
+    async azureSummary(who) { return call('GET', '/azure-cloud/summary', who, null, prefix.replace(/\/discovery$/, '')); },
     /* Microsoft 365 Backup: the counts-only summary (no names) for the SOC copilot - read only */
     async m365BackupSummary(who) { return call('GET', '/m365-backup/summary', who, null, prefix.replace(/\/discovery$/, '')); },
   };

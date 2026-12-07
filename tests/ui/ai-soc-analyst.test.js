@@ -49,6 +49,8 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   // hostile target label, for the card and the copilot's m365_backup_status tool; M365OFF: a scratch brand copy without the module
   const { m365View, offOrgJs } = require('./m365bk-stub');
   let MBV = m365View({ anomalies: { open: 1, worst: 'critical', latest: [{ workload: 'sharepoint', at: new Date(NOW).toISOString(), severity: 'critical', pinned: true }] }, approvals_waiting: 1 }), M365OFF = false;
+  // Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js), for the card and the copilot's azure_status tool
+  const AZF = require('./fixtures/azure-summary'); let AZV = AZF.azView();
   const DLPV = { at: new Date(NOW).toISOString(), window_h: 24, role: 'viewer', named: false, kpis: { open: 4, high: 1, medium: 2, people: 2, proposals_waiting: 1 }, proposals: 1, connected: { actions_enabled: false },
     channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1], ['usb', 'USB / removable media', 'no data', 0, 0],
       ['print', 'Printing ' + XSS, 'not connected', 0, 0], ['at_rest', 'Files at rest', 'ok', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
@@ -64,7 +66,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     exo: { ready: true, runner: { state: 'ok' } }, logo: { set: true, reachable: true } };
   let SIGV = SIG0;
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, m365Backup: async () => MBV, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, azureSummary: async () => AZV, m365Backup: async () => MBV, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -74,6 +76,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
+    if (u.pathname === '/api/itam/azure-cloud/summary') return json(200, AZV);
     if (u.pathname === '/api/soc/dlp') return json(200, DLPV);
     if (u.pathname === '/api/itam/m365-backup/summary') return json(200, MBV);
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u.pathname)) { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(offOrgJs()); }
@@ -168,6 +171,17 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('dl1', 'dlp_status', { channel: 'web' })]), say('2 web-upload findings, 1 high risk - review them on DLP Detection & Response.')];
     await p.click('[data-dlq="web"]');
     ok(await wait(p, () => /2 web-upload findings, 1 high risk/.test(document.getElementById('chat').textContent) && /read: dlp_status/.test(document.getElementById('chat').textContent)), 'What is uploaded to cloud / AI sites? answered from dlp_status');
+    // Azure: the card (exposure, Defender "not read", recovery and patching, approvals, the last read - counts only, links to the Maintain
+    // tabs) and the three questions answered from the copilot's read-only azure_status tool; a hostile VM name never reaches the card
+    ok(await wait(p, () => !document.getElementById('azc').hidden && /Exposure/.test(document.getElementById('azb').textContent)), 'the Azure card');
+    const azb = (await p.textContent('#azb')).replace(/\s+/g, ' ');
+    ok(/1 VM\(s\) with a management port \(RDP \/ SSH \/ WinRM\) open to the internet · 1 VM\(s\) with a public IP/.test(azb) && /Defender for Cloud: not read/.test(azb) && /1 VM\(s\) without backup \(no ransomware recovery\) · 1 failed · 1 VM\(s\) with critical patches waiting/.test(azb) && /Approvals waiting: 2/.test(azb) && /2 of 4 VM\(s\) running/.test(azb), 'Azure status: ' + azb.slice(0, 300));
+    ok(!(await p.evaluate(() => window.__xss)) && !azb.includes('vm-<img') && (await p.$$('[data-azq]')).length === 3 && await p.$eval('#azb a[href="azure-cloud.html#maintain=ports"]', () => true).catch(() => false), 'no markup, no VM name; three questions; links to the Open ports tab');
+    for (const [k, said] of [['exposed', '1 Azure VM has RDP open to the internet (synthetic).'], ['risk', 'One VM is at high risk: RDP open, no backup (synthetic).'], ['protected', 'No: 1 VM has no backup, 1 waits for critical patches (synthetic).']]) {
+      script = [turn([use('az-' + k, 'azure_status', { focus: k === 'exposed' ? 'exposure' : k === 'risk' ? 'risk' : 'backup' })]), say(said)];
+      await p.click('[data-azq="' + k + '"]');
+      ok(await wait(p, (x) => document.getElementById('chat').textContent.includes(x) && /read: azure_status/.test(document.getElementById('chat').textContent), said), k + ': answered from azure_status');
+    }
     // Email signatures: the card (coverage, rules in sync / drifted / missing, last read-back, approvals - counts only, no markup), links to
     // Email Signatures and M365 & AD Audit, and three one-click questions answered from the copilot's read-only email_signature_status tool
     ok(await wait(p, () => !document.getElementById('sgc').hidden && /coverage/.test(document.getElementById('sgb').textContent)), 'the email signatures card');
@@ -228,6 +242,9 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     // wireless not connected: what to connect, no questions
     WLOFF = await wlan({ configured: false }); await p.goto(url);
     ok(await wait(p, () => !document.getElementById('wlc').hidden && /No H3C wireless controller yet/.test(document.getElementById('wlb').textContent)) && !(await p.$('[data-wlq]')), 'wireless not connected: what to connect'); WLOFF.cleanup(); WLOFF = null;
+    // Azure not connected: one line, Connect Azure, no questions
+    AZV = AZF.azNotConnected(); await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('azc').hidden && /Azure is not connected - Connect Azure/.test(document.getElementById('azb').textContent)) && !(await p.$('[data-azq]')), 'Azure not connected: Connect Azure, no questions');
     // viewer
     WHO = { user: 'vera.syn', role: 'viewer' }; await p.goto(url);
     ok(await wait(p, () => /for analysts and above/.test(document.getElementById('err').textContent)), 'a viewer is refused with the reason (PDPL)');

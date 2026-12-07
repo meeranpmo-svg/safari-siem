@@ -46,6 +46,7 @@ const SYSTEM = `You are the SOC Copilot for ${ZYB_ORG.name}'s Security Operation
 - Detection coverage ("are we covered for ransomware?", "which use cases have no data?", "which rules are noisy?"): call use_cases. Answer with the use cases, whether their log source is receiving, their 30-day outcome and what to connect or tune next.
 - Browsing traffic ("what are people browsing?", "is anything risky let through?", "which applications use the most data?", "any new sites?"): call browsing_traffic. It gives counts only - never who; say that names are on Browsing Traffic for operators, and that a site or volume is an indicator to look at, not proof of wrongdoing. An allowed risky category is a web-filter policy gap on that FortiGate.
 - Data leaving the company (DLP: sensitive data in outbound email, OneDrive / SharePoint sharing, web uploads to personal cloud / webmail / AI sites, USB, printing, files left open at rest): call dlp_status. It has counts only - never who or which file; say that names are on DLP Detection & Response for operators, that a finding is an indicator for a person to review and not proof, and that containment is a proposal a second person approves there. Name a channel that is not reading and what to connect.
+- Azure cloud servers ("are any Azure VMs exposed?", "which Azure VMs are at highest risk?", "are they backed up and patched?"): call azure_status. Management ports (RDP / SSH / WinRM) open to the internet are a top exposure, then Defender for Cloud high-severity findings, VMs without backup (no recovery from ransomware) and critical patches waiting. It gives counts and states; VM names (and the open SIEM alerts on the same host) only to operators. Say "not read" for a section Azure did not let the platform read - never 0. Power changes made outside the platform are not detectable (the Azure read keeps no history): do not claim one. You cannot change anything in Azure and never propose a power change or a plan from here - recommend the Maintain tab on Azure Cloud Servers (azure-cloud.html#maintain=ports, backup, patches, defender); a change there is a four-eyes plan another person approves. Not connected: say so and point to Connect Azure.
 - Email signatures and the Exchange Online transport rules ("has anyone changed our email signature or transport rules outside the platform?", "are all users getting the right signature?", "who is missing details in AD for their signature?"): call email_signature_status. It has counts and times only - never a person, template or rule text. The signatures are Exchange Online TRANSPORT RULES named ZYB-SIG-: a ZYB-SIG- rule that drifted (its content changed outside the platform), one that is missing, an unexpected ZYB-SIG- rule the platform did not deploy, or a recent change to another rule that copies or redirects mail is a SECURITY SIGNAL - attackers add or alter transport rules to redirect, copy or tamper with mail. Correlate with the transport-rule changes the unified audit log shows (the tool gives their count and the latest time; who made them is on the M365 & AD Audit page, m365-ad-audit.html, for operators). Recommend comparing the live rule with the approved version on Email Signatures (email-signatures.html#deploy) and reviewing the change on M365 & AD Audit. You never deploy, approve or revert: a rollback is a four-eyes change a different administrator approves on Email Signatures. Data-quality gaps are fixed in Active Directory (AD Management, four-eyes), never here.
 ${M365BK_ON ? `- Microsoft 365 backup (mailboxes, OneDrive, SharePoint: coverage, RPO, failed runs, ransomware-like change patterns in backup runs, storage running out, restore tests, restores waiting for approval, Veeam Backup for Microsoft 365): call m365_backup_status. It has counts only - never a user, site or file name. A ransomware-pattern flag in a backup run is a security signal: correlate it with endpoint (EDR) and identity alerts on the same day, recommend checking the affected scope on Microsoft 365 Backup (m365-backup.html#anomalies - names there, for operators, audited), and say that the last good backup point before it is pinned against pruning. You never restore or approve: a restore or export is a four-eyes request on that page that a different named administrator approves.
 ` : ''}- The Wi-Fi (H3C wireless controller: APs down, busy radios, co-channel overlap, weak signal, rogue radios, recommended channel / power changes): call wireless_status. It is read only and has counts only - a change is a plan a second person approves on H3C Wireless.
@@ -83,6 +84,8 @@ function createCopilot(deps = {}) {
       input_schema: S({ properties: {} }) },
     ...(M365BK_ON ? [{ name: 'm365_backup_status', description: 'Microsoft 365 Backup (read only, COUNTS ONLY - no user, site or file name, PDPL): per workload (mail, OneDrive, SharePoint) coverage protected by native / Veeam / both / none, the RPO against its target, the last run state, failed scopes; ransomware / anomaly flags with workload, time and severity; storage days until full and immutability; the last restore test; restores waiting for approval; Veeam Backup for Microsoft 365 connected and its failed jobs. Optional workload narrows the answer.',
       input_schema: S({ properties: { workload: { type: 'string', enum: ['mail', 'onedrive', 'sharepoint'] } } }) }] : []),
+    { name: 'azure_status', description: 'Azure cloud servers (read only, from Azure Cloud Servers: counts and states - no tag, owner or person; VM names and the open SIEM alerts on the same host only for operators): VMs by power, risk, backup, critical / security patches, Defender for Cloud findings, management ports open to the internet, public IPs, cost items, VMs not in the asset register, approvals waiting, Reader per subscription, the egress check, the sections not read, the last read. Optional focus: exposure | risk | backup | patches.',
+      input_schema: S({ properties: { focus: { type: 'string', enum: ['exposure', 'risk', 'backup', 'patches'] } } }) },
     { name: 'wireless_status', description: 'The Wi-Fi from the H3C wireless controller (read only, counts - no client identities): APs up / total, clients, the busiest radio, co-channel conflicts, weak-signal share, rogue radios, findings with what to do and the recommended changes, whether wireless changes are switched on.', input_schema: S({ properties: {} }) },
     { name: 'dynamics_status', description: 'Microsoft Dynamics 365 as seen from this site (read only, Synthetic Monitoring checks of the Dynamics front door and the Microsoft sign-in): up / down, availability 24 h / 7 d, the network round trip and the service wait now against their own normal (last 2 hours vs 7 days), and whether a slowdown is the network or the provider.', input_schema: S({ properties: {} }) },
     { name: 'intel_sightings', description: 'Indicators from threat lists seen in alerts in the last 30 days.', input_schema: S({ properties: {} }) },
@@ -104,7 +107,7 @@ function createCopilot(deps = {}) {
   const allAlerts = () => (typeof alerts.all === 'function' ? alerts.all() : state.collection('alerts').all());
   const slim = (a) => ({ id: a.id, rule_id: a.rule_id, rule_name: a.rule_name, severity: a.severity, status: a.status, assignee: a.assignee, case_id: a.case_id, ts_first: a.ts_first && new Date(a.ts_first).toISOString(),
     ts_last: a.ts_last && new Date(a.ts_last).toISOString(), count: a.count, host: a.host, group: a.group, fields: a.fields, summary: a.summary, mitre: a.mitre, notes: (a.notes || []).slice(-6), history: (a.history || []).slice(-6) });
-  async function run(name, i) {
+  async function run(name, i, ctx) {
     if (name === 'soc_overview') { if (!deps.analyst) return { note: 'the overview is not available' }; const o = deps.analyst.overview(); return { open: o.open, mtta_min: o.mtta_min, mttr_min: o.mttr_min, act_now: o.act_now, top_rules: o.top_rules, top_entities: o.top_entities, xdr: o.xdr, ueba: o.ueba, noisy_rules: o.noisy_rules }; }
     if (name === 'alert_queue') { if (!deps.analyst) return { note: 'the queue is not available' }; const q = deps.analyst.queue({ q: i.q, label: i.label, limit: i.limit || 15 }); return { total: q.total, bands: q.bands, items: q.items.map((x) => ({ id: x.id, rule_name: x.rule_name, severity: x.severity, priority: x.priority, label: x.label, entities: x.entities, summary: String(x.summary || '').slice(0, 200), triage: x.triage, incident: x.incident && x.incident.id })) }; }
     if (name === 'get_alert') {
@@ -225,6 +228,7 @@ function createCopilot(deps = {}) {
         approvals_waiting: n(v.approvals_waiting), veeam: v.veeam ? { set: !!v.veeam.set, connected: !!v.veeam.connected, failed_jobs: n(v.veeam.failures) } : null,
         note: 'Counts only - user, site and file names are on Microsoft 365 Backup (m365-backup.html) for operators, every named read audited. A restore or export is a four-eyes request there; nothing is restored from the SOC.' };
     }
+    if (name === 'azure_status') return azureStatus(i, ctx);
     if (name === 'wireless_status') { if (!deps.h3cWlan || !deps.h3cWlan.forAI) return { note: 'H3C Wireless is not on this SIEM' }; return deps.h3cWlan.forAI(); }
     if (name === 'dynamics_status') {
       const SY = deps.syntheticInstance; if (!SY || !SY.view) return { note: 'Synthetic Monitoring is not running on this SIEM' };
@@ -295,7 +299,7 @@ function createCopilot(deps = {}) {
     const err = check(def.input_schema, block.input);
     if (err) { steps.push({ tool: block.name, ok: false, error: err }); return { type: 'tool_result', tool_use_id: block.id, content: 'invalid input: ' + err, is_error: true }; }
     try {
-      const out = def.propose ? propose(def.propose, block.input, ctx) : await run(block.name, block.input);
+      const out = def.propose ? propose(def.propose, block.input, ctx) : await run(block.name, block.input, ctx);
       let text = JSON.stringify(out); if (text.length > MAX_RESULT) text = text.slice(0, MAX_RESULT) + ' …[truncated]';
       const f = G.injectionSignals(text); if (f.length) flags.push(...f);
       steps.push({ tool: block.name, ok: true, ms: Date.now() - t0, proposal: def.propose ? out.recorded : undefined, injection_signals: f.length ? f : undefined });
@@ -304,6 +308,36 @@ function createCopilot(deps = {}) {
       steps.push({ tool: block.name, ok: false, ms: Date.now() - t0, error: String(e.message || e).slice(0, 200) });
       return { type: 'tool_result', tool_use_id: block.id, content: G.untrusted('tool-error:' + block.name, 'error: ' + String(e.message || e).slice(0, 300)), is_error: true };
     }
+  }
+
+  // ---- Azure (IT Asset Management's GET /api/itam/azure-cloud/summary, read with the platform's server-to-server client - the same one the
+  // other ITAM reads use). A FIXED projection: numbers, states from fixed lists and ISO times; VM names only for operators, each with the
+  // count of open SIEM alerts on the same host. Read only: nothing here proposes or changes anything in Azure.
+  async function azureStatus(i, ctx) {
+    let get = deps.azureSummary;
+    if (!get && deps.config && deps.config.onboard && deps.config.onboard.discovery && deps.config.onboard.discovery.secret_file) { const dcl = require('../onboard/discovery-client').createDiscoveryClient({ config: deps.config, log: L }); get = () => dcl.azureSummary(); }
+    if (!get) return { connected: false, note: 'IT Asset Management is not linked to this SIEM (onboard.discovery) - Azure cannot be read from here; open azure-cloud.html' };
+    let v; try { v = await get(); } catch (e) { return { connected: false, note: e.status === 404 ? 'Azure Cloud Servers is not installed on IT Asset Management yet (run the platform update)' : 'Azure Cloud Servers did not answer (' + String(e.message || e).slice(0, 80) + ')' }; }
+    if (!v || !v.connected) return { connected: false, note: 'Azure is not connected - Connect Azure (azure-cloud.html?connect=1, or Integration Hub → Microsoft Azure)' };
+    const n = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null), at = (x) => (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(String(x || '')) ? x : null), one = (x, L0) => (L0.includes(x) ? x : null);
+    const pick = (o, keys) => (o && typeof o === 'object' ? Object.fromEntries(keys.map((k) => [k, n(o[k])])) : null);   // null = not read, never 0
+    const SECT = ['subs', 'vms', 'nics', 'pips', 'disks', 'nsg', 'backup', 'patches', 'advisor', 'score', 'defender'], CODES = ['open', 'timeout', 'refused', 'dns', 'unreachable', 'tls', 'reset', 'error'];
+    const op = (RANK[ctx && ctx.role] || 0) >= (RANK.operator || 2), N = v.network || {};
+    const out = { connected: true, read: !!v.read, at: at(v.at), focus: one(i && i.focus, ['exposure', 'risk', 'backup', 'patches']) || 'all',
+      vms: pick(v.vms, ['total', 'running', 'stopped', 'deallocated']), risk: pick(v.risk, ['high', 'medium', 'low']), backup: pick(v.backup, ['protected', 'old', 'none', 'failed']),
+      patches: pick(v.patches, ['critical', 'security', 'current', 'not_assessed']), defender: pick(v.defender, ['vms_unhealthy', 'findings', 'high']), ports: pick(v.ports, ['vms', 'internet']),
+      public_ip_vms: n(N.public_ip_vms), cost: pick(v.cost, ['orphan_disks', 'orphan_ips', 'stopped_billed', 'rightsize']), not_in_register: n(v.not_in_register),
+      approvals_waiting: pick(v.approvals_waiting, ['plans', 'power']), subscriptions: pick(v.subscriptions, ['total', 'reader_missing']),
+      sections_not_read: (v.errors || []).map((e) => one(e && e.section, SECT)).filter(Boolean),
+      egress: N.egress && Array.isArray(N.egress.hosts) ? { at: at(N.egress.at), hosts: N.egress.hosts.map((h) => ({ host: one(h.host, ['login.microsoftonline.com', 'management.azure.com']), code: one(h.code, CODES) })).filter((h) => h.host) } : null,
+      power_changes_outside_platform: 'not detectable - the Azure read keeps no history',
+      maintain: { ports: 'azure-cloud.html#maintain=ports', backup: 'azure-cloud.html#maintain=backup', patches: 'azure-cloud.html#maintain=patches', defender: 'azure-cloud.html#maintain=defender' } };
+    // the exposed VMs: the port and whether it faces the internet for everyone; the VM name and the SIEM alerts on that host for operators
+    const all = op ? allAlerts() : [];
+    out.open_ports = Array.isArray(N.open_ports) ? N.open_ports.slice(0, 30).map((o) => { const r = { port: n(o.port), label: one(o.label, ['SSH', 'RDP', 'WinRM', 'SMB', 'SQL Server', 'MySQL']), internet: o.internet === true };
+      if (op) { const h = String(o.vm || '').slice(0, 64); r.vm = h; r.siem_open_alerts = all.filter((a) => a.status !== 'closed' && String(a.host || '').toLowerCase().split('.')[0] === h.toLowerCase()).length; } return r; }) : null;
+    out.note = 'Read only, from Azure Cloud Servers. ' + (op ? '' : 'VM names are shown to operators. ') + 'Changes are four-eyes plans on Azure Cloud Servers (Maintain) - never proposed from the SOC copilot.';
+    return out;
   }
 
   async function ask(b, who) {
