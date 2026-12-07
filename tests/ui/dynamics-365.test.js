@@ -59,6 +59,8 @@ function engine({ empty } = {}) {
   return { api, S, setScript: (s) => { script = s; }, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
+// Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
+const AZF = require('./fixtures/azure-summary'); let AZV = null;
 (async () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dyn365-ui-')), ORGJS = path.join(scratch, 'zyb-org.js');
   execFileSync(process.execPath, [path.join(ROOT, 'tools/brand/apply-brand.js'), '--all-modules', '--ui-out', ORGJS], { stdio: 'ignore' });
@@ -67,6 +69,7 @@ function engine({ empty } = {}) {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/itam/m365-renewals') { renewalsCalls++; return json(200, { named: WHO.role !== 'viewer', kpis: { currency: 'SAR' }, rows: [{ part: 'DYN365_FINANCE', name: 'Dynamics 365 Finance', seats: 20, assigned: 18, date: '2027-03-01', days: 88, status: 'Enabled', price: WHO.role !== 'viewer' ? 700 : undefined }, { part: 'SPE_E3', name: 'Microsoft 365 E3', seats: 300, date: '2027-01-01', days: 29, status: 'Enabled' }] }); }
+    if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
     if (u.pathname.startsWith('/api/soc/')) { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => { const r = await E.api.call(req.method, u.pathname + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined }); json(r.status, r.body); }); return; }
     if (u.pathname.startsWith('/api/')) return json(404, { error: 'not in this test' });
     if (u.pathname === '/dashboards/vendor/zyb-org.js') { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(fs.readFileSync(ORGJS)); }
@@ -148,6 +151,26 @@ function engine({ empty } = {}) {
     ok(await p.evaluate(() => ['c-rt', 'c-h', 'c-lic', 'c-si', 'c-net'].every((i) => { const c = document.getElementById(i); return c && !(window.Chart && window.Chart.getChart(c) && window.Chart.getChart(c).data.datasets.some((d) => d.data.some((x) => x))); })), 'empty charts draw no figures');
     ok(!/Badr|Amal/.test(await p.textContent('main')), 'no sample data when nothing is connected');
     await p.close();
+    // ---- Azure: no summary → no card; not connected → one quiet line; read → the verdict and VM count, the egress (shared sign-in host), the
+    // integration VMs by tag (a hostile VM name as text); the shared sign-in path note ONLY when the Azure egress to login.microsoftonline.com
+    // failed and the Dynamics sign-in check is down within the same hour; no tag → "not linked"; the Dynamics verdict unchanged
+    p = await open(); await p.waitForTimeout(2000); const V0 = await p.textContent('#verdict'); ok(await p.$eval('#azd', (x) => x.hidden), 'no Azure summary: no card'); await p.close();
+    AZV = AZF.azNotConnected(); p = await open(); ok(await wait(p, () => !document.getElementById('azd').hidden && /Azure not connected yet - Connect Azure/.test(document.getElementById('azdb').textContent)), 'Azure not connected: one quiet line'); await p.close();
+    const DYNV = (o) => AZF.azView(Object.assign({ dynamics: { tag: 'role=dynamics', vms: [{ name: AZF.HOST_VM, power: 'running', risk_band: 'high', backup_state: 'none' }], note: '' } }, o || {}));
+    AZV = DYNV(); p = await open(); ok(await wait(p, () => /Integration VMs/.test(document.getElementById('azdb').textContent)), 'the Azure card');
+    { const t = (await p.textContent('#azdb')).replace(/\s+/g, ' ');
+      ok(/at risk/.test(t) && /4 Azure VM\(s\)/.test(t) && /login\.microsoftonline\.com ok · management\.azure\.com TLS inspected - login\.microsoftonline\.com is also the Dynamics sign-in/.test(t), 'the verdict, the VM count, the egress: ' + t.slice(0, 260));
+      ok((await p.$$('#azdb [data-azdvm]')).length === 1 && t.includes(AZF.HOST_VM) && /running\s+high\s+none/.test(await p.$eval('#azdb', (x) => x.innerText)) && /tag role=dynamics/.test(t) && !(await p.evaluate(() => window.__xss)), 'the integration VMs by tag; a hostile name as text');
+      ok(!(await p.$('#azdb [data-azshared]')), 'no shared-path note: the Azure sign-in egress is fine');
+      await p.waitForTimeout(2000); ok((await p.textContent('#verdict')) === V0, 'the Dynamics verdict is unchanged by the Azure card'); }
+    await p.close();
+    const FAILEG = (atMs) => ({ network: Object.assign({}, AZF.azView().network, { egress: { state: 'fail', at: new Date(atMs).toISOString(), hosts: [{ host: 'login.microsoftonline.com', state: 'fail', code: 'timeout' }, { host: 'management.azure.com', state: 'pass', code: 'open' }] } }) });
+    SIGNIN.status = 'down'; SIGNIN.last = { at: NOW - 5 * 60000, ok: false, error: 'timed out (synthetic)' }; E.done(); E = engine();
+    AZV = DYNV(FAILEG(NOW - 10 * 60000)); p = await open(); ok(await wait(p, () => !!document.querySelector('#azdb [data-azshared]')) && /A shared Microsoft sign-in path problem is likely/.test(await p.textContent('#azdb')), 'both failed within the hour: the shared sign-in path note'); await p.close();
+    AZV = DYNV(FAILEG(NOW - 5 * 3600000)); p = await open(); await wait(p, () => /Integration VMs/.test(document.getElementById('azdb').textContent)); ok(!(await p.$('#azdb [data-azshared]')), 'five hours apart: no claim'); await p.close();
+    SIGNIN.status = 'up'; SIGNIN.last = { at: NOW - 60000, ok: true }; E.done(); E = engine();
+    AZV = AZF.azView({ dynamics: { tag: null, vms: null, note: 'not linked - tag the integration VMs, e.g. role=dynamics, and set that tag on Azure Cloud Servers' } }); p = await open();
+    ok(await wait(p, () => /not linked - tag the integration VMs, e.g\. role=dynamics/.test(document.getElementById('azdb').textContent)), 'no tag: not linked'); await p.close(); AZV = null;
     // ---- registry, installer, module, helper link
     global.window = {}; delete require.cache[require.resolve(path.join(DASH, 'vendor/zyb-nav.js'))]; require(path.join(DASH, 'vendor/zyb-nav.js'));
     const app = global.window.ZYB_NAV.find((a) => a.id === 'app'), e = app && app.pages.find((x) => x.h === 'dynamics-365.html');

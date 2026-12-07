@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dynamics 365</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dynamics 365</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Dynamics 365 - one place to manage and monitor Microsoft Dynamics 365, over GET /api/soc/dynamics/overview (engine/netops/dynamics-365.js),
      composed from what the platform already measures: the synthetic checks of the front door and the Microsoft sign-in, the Dynamics
@@ -25,6 +25,7 @@ textarea{width:100%;box-sizing:border-box;min-height:180px;font:12px/1.45 ui-mon
 <div id="main" hidden>
  <section class="card" id="vc"><h2>Status at a glance <span class="c">one verdict from the synthetic checks, the telemetry and Microsoft service health</span></h2><div class="vd" id="vd"></div>
   <div class="links"><a href="dynamics-performance.html">Dynamics 365 Performance →</a><a href="dynamics-diagnosis.html">Dynamics 365 Diagnosis →</a><a href="synthetic.html">Synthetic Monitoring →</a><a href="connections.html">Integration Hub →</a></div></section>
+ <section class="card" id="azd" hidden><h2>☁️ Azure <span class="c">the same Microsoft endpoints - the sign-in path, the integration VMs, the Azure health; counts and Azure resource names only</span></h2><div id="azdb" class="sm"></div></section>
  <div class="k" id="kp"></div>
  <section class="card"><h2>Sources <span class="c">how fresh each measurement is, and what to connect when it is not</span></h2><div class="tw" id="src"></div></section>
  <div class="g2">
@@ -191,7 +192,27 @@ textarea{width:100%;box-sizing:border-box;min-height:180px;font:12px/1.45 ui-mon
     var Q = [['Is Dynamics 365 healthy right now, and if not, where does the problem sit?', 'Is it healthy?'], ['Draft the incident for the Dynamics partner with the evidence on this page.', 'Draft the partner incident'], ['How many Dynamics licences are wasted, and what should we do about them?', 'Licence waste'], ['Is anything unusual in the Dynamics sign-ins?', 'Sign-ins']];
     $('aiq').innerHTML = Q.map(function (q, i) { return '<button type="button" class="btn ai sm" data-aiq="' + i + '" data-q="' + esc(q[0]) + '">' + esc(q[1]) + '</button>'; }).join('');
   }
-  function draw() { drawTop(); drawStatus(); drawPerf(); drawDiag(); drawLic(); drawSign(); drawNet(); drawActs(); drawAI(); }
+  // Azure (zyb-azure.js, does not change this page's verdict): the platform server's egress to the Azure endpoints (login.microsoftonline.com
+  // is the same host the Dynamics sign-in check uses); "a shared Microsoft sign-in path problem is likely" ONLY when the Azure egress to
+  // login.microsoftonline.com failed AND the Dynamics sign-in check is down, both with times within the same hour; the Dynamics
+  // integration VMs (one tag the administrator sets on Azure Cloud Servers, e.g. role=dynamics) with power, risk and backup; the verdict.
+  var AZ = null, AZWIN = 3600000;
+  function loadAzD() { if (!window.zybAzure) return; window.zybAzure.load().then(function (v) { AZ = v; drawAzD(); }); }
+  function drawAzD() {
+    var v = AZ, u = v ? window.zybAzure.summary(v) : null, el = $('azdb'); if (!u) { $('azd').hidden = true; return; } $('azd').hidden = false;
+    var pg = function (h) { return typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; }, A = pg('azure-cloud.html');
+    if (!u.connected) { el.innerHTML = '<span class="mut">Azure not connected yet - <a href="' + esc(u.page) + '">Connect Azure</a></span>'; return; }
+    var E = (v.network || {}).egress, lg = E ? E.hosts.filter(function (h) { return h.host === 'login.microsoftonline.com'; })[0] : null, st = V && V.status, si = st && st.state === 'ok' ? st.signin : null;
+    var shared = !!(lg && lg.state !== 'pass' && E.at && si && si.status === 'down' && si.last_at && Math.abs(Date.parse(E.at) - Number(new Date(si.last_at))) <= AZWIN);
+    var Dy = v.dynamics || {}, Vd = window.zybAzure.verdict(u), rows = Dy.vms;
+    el.innerHTML = (Vd ? '<p><span class="pill ' + esc(Vd.tone) + '">' + esc(Vd.state) + '</span> ' + esc((Vd.reasons.slice(0, 2).join('; ') || 'nothing needs attention') + ' · ' + u.kpis.vms.total + ' Azure VM(s)') + '</p>' : '<p class="mut">' + esc(u.note) + '</p>')
+      + '<p data-azeg="1"><b>Egress from the platform server</b> to the Azure endpoints: ' + (E ? esc(E.hosts.map(function (h) { return h.host + ' ' + (h.state === 'pass' ? 'ok' : h.code === 'tls' ? 'TLS inspected' : h.code); }).join(' · ')) : '<span class="mut">not checked yet</span>') + ' - login.microsoftonline.com is also the Dynamics sign-in.</p>'
+      + (shared ? '<div class="note" data-azshared="1"><b>A shared Microsoft sign-in path problem is likely:</b> the Azure egress to login.microsoftonline.com failed and the Dynamics sign-in check is down within the same hour - check the platform server\'s path to Microsoft (DNS, the FortiGate policy, TLS inspection) before raising it with Microsoft.</div>' : '')
+      + '<p><b>Integration VMs</b> (data gateway / middleware)' + (Dy.tag ? ' - tag <code>' + esc(Dy.tag) + '</code>: ' : ': ') + (!Dy.tag ? '<span class="mut">' + esc(Dy.note || 'not linked - tag the integration VMs, e.g. role=dynamics') + '</span>' : !rows || !rows.length ? '<span class="mut">no VM carries that tag</span>'
+        : '</p><table><thead><tr><th>VM</th><th>Power</th><th>Risk</th><th>Backup</th></tr></thead><tbody>' + rows.map(function (r) { return '<tr data-azdvm="1"><td>' + esc(r.name) + '</td><td>' + esc(r.power) + '</td><td>' + esc(r.risk_band) + '</td><td>' + esc(r.backup_state) + '</td></tr>'; }).join('') + '</tbody></table><p>')
+      + '</p><p><a href="' + esc(A) + '">Azure Cloud Servers →</a></p>';
+  }
+  function draw() { drawAzD(); drawTop(); drawStatus(); drawPerf(); drawDiag(); drawLic(); drawSign(); drawNet(); drawActs(); drawAI(); }
   function ask(q) { if (!q) return; $('aia').innerHTML = '<div class="ans mut">Reading the figures…</div>';
     req('POST', '/api/soc/dynamics/ask', { question: q }).then(function (r) { $('aia').innerHTML = '<div class="ans">' + esc(r.answer || '(no answer)') + '</div><div class="sm mut">read: ' + esc((r.steps || []).filter(function (s) { return s.ok; }).map(function (s) { return s.tool; }).join(', ') || 'nothing') + '</div>'; },
       function (e) { $('aia').innerHTML = '<div class="ans">' + esc(e.message) + '</div>'; }); }
@@ -200,6 +221,7 @@ textarea{width:100%;box-sizing:border-box;min-height:180px;font:12px/1.45 ui-mon
     $('err').innerHTML = '';
     var p = req('GET', '/api/soc/dynamics/overview' + (refresh ? '?refresh=1' : ''));
     var r = REN === null ? req('GET', '/api/itam/m365-renewals').then(function (j) { REN = j; }, function () { REN = false; /* IT Asset Management not reachable: Graph's dates are shown */ }) : Promise.resolve();
+    loadAzD();
     return Promise.all([p, r, loadInc()]).then(function (a) { V = a[0]; $('main').hidden = false; draw(); },
       function (e) { $('main').hidden = true; $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.message) + '</div></div>'; });
   }
