@@ -38,12 +38,15 @@ const D = {
     teams: [{ team: 'dba', name: 'Database team (DBA)', open: 2, overdue: 2, n: 6, on_time: 5, rate: 0.75 }, { team: 'network', name: 'Network team', open: 1, overdue: 1, n: 2, on_time: 1, rate: 0.5 }, { team: 'apps', name: 'Applications', open: 0, overdue: 0, n: 0, on_time: 0, rate: 0.5 }], items: [] },
     priorities: [{ kind: 'Request approval', ref: 'REQ-2026-0011', text: 'New server for the <b>claims</b> portal - from Administration', page: 'workflow-automation.html#req=REQ-2026-0011', why: [['a business request waiting for your approval', 45]] }] },
 };
+// Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
+const AZF = require('./fixtures/azure-summary'); let AZV = null;
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname.startsWith('/api/')) {
       if (MODE === 'none') return json(404, { error: 'not found' });
+      if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
       if (u.pathname === '/api/soc/netops/dynamics/perf') return DPM ? DPS[DPM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
       let b = D[u.pathname]; if (!b) return json(404, { error: 'not in this test' });
       if (WHO.role === 'viewer' && u.pathname === '/api/itam/support-contracts') b = Object.assign({}, b, { summary: Object.assign({}, b.summary, { renewal_cost_90d: undefined }), contracts: b.contracts.map((c) => Object.assign({}, c, { cost: undefined })) });
@@ -100,6 +103,20 @@ const D = {
     ok(!/nora\.syn|omar\.syn|sara\.syn/.test(dt2) && !(await page.evaluate(() => window.__xss)), 'no person, no markup');
     await page.click('#dp [data-go="dynamics-performance.html"]'); await page.waitForURL(/dynamics-performance\.html/); ok(true, 'a tile opens Dynamics 365 Performance');
     DPM = 'forms'; await open(); await page.waitForFunction(() => /Who acts/.test(document.getElementById('dp').textContent)); ok(/One form is slow for everyone/.test(await T('#dp')) && /the Dynamics partner/.test(await T('#dp')), 'one form: the Dynamics partner acts'); DPM = null;
+    // Azure cloud: not installed said; not connected - one line with Connect Azure; read - the verdict and reasons, the five sections, the
+    // tiles opening their Maintain tab, "not read" for a section not read, a hostile subscription name as text
+    ok(/Azure Cloud Servers is not installed on the server/.test(await T('#azd')), 'Azure: not installed, said');
+    AZV = AZF.azNotConnected(); await open(); await page.waitForFunction(() => /Azure not connected yet/.test(document.getElementById('azd').textContent));
+    ok(/Azure not connected yet - Connect Azure/.test(await T('#azd')) && (await page.getAttribute('#azd a', 'href')) === 'azure-cloud.html?connect=1', 'Azure not connected: one line, Connect Azure');
+    AZV = AZF.azView(); await open(); await page.waitForFunction(() => /Governance/.test(document.getElementById('azd').textContent)); const az = (await T('#azd')).replace(/\s+/g, ' ');
+    ok(/at risk/.test(await T('#azv')) && /1 server reachable from the internet on remote-access ports/.test(az), 'the verdict and its reasons');
+    ok(/Operations VMS RUNNING 2 \/ 4/i.test(az) && /SUBSCRIPTIONS MONITORED 1 \/ 2 1 without Reader/i.test(az) && /RISK 1 high 1 medium · 2 low/i.test(az), 'operations: running, Reader coverage, risk: ' + az.slice(0, 400));
+    ok(/BACKUP COVERAGE 50% 1 failed · 0 old/i.test(az) && /CRITICAL-PATCH COVERAGE 75%/i.test(az) && /DEFENDER HIGH FINDINGS not read/i.test(az), 'resilience, Defender not read (never 0)');
+    ok(/MANAGEMENT PORTS OPEN TO THE INTERNET 1/i.test(az) && await page.$eval('#azd [data-go="azure-cloud.html#maintain=ports"]', (t) => /bad/.test(t.className)), 'exposure: red when any');
+    ok(/UNUSED DISKS \/ IPS 2 \/ 1/i.test(az) && /STOPPED BUT BILLED 1/i.test(az) && /Advisor: 120 USD a month/i.test(az) && /PLANS WAITING FOR APPROVAL 1/i.test(az) && /PLANS DONE THIS MONTH 2 1 verified/i.test(az) && /VMS NOT IN THE ASSET REGISTER 2/i.test(az) && /No trend yet/.test(az), 'cost, governance, no invented trend');
+    ok(az.includes(AZF.HOST_SUB + ': 4 VM(s), 2 running, 1 high risk') && !(await page.evaluate(() => window.__xss)) && !(await page.$('#azd script')), 'a hostile subscription name stays text');
+    await page.click('#azd [data-go="azure-cloud.html#maintain=backup"]'); await page.waitForURL(/azure-cloud\.html#maintain=backup/); ok(true, 'a tile opens its Maintain tab');
+    AZV = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log(bad ? 'FAILED ' + bad + '/' + n + ' checks' : 'OK ' + n + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

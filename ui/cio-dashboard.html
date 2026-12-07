@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GM IT Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-leader.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GM IT Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-leader.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0B0C10;--panel:#13151B;--raise:#1A1D25;--border:#2E3440;--edge:#252933;--text:#ECEEF2;--title:#fff;--mute:#8C93A1;--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--info:#79b8ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -43,6 +43,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
   <div class="card"><h2>🧭 Security posture &amp; compliance <span class="c"><button type="button" class="sm" data-go="ai-ciso.html">Open →</button></span></h2><div id="pos"><div class="empty">Loading…</div></div></div>
   <div class="card" id="appsc"><h2>🧩 Business services <span class="c"><button type="button" class="sm" data-go="apm.html">Open →</button></span></h2><div id="apps"><div class="empty">Loading…</div></div></div>
   <div class="card" id="dpc"><h2>📈 Dynamics 365 (ERP) experience <span class="c"><button type="button" class="sm" data-go="dynamics-performance.html">Open →</button></span></h2><div id="dp"><div class="empty">Loading…</div></div></div>
+  <div class="card" id="azcc"><h2>☁️ Azure cloud <span class="c"><button type="button" class="sm" data-go="azure-cloud.html" id="azgo">Open →</button></span></h2><div id="azd"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>✋ Waiting for a decision <span class="c"><button type="button" class="sm" data-go="ai-ciso.html">Open →</button></span></h2><div id="dec"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>🔁 Business requests to IT <span class="c"><button type="button" class="sm" data-go="workflow-automation.html">Open →</button></span></h2><div id="wf"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>📑 Renewals &amp; licences <span class="c"><button type="button" class="sm" data-go="support-contracts.html">Open →</button></span></h2><div id="ren"><div class="empty">Loading…</div></div></div>
@@ -103,6 +104,30 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
     var E=P.ai&&P.ai.by_engineer||[];h+=E.length?'<div class="cv s"><canvas id="estai"></canvas></div>':'';
     $('est').innerHTML=h;
     if(E.length&&CH)CH.bars($('estai'),E.map(function(e){return e.engineer.replace(/^AI /,'');}),[{label:'High / critical',data:E.map(function(e){return e.high;}),color:'crit'},{label:'Other open',data:E.map(function(e){return e.open-e.high;}),color:'purple'}],{stacked:true,horizontal:true});}
+  // Azure cloud for the GM IT (GET /api/itam/azure-cloud/summary through zybAzure - counts only): the verdict with its reasons, operations
+  // (running / total, per subscription, risk, Reader coverage), resilience (backup and critical-patch coverage, failed / old backups,
+  // Defender high findings), exposure (management ports open to the internet - red when any), cost optimisation (counts; money only as
+  // Azure Advisor reports it), governance (plans waiting, done this month, VMs not in the asset register). No trend: the Azure read keeps no
+  // history. A section not read says "not read", never 0. Each tile opens its Maintain tab on Azure Cloud Servers.
+  function drawAz(r){var v=okj(r),Z=window.zybAzure,S=v&&Z?Z.summary(v):null,pg=function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;},A=pg('azure-cloud.html'),tab=function(t){return A+'#maintain='+t;};
+    $('azgo').setAttribute('data-go',A);
+    if(!S){$('azd').innerHTML=na(why(r,'Azure Cloud Servers')||'Azure Cloud Servers did not answer');return;}
+    if(!S.connected){$('azd').innerHTML='<div class="na">Azure not connected yet - <a href="'+esc(pg('azure-cloud.html'))+'?connect=1">Connect Azure</a></div>';return;}
+    if(!S.read){$('azd').innerHTML=na('Not measured yet - '+S.note);return;}
+    var K=S.kpis,Vd=Z.verdict(S),R=Vd.rates,n=Z.n,C=K.cost||{},SB=v.subscriptions||{},PL=v.plans||{},c=Vd.tone,pct=function(x){return x==null?'not read':x+'%';},rc=function(x){return x==null?'':x>=95?'ok':x>=80?'warn':'bad';};
+    var sec=function(t,h){return '<div class="sm" style="margin:8px 0 4px"><b>'+esc(t)+'</b></div><div class="k">'+h+'</div>';};
+    $('azd').innerHTML='<p id="azv"><span class="pill '+esc(c)+'">'+esc(Vd.state)+'</span> '+esc(Vd.reasons.length?Vd.reasons.join('; ')+'.':'Nothing needs attention.')+'</p>'
+      +sec('Operations',tile('VMs running',K.vms.running+' / '+K.vms.total,K.vms.stopped+' stopped · '+K.vms.deallocated+' deallocated','',A)+tile('Risk',K.risk.high+' high',K.risk.medium+' medium · '+K.risk.low+' low',K.risk.high?'bad':K.risk.medium?'warn':'ok',A)
+        +tile('Subscriptions monitored',(SB.reader_ok||0)+' / '+(SB.total||0),SB.reader_missing?SB.reader_missing+' without Reader':'Reader on every one',SB.reader_missing?'warn':'ok',tab('connection')))
+      +((SB.by_subscription||[]).length?'<p class="sm" id="azsubs">'+SB.by_subscription.map(function(x){return esc(x.name+': '+x.vms+' VM(s), '+x.running+' running'+(x.high?', '+x.high+' high risk':''));}).join(' · ')+'</p>':'')
+      +sec('Resilience',tile('Backup coverage',pct(R.backup),K.backup?K.backup.failed+' failed · '+K.backup.old+' old':'Azure Backup not read',rc(R.backup),tab('backup'))+tile('Critical-patch coverage',pct(R.patched),K.patches?K.patches.critical+' VM(s) waiting':'Update Manager not read',rc(R.patched),tab('patches'))
+        +tile('Defender high findings',n(K.defender&&K.defender.high),'Defender for Cloud',K.defender?(K.defender.high?'bad':'ok'):'',tab('defender')))
+      +sec('Exposure',tile('Management ports open to the internet',n(K.ports&&K.ports.internet),'RDP / SSH / WinRM on a public IP',K.ports?(K.ports.internet?'bad':'ok'):'',tab('ports')))
+      +sec('Cost optimisation',tile('Unused disks / IPs',n(C.orphan_disks)+' / '+n(C.orphan_ips),'attached to nothing',(C.orphan_disks||C.orphan_ips)?'warn':'ok',tab('cost'))+tile('Stopped but billed',C.stopped_billed,'deallocate (four-eyes)',C.stopped_billed?'warn':'ok',tab('cost'))
+        +tile('Advisor right-size',n(C.rightsize),C.advisor_savings?'Advisor: '+C.advisor_savings+' '+(C.currency||'')+' a month':'Azure Advisor',C.rightsize?'warn':'ok',tab('cost')))
+      +sec('Governance',tile('Plans waiting for approval',PL.waiting!=null?PL.waiting:K.waiting,'four-eyes',(PL.waiting||K.waiting)?'warn':'ok',tab('power'))+tile('Plans done this month',PL.done_month||0,(PL.verified_month||0)+' verified by a read','',A)
+        +tile('VMs not in the asset register',K.not_in_register,'register them',K.not_in_register?'warn':'ok',tab('register')))
+      +'<p class="sm mut">No trend yet - the Azure read keeps no history. Read '+esc(String(S.at||'').replace('T',' ').slice(0,16))+' UTC.</p>';}
   // Dynamics 365 (ERP) experience (GET /api/soc/netops/dynamics/perf through zybDynPerf.summary - counts only): the speed staff
   // feel today against its own normal, where a slowdown sits, who acts on it, the heavy batch jobs in business hours
   var OWN={everything:'IT network team with Microsoft',form:'the Dynamics partner',user:'IT support (that person\'s PC / connection)'};
@@ -173,11 +198,12 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
     var lb=C&&C.last_brief;$('brief').innerHTML=!C?na(why(R.ciso,'the AI CISO overview')):lb?'<p><b>'+esc(lb.headline)+'</b></p><p class="note">'+esc(dt(lb.at)+' · '+(lb.kind==='rules'?'rule-based brief (no AI configured or AI unavailable)':'written by the AI from the platform records, every claim cited'))+'</p>':na('No board brief yet - write one on AI CISO (also written every working morning).');
     try{drawWf(R.wf);}catch(e){$('wf').innerHTML=na('Workflow Automation could not be drawn: '+(e&&e.message||e));}
     drawDp(R.dperf);
+    try{drawAz(R.azure);}catch(e){$('azd').innerHTML=na('Azure could not be drawn: '+(e&&e.message||e));}
     $('up').textContent='updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
   }
   var busy=false;
   function load(){if(busy)return;busy=true;
-    var Q={budget:'/api/itam/budget',ciso:'/api/itam/ciso/overview',contracts:'/api/itam/support-contracts',licences:'/api/itam/licences',apmStatus:'/api/soc/integrations/apm/status',apmMon:'/api/soc/integrations/apm/monitors',wf:'/api/itam/workflow/attention',wall:'/api/itam/ops-wall',dperf:'/api/soc/netops/dynamics/perf'},K=Object.keys(Q);
+    var Q={budget:'/api/itam/budget',ciso:'/api/itam/ciso/overview',contracts:'/api/itam/support-contracts',licences:'/api/itam/licences',apmStatus:'/api/soc/integrations/apm/status',apmMon:'/api/soc/integrations/apm/monitors',wf:'/api/itam/workflow/attention',wall:'/api/itam/ops-wall',dperf:'/api/soc/netops/dynamics/perf',azure:'/api/itam/azure-cloud/summary'},K=Object.keys(Q);
     Promise.all(K.map(function(k){return get(Q[k]);})).then(function(rs){busy=false;var R={};K.forEach(function(k,i){R[k]=rs[i];});
       try{draw(R);}catch(e){$('kk').innerHTML=na('The page could not be drawn: '+(e&&e.message||e));}});}
   document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-go]');if(b)location.href=b.getAttribute('data-go');});
