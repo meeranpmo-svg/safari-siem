@@ -105,3 +105,31 @@ test('FortiGate HA: the SENTRA-FHA rules are their own source family (FortiGate 
   assert.ok(H.every((u) => u.tactic === 'impact'));
   require('node:fs').rmSync(dir, { recursive: true, force: true });
 });
+
+test('Azure / cloud family: event detection only with a parsed source and a rule, posture labelled apart; no rule claims coverage without a source', () => {
+  const U = require('../engine/soc/usecases');
+  let v = U.buildUseCases({ rules: [], sources: [] }), A = v.azure;
+  assert.equal(A.family.label, 'Azure / cloud'); assert.equal(A.usecases.length, 7);
+  assert.deepEqual(A.usecases.map((u) => u.id), ['AZ-UC-001', 'AZ-UC-002', 'AZ-UC-003', 'AZ-UC-004', 'AZ-UC-005', 'AZ-UC-006', 'AZ-UC-007']);
+  assert.ok(A.usecases.every((u) => u.state === 'needs a data source' && u.rule === null && u.connect), 'nothing collected: every one needs a data source, with what to connect');
+  assert.match(A.usecases[0].connect, /Diagnostic settings → Event Hub or Log Analytics/); assert.match(A.usecases[3].connect, /Continuous export/);
+  assert.equal(A.detected, 0); assert.equal(A.posture_only, 5); assert.equal(A.not_covered, 2);
+  assert.deepEqual(A.usecases.filter((u) => u.coverage === 'not covered').map((u) => u.id), ['AZ-UC-003', 'AZ-UC-005'], 'power changes and role assignments: not covered at all');
+  assert.equal(A.usecases[0].coverage, 'covered by posture, not by event detection');
+  assert.ok(!v.usecases.some((u) => /^SENTRA-AZ-/.test(u.id)), 'no Azure rule in the shipped rule set');
+  // the built-in rules: none claims Azure resource coverage (the SIEM does not parse the Activity Log)
+  const rs = require('../engine/detect/ruleset'), path = require('node:path'), builtin = rs.loadBuiltinRules(path.join(__dirname, '..', 'engine', 'detect', 'rules'));
+  assert.ok(!builtin.some((r) => /^SENTRA-AZ-/.test(r.id)), 'no rule that could not fire');
+  // the Activity Log arriving without a rule: collected - no rule yet (never "detected"); silent: configured, nothing received
+  v = U.buildUseCases({ rules: [], sources: [{ kind: 'azure-activity', state: 'receiving' }] });
+  assert.ok(v.azure.usecases.filter((u) => u.source === 'Azure Activity Log').every((u) => u.state === 'collected - no rule yet' && u.coverage !== 'event detection'));
+  assert.equal(v.azure.usecases.find((u) => u.id === 'AZ-UC-004').state, 'needs a data source', 'Defender alerts are another source');
+  v = U.buildUseCases({ rules: [], sources: [{ kind: 'azure-defender', state: 'silent' }] }); assert.equal(v.azure.usecases.find((u) => u.id === 'AZ-UC-004').state, 'configured, nothing received');
+  // a rule AND its source: detected (how a future rule would be counted)
+  v = U.buildUseCases({ rules: [{ id: 'SENTRA-AZ-901', name: 'synthetic', azure_use_case: 'AZ-UC-005', enabled: true, match: {} }], sources: [{ kind: 'azure-activity', state: 'receiving' }] });
+  assert.equal(v.azure.usecases.find((u) => u.id === 'AZ-UC-005').state, 'detected'); assert.equal(v.azure.detected, 1);
+  v = U.buildUseCases({ rules: [{ id: 'SENTRA-AZ-901', name: 'synthetic', azure_use_case: 'AZ-UC-005', enabled: true, match: {} }], sources: [] });
+  assert.equal(v.azure.usecases.find((u) => u.id === 'AZ-UC-005').state, 'needs a data source', 'a rule without a parsed source claims nothing');
+  // Entra sign-ins are reported, and said not to carry Azure resource changes
+  v = U.buildUseCases({ rules: [], sources: [{ kind: 'm365', state: 'receiving' }] }); assert.equal(v.azure.sources.entra, 'receiving'); assert.match(v.azure.note, /do not carry Azure resource changes/);
+});

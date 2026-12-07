@@ -71,6 +71,35 @@ function familyState(f, sources) {
   return { state: rec ? 'active' : mine.length ? 'silent' : 'not-connected', receiving: rec, configured: mine.length };
 }
 
+// ---- Azure / cloud: what can be DETECTED from events and what is only seen as POSTURE by the platform's own Azure read. The SIEM parses
+// Entra ID sign-ins / directory changes (Microsoft 365 connector, Audit.AzureActiveDirectory) but not the Azure Activity Log nor Defender
+// for Cloud alerts - so none of these use cases has a rule here, and none claims coverage: each says which source would make it
+// detectable and whether that source arrives. A source arriving without a rule says "collected - no rule yet". Posture (from Azure Cloud
+// Servers' read) is labelled "covered by posture, not by event detection".
+const AZ_ACTIVITY = { kinds: ['azure-activity', 'azure-activity-log'], label: 'Azure Activity Log', connect: 'Send the Azure Activity Log to the SIEM (each subscription → Activity log → Diagnostic settings → Event Hub or Log Analytics), or use the Azure Cloud Servers read for posture' };
+const AZ_DEFENDER = { kinds: ['azure-defender', 'defender-for-cloud'], label: 'Defender for Cloud alerts', connect: 'Stream the Defender for Cloud alerts to the SIEM (Defender for Cloud → Environment settings → Continuous export → Event Hub), or use the Azure Cloud Servers read for posture' };
+const AZURE_UC = [
+  { id: 'AZ-UC-001', name: 'Azure VM management port opened to the internet', tactic: 'initial-access', mitre: ['T1133'], src: AZ_ACTIVITY, posture: 'Management ports (RDP / SSH / WinRM) open to any source - every Azure read (NSG rules)' },
+  { id: 'AZ-UC-002', name: 'An NSG rule changed', tactic: 'defense-impairment', mitre: ['T1562.007'], src: AZ_ACTIVITY, posture: 'The resulting open management ports - not the change itself' },
+  { id: 'AZ-UC-003', name: 'A VM started or deallocated outside the change process', tactic: 'impact', mitre: ['T1578'], src: AZ_ACTIVITY, posture: null },
+  { id: 'AZ-UC-004', name: 'Defender for Cloud high-severity alert', tactic: 'execution', mitre: ['T1204'], src: AZ_DEFENDER, posture: 'Defender for Cloud unhealthy recommendations (high) per VM - assessments, not alerts' },
+  { id: 'AZ-UC-005', name: 'A role assignment added on a subscription', tactic: 'privilege-escalation', mitre: ['T1098.003'], src: AZ_ACTIVITY, posture: null },
+  { id: 'AZ-UC-006', name: 'A public IP created', tactic: 'initial-access', mitre: ['T1133'], src: AZ_ACTIVITY, posture: 'VMs with a public IP and public IPs attached to nothing - every Azure read' },
+  { id: 'AZ-UC-007', name: 'Backup disabled on a VM', tactic: 'impact', mitre: ['T1490'], src: AZ_ACTIVITY, posture: 'VMs without Azure Backup, failed or old backups - every Azure read' },
+];
+function azureCoverage(sources, rules) {
+  const st = (src) => { const mine = (sources || []).filter((x) => src.kinds.includes(String(x.kind || ''))), rec = mine.filter((x) => x.state === 'receiving' && !x.receive_off).length; return rec ? 'receiving' : mine.length ? 'silent' : 'not collected'; };
+  const azRules = (rules || []).filter((r) => /^SENTRA-AZ-/.test(String(r.id || '')) && r.enabled !== false);
+  const entra = st({ kinds: ['azure-entra-signin', 'm365'] });
+  const usecases = AZURE_UC.map((u) => { const s0 = st(u.src), rule = azRules.find((r) => (r.azure_use_case || '') === u.id) || null;
+    const state = rule && s0 === 'receiving' ? 'detected' : s0 === 'receiving' ? 'collected - no rule yet' : s0 === 'silent' ? 'configured, nothing received' : 'needs a data source';
+    return { id: u.id, name: u.name, tactic: u.tactic, tactic_label: (TACTICS[u.tactic] || [u.tactic])[0], mitre: u.mitre, source: u.src.label, source_state: s0, state, rule: rule ? rule.id : null,
+      connect: state === 'detected' ? null : u.src.connect, posture: u.posture, coverage: state === 'detected' ? 'event detection' : u.posture ? 'covered by posture, not by event detection' : 'not covered' }; });
+  return { family: { id: 'azure', label: 'Azure / cloud' }, usecases, detected: usecases.filter((u) => u.state === 'detected').length, posture_only: usecases.filter((u) => u.coverage === 'covered by posture, not by event detection').length,
+    not_covered: usecases.filter((u) => u.coverage === 'not covered').length, sources: { activity_log: st(AZ_ACTIVITY), defender_alerts: st(AZ_DEFENDER), entra },
+    note: 'Entra ID sign-ins and directory changes arrive through the Microsoft 365 connector (' + entra + '); they do not carry Azure resource changes. Posture comes from the Azure Cloud Servers read (azure-cloud.html), not from events.' };
+}
+
 function buildUseCases({ rules = [], alerts = [], sources = [], playbooks = null, analytics = [], now = Date.now() } = {}) {
   const from = now - 30 * DAY, byRule = new Map();
   for (const a of alerts) {
@@ -110,7 +139,7 @@ function buildUseCases({ rules = [], alerts = [], sources = [], playbooks = null
   return { at: new Date(now).toISOString(), usecases: usecases.sort((a, b) => (b.severity || 0) - (a.severity || 0) || a.id.localeCompare(b.id)),
     kpis: { total: usecases.length, enabled: live.length, active: act.length, coverage_pct: live.length ? Math.round(act.length / live.length * 100) : null, no_data: live.length - act.length,
       fired_30d: usecases.reduce((n, u) => n + u.stats.fired_30d, 0), false_positive_pct: closures ? Math.round(fps / closures * 100) : null, with_response: usecases.filter((u) => u.response && u.response.automatable.length).length, noisy: usecases.filter((u) => u.tuning).length },
-    coverage: { by_tactic, by_source }, analytics, next_steps,
+    coverage: { by_tactic, by_source }, analytics, next_steps, azure: azureCoverage(sources, rules),
     note: 'Built from the effective rules, the log sources receiving now and the alerts of the last 30 days - nothing estimated. A fix is always an approval request a named person decides.' };
 }
 
@@ -139,4 +168,4 @@ function register(api, deps) {
   api.route('GET', `${P}/soc/usecases`, wrap(deps, null, () => view()));
 }
 
-module.exports = { srcTypesOf, register, buildUseCases, familyOf, familyState, FAMILIES, TACTICS, METHOD };
+module.exports = { srcTypesOf, register, buildUseCases, azureCoverage, AZURE_UC, familyOf, familyState, FAMILIES, TACTICS, METHOD };

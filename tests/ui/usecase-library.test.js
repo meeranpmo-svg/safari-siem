@@ -31,6 +31,8 @@ const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }],
 const bwCh = { query: async (sql) => (BWR[/^\/\*q:([a-z_0-9]+)\*\//.exec(sql)[1]] || []).map((x) => Object.assign({}, x)) };
 // H3C Wireless through the real engine over the simulated WX controller (synthetic); WLX null = not installed (404)
 const { wlan } = require('./wlan-stub'); let WLX = null;
+// Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
+const AZF = require('./fixtures/azure-summary'); let AZV = null;
 (async () => {
   const srv = http.createServer((q, r) => { const u = q.url.split('?')[0], j = (c, o) => { r.writeHead(c, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(o)); };
     if (u === '/dashboards/whoami.json') return j(200, { user: 'vera.syn', role: 'viewer' });
@@ -38,6 +40,7 @@ const { wlan } = require('./wlan-stub'); let WLX = null;
     if (u === '/api/soc/netops/dynamics/perf') return MISSING ? j(404, { error: 'not found' }) : dpApi.call('GET', '/api/soc/netops/dynamics/perf', { role: 'viewer', user: 'vera.syn' }).then((x) => j(x.status, x.body));
     if (u === '/api/soc/web/browsing') return MISSING ? j(404, { error: 'not found' }) : BWM.model(bwCh, 'siem', BWM.options({ hours: 24 }, NOW, false), false).then((m) => j(200, m));
     if (u === '/api/soc/soc/usecases') return MISSING ? j(404, { error: 'not found' }) : j(200, U.buildUseCases({ rules: WF ? rules.concat(WFR) : rules, alerts, sources, playbooks: PB, analytics, now: NOW }));
+    if (u === '/api/itam/azure-cloud/summary') return AZV ? j(200, AZV) : j(404, { error: 'not found' });
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (e, d) => { if (e) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); r.end(d); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -83,6 +86,17 @@ const { wlan } = require('./wlan-stub'); let WLX = null;
     ok(/APs up 5 \/ 6 1 down/.test(wlx) && /Clients 16 10 staff · 6 guest/.test(wlx) && /Rogue \/ foreign radios 1/.test(wlx) && /Open SSIDs 0/.test(wlx) && /AP-03 is not running/.test(wlx) && /no use case yet/.test(wlx) && /rogue AP, client authentication failures/.test(wlx), 'APs, clients, rogue, open SSIDs, findings, no use case yet said: ' + wlx.slice(0, 300));
     ok(!/0a1b-2c3d|nora\.syn|user\d+\.syn/.test(wlx) && !(await p.evaluate(() => window.__xss)), 'no client identity, no markup');
     WLX.cleanup(); WLX = await wlan({ configured: false }); await p.goto(url); ok(await wait(p, () => /No H3C wireless controller yet/.test(document.getElementById('wl').textContent)), 'wireless not connected: what to connect'); WLX.cleanup(); WLX = null;
+    // Azure / cloud: the family with each use case, its data source and state; posture labelled apart; the Azure connection state; links;
+    // the Activity Log arriving → "collected - no rule yet", never detected; nothing hostile reaches the card
+    AZV = AZF.azNotConnected(); await p.goto(url); ok(await wait(p, () => !document.getElementById('azuc').hidden && /Azure not connected yet - Connect Azure/.test(document.getElementById('azu').textContent)), 'the Azure card: not connected');
+    { const t = (await p.textContent('#azu')).replace(/\s+/g, ' ');
+      ok((await p.$$('#azu [data-azuc]')).length === 7 && /0 of 7 detectable today · Azure Activity Log: not collected · Defender for Cloud alerts: not collected/.test(t) && /5 covered by posture, not by event detection · 2 not covered/.test(t), 'the family, the states: ' + t.slice(0, 300));
+      ok(await p.$eval('#azu [data-azuc="AZ-UC-005"]', (r) => /needs a data source/.test(r.textContent) && /not covered/.test(r.textContent) && /Diagnostic settings/.test(r.textContent)) && await p.$eval('#azu [data-azuc="AZ-UC-001"]', (r) => /covered by posture, not by event detection/.test(r.textContent)), 'a use case: needs a data source with what to connect; posture labelled');
+      ok(await p.$eval('#azu a[href="azure-cloud.html"]', () => true).catch(() => false) && await p.$eval('#azu a[href="connections.html#cn-azure"]', () => true).catch(() => false), 'links to Azure Cloud Servers and the Integration Hub'); }
+    AZV = AZF.azView(); sources.push({ kind: 'azure-activity', state: 'receiving', label: 'Azure activity ' + XSS }); await p.goto(url);
+    ok(await wait(p, () => /connected, read /.test(document.getElementById('azu').textContent) && /Azure Activity Log: receiving/.test(document.getElementById('azu').textContent)), 'connected; the Activity Log receiving');
+    ok(await p.$eval('#azu [data-azuc="AZ-UC-002"]', (r) => /collected - no rule yet/.test(r.textContent)) && !(await p.$('#azu img')) && !(await p.evaluate(() => window.__xss)) && /0 of 7 detectable today/.test(await p.textContent('#azu')), 'collected without a rule: never "detected"; no markup');
+    sources.pop(); AZV = null;
     MISSING = true; await p.goto(url); ok(await wait(p, () => /run the platform update/.test(document.getElementById('err').textContent)), 'an engine without the module says to update'); MISSING = false;
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "usecase-library.html"') && / usecase-library\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
