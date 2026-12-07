@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Switch Manager</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-fleet.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>H3C Switch Manager</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-fleet.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css">
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- H3C Switch Manager over /api/soc/netops/h3c (engine/netops/h3c.js): every H3C / HPE Comware switch - the fleet by site with health,
      ports, CPU / memory / temperature, firmware and backup age; one switch's front panel with every port coloured by state, a port
@@ -74,6 +74,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   <div class="cards" id="cards"></div></section>
  <section class="card" id="ucs" hidden><h2>🎯 Detections from switch logs <span class="c">the Use Case Library's use cases that read H3C switch logs - whether they get them</span></h2><div id="uc"></div></section>
  <section class="card" id="dps" hidden><h2>📊 Dynamics 365 speed from the users behind these switches <span class="c">from the Dynamics telemetry - is a slowdown the local network, one form or one person's PC? counts only</span></h2><div id="dp"></div></section>
+ <section class="card" id="azs" hidden><h2>☁️ The path to Azure <span class="c">from the platform server through the core switches and the FortiGate to the Azure endpoints, and what Azure exposes - counts only</span></h2><div id="az"></div></section>
  <section class="card" id="bws" hidden><h2>🌐 Browsing through the FortiGates <span class="c">the last 24 hours from the web-filter logs - what the users behind these switches reach on the Internet; counts only (names are on Browsing Traffic for operators, PDPL)</span></h2><div id="bw"></div></section>
  <section class="card" id="wls" hidden><h2>📶 Wireless access points on these switches <span class="c">from the H3C wireless controller - the switch port each AP hangs off (LLDP, exact name), its state and load; client counts only</span></h2><div id="wl"></div></section>
  <section class="card" id="fgts" hidden><h2>🛡️ FortiGate firewalls <span class="c" id="fgtc">the firewalls these switches connect to (LLDP), from the platform's last FortiGate poll - read only</span></h2><div id="fgt"></div></section>
@@ -156,6 +157,24 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   // Dynamics 365 performance (zyb-dyn-perf.js): where a slowdown sits, and what that means for these switches - everything slow at
   // once: the switch findings that could slow a path (errors, flaps, full uplinks, CPU, unreachable) to rule in or out; one person:
   // their PC and the access port they use (who: Dynamics 365 Performance, operators); one form: not the network
+  // the on-premises network's path to Azure (zyb-azure.js): the last egress check from the platform server to the Azure endpoints (its path
+  // runs through these core switches and the FortiGate), the hybrid link (VPN / ExpressRoute gateways - not part of the Azure read: "not
+  // read"), Azure VMs with management ports open to the internet and with public IPs (a security note for the network team), the VMs and
+  // the high-risk ones, the last read. Not connected: one quiet line.
+  var AZV = null;
+  function loadAz() { if (!window.zybAzure) { $('azs').hidden = true; return; } if (fresh('az') && AZV) return drawAz(); window.zybAzure.load().then(function (v) { AZV = v; if (v) SIDEAT.az = Date.now(); drawAz(); }); }
+  function drawAz() {
+    var v = AZV, u = v ? window.zybAzure.summary(v) : null; if (!u) { $('azs').hidden = true; return; } $('azs').hidden = false;
+    var pg = function (h) { return typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; }, tab = function (t, l) { return '<a class="sm" href="' + esc(pg('azure-cloud.html') + '#maintain=' + t) + '">' + esc(l) + ' →</a>'; }, n = window.zybAzure.n;
+    if (!u.connected) { $('az').innerHTML = '<p class="sm mut">Azure not connected yet - <a href="' + esc(u.page) + '">Connect Azure</a></p>'; return; }
+    var N = v.network || {}, E = N.egress, when = function (x) { return x ? new Date(x).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''; };
+    var eg = E ? E.hosts.map(function (h) { return '<span data-azeg="' + esc(h.host) + '">' + esc(h.host) + ' ' + '<span class="pill ' + (h.state === 'pass' ? 'ok' : 'bad') + '">' + esc(h.state === 'pass' ? 'ok' : h.code === 'tls' ? 'TLS inspected' : h.code) + '</span></span>'; }).join(' · ') + ' <span class="mut">(checked ' + esc(when(E.at)) + ')</span>' : '<span class="mut">not checked yet</span>';
+    var K = u.read ? u.kpis : null;
+    $('az').innerHTML = '<p class="sm"><b>Egress from the platform server</b> - its path through the core switches and the FortiGate: ' + eg + ' ' + tab('connection', 'Connection') + '</p>'
+      + '<p class="sm"><b>Hybrid link</b> (VPN / ExpressRoute gateways): ' + esc((N.hybrid && N.hybrid.state) || 'not read') + ' - not part of the Azure read.</p>'
+      + (K ? '<p class="sm"><b>Security note for the network team:</b> ' + esc(n(K.ports && K.ports.internet) + ' Azure VM(s) with a management port open to the internet · ' + n(N.public_ip_vms) + ' with a public IP') + ' ' + tab('ports', 'Open ports') + '</p>'
+        + '<p class="sm">' + esc(K.vms.total + ' Azure VM(s), ' + K.risk.high + ' at high risk · read ' + when(u.at)) + '</p>' : '<p class="sm mut">' + esc(u.note) + '</p>');
+  }
   var DPS = null, SUSPECT = /error|flap|uplink|utili|topology change|moving between ports|not reachable|linked at|crc|discard|cpu|\d+%/i;
   function loadDp() { if (!window.zybDynPerf) { $('dps').hidden = true; return; } if (fresh('dp')) return drawDp(); window.zybDynPerf.load().then(function (v) { DPS = window.zybDynPerf.summary(v); if (DPS) SIDEAT.dp = Date.now(); drawDp(); }); }
   function drawDp() {
@@ -481,7 +500,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:rgba(127,140,160,.08)}
   $('bulkb').addEventListener('click', function () { var b = $('bulk'); b.hidden = !b.hidden; if (!b.hidden && !$('bulk-t') && window.zybFleet)
     window.zybFleet.bulk(b, { url: '/netops/net-onboard/bulk', type: 'h3c-switch', req: req, what: 'switch', fields: ['name', 'ip', 'site', 'role'], roles: ['core', 'distribution', 'access', 'router', 'branch-router'], example: 'SW-FLOOR1-01, 10.40.1.2, Head Office, access\nSW-CORE-02, 10.40.0.2, Data Centre, core', say: say, flash: flash, onDone: function () { loadNob(); } }); });
   document.addEventListener('click', function (e) { var t = e.target && e.target.closest && e.target.closest('[data-mbk],[data-mfw],[data-mset],[data-msync],[data-mtest]'); if (t) maintain(t); });
-  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawOv(); loadNob(); drawFleet(); drawFgt(); drawWl(); if (fresh('fw') && FW) drawFw(); else loadFw(); loadUc(); loadBw(); loadDp(); }, function (e) {
+  function loadFleet() { return req('GET', '/netops/h3c').then(function (j) { F = j; $('fleet').hidden = false; $('sw').hidden = true; $('back').hidden = true; $('readb').hidden = true; $('h1').textContent = 'H3C Switch Manager'; $('sub').textContent = 'Every H3C switch: health, ports, guided troubleshooting - and port changes a second person approves'; drawOv(); loadNob(); drawFleet(); drawFgt(); drawWl(); if (fresh('fw') && FW) drawFw(); else loadFw(); loadUc(); loadBw(); loadDp(); loadAz(); }, function (e) {
     $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'The H3C Switch Manager is not on this server yet - run the platform update.' : e.message) + '</div></div>'; }); }
   function openSwitch(id, keep) { return req('GET', '/netops/h3c/switches/' + encodeURIComponent(id)).then(function (j) { S = j; if (!keep) { TAB = 'ports'; PORT = null; $('drawer').hidden = true; $('tsr').innerHTML = 'Pick a symptom. The checks use the latest poll and read; nothing is changed on the switch.'; $('ans').innerHTML = ''; }
     $('fleet').hidden = true; $('sw').hidden = false; $('back').hidden = false; if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id); drawSwitch(); if (keep && PORT && !$('drawer').hidden) drawer(PORT); }, say); }

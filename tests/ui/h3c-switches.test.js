@@ -34,6 +34,8 @@ function fleet() { if (EMPTY) return Object.assign({}, FLEET, { switches: [], si
   if (WIRE) { f.wireless = { at: WIRE.at, items: WIRE.items, summary: WIRE.summary }; for (const sw of f.switches) sw.aps = WIRE.by_switch[sw.id] || []; }
   return f; }
 function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || []; if (id === 'hq-fl1-acc') v.ports[0].description = XSS; if (PARTIAL && id === 'hq-fl2-acc') Object.assign(v, { warning: 'display stp brief: not run in time · display mac-address: the SSH session took longer than 270 s - kept the last good read of 2 view(s) ' + XSS, stale: ['display stp brief', 'display mac-address'], interrupted_at: Date.now(), timings: [{ command: 'display interface brief', ms: 95000, state: 'ok' }, { command: 'display stp brief', ms: 0, state: 'skipped' }] }); if (NOPORTS && id === 'hq-fl2-acc') { v.ports = []; v.no_ports = { code: 'read_failed', text: 'the last read failed: Authentication failed (synthetic) ' + XSS, fix: 'Check the SSH user and password on the switch (local-user ... service-type ssh).' }; } return v; }
+// Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
+const AZF = require('./fixtures/azure-summary'); let AZV = null;
 (async () => {
   const SIDEN = {};
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -60,6 +62,7 @@ function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || 
       if (/\/execute$/.test(u.pathname)) return json(200, { id: 'NCHG-000039', status: 'validated', validation: { summary: 'port enabled' } });
       return json(200, { ok: true }); }); return; }
     // browsing per FortiGate through the real browsing model (counts, no names) over synthetic web-filter rows
+    if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/web/browsing' && !EMPTY) { const BWR = { bw_src: [{ s: 'fortigate', n: 900, last: '2026-11-01 09:59:00' }], bw_tot: [{ n: 1500, blk: 75, users: 40, devices: 44, sites: 300, last5: 9 }],
       bw_risky: [{ cat: 'Proxy Avoidance', site: 'free-proxy.example', blk: 10, ok: 30, u: 3 }], bw_apps: [{ app: 'YouTube', cat: 'Video/Audio', n: 900, blk: 0, bytes: 5e9, u: 40 }, { app: 'BitTorrent ' + XSS, cat: 'P2P', n: 9, blk: 0, bytes: 2e6, u: 1 }],
@@ -170,6 +173,16 @@ function view(id) { const v = VIEW(id); if (WIRE) v.aps = WIRE.by_switch[id] || 
     ok(/One person is slow on forms their colleagues open at usual speed/.test(dq) && /1 person\(s\) slower than their own normal while colleagues are not: check that person's PC and the access port/.test(dq) && /GE1\/0\/7: 18 errors/.test(dq) && !/Uplink XGE1/.test(dq) && !/nora\.syn/.test(dq), 'Dynamics: one person - PC and access port, ports with errors, no name'); await p.close();
     DPX.cleanup(); DPX = dynPerf({ configured: false }); p = await open(); await p.waitForSelector('#dps:not([hidden])');
     ok(/Not connected yet/.test(await p.textContent('#dps')), 'Dynamics not connected: what to connect'); await p.close(); DPX.cleanup(); DPX = dynPerf();
+    // the path to Azure: no summary → no card; not connected → one quiet line; read → the egress state (TLS inspected), the hybrid link not
+    // read, the open-port and public-IP counts, the VMs and high risk, links to Connection / Open ports; the fleet overview still drawn
+    p = await open(); ok(await p.$eval('#azs', (x) => x.hidden), 'no Azure summary: no card'); await p.close();
+    AZV = AZF.azNotConnected(); p = await open(); await p.waitForSelector('#azs:not([hidden])'); ok(/Azure not connected yet - Connect Azure/.test(await p.textContent('#az')) && !(await p.$('#az .pill.bad')), 'Azure not connected: one quiet line'); await p.close();
+    AZV = AZF.azView(); p = await open(); await p.waitForSelector('#azs:not([hidden])'); { const az = (await p.textContent('#az')).replace(/\s+/g, ' ');
+      ok(/its path through the core switches and the FortiGate/.test(az) && await p.$eval('#az [data-azeg="management.azure.com"]', (x) => /TLS inspected/.test(x.textContent)) && await p.$eval('#az [data-azeg="login.microsoftonline.com"]', (x) => /ok/.test(x.textContent)), 'the egress state per endpoint');
+      ok(/Hybrid link \(VPN \/ ExpressRoute gateways\): not read/.test(az) && /1 Azure VM\(s\) with a management port open to the internet · 1 with a public IP/.test(az) && /4 Azure VM\(s\), 1 at high risk/.test(az), 'hybrid not read; the counts: ' + az.slice(0, 260));
+      ok(!az.includes('vm-<img') && !(await p.evaluate(() => window.__xss)) && await p.$eval('#az a[href="azure-cloud.html#maintain=connection"]', () => true).catch(() => false) && await p.$eval('#az a[href="azure-cloud.html#maintain=ports"]', () => true).catch(() => false), 'counts only, no markup; links to Connection and Open ports');
+      ok(!(await p.$eval('#fleet', (x) => x.hidden)) && (await p.$$('#cards .swc')).length > 0, 'the fleet is still drawn'); }
+    await p.close(); AZV = null;
     EMPTY = true; p = await open(); ok(/Integration Hub → H3C switches/.test(await p.textContent('#cards')) && /SNMPv3 is optional/.test(await p.textContent('#cards')), 'no switch yet: how to add one (in the Integration Hub)'); await p.close(); EMPTY = false;
     p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1 && (await p.$$('#cards .swc')).length === 6, 'POC: illustrative switches, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "h3c-switches.html"') && / h3c-switches\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
