@@ -157,6 +157,24 @@ function createM365Licensing(app, opts = {}) {
     try { act = await getAll(t, betaBase, "/reports/getOffice365ActiveUserDetail(period='D30')?$format=application/json", 50); } catch (e) { errors.push(perm(e, 'service usage', 'Reports.Read.All')); }
     return { skus, users, apps, act, subs, subs_error: subsError, errors };
   }
+  // ---- read-only: the attributes an e-mail signature uses (engine/email-signatures.js) - GET /users with a FIXED $select (User.Read.All);
+  // extensionAttribute1-15 come from onPremisesExtensionAttributes (synced from AD). Paging only while it stays on Graph.
+  async function signatureUsers() {
+    if (!connected()) throw httpErr(409, 'Microsoft 365 is not connected - an administrator sets the tenant, app and secret in HR Onboarding -> Microsoft 365');
+    const t = await token();
+    const sel = 'id,userPrincipalName,mail,displayName,givenName,surname,jobTitle,department,companyName,officeLocation,mobilePhone,businessPhones,streetAddress,city,country,accountEnabled,createdDateTime,onPremisesExtensionAttributes,userType';
+    let rows;
+    try { rows = await getAll(t, graphBase, '/users?$select=' + sel + '&$top=999', 60); }
+    catch (e) { throw httpErr(424, e.http === 403 ? 'Entra ID users: the app registration needs the User.Read.All application permission (admin consent)' : 'Entra ID users could not be read: ' + String(e.message).slice(0, 200)); }
+    const cut = (v) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 256);
+    return rows.filter((u) => u && u.mail && u.userType !== 'Guest').map((u) => {
+      const ext = u.onPremisesExtensionAttributes || {}, attrs = {};
+      for (const k of ['displayName', 'givenName', 'surname', 'jobTitle', 'department', 'companyName', 'officeLocation', 'mobilePhone', 'mail', 'userPrincipalName', 'streetAddress', 'city', 'country']) attrs[k] = cut(u[k]);
+      attrs.businessPhones = cut((u.businessPhones || [])[0]);
+      for (let i = 1; i <= 15; i++) attrs['extensionAttribute' + i] = cut(ext['extensionAttribute' + i]);
+      return { id: String(u.id || '').slice(0, 64), upn: cut(u.userPrincipalName).toLowerCase(), mail: cut(u.mail).toLowerCase(), enabled: u.accountEnabled !== false, created: u.createdDateTime || null, attrs };
+    });
+  }
   // GET /directory/subscriptions (companySubscription): only what the renewal alerts need - no owner or tenant ids are kept
   const subRow = (x) => ({ id: String(x.id || '').slice(0, 80), commerce_id: x.commerceSubscriptionId ? String(x.commerceSubscriptionId).slice(0, 80) : null, sku_id: x.skuId || null, part: String(x.skuPartNumber || '').slice(0, 80),
     status: String(x.status || '').slice(0, 20), is_trial: x.isTrial === true, total: Number.isFinite(Number(x.totalLicenses)) ? Number(x.totalLicenses) : null, created: x.createdDateTime || null,
@@ -475,7 +493,7 @@ function createM365Licensing(app, opts = {}) {
     await graph(t, 'POST', '/users/' + u.id + '/revokeSignInSessions', {});
     return true;
   }
-  return { view, configure, test, connected, userApps, enabled, reclaimEnabled, teamsEnabled, legalEnabled, ediscovery, devicesEnabled, appsEnabled, servicePrincipal, appAssignments, removeAppAssignment, revokeSessions, userDevices, deviceGet, deviceAction, calendarEnabled, calendarDays, organizedMeetings, recreateMeeting, retireMeeting, userRef, ownedGroups, addOwner, removeOwner, holdDays: () => cfg().reclaim_hold_days, attempt, wanted, validNames, readUser, removeLicences };
+  return { view, configure, test, connected, userApps, signatureUsers, enabled, reclaimEnabled, teamsEnabled, legalEnabled, ediscovery, devicesEnabled, appsEnabled, servicePrincipal, appAssignments, removeAppAssignment, revokeSessions, userDevices, deviceGet, deviceAction, calendarEnabled, calendarDays, organizedMeetings, recreateMeeting, retireMeeting, userRef, ownedGroups, addOwner, removeOwner, holdDays: () => cfg().reclaim_hold_days, attempt, wanted, validNames, readUser, removeLicences };
 }
 
 function registerM365LicensingRoutes(srv, app, X) {

@@ -10,26 +10,59 @@
 # inv-tenant use Get-* cmdlets ONLY (Get-EXOMailbox, Get-EXORecipient, Get-EXOMailboxPermission, Get-EXORecipientPermission,
 # Get-RemoteDomain, Get-HostedOutboundSpamFilterPolicy); a read-only role ("View-Only Recipients" + "View-Only Configuration") is
 # enough for them. Bounded: at most params.max mailboxes, permissions read until params.seconds have passed ("N of M read").
+# EMAIL SIGNATURES (engine/email-signatures.js; every write after four-eyes approval): sig-get-rules / sig-get-mailboxes READ;
+# sig-set-rule creates or updates ONE transport rule whose name starts with ZYB-SIG- (New-TransportRule / Set-TransportRule with
+# ApplyHtmlDisclaimer*), sig-remove-rule removes ONE rule and only a ZYB-SIG- one, sig-set-mailboxes sets the Outlook on the web signature
+# (Set-MailboxMessageConfiguration -SignatureHTML -AutoAddSignature -AutoAddSignatureOnReply) of at most 50 mailboxes, each read back.
+# Roles: "Transport Rules" for the rules, "Mail Recipients" for Set-MailboxMessageConfiguration.
 # Output: one JSON line on stdout {ok:true, data} | {ok:false, error}. Requires PowerShell 7 and ExchangeOnlineManagement >= 3.
 $ErrorActionPreference = 'Stop'
 function Out-Result($obj) { [Console]::Out.WriteLine(($obj | ConvertTo-Json -Depth 6 -Compress)) }
 $addr = '^[A-Za-z0-9._%+''-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$'
 try {
   $in = [Console]::In.ReadToEnd() | ConvertFrom-Json
-  $ops = @('test', 'get-mailbox', 'convert-shared', 'add-fullaccess', 'set-autoreply', 'get-forwarding', 'clear-forwarding', 'disable-inbox-rule', 'inv-mailboxes', 'inv-permissions', 'inv-tenant')
+  $ops = @('test', 'get-mailbox', 'convert-shared', 'add-fullaccess', 'set-autoreply', 'get-forwarding', 'clear-forwarding', 'disable-inbox-rule', 'inv-mailboxes', 'inv-permissions', 'inv-tenant', 'sig-get-rules', 'sig-set-rule', 'sig-remove-rule', 'sig-get-mailboxes', 'sig-set-mailboxes')
   $invOps = @('inv-mailboxes', 'inv-permissions', 'inv-tenant')
+  $sigOps = @('sig-get-rules', 'sig-set-rule', 'sig-remove-rule', 'sig-get-mailboxes', 'sig-set-mailboxes')
   if ($ops -notcontains $in.op) { throw "operation not allowed: $($in.op)" }
   if ($in.org -notmatch '^[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$') { throw 'org must be the tenant domain (contoso.onmicrosoft.com)' }
   if ($in.app_id -notmatch '^[0-9a-fA-F-]{36}$') { throw 'app_id must be a GUID' }
   if (-not (Test-Path -LiteralPath $in.cert_path -PathType Leaf)) { throw 'the certificate file is not on the server' }
   $p = $in.params
-  if ($in.op -ne 'test' -and $invOps -notcontains $in.op) { if ("$($p.identity)" -notmatch $addr) { throw 'identity must be a mailbox address' } }
+  if ($in.op -ne 'test' -and $invOps -notcontains $in.op -and $sigOps -notcontains $in.op) { if ("$($p.identity)" -notmatch $addr) { throw 'identity must be a mailbox address' } }
   if ($in.op -eq 'inv-mailboxes') { if (-not ($p.max -is [long] -or $p.max -is [int]) -or $p.max -lt 1 -or $p.max -gt 50000) { throw 'max must be a whole number 1-50000' } }
   if ($in.op -eq 'inv-permissions') {
     if (-not ($p.seconds -is [long] -or $p.seconds -is [int]) -or $p.seconds -lt 30 -or $p.seconds -gt 1800) { throw 'seconds must be a whole number 30-1800' }
     $ids = @($p.identities); if ($ids.Count -gt 20000) { throw 'at most 20000 identities' }
     foreach ($i in $ids) { if ("$i" -notmatch $addr) { throw 'identities must be mailbox addresses' } }
   }
+  # ---- SIG-VALIDATE-BEGIN email signatures: checked again here (engine/exo.js checks first)
+  $sigRule = '^ZYB-SIG-[A-Za-z0-9-]{1,60}$'
+  $sigAttr = '^(Department|Company|Office|Title|CustomAttribute([1-9]|1[0-5]))$'
+  $sigWord = '^[\p{L}\p{N} &._()/''-]{1,64}$'
+  function Test-SigHtml($h, $max) {
+    $t = "$h"; if ($t.Length -lt 1 -or $t.Length -gt $max) { throw "html must be 1-$max characters" }
+    if ($t -match '(?i)<\s*(script|iframe|object|embed|form|style|svg|meta|link|base)\b' -or $t -match '(?i)<[^>]*\son[a-z]+\s*=' -or $t -match '(?i)<[^>]*=\s*["'']?\s*(javascript|vbscript|data)\s*:') { throw 'html is not in the safe subset' }
+  }
+  function Test-SigScope($sc) {
+    if ($null -eq $sc) { return }
+    if ("$($sc.type)" -eq 'group') { if ("$($sc.group)" -notmatch $addr) { throw 'scope group must be a group address' } }
+    elseif ("$($sc.type)" -eq 'attribute') { if ("$($sc.attribute)" -notmatch $sigAttr) { throw 'scope attribute not allowed' }; $w = @($sc.words); if ($w.Count -lt 1 -or $w.Count -gt 10) { throw 'scope words: 1-10' }; foreach ($x in $w) { if ("$x" -notmatch $sigWord) { throw 'scope word not allowed' } } }
+    elseif ("$($sc.type)" -ne 'all') { throw 'scope type must be all, group or attribute' }
+  }
+  if ($in.op -eq 'sig-set-rule' -or $in.op -eq 'sig-remove-rule') { if ("$($p.name)" -notmatch $sigRule) { throw 'the rule name must start with ZYB-SIG- (the platform touches only its own rules)' } }
+  if ($in.op -eq 'sig-set-rule') {
+    Test-SigHtml $p.html 5120; Test-SigScope $p.scope
+    $ex = @($p.except); if ($ex.Count -gt 40) { throw 'at most 40 exceptions' }; foreach ($e in $ex) { if ("$($e.type)" -eq 'all') { throw 'an exception cannot be everyone' }; Test-SigScope $e }
+    if ("$($p.comments)".Length -gt 200) { throw 'comments: at most 200 characters' }
+  }
+  if ($in.op -eq 'sig-get-mailboxes') { $ids = @($p.identities); if ($ids.Count -lt 1 -or $ids.Count -gt 200) { throw 'identities: 1-200' }; foreach ($i in $ids) { if ("$i" -notmatch $addr) { throw 'identities must be mailbox addresses' } } }
+  if ($in.op -eq 'sig-set-mailboxes') {
+    $items = @($p.items); if ($items.Count -lt 1 -or $items.Count -gt 50) { throw 'items: 1-50' }
+    foreach ($it in $items) { if ("$($it.identity)" -notmatch $addr) { throw 'identity must be a mailbox address' }; Test-SigHtml $it.html 16000 }
+    if (-not ($p.pause_ms -is [long] -or $p.pause_ms -is [int]) -or $p.pause_ms -lt 0 -or $p.pause_ms -gt 5000) { throw 'pause_ms must be 0-5000' }
+  }
+  # ---- SIG-VALIDATE-END
   Import-Module ExchangeOnlineManagement -MinimumVersion 3.0.0 -ErrorAction Stop
   $sec = ConvertTo-SecureString -String "$($in.cert_password)" -AsPlainText -Force
   $in.cert_password = $null
@@ -121,6 +154,60 @@ try {
         try { $sp = @(Get-HostedOutboundSpamFilterPolicy -ErrorAction Stop | ForEach-Object { @{ name = "$($_.Name)"; mode = "$($_.AutoForwardingMode)"; default = [bool]$_.IsDefault } }) } catch { $sp = $null }
         Out-Result @{ ok = $true; data = @{ remote_domains = $rd; outbound_policies = $sp } }
       }
+      # ---- SIG-BEGIN email signatures (engine/email-signatures.js). Only ZYB-SIG- transport rules are written or removed.
+      'sig-get-rules' {
+        # READ: the platform's rules in full; every other rule by name, state and whether it copies / redirects mail (a SOC signal)
+        $all = @(Get-TransportRule -ResultSize Unlimited -ErrorAction Stop)
+        $ours = @($all | Where-Object { "$($_.Name)" -like 'ZYB-SIG-*' } | ForEach-Object {
+          @{ name = "$($_.Name)"; state = "$($_.State)"; mode = "$($_.Mode)"; priority = [int]$_.Priority; html = "$($_.ApplyHtmlDisclaimerText)"; location = "$($_.ApplyHtmlDisclaimerLocation)"; fallback = "$($_.ApplyHtmlDisclaimerFallbackAction)"
+             from_member_of = @(@($_.FromMemberOf) | ForEach-Object { "$_" }); sender_words = @(@($_.SenderADAttributeContainsWords) | ForEach-Object { "$_" }); changed = $(if ($_.WhenChanged) { ([datetime]$_.WhenChanged).ToUniversalTime().ToString('o') } else { $null }) } })
+        $others = @($all | Where-Object { "$($_.Name)" -notlike 'ZYB-SIG-*' } | Select-Object -First 500 | ForEach-Object {
+          @{ name = "$($_.Name)"; state = "$($_.State)"; changed = $(if ($_.WhenChanged) { ([datetime]$_.WhenChanged).ToUniversalTime().ToString('o') } else { $null }); redirects = [bool]($_.RedirectMessageTo -or $_.BlindCopyTo -or $_.AddToRecipients -or $_.CopyTo -or $_.AddManagerAsRecipientType) } })
+        Out-Result @{ ok = $true; data = @{ rules = $ours; others = $others; total = $all.Count } }
+      }
+      'sig-set-rule' {
+        $a = @{ ApplyHtmlDisclaimerLocation = 'Append'; ApplyHtmlDisclaimerText = "$($p.html)"; ApplyHtmlDisclaimerFallbackAction = 'Wrap'; Mode = 'Enforce'; FromScope = 'InOrganization'; Comments = "$($p.comments)" }
+        $a.FromMemberOf = $null; $a.SenderADAttributeContainsWords = $null
+        if ("$($p.scope.type)" -eq 'group') { $a.FromMemberOf = @("$($p.scope.group)") }
+        if ("$($p.scope.type)" -eq 'attribute') { $a.SenderADAttributeContainsWords = @("$($p.scope.attribute):" + (@($p.scope.words) -join ',')) }
+        $eg = @(@($p.except) | Where-Object { "$($_.type)" -eq 'group' } | ForEach-Object { "$($_.group)" })
+        $ea = @(@($p.except) | Where-Object { "$($_.type)" -eq 'attribute' } | ForEach-Object { "$($_.attribute):" + (@($_.words) -join ',') })
+        $a.ExceptIfFromMemberOf = $(if ($eg.Count) { $eg } else { $null }); $a.ExceptIfSenderADAttributeContainsWords = $(if ($ea.Count) { $ea } else { $null })
+        $a.ExceptIfSubjectContainsWords = $(if ($p.except_replies -eq $true) { @('RE:', 'FW:', 'FWD:') } else { $null })
+        $had = Get-TransportRule -Identity "$($p.name)" -ErrorAction SilentlyContinue
+        if ($had) { Set-TransportRule -Identity "$($p.name)" @a -ErrorAction Stop }
+        else { foreach ($k in @($a.Keys)) { if ($null -eq $a[$k]) { $a.Remove($k) } }; New-TransportRule -Name "$($p.name)" @a -ErrorAction Stop | Out-Null }
+        $r = Get-TransportRule -Identity "$($p.name)" -ErrorAction Stop
+        Out-Result @{ ok = $true; data = @{ created = (-not $had); name = "$($r.Name)"; state = "$($r.State)"; mode = "$($r.Mode)"; html = "$($r.ApplyHtmlDisclaimerText)"; location = "$($r.ApplyHtmlDisclaimerLocation)"; fallback = "$($r.ApplyHtmlDisclaimerFallbackAction)" } }
+      }
+      'sig-remove-rule' {
+        # only the platform's own rule: the name was checked against ^ZYB-SIG- above and is checked again on what Exchange returns
+        $r = Get-TransportRule -Identity "$($p.name)" -ErrorAction SilentlyContinue
+        if (-not $r) { Out-Result @{ ok = $true; data = @{ removed = $false; gone = $true } } }
+        else {
+          if ("$($r.Name)" -notmatch $sigRule) { throw 'refused: not a ZYB-SIG- rule' }
+          Remove-TransportRule -Identity "$($r.Name)" -Confirm:$false -ErrorAction Stop
+          $left = Get-TransportRule -Identity "$($p.name)" -ErrorAction SilentlyContinue
+          Out-Result @{ ok = $true; data = @{ removed = $true; gone = (-not $left) } }
+        }
+      }
+      'sig-get-mailboxes' {
+        $rows = @(foreach ($i in $ids) { try { $c = Get-MailboxMessageConfiguration -Identity "$i" -ErrorAction Stop; @{ identity = "$i"; ok = $true; html = "$($c.SignatureHtml)"; auto_add = [bool]$c.AutoAddSignature; auto_reply = [bool]$c.AutoAddSignatureOnReply } } catch { @{ identity = "$i"; ok = $false; error = ("$($_.Exception.Message)" -replace '\s+', ' ').Substring(0, [Math]::Min(200, ("$($_.Exception.Message)" -replace '\s+', ' ').Length)) } } })
+        Out-Result @{ ok = $true; data = @{ items = $rows } }
+      }
+      'sig-set-mailboxes' {
+        $t0 = Get-Date; $n = 0
+        $rows = @(foreach ($it in $items) {
+          if ($n -gt 0 -and $p.pause_ms -gt 0) { Start-Sleep -Milliseconds $p.pause_ms }; $n++
+          try {
+            Set-MailboxMessageConfiguration -Identity "$($it.identity)" -SignatureHTML "$($it.html)" -AutoAddSignature $true -AutoAddSignatureOnReply $true -ErrorAction Stop
+            $c = Get-MailboxMessageConfiguration -Identity "$($it.identity)" -ErrorAction Stop
+            @{ identity = "$($it.identity)"; ok = $true; html = "$($c.SignatureHtml)"; auto_add = [bool]$c.AutoAddSignature; auto_reply = [bool]$c.AutoAddSignatureOnReply }
+          } catch { @{ identity = "$($it.identity)"; ok = $false; error = ("$($_.Exception.Message)" -replace '\s+', ' ').Substring(0, [Math]::Min(200, ("$($_.Exception.Message)" -replace '\s+', ' ').Length)) } }
+        })
+        Out-Result @{ ok = $true; data = @{ items = $rows; seconds = [int]((Get-Date) - $t0).TotalSeconds } }
+      }
+      # ---- SIG-END
       'set-autoreply' {
         $msg = "$($p.message)"; if ($msg.Length -lt 5 -or $msg.Length -gt 2000) { throw 'message must be 5-2000 characters' }
         Set-MailboxAutoReplyConfiguration -Identity $p.identity -AutoReplyState Enabled -InternalMessage $msg -ExternalMessage $msg -ExternalAudience All -ErrorAction Stop

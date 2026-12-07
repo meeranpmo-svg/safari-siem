@@ -516,6 +516,10 @@ function registerDuty(srv, app, opts = {}) {
   if (IPS) IPS.registerIpamSites(srv, app, IPS.createIpamSites(app, { now: opts.now }));
   const OFM = optional('./offboarding');
   if (OFM) { app.addons.offboarding = OFM.createOffboarding(app, { now: opts.now, noTimer: opts.noTimer, exoRun: opts.exoRun }); OFM.registerOffboarding(srv, app, app.addons.offboarding); }
+  // Email Signatures (engine/email-signatures.js): one signature for every Exchange Online mailbox from templates, filled in from AD / Entra ID
+  // (read only); deployed as ZYB-SIG- transport rules or per-mailbox signatures through the Exchange Online runner above, four-eyes
+  const ESIG = optional('./email-signatures');
+  if (ESIG) { app.addons.emailSignatures = ESIG.createEmailSignatures(app, { now: opts.now, noTimer: opts.noTimer, ad: opts.sigAd, entra: opts.sigEntra, exo: opts.sigExo, relay: opts.sigRelay, request: opts.sigRequest, sdk: opts.sigSdk, getKey: opts.sigKey, noKick: opts.sigNoKick }); ESIG.registerEmailSignatures(srv, app, app.addons.emailSignatures); }
   // HR movers (engine/movers.js, User Desktops -> HR Movers): group memberships changed on the effective date after the receiving
   // manager and a different administrator approve, through the same directory settings
   const MVM = optional('./movers');

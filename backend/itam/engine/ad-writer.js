@@ -43,6 +43,9 @@
  *                                                  max_age_days, min_age_days, complexity, reversible, lockout_threshold, lockout_minutes,
  *                                                  lockout_window_minutes }] } - fine-grained password policies (PSOs) the bind account
  *                                                  may see; by default only Domain Admins may read them, so none seen proves nothing
+ *     signatureUsers({ group?, attrs, max? })   READ ONLY -> { users: [{ dn, sam, upn, enabled, created, changed, groups[], attrs{} }], truncated } - person
+ *                                                  accounts with a mailbox (mail set) and ONLY the attributes named in attrs, each from the fixed
+ *                                                  list SIG_ATTRS (name, title, department, phones, office, company, extensionAttribute1-15) - Email Signatures
  *     exportObjects({ max? })                    READ ONLY -> { objects: [{ dn, guid, sid, attrs }], truncated, meta: { recycle_bin, tombstone_days } }
  *                                                  - AD Object Backup: a fixed attribute list, never a secret
  *     directoryUsers({ group?, max? })          READ ONLY -> { users: [{ dn, sam, upn, display_name, mail, department, title, enabled,
@@ -58,6 +61,9 @@ const EXPORT_ATTRS = ['objectGUID', 'objectSid', 'objectClass', 'sAMAccountName'
   'physicalDeliveryOfficeName', 'telephoneNumber', 'manager', 'employeeID', 'description', 'userAccountControl', 'memberOf', 'groupType', 'managedBy', 'adminCount', 'whenCreated', 'whenChanged',
   'lastLogonTimestamp', 'pwdLastSet', 'accountExpires', 'dNSHostName', 'operatingSystem', 'operatingSystemVersion', 'gPLink', 'gPOptions', 'servicePrincipalName', 'primaryGroupID'];
 const ATTR_OK = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
+// Email Signatures: the only attributes signatureUsers() may read (engine/email-signatures-lib.js AD_ATTRS is the same list)
+const SIG_ATTRS = ['displayName', 'givenName', 'sn', 'title', 'department', 'company', 'physicalDeliveryOfficeName', 'telephoneNumber', 'mobile', 'mail', 'userPrincipalName', 'streetAddress', 'l', 'co',
+  ...Array.from({ length: 15 }, (_, i) => 'extensionAttribute' + (i + 1))];
 
 function createAdWriter(o) {
   const L = o.ldap || real, B = L._ber;
@@ -218,6 +224,27 @@ function createAdWriter(o) {
         }) };
       });
     },
+    async signatureUsers(q) {
+      const max = Math.max(1, Math.min(50000, (q && q.max) || 20000));
+      const want = [...new Set(((q && q.attrs) || []).filter((a) => SIG_ATTRS.includes(a)).concat(['displayName', 'mail', 'userPrincipalName']))];
+      return session(async (conn) => {
+        let filter = '(&(objectCategory=person)(objectClass=user)(mail=*))';
+        if (q && q.group) {
+          const isDn = /^cn=/i.test(q.group);
+          const g = isDn ? await one(conn, q.group, '(objectClass=group)', ['cn'], 'base').catch(() => null) : await one(conn, o.baseDN, '(&(objectClass=group)(sAMAccountName=' + esc(q.group) + '))', ['cn']);
+          if (!g) throw err('group ' + q.group + ' was not found in the directory');
+          filter = '(&(objectCategory=person)(objectClass=user)(mail=*)(memberOf=' + esc(g.dn) + '))';
+        }
+        const r = await conn.search(o.baseDN, { scope: 'sub', filter, pageSize: 500, maxEntries: max, attributes: want.concat(['sAMAccountName', 'userAccountControl', 'whenCreated', 'whenChanged', 'memberOf']) });
+        const f = (e, k) => (e.attrs[k.toLowerCase()] || [])[0] || '';
+        const gt = (v) => { const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(v || ''); return m ? m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + 'Z' : null; };
+        return { truncated: r.entries.length >= max, users: r.entries.map((e) => {
+          const uac = parseInt(f(e, 'userAccountControl'), 10) || 0, attrs = {};
+          for (const a of want) attrs[a] = String(f(e, a)).slice(0, 256);
+          return { dn: e.dn, sam: f(e, 'sAMAccountName'), upn: f(e, 'userPrincipalName'), enabled: !(uac & UAC_DISABLED), created: gt(f(e, 'whenCreated')), changed: gt(f(e, 'whenChanged')), groups: (e.attrs.memberof || []).slice(0, 300), attrs };
+        }) };
+      });
+    },
     async directoryGroups(q) {
       const max = Math.max(1, Math.min(5000, (q && q.max) || 2000)), text = q && q.q ? String(q.q) : '';
       return session(async (conn) => {
@@ -333,4 +360,4 @@ function tempPassword(rand) {
   return out.join('');
 }
 
-module.exports = { EXPORT_ATTRS, createAdWriter, tempPassword, fileTime };
+module.exports = { SIG_ATTRS, EXPORT_ATTRS, createAdWriter, tempPassword, fileTime };

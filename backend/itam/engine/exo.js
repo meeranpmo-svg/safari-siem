@@ -20,12 +20,59 @@ const { createSealer } = require('./discovery/vault');
  * READ-ONLY inventory operations for the Microsoft 365 & AD Audit (engine/exo-inventory.js): inv-mailboxes {max}, inv-permissions
  * {identities[], seconds} and inv-tenant {} - Get-* cmdlets only; a read-only Exchange role ("View-Only Recipients" plus
  * "View-Only Configuration") is enough for them. Their answer may be up to 32 MB and take as long as their own deadline.
+ * EMAIL SIGNATURES (engine/email-signatures.js; every write only after four-eyes approval) - SIG_OPS, validated here and again in the script:
+ *   sig-get-rules {}                       READ: the ZYB-SIG- transport rules in full, the other rules by name / state / whether they redirect
+ *   sig-set-rule {name, html, scope, except[], except_replies, comments}
+ *                                          New-TransportRule or Set-TransportRule of ONE rule named ZYB-SIG-..., ApplyHtmlDisclaimer Append / Wrap,
+ *                                          Mode Enforce, read back
+ *   sig-remove-rule {name}                 Remove-TransportRule of ONE ZYB-SIG- rule (the only Remove- the signatures use), read back
+ *   sig-get-mailboxes {identities[]}       READ: Get-MailboxMessageConfiguration (the signature each mailbox has)
+ *   sig-set-mailboxes {items[{identity, html}], pause_ms}
+ *                                          Set-MailboxMessageConfiguration -SignatureHTML -AutoAddSignature -AutoAddSignatureOnReply, at most 50 per run,
+ *                                          a pause between mailboxes (throttling), each read back
  */
-const OPS = ['test', 'get-mailbox', 'convert-shared', 'add-fullaccess', 'set-autoreply', 'get-forwarding', 'clear-forwarding', 'disable-inbox-rule', 'inv-mailboxes', 'inv-permissions', 'inv-tenant'];
+const OPS = ['test', 'get-mailbox', 'convert-shared', 'add-fullaccess', 'set-autoreply', 'get-forwarding', 'clear-forwarding', 'disable-inbox-rule', 'inv-mailboxes', 'inv-permissions', 'inv-tenant',
+  'sig-get-rules', 'sig-set-rule', 'sig-remove-rule', 'sig-get-mailboxes', 'sig-set-mailboxes'];
 // READ-ONLY inventory operations (engine/exo-inventory.js): Get-* cmdlets only, no identity; bounded size and run time
 const INV_OPS = ['inv-mailboxes', 'inv-permissions', 'inv-tenant'];
 const INV_MAX_MAILBOXES = 50000, INV_MAX_IDENTITIES = 20000;
 const SPO_OPS = ['spo-test', 'get-onedrive', 'add-site-admin', 'remove-site-admin'];
+const SIG_OPS = ['sig-get-rules', 'sig-set-rule', 'sig-remove-rule', 'sig-get-mailboxes', 'sig-set-mailboxes'];
+const SIG_RULE = /^ZYB-SIG-[A-Za-z0-9-]{1,60}$/, SIG_ATTR = /^(Department|Company|Office|Title|CustomAttribute([1-9]|1[0-5]))$/, SIG_WORD = /^[\p{L}\p{N} &._()/'-]{1,64}$/u;
+const SIG_RULE_MAX = 5120, SIG_MAILBOX_MAX = 16000, SIG_BATCH = 50;
+// inside a tag only: an escaped value in the text (&lt;img onerror=...&gt;) is text, not markup
+const unsafeHtml = (h) => /<\s*(script|iframe|object|embed|form|style|svg|meta|link|base)\b/i.test(h) || /<[^>]*\son[a-z]+\s*=/i.test(h) || /<[^>]*=\s*["']?\s*(javascript|vbscript|data)\s*:/i.test(h);
+function sigScope(sc, what) {
+  if (!sc || typeof sc !== 'object') return what + ' is required';
+  if (sc.type === 'all') return Object.keys(sc).length === 1 ? null : what + ': unexpected field';
+  if (sc.type === 'group') return ADDR.test(String(sc.group || '')) && Object.keys(sc).length === 2 ? null : what + ': group must be the group\'s e-mail address';
+  if (sc.type === 'attribute') return SIG_ATTR.test(String(sc.attribute || '')) && Array.isArray(sc.words) && sc.words.length >= 1 && sc.words.length <= 10 && sc.words.every((w) => SIG_WORD.test(String(w))) && Object.keys(sc).length === 3 ? null : what + ': attribute must be Department, Company, Office, Title or CustomAttribute1-15 with 1-10 words (letters, digits, spaces, & . _ ( ) / \' -)';
+  return what + ': type must be all, group or attribute';
+}
+function sigCheck(op, p) {
+  const keys = { 'sig-get-rules': [], 'sig-set-rule': ['name', 'html', 'scope', 'except', 'except_replies', 'comments'], 'sig-remove-rule': ['name'], 'sig-get-mailboxes': ['identities'], 'sig-set-mailboxes': ['items', 'pause_ms'] }[op];
+  if (Object.keys(p).some((k) => !keys.includes(k))) return 'unexpected parameter for ' + op;
+  if ((op === 'sig-set-rule' || op === 'sig-remove-rule') && !SIG_RULE.test(String(p.name || ''))) return 'the rule name must start with ZYB-SIG- (the platform touches only its own rules)';
+  if (op === 'sig-set-rule') {
+    if (typeof p.html !== 'string' || !p.html || p.html.length > SIG_RULE_MAX) return 'html must be 1-' + SIG_RULE_MAX + ' characters (the transport rule disclaimer limit)';
+    if (unsafeHtml(p.html)) return 'html is not in the safe subset';
+    const e1 = sigScope(p.scope, 'scope'); if (e1) return e1;
+    if (!Array.isArray(p.except || []) || (p.except || []).length > 40) return 'except must be a list of at most 40 exceptions';
+    for (const x of p.except || []) { if (x && x.type === 'all') return 'an exception cannot be everyone'; const e2 = sigScope(x, 'except'); if (e2) return e2; }
+    if (p.except_replies !== undefined && typeof p.except_replies !== 'boolean') return 'except_replies must be true or false';
+    if (p.comments !== undefined && (typeof p.comments !== 'string' || p.comments.length > 200 || /[\u0000-\u001f]/.test(p.comments))) return 'comments: plain text, at most 200 characters';
+  }
+  if (op === 'sig-get-mailboxes' && !(Array.isArray(p.identities) && p.identities.length >= 1 && p.identities.length <= 200 && p.identities.every((x) => ADDR.test(String(x))))) return 'identities must be 1-200 mailbox addresses';
+  if (op === 'sig-set-mailboxes') {
+    if (!(Array.isArray(p.items) && p.items.length >= 1 && p.items.length <= SIG_BATCH)) return 'items must be 1-' + SIG_BATCH + ' mailboxes';
+    for (const it of p.items) {
+      if (!it || Object.keys(it).some((k) => k !== 'identity' && k !== 'html') || !ADDR.test(String(it.identity || ''))) return 'each item is {identity (a mailbox address), html}';
+      if (typeof it.html !== 'string' || !it.html || it.html.length > SIG_MAILBOX_MAX || unsafeHtml(it.html)) return 'html must be 1-' + SIG_MAILBOX_MAX + ' characters in the safe subset';
+    }
+    if (!(Number.isInteger(p.pause_ms) && p.pause_ms >= 0 && p.pause_ms <= 5000)) return 'pause_ms must be a whole number 0-5000';
+  }
+  return null;
+}
 const ONEDRIVE = /^https:\/\/[a-z0-9-]{1,63}-my\.sharepoint\.com\/personal\/[A-Za-z0-9_]{1,200}\/?$/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ORG = /^[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/;
@@ -59,7 +106,7 @@ function createExo(app, opts = {}) {
     return { enabled: !!c.enabled, ready: enabled(), organization: c.organization || '', app_id: c.app_id || '', cert_path: c.cert_path || '', cert_password_set: !!c.pass_enc, pwsh: c.pwsh, spo_admin_url: c.spo_admin_url || '', onedrive_days: onedriveDays(), sharepoint_ready: spoEnabled(),
       autoreply_template: c.autoreply_template, last_test: c.last_test || null, updated_by: c.updated_by || null, updated_at: c.updated_at || null,
       vault: sealer.available() ? 'available' : 'unavailable: ' + sealer.unavailableReason(),
-      requirements: 'PowerShell 7 (pwsh) and the ExchangeOnlineManagement module (3.x) on the platform server; an app registration with Exchange.ManageAsApp and an Exchange role allowing Get-EXOMailbox, Set-Mailbox, Add-MailboxPermission, Set-MailboxAutoReplyConfiguration, Get-InboxRule, Disable-InboxRule and Get-AcceptedDomain; its certificate as a .pfx on the server. The Exchange Online inventory for the Microsoft 365 & AD Audit reads only (Get-* cmdlets): a read-only role (View-Only Recipients + View-Only Configuration) is enough for it. OneDrive for leavers: the PnP.PowerShell module (2.x, PowerShell 7.4) and the SharePoint application permission Sites.FullControl.All on the same app' };
+      requirements: 'PowerShell 7 (pwsh) and the ExchangeOnlineManagement module (3.x) on the platform server; an app registration with Exchange.ManageAsApp and an Exchange role allowing Get-EXOMailbox, Set-Mailbox, Add-MailboxPermission, Set-MailboxAutoReplyConfiguration, Get-InboxRule, Disable-InboxRule and Get-AcceptedDomain; its certificate as a .pfx on the server. The Exchange Online inventory for the Microsoft 365 & AD Audit reads only (Get-* cmdlets): a read-only role (View-Only Recipients + View-Only Configuration) is enough for it. Email signatures: the "Transport Rules" role (ZYB-SIG- rules) and "Mail Recipients" (Set-MailboxMessageConfiguration). OneDrive for leavers: the PnP.PowerShell module (2.x, PowerShell 7.4) and the SharePoint application permission Sites.FullControl.All on the same app' };
   }
   function configure(input, who) {
     if (/^(duty|system|core|ai|svc|service|agent|bot)[:._-]/i.test(String(who.user || ''))) throw httpErr(403, 'a service or AI identity cannot change these settings');
@@ -95,7 +142,9 @@ function createExo(app, opts = {}) {
       if (!(Number.isInteger(p.seconds) && p.seconds >= 30 && p.seconds <= 1800)) return Promise.resolve({ ok: false, error: 'seconds must be a whole number 30-1800' });
     }
     if (inv && Object.keys(p).some((k) => !({ 'inv-mailboxes': ['max'], 'inv-permissions': ['identities', 'seconds'], 'inv-tenant': [] }[op]).includes(k))) return Promise.resolve({ ok: false, error: 'unexpected parameter for ' + op });
-    if (!spo && !inv && op !== 'test' && !ADDR.test(String(p.identity || ''))) return Promise.resolve({ ok: false, error: 'identity must be a mailbox address' });
+    const sig = SIG_OPS.includes(op);
+    if (sig) { const why = sigCheck(op, p); if (why) return Promise.resolve({ ok: false, error: why }); }
+    if (!spo && !inv && !sig && op !== 'test' && !ADDR.test(String(p.identity || ''))) return Promise.resolve({ ok: false, error: 'identity must be a mailbox address' });
     if (op === 'get-onedrive' && !ADDR.test(String(p.identity || ''))) return Promise.resolve({ ok: false, error: 'identity must be a user address' });
     if (op === 'add-fullaccess' && !ADDR.test(String(p.user || ''))) return Promise.resolve({ ok: false, error: 'user must be a mailbox address' });
     if (op === 'disable-inbox-rule' && !/^\d{1,20}$/.test(String(p.rule || ''))) return Promise.resolve({ ok: false, error: 'rule must be the inbox rule id (digits)' });
@@ -112,7 +161,8 @@ function createExo(app, opts = {}) {
       try { child = spawn(c.pwsh, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'exo', spo ? 'spo-run.ps1' : 'exo-run.ps1')], { stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch (e) { return fin({ ok: false, error: 'PowerShell 7 could not be started (' + c.pwsh + '): ' + e.code }); }
       // an inventory read may take as long as its own deadline plus sign-in; everything else 3 minutes
-      const limitMs = opts.timeoutMs || (inv ? ((p.seconds || 600) + 300) * 1000 : 180000), cap = inv ? 32 * 1048576 : 65536;
+      // signature batches: up to 50 mailboxes with their pauses and read-backs - 15 minutes; their answer carries the HTML read back (8 MB)
+      const limitMs = opts.timeoutMs || (inv ? ((p.seconds || 600) + 300) * 1000 : sig ? 900000 : 180000), cap = inv ? 32 * 1048576 : sig ? 8 * 1048576 : 65536;
       const t = setTimeout(() => { child.kill('SIGKILL'); fin({ ok: false, error: 'Exchange Online did not answer within ' + Math.round(limitMs / 60000) + ' minutes' }); }, limitMs);
       child.on('error', (e) => { clearTimeout(t); fin({ ok: false, error: e.code === 'ENOENT' ? 'PowerShell 7 (pwsh) is not installed on the platform server' : 'PowerShell could not be started: ' + e.code }); });
       child.stdout.on('data', (d) => { out += d; if (out.length > cap) { child.kill('SIGKILL'); fin({ ok: false, error: 'the Exchange Online answer was larger than ' + Math.round(cap / 1048576 * 10) / 10 + ' MB' }); } });
@@ -144,4 +194,4 @@ function registerExoRoutes(srv, app, X) {
   srv.route('POST', '/offboarding/exo/test', (ctx) => { ctx.need('admin'); body(ctx.body).done(); if (/^(duty|system|core|ai|svc|service|agent|bot)[:._-]/i.test(String(ctx.who.user || ''))) throw httpErr(403, 'a person does this'); return X.test(ctx.who); });
 }
 
-module.exports = { createExo, registerExoRoutes, trustedProgram, OPS, SPO_OPS, INV_OPS, INV_MAX_MAILBOXES, INV_MAX_IDENTITIES, ONEDRIVE };
+module.exports = { createExo, registerExoRoutes, trustedProgram, OPS, SPO_OPS, INV_OPS, SIG_OPS, SIG_RULE, SIG_RULE_MAX, SIG_MAILBOX_MAX, SIG_BATCH, sigCheck, INV_MAX_MAILBOXES, INV_MAX_IDENTITIES, ONEDRIVE };
