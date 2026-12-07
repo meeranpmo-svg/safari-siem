@@ -44,6 +44,9 @@ const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 2
     .map(([channel, name, state, findings, high]) => ({ channel, name, state, findings, high, error: null, connect: state === 'ok' ? null : 'Forward the synthetic ' + channel + ' logs <img src=x onerror=window.__xss=1>' })),
   types: [{ type: 'card', name: 'Payment card', findings: 1, items: 3 }], trend: [], errors: {},
   top_users: [{ user: 'omar.syn@safari.syn' }], proposals: [{ id: 'DLPA-00001', label: 'Customers.xlsx' }], note: 'Indicators, not proof.' }, o || {});
+// Microsoft 365 backup summary (GET /api/itam/m365-backup/summary, the engine's shape) - SYNTHETIC counts (m365bk-stub.js); null = 404;
+// M365OFF = a scratch brand copy for an organisation without the module (no card, no request)
+const { m365View, offOrgJs } = require('./m365bk-stub'); let MBV = null, M365OFF = false; const mbQ = [];
 let CONNECTED = true, WHO = { user: 'op.syn', role: 'operator' }; const POSTS = []; let FCH = [];
 const H3CFW = { kpis: { switches: 4, behind: 1, no_target: 1, open_plans: 1 }, models: [{ model: 'S5130S-28S-EI', switches: 3, releases: { R6616P01: 1, R6728: 2 }, target: 'R6728', behind: 1 }, { model: 'S6520X-30QC-EI', switches: 1, releases: { R6635: 1 }, target: null, behind: 0 }],
   plans: [{ id: 'H3FW-000001', status: 'failed', target: 'R6728', model: 'S5130S-28S-EI', names: ['SYN-ACC-A'], window: '2026-11-20T01:00', error: 'not on R6728 48 h after the upgrade: SYN-ACC-A ' + XSS }] };
@@ -67,6 +70,8 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     // browsing per firewall (synthetic): the Riyadh FortiGate lets a risky category through; Jeddah sends no web-filter log
     if (u === '/api/soc/web/browsing') return j(200, { configured: true, totals: { requests: 12000, blocked_pct: 5 }, devices: [{ device: 'fw-syn-ruh', requests: 9000, blocked: 450, risky_allowed: 30, users: 120 }, { device: 'FGT-OTHER-SYN ' + XSS, requests: 10, blocked: 0, risky_allowed: 0, users: 1 }], apps: [{ app: 'YouTube' }, { app: 'Teams' }] });
     if (u === '/api/itam/email-signatures/summary') return SIGV ? j(200, SIGV) : j(404, { error: 'not here' });
+    if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? j(200, MBV) : j(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
+    if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { r.writeHead(200, { 'Content-Type': 'application/javascript' }); return r.end(offOrgJs()); }
     if (u === '/api/soc/dlp') return DLPV ? j(200, DLPV) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/dynamics/perf') return DPOFF ? j(404, { error: 'not here' }) : DPX.get(WHO.role).then((r) => j(r.status, r.body));
@@ -206,6 +211,34 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await open(); ok(!(await p.$('[data-fwp],[data-swp],[data-dec],[data-run]')) && await p.$eval('#bkall', (x) => x.hidden), 'a viewer has no actions'); await p.waitForTimeout(600); ok(await p.$eval('#ssoc', (x) => x.hidden), 'a viewer: no sign-in card (neither is readable)'); await p.close();
     CONNECTED = false; p = await open(); ok(/Nothing connected yet/.test(await p.textContent('#none')) && /connect FortiManager/.test(await p.textContent('#none')), 'nothing connected: where to connect'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "network-estate.html"') && / network-estate\.html /.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
+    // Microsoft 365 backup as a network dependency: the storage targets reachable (NAS path, S3, Azure), the egress to Graph and the
+    // Microsoft sign-in (a network class vs a Graph answer), throughput, the learned window and an overlap with business hours; the
+    // tile with the Operations Command colours; links into Microsoft 365 Backup's sections; not set up: a note, no tile; module off: nothing
+    CONNECTED = true; WHO = { user: 'op.syn', role: 'operator' };
+    p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#mbc', (x) => x.hidden) && !/Microsoft 365 backup/.test(await p.$eval('#kp', (e) => e.innerText)), 'no backup summary (404): no card, no tile'); await p.close();
+    MBV = m365View(); p = await open(); await p.waitForSelector('#mbc:not([hidden])'); await p.waitForFunction(() => /Storage target/.test(document.getElementById('mb').textContent));
+    { const mbt = (await p.textContent('#mb')).replace(/\s+/g, ' ');
+      ok(/Microsoft 365 backup 98% protected · RPO 11 h/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && await p.$eval('#kp [data-mb]', (t) => /\bok\b/.test(t.className)), 'the backup tile, green');
+      ok(/NAS-SYN <img src=x onerror=window\.__xss=1>\s*NAS \/ local path\s*reachable/.test(mbt) && /S3-SYN\s*S3 endpoint\s*reachable/.test(mbt), 'each storage target with its reachability: ' + mbt.slice(0, 300));
+      ok(/Egress: graph\.microsoft\.com reachable · login\.microsoftonline\.com reachable/.test(mbt), 'the egress to Graph and the sign-in');
+      ok(/Throughput: Mailboxes 42\.5 MB\/s · OneDrive 61 MB\/s/.test(mbt) && /window 20:00-6:00/.test(mbt) && /learned quieter window 21:00-3:00 UTC/.test(mbt) && !/overlaps business hours/.test(mbt), 'throughput, the window and the learned suggestion');
+      ok(/Mailboxes 116\/120 · OneDrive 118\/118 · SharePoint 28\/30/.test(mbt) && /restore test: passed/.test(mbt) && /immutable on/.test(mbt), 'coverage, restore test, immutability');
+      ok(await p.$eval('#mb a[href="m365-backup.html#storage"]', () => true).catch(() => false) && await p.$eval('#mb a[href="m365-backup.html#coverage"]', () => true).catch(() => false), 'links into the sections');
+      ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#mb img')), 'a hostile target name stays text'); }
+    await p.close();
+    MBV = m365View({ network: Object.assign({}, m365View().network, { egress: { graph: 'timeout', login: 'dns', at: new Date().toISOString() }, targets: [{ id: 'nas1', label: 'NAS-SYN', kind: 'local', reach: 'path', at: new Date().toISOString() }, { id: 'az', label: 'AZ-SYN', kind: 'azure', reach: 'auth', at: null }], window: { start: 16, end: 22 }, window_overlaps_business: true }),
+      storage: [{ id: 'nas1', label: 'NAS-SYN', kind: 'local', role: 'primary', reach: 'path', days_to_full: null, immutable: false }] });
+    p = await open(); await p.waitForSelector('#mbc:not([hidden])'); await p.waitForFunction(() => /Storage target/.test(document.getElementById('mb').textContent));
+    { const mbt = (await p.textContent('#mb')).replace(/\s+/g, ' ');
+      ok(/NAS-SYN\s*NAS \/ local path\s*path/.test(mbt) && /AZ-SYN\s*Azure Blob\s*auth/.test(mbt), 'targets not reachable, with the reason');
+      ok(/graph\.microsoft\.com timed out · login\.microsoftonline\.com name not resolved/.test(mbt) && /a network failure from the platform server/.test(mbt), 'the egress failure named as a network problem');
+      ok(/overlaps business hours 7:00-18:00/.test(mbt), 'a window overlapping business hours is called out');
+      ok(await p.$eval('#kp [data-mb]', (t) => /bad/.test(t.className)), 'a target not reachable: a red tile'); }
+    await p.close();
+    MBV = m365View({ configured: false, note: 'Microsoft 365 Backup is not set up yet - connect the backup app and a storage target' }); p = await open(); await p.waitForSelector('#mbc:not([hidden])');
+    ok(/not set up yet - connect the backup app and a storage target/.test(await p.textContent('#mb')) && !/Microsoft 365 backup/.test(await p.$eval('#kp', (e) => e.innerText)), 'not set up: what to connect, no tile'); await p.close();
+    MBV = m365View(); M365OFF = true; const q0 = mbQ.length; p = await open(); await p.waitForTimeout(900);
+    ok(await p.$eval('#mbc', (x) => x.hidden) && !/Microsoft 365 backup/.test(await p.$eval('#kp', (e) => e.innerText)) && mbQ.length === q0, 'module off (brand): no card, no tile, no request'); await p.close(); M365OFF = false; MBV = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' network-estate checks'); process.exit(bad ? 1 : 0);
