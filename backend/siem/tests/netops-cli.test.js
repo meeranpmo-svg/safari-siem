@@ -248,6 +248,41 @@ test('redact: SNMP trap / inform communities (Cisco and Comware) and wireless ke
   assert.ok(!/SynComm|SynWifiKey/.test(redact(cases.map((c) => c[0]).join('\n'))), 'no community or key survives');
 });
 
+// a stand-in Netmiko that behaves like an H3C Comware terminal: the command is echoed, the output comes after SLOW[cmd] seconds in
+// PAGES[cmd] pages, each but the last ending in "  ---- More ----" plus the cursor codes Comware sends, and the device waits for a
+// space before the next page; the prompt <WX-SYN> ends the output. REFUSE_PAGING makes "screen-length disable" refused.
+const FAKE_TERMINAL = [
+  'import json, os, time',
+  'SLOW = json.loads(os.environ.get("SLOW", "{}"))',
+  'PAGES = json.loads(os.environ.get("PAGES", "{}"))',
+  'LOG = os.environ["FAKE_LOG"]',
+  'def log(x): open(LOG, "a").write(x + "\\n")',
+  'class ConnectHandler:',
+  '    def __init__(self, **k): self.cur = None',
+  '    def __enter__(self): return self',
+  '    def __exit__(self, *a): return False',
+  '    def find_prompt(self): return "<WX-SYN>"',
+  '    def send_command_timing(self, c, read_timeout=10):',
+  '        log("timing " + c)',
+  '        return "  % Permission denied." if os.environ.get("REFUSE_PAGING") else ""',
+  '    def clear_buffer(self): log("cleared")',
+  '    def write_channel(self, d):',
+  '        if d == "\\x03": log("ctrl-c"); self.cur = None; return',
+  '        if d == " ":',
+  '            if self.cur: self.cur["page"] += 1; log("space")',
+  '            return',
+  '        c = d.strip(); log("cmd " + c)',
+  '        self.cur = {"cmd": c, "t": time.time(), "need": SLOW.get(c, 0.05), "page": 0, "sent": -1}',
+  '    def read_channel(self):',
+  '        c = self.cur',
+  '        if not c or time.time() - c["t"] < c["need"] or c["sent"] == c["page"]: return ""',
+  '        c["sent"] = c["page"]; n = PAGES.get(c["cmd"], 1)',
+  '        head = (c["cmd"] + "\\r\\n") if c["page"] == 0 else ""',
+  '        body = "row %d of %s\\r\\n" % (c["page"], c["cmd"])',
+  '        if c["page"] < n - 1: return head + body + "  ---- More ----\\x1b[16D                \\x1b[16D"',
+  '        self.cur = None; return head + body + "<WX-SYN>"',
+].join('\n') + '\n';
+
 test('cli-helper.py keeps to its session deadline: no command started too late, each one timed, the buffer cleared after a timeout', () => {
   // a stand-in netmiko / paramiko on PYTHONPATH (the helper's real logic runs; only the SSH library is replaced): each command
   // takes the seconds in SLOW, and one that is given less time than it needs raises like Netmiko's ReadTimeout
@@ -255,23 +290,7 @@ test('cli-helper.py keeps to its session deadline: no command started too late, 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-fakenm-'));
   fs.mkdirSync(path.join(dir, 'netmiko')); fs.writeFileSync(path.join(dir, 'paramiko.py'), '');
   fs.writeFileSync(path.join(dir, 'netmiko', 'exceptions.py'), 'class NetmikoAuthenticationException(Exception): pass\nclass NetmikoTimeoutException(Exception): pass\n');
-  fs.writeFileSync(path.join(dir, 'netmiko', '__init__.py'), [
-    'import json, os, time',
-    'SLOW = json.loads(os.environ.get("SLOW", "{}"))',
-    'LOG = os.environ["FAKE_LOG"]',
-    'class ConnectHandler:',
-    '    def __init__(self, **k): pass',
-    '    def __enter__(self): return self',
-    '    def __exit__(self, *a): return False',
-    '    def find_prompt(self): return "<WX-SYN>"',
-    '    def write_channel(self, d): open(LOG, "a").write("ctrl-c\\n")',
-    '    def clear_buffer(self): open(LOG, "a").write("cleared\\n")',
-    '    def send_command(self, c, read_timeout=60):',
-    '        need = SLOW.get(c, 0.05)',
-    '        if need > read_timeout:',
-    '            time.sleep(read_timeout); raise Exception("Pattern not detected in output (read_timeout %.0f)" % read_timeout)',
-    '        time.sleep(need); return "output of " + c',
-  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'netmiko', '__init__.py'), FAKE_TERMINAL);
   const log = path.join(dir, 'log.txt'); fs.writeFileSync(log, '');
   const helper = path.join(__dirname, '../engine/netops/cli-helper.py');
   const cmds = ['display wlan ap all', 'display wlan client verbose', 'display wlan ap all radio', 'display wlan rrm-history ap all'];
@@ -282,10 +301,34 @@ test('cli-helper.py keeps to its session deadline: no command started too late, 
   const took = Date.now() - t0, j = JSON.parse(r.stdout);
   assert.equal(j.ok, true, r.stdout + r.stderr);
   const by = Object.fromEntries(j.results.map((x) => [x.command, x]));
-  assert.equal(by['display wlan ap all'].output, 'output of display wlan ap all'); assert.ok(Number.isFinite(by['display wlan ap all'].ms), 'each command timed');
+  assert.equal(by['display wlan ap all'].output, 'row 0 of display wlan ap all'); assert.ok(Number.isFinite(by['display wlan ap all'].ms), 'each command timed');
   assert.match(by['display wlan client verbose'].error, /Pattern not detected/); assert.ok(by['display wlan client verbose'].ms >= 9000 && by['display wlan client verbose'].ms < 16000, 'its wait was cut to the time left: ' + by['display wlan client verbose'].ms);
   assert.match(by['display wlan ap all radio'].skipped, /not run: the session/); assert.match(by['display wlan rrm-history ap all'].skipped, /not run/);
   assert.ok(took < 25000, 'the helper answered inside its deadline (plus the buffer clear): ' + took + ' ms');
   assert.match(fs.readFileSync(log, 'utf8'), /ctrl-c\ncleared/, 'after the timeout the rest of that output is cleared, not read as the next command');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('cli-helper.py on H3C Comware: a paged long output is read to the end (each More answered, markers removed), paging refused is reported', () => {
+  // from the field (WX2880X): every long "display wlan" view stopped at "---- More ----" until its 60 s limit; a short one took 0.6 s
+  const { spawnSync } = require('node:child_process'), path = require('node:path'), fs = require('node:fs'), os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentra-fakenm-'));
+  fs.mkdirSync(path.join(dir, 'netmiko')); fs.writeFileSync(path.join(dir, 'paramiko.py'), '');
+  fs.writeFileSync(path.join(dir, 'netmiko', 'exceptions.py'), 'class NetmikoAuthenticationException(Exception): pass\nclass NetmikoTimeoutException(Exception): pass\n');
+  fs.writeFileSync(path.join(dir, 'netmiko', '__init__.py'), FAKE_TERMINAL);
+  const log = path.join(dir, 'log.txt'); fs.writeFileSync(log, '');
+  const helper = path.join(__dirname, '../engine/netops/cli-helper.py');
+  const t0 = Date.now();
+  const r = spawnSync('python3', [helper], { input: JSON.stringify({ op: 'run', host: '192.0.2.10', port: 22, username: 'u', password: 'p', device_type: 'hp_comware', known_host: { type: 'ssh-ed25519', key: 'AAAA' },
+    commands: ['display wlan ap all', 'display wlan ap-neighbor all'], timeout: 5, read_timeout: 60, deadline_s: 120 }), encoding: 'utf8',
+    env: Object.assign({}, process.env, { PYTHONPATH: dir, PAGES: JSON.stringify({ 'display wlan ap all': 4 }), REFUSE_PAGING: '1', FAKE_LOG: log }), timeout: 60000 });
+  const j = JSON.parse(r.stdout), took = Date.now() - t0; assert.equal(j.ok, true, r.stdout + r.stderr);
+  const ap = j.results[0];
+  assert.equal(ap.output, ['row 0 of display wlan ap all', 'row 1 of display wlan ap all', 'row 2 of display wlan ap all', 'row 3 of display wlan ap all'].join('\n'), 'all four pages, no More marker, no cursor codes, no echo, no prompt: ' + JSON.stringify(ap.output));
+  assert.equal(ap.pages, 3, 'three More prompts answered');
+  assert.equal(j.results[1].output, 'row 0 of display wlan ap-neighbor all', 'a one-page output as before');
+  assert.match(j.paging, /^refused: .*Permission denied/, 'paging refused by the device is reported');
+  assert.ok(took < 15000, 'no 60 s wait per page: ' + took + ' ms');
+  assert.equal((fs.readFileSync(log, 'utf8').match(/^space$/gm) || []).length, 3);
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -66,6 +66,45 @@ COPY_SRC = re.compile(r"^(?:tftp|ftp|http|https)://[A-Za-z0-9.-]{1,253}(?::\d{1,
 IMAGE = re.compile(r"^[A-Za-z0-9._-]{1,120}\.bin$")
 
 
+# H3C Comware pages long output ("  ---- More ----") when paging is not switched off for the session - from the field: on a WX2880X
+# every long "display wlan" view waited at the first page until its 60 s limit ("ap all 60.6 s (failed)") while a short one took
+# 0.6 s; the login's "screen-length disable" did not take effect (the read-only role may not be allowed it). So on Comware the
+# helper reads the output itself: it answers each More with a space, strips the More marker and the cursor codes the device
+# sends after it, and stops at the device's prompt <name> / [name].
+MORE = re.compile(r"\s*-{2,}\s*More\s*-{2,}\s*")
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x08")
+ERASE = re.compile(r"\x1b\[\d+D[ ]*\x1b\[\d+D")   # how Comware wipes the More marker: cursor back, spaces, cursor back
+
+
+def comware_read(conn, cmd, timeout, prompt):
+    base = re.escape(str(prompt).strip().strip("<>[]")) if prompt else r"[^\s<>\[\]]+"
+    end = re.compile(r"(?:^|\n)\s*[<\[]" + base + r"[^\n<>\[\]]*[>\]]\s*$")
+    conn.write_channel(cmd + "\n")
+    buf, pages, t0 = "", 0, time.time()
+    while True:
+        if time.time() - t0 > timeout:
+            raise Exception("Pattern not detected: the device prompt did not come back within %d s (%d page(s) read)" % (int(timeout), pages))
+        chunk = conn.read_channel()
+        if not chunk:
+            time.sleep(0.15)
+            continue
+        buf += chunk
+        tail = buf[-200:]
+        if MORE.search(tail):
+            buf = MORE.sub("\n", buf)
+            pages += 1
+            conn.write_channel(" ")
+            continue
+        clean = ANSI.sub("", ERASE.sub("", buf))
+        if end.search(clean):
+            lines = clean.replace("\r", "").split("\n")
+            if lines and lines[0].strip().endswith(cmd.strip()):
+                lines = lines[1:]   # the echoed command
+            while lines and end.search("\n" + lines[-1]):
+                lines = lines[:-1]  # the prompt
+            return "\n".join(l.rstrip() for l in lines).strip("\n"), pages
+
+
 def main():
     try:
         req = json.loads(sys.stdin.read() or "{}")
@@ -154,6 +193,13 @@ def main():
                 except Exception as e:
                     results.append({"command": "enable", "error": "enable failed: %s" % str(e)[:200]})
             prompt = conn.find_prompt()
+            pager = None
+            if comware and op == "run":
+                try:  # switch paging off for this session; comware_read copes when the device refuses it
+                    po = conn.send_command_timing("screen-length disable", read_timeout=10)
+                    pager = "refused: " + po.strip().splitlines()[-1][:120] if re.search(r"%|Error|denied|not permitted|Unrecognized", po or "", re.I) else "off"
+                except Exception as e:
+                    pager = "unknown: %s" % str(e)[:120]
             if op == "config":
                 o = conn.send_config_set(lines, read_timeout=float(req.get("read_timeout") or 120), cmd_verify=True)
                 if re.search(r"^% (?:Invalid|Incomplete|Ambiguous)|^%.*(?:not allowed|Error)", o, re.M) or (comware and CW_REFUSED.search(o)):
@@ -211,8 +257,14 @@ def main():
                     continue
                 t_cmd = time.time()
                 try:
-                    o = conn.send_command(c, read_timeout=max(5.0, min(per, left - 5)))
+                    wait = max(5.0, min(per, left - 5))
+                    if comware:
+                        o, pages = comware_read(conn, c, wait, prompt)
+                    else:
+                        o, pages = conn.send_command(c, read_timeout=wait), 0
                     r = {"command": c, "output": o, "ms": int((time.time() - t_cmd) * 1000)}
+                    if pages:
+                        r["pages"] = pages
                     if req.get("textfsm"):
                         try:  # parse the output already read - the command is not sent a second time
                             try:
@@ -233,7 +285,7 @@ def main():
                         conn.clear_buffer()
                     except Exception:
                         pass  # the channel is gone: the next command reports its own error
-        out({"ok": True, "prompt": prompt, "results": results})
+        out(dict({"ok": True, "prompt": prompt, "results": results}, **({"paging": pager} if pager else {})))
     except NetmikoAuthenticationException:
         return fail("auth", "login refused: wrong username / password, or the account may not log in over SSH")
     except NetmikoTimeoutException as e:

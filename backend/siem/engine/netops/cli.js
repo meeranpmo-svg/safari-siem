@@ -323,7 +323,7 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     if (!r.ok) throw new CliError(r.kind === 'interrupted' ? 503 : r.kind === 'auth' || /^hostkey/.test(r.kind || '') ? 409 : r.kind === 'missing' ? 503 : 502, r.error || 'SSH session failed', r.kind);
     const results = (r.results || []).map((x) => Object.assign({ command: x.command }, x.skipped ? { skipped: String(x.skipped).slice(0, 200) } : x.error ? { error: x.error } : { output: redact(String(x.output || '').slice(0, 200000)) },
       Number.isFinite(x.ms) ? { ms: x.ms } : {}, x.parsed ? { parsed: JSON.parse(redact(JSON.stringify(x.parsed))) } : {}));
-    return { device: d.id, name: d.name, prompt: r.prompt || '', results, ms };
+    return { device: d.id, name: d.name, prompt: r.prompt || '', results, ms, paging: r.paging ? String(r.paging).slice(0, 160) : null };
   }
 
   // model / serial / IOS from show version + show inventory (TextFSM), stored on the device record

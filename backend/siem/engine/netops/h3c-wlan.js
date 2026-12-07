@@ -330,7 +330,7 @@ function createH3cWlan(deps) {
     });
     const s = snapshot(outputs, t, verDue ? null : last.versions, last && last.load);
     const slow = timings.filter((x) => x.state !== 'ok'), warn = slow.length ? slow.map((x) => x.command + ': ' + (x.state === 'skipped' ? 'not run in time' : x.why.slice(0, 120))).join(' · ') + (stale.length ? ' - kept the last good read of ' + stale.length + ' view(s)' : '') : '';
-    SN.put(Object.assign({ id: d.id, error: '', warning: warn, timings, stale, raw }, s));
+    SN.put(Object.assign({ id: d.id, error: '', warning: warn, timings, stale, raw, paging: r.paging || null }, s));
     // hourly samples per radio (the last read of each hour), kept 8 days - the ML baseline and the trends
     const hr = Math.floor(t / HOUR) * HOUR, prev = (SM.get(d.id) || { rows: [] }).rows.filter((x) => t - x.t < KEEP_MS && x.t !== hr);
     SM.put({ id: d.id, rows: prev.concat(s.radios.map((x) => ({ t: hr, ap: x.ap, rid: x.rid, band: x.band, util: x.util_pct, clients: x.clients }))) });
@@ -352,7 +352,7 @@ function createH3cWlan(deps) {
       // an error stored before restart-interrupted reads were told apart ("killed by SIGTERM") is shown as interrupted too
       const legacy = !!(s && s.error && CLI.isInterrupted(s.error)), intAt = s && (s.interrupted_at || (legacy ? s.error_at || s.at : null)) || null;
       return { id: d.id, name: d.name, ip: d.ip, site: d.site || '', ssh: !!cred.ssh, write_login: !!cred.ssh_write, hostkey: !!cli.hostKey(d.id), at: s && s.at || null, error: legacy ? '' : s && s.error || '',
-        interrupted_at: intAt && (!s.at || intAt >= s.at) ? intAt : null, interrupted_note: intAt && (!s.at || intAt >= s.at) ? CLI.INTERRUPTED : '', warning: s && s.warning || '', timings: s && s.timings || null, sections: s && s.sections || null, system: s && s.system || null, load: s && s.load || null }; });
+        interrupted_at: intAt && (!s.at || intAt >= s.at) ? intAt : null, interrupted_note: intAt && (!s.at || intAt >= s.at) ? CLI.INTERRUPTED : '', warning: s && s.warning || '', timings: s && s.timings || null, paging: s && s.paging || null, sections: s && s.sections || null, system: s && s.system || null, load: s && s.load || null }; });
     // one controller is the usual case; with more, their APs are listed together (AP names are unique per controller)
     const snaps = cs.map((d) => SN.get(d.id)).filter((s) => s && s.aps);
     const merged = snaps.length ? { aps: [].concat(...snaps.map((s) => s.aps.map((a) => Object.assign({ controller: s.id }, a)))), radios: [].concat(...snaps.map((s) => s.radios.map((r) => Object.assign({ controller: s.id }, r)))),
