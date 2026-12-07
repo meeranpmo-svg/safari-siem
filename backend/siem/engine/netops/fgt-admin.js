@@ -204,7 +204,7 @@ function merge(fleet, audit, changes) {
     devices, insights, audit_at: audit ? audit.at : null };
 }
 
-function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, manage, revisions, ha, config, log, sdk, now }) {
+function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, manage, revisions, ha, traffic, config, log, sdk, now }) {
   const L = log || { info() {}, warn() {} };
   const F = () => (typeof fmg === 'function' ? fmg() : fmg), A = () => (typeof fwAudit === 'function' ? fwAudit() : fwAudit), N = () => (typeof nac === 'function' ? nac() : nac), D = () => (typeof ndr === 'function' ? ndr() : ndr);
   function last() { const a = A(); const v = a && a.view ? a.view() : null; return v && v.last ? v.last : null; }
@@ -312,6 +312,11 @@ function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, manage, revisions, ha,
   // HA (fgt-ha.js), read only: the clusters, members, primary, sync, settings, findings and the failover timeline - nothing that changes
   TOOLS.push({ name: 'ha_status', min: 'analyst', description: 'FortiGate High Availability, READ ONLY: each HA cluster (members side by side with the primary, sync per member, heartbeat and monitored interfaces up / down, session pickup, override, priorities, FortiOS per member), the last failover and the 90-day failover timeline, the findings with their fix (a FortiGate GUI path), the open manual HA plans, the standalone FortiGates and what could not be read (with the API profile scope to give). Optional cluster: one cluster id. There is no tool to change HA, fail over or synchronise: HA changes are manual plans a person proposes and another approves on the page.',
     input_schema: S({ cluster: { type: 'string', maxLength: 80, pattern: '^[A-Za-z0-9_.:-]{1,80}$' } }) });
+  // Users & Traffic (fgt-traffic.js), read only: counts for analysts; user names only for operators, and that read is audited
+  TOOLS.push({ name: 'user_traffic', min: 'analyst', description: 'FortiGate traffic by user (from the traffic logs), READ ONLY: bandwidth ranking, applications, blocked vs allowed, IPs, FortiGates and SD-WAN links per user, unusual hours (indicators, not proof), traffic without identity. Analysts get counts only; operators get user names (audited, PDPL). hours: 1, 24 or 168; user: one user (operators).',
+    input_schema: S({ hours: { type: 'integer', enum: [1, 24, 168] }, user: { type: 'string', maxLength: 120, pattern: '^[A-Za-z0-9._@\\\\-]{1,120}$' } }) });
+  TOOLS.push({ name: 'app_traffic', min: 'analyst', description: 'FortiGate traffic by application (application control in the traffic logs), READ ONLY: bandwidth and sessions, category, risk, blocked vs allowed, user counts (operators: which users), the SD-WAN links and rules carrying them with the SLA. hours: 1, 24 or 168; app: one application.',
+    input_schema: S({ hours: { type: 'integer', enum: [1, 24, 168] }, app: { type: 'string', maxLength: 80, pattern: '^[A-Za-z0-9 ._+&/()-]{1,80}$' } }) });
   SCH.assertSchemas(TOOLS, 'fortigate admin ai');
   const toolsFor = (role) => TOOLS.filter((x) => (RANK[role] || 0) >= RANK[x.min]).map(({ min, ...t }) => t);
   function run(name, input, ctx) {
@@ -385,6 +390,16 @@ function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, manage, revisions, ha,
         timeline: c.timeline.slice(0, 20), findings: c.findings.map((f) => ({ severity: f.severity, code: f.code, title: f.title, why: f.why, fix: f.fix })), reads: c.reads.map((r) => ({ name: r.name, via: r.via, at: r.at, not_read: r.not_read })) })),
         plans: v.plans.filter((p) => ['proposed', 'approved', 'verifying'].includes(p.status)).slice(0, 20).map((p) => ({ id: p.id, title: p.title, status: p.status, cluster: p.cluster })), standalone: v.standalone.map((x) => x.name), not_read: v.not_read.slice(0, 20) };
     }
+    if (name === 'user_traffic' || name === 'app_traffic') {
+      const T2 = typeof traffic === 'function' ? traffic() : traffic; if (!T2) throw new Error('Users & Traffic is not on this SIEM');
+      const canName = (RANK[role] || 0) >= RANK.operator; if (input.user && !canName) throw new Error('one user\'s traffic is for operators (PDPL)');
+      return T2.view({ hours: input.hours || 24, user: input.user, app: input.app }, canName).then((v) => {
+        if (canName && v.configured) ctx.named_reads.push(name + (input.user ? ':' + input.user : input.app ? ':' + input.app : ''));
+        if (!v.configured) return { configured: false, note: v.note };
+        if (name === 'user_traffic') return { totals: v.totals, users: Array.isArray(v.users) ? v.users.slice(0, 30) : v.users, user: v.user, unusual: v.unusual, noid: v.noid, note: v.note };
+        return { totals: v.totals, apps: v.apps, app_users: v.app_users, sdwan: { links: v.sdwan.links.map((l) => Object.assign({}, l, { series: undefined })), rules: v.sdwan.rules, sla: v.sdwan.sla }, note: v.note };
+      });
+    }
     if (name === 'changes') return F().changes().slice(0, 60).map((c) => ({ id: c.id, type: c.type, title: c.title, devices: c.devices, status: c.status, proposed_by: c.proposed_by, requested_by: c.requested_by, decided_by: c.decided_by, reason: c.reason }));
     if (name === 'propose_change') {
       const c = F().propose({ type: input.type, devices: input.devices, policyid: input.policyid, op: input.op, package: input.package, version: input.version, window: input.window, rollback: input.rollback, reason: input.reason, requested_by: ctx.user }, 'ai:security-admin');
@@ -411,7 +426,7 @@ function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, manage, revisions, ha,
     const budget = G.sharedBudget({ log: L, limits: () => (config && config.ai_limits) || {} }), flags = G.injectionSignals(b.question);
     budget.admit(ctx.user || 'system', 'netops.fortigate-admin', b.question.length);
     const Anthropic = loadSdk(), client = new Anthropic({ apiKey: apiKey(), timeout: (aicfg.timeout_s || 180) * 1000, maxRetries: 2 });
-    const tools = toolsFor(role), messages = [{ role: 'user', content: G.redactSecrets(b.question) }], steps = [], usage = { input_tokens: 0, output_tokens: 0 }, c2 = { role, user: ctx.user, proposed: [] };
+    const tools = toolsFor(role), messages = [{ role: 'user', content: G.redactSecrets(b.question) }], steps = [], usage = { input_tokens: 0, output_tokens: 0 }, c2 = { role, user: ctx.user, proposed: [], named_reads: [] };
     let final = null, mdl = st.model;
     try {
       for (let i = 0; i < MAX_STEPS; i++) {
@@ -426,7 +441,7 @@ function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, manage, revisions, ha,
           const def = TOOLS.find((x) => x.name === u.name), inp = u.input === undefined ? {} : u.input, badIn = def ? SCH.checkInput(def.input_schema, inp) : null;
           if (badIn) { steps.push({ tool: u.name, ok: false, error: G.redactSecrets(badIn) }); results.push({ type: 'tool_result', tool_use_id: u.id, content: 'invalid input: ' + G.redactSecrets(badIn), is_error: true }); continue; }
           try {
-            let text = G.redactSecrets(JSON.stringify(run(u.name, inp, c2))); if (text.length > MAX_RESULT) text = text.slice(0, MAX_RESULT) + ' …[truncated]';
+            let text = G.redactSecrets(JSON.stringify(await run(u.name, inp, c2))); if (text.length > MAX_RESULT) text = text.slice(0, MAX_RESULT) + ' …[truncated]';
             const f = G.injectionSignals(text); if (f.length) flags.push(...f);
             steps.push({ tool: u.name, ok: true, injection_signals: f.length ? f : undefined });
             results.push({ type: 'tool_result', tool_use_id: u.id, content: G.untrusted('tool:' + u.name, text) });
@@ -436,7 +451,7 @@ function createFgtAdmin({ fmg, fwAudit, nac, ndr, netops, manage, revisions, ha,
       }
     } finally { budget.record(ctx.user || 'system', 'netops.fortigate-admin', usage, [...new Set(flags)]); }
     if (final === null) final = 'Stopped after ' + MAX_STEPS + ' steps; ask a narrower question.';
-    return { answer: final, steps, proposed: c2.proposed, model: mdl, injection_signals: [...new Set(flags)] };
+    return { answer: final, steps, proposed: c2.proposed, named_reads: c2.named_reads, model: mdl, injection_signals: [...new Set(flags)] };
   }
   return { view, device, ask, aiStatus, TOOLS, toolsFor, targets, lanDevices: () => { const f = F(); return lan(f ? f.fleet().devices : []); } };
 }
@@ -445,7 +460,8 @@ function register(api, deps) {
   if (!deps.state) return;
   const P = prefixOf(deps);
   require('./fgt-ha').register(api, deps);   // FortiGate HA monitoring (read only) - deps.fgtHa
-  const X = deps.fgtAdmin || createFgtAdmin({ fmg: () => deps.fmgApi || null, fwAudit: () => deps.fwAudit || null, nac: () => deps.nacApi || null, ndr: () => deps.ndrApi || null, netops: () => deps.netopsInstance || null, manage: () => deps.fgtManage || null, revisions: () => deps.fgtConfig || null, ha: () => deps.fgtHa || null, config: deps.config, log: deps.log, sdk: deps.anthropicSdk, now: deps.now });
+  require('./fgt-traffic').register(api, deps);   // Users & Traffic from the FortiGate traffic logs; AD-group list changes (four-eyes) - deps.fgtTraffic
+  const X = deps.fgtAdmin || createFgtAdmin({ fmg: () => deps.fmgApi || null, fwAudit: () => deps.fwAudit || null, nac: () => deps.nacApi || null, ndr: () => deps.ndrApi || null, netops: () => deps.netopsInstance || null, manage: () => deps.fgtManage || null, revisions: () => deps.fgtConfig || null, ha: () => deps.fgtHa || null, traffic: () => deps.fgtTraffic || null, config: deps.config, log: deps.log, sdk: deps.anthropicSdk, now: deps.now });
   // LAN FortiGates take part in firmware plans (planned and verified by fmg.js; a person upgrades): name, model, FortiOS, connection
   if (deps.fmgApi && typeof deps.fmgApi.setExtraDevices === 'function') deps.fmgApi.setExtraDevices(() => X.lanDevices().map((d) => ({ name: d.name, model: d.model, firmware: normVer(d.firmware), conn: d.conn, ip: d.ip })));
   const cfg = deps.config || {}, log = deps.log || { info() {}, warn() {}, error() {} };
@@ -483,6 +499,8 @@ function register(api, deps) {
     const b = body(ctx.body).str('question', { required: true, min: 3, max: 4000 }).done();
     const r = await X.ask(b, { user: ctx.user, role: ctx.role });
     audit(ctx, 'netops.fortigate_admin.ask', 'ai-security-admin', { chars: b.question.length, proposed: r.proposed, injection_signals: r.injection_signals.length });
+    // the AI read user names (operators): audited like a page view with names (PDPL)
+    if (r.named_reads && r.named_reads.length) audit(ctx, 'netops.fortigate_traffic.view', 'ai-security-admin', { named: true, via: 'ai', reads: r.named_reads.slice(0, 20) });
     return r;
   }));
 }

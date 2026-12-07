@@ -63,6 +63,8 @@ function createDiscoveryClient({ config, log } = {}) {
     async scope(id, who) { const j = await call('GET', `/scopes/${encodeURIComponent(id)}`, who); return j.scope || null; },
     async run(id, who) { const j = await call('POST', `/scopes/${encodeURIComponent(id)}/run`, who); return j.run || null; },
     async results(query, who) { const j = await call('GET', '/results', who, query || {}); return { devices: (j && j.devices) || [], total: (j && j.total) || 0 }; },
+    /* Email Signatures: the counts-only summary (no names) for the SOC copilot - read only */
+    async emailSignatureSummary(who) { return call('GET', '/email-signatures/summary', who, null, prefix.replace(/\/discovery$/, '')); },
     /* the IT asset inventory itself (same engine, one level up from /discovery) - read only */
     async assets(query, who) { const j = await call('GET', '/assets', who, query || {}, prefix.replace(/\/discovery$/, '')); return { assets: (j && j.assets) || [], total: (j && j.total) || 0 }; },
     /* support contracts covering one asset (by ip / name / serial) + the Cisco serial check - read only */

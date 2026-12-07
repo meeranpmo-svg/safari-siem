@@ -12,7 +12,10 @@
      plan, licences, Re-pin - every change a four-eyes plan.
      High availability (/api/soc/netops/fortigate-ha, engine/netops/fgt-ha.js; #ha opens it): per cluster the members side by side
      with the primary, sync ticks, heartbeat links up / down and the monitored interfaces, the settings, a 90-day failover timeline,
-     findings with the GUI fix, what was not read; changes are manual four-eyes plans a person applies in the FortiGate GUI. -->
+     findings with the GUI fix, what was not read; changes are manual four-eyes plans a person applies in the FortiGate GUI.
+     Users & Traffic (/api/soc/netops/fortigate-traffic, engine/netops/fgt-traffic.js): users and applications by bandwidth, one user's
+     apps / sites / trend, unusual hours (indicators, not proof), traffic without identity, SD-WAN per link / rule with the SLA - names
+     for operators only; user controls are AD group membership only (the existing four-eyes list change, the DN from AD). -->
 <style>
 .g2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px;margin:0 0 12px}.g2 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
 .mut{color:#8b93a4}.sm{font-size:12px}.k .t[data-f]{cursor:pointer}.k .t[data-f]:hover,.k .t.on{outline:2px solid rgba(88,166,255,.55)}
@@ -39,6 +42,9 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
 .hacl h3{margin:0 0 4px;font-size:15px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.hag{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px}@media(max-width:1000px){.hag{grid-template-columns:1fr}}
 .hadg svg{width:100%;height:auto;max-height:260px}.hatl svg{width:100%;height:90px}.haset td,.haset th{font-size:12px;padding:3px 6px;text-align:left}.hafd{padding:6px 4px;border-bottom:1px solid rgba(127,140,160,.15)}.hafd:last-child{border-bottom:0}.hafd .w{font-size:12px;color:#8b93a4;margin:2px 0}
 .hapl{font-size:12px;padding:5px 0;border-top:1px dashed rgba(127,140,160,.25)}.hapl input{font-size:12px;width:180px}.hanr li{margin:3px 0}.haform{display:grid;gap:6px;margin:6px 0;padding:8px;border-radius:8px;background:rgba(127,140,160,.08)}
+#utc h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#utc h2 .sp{flex:1}.utg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}@media(max-width:1000px){.utg{grid-template-columns:1fr}}
+.utb{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:10px;margin:0 0 12px}.utb h3{margin:0 0 6px;font-size:14px}.utb svg{width:100%;height:auto}.utt td,.utt th{font-size:12px;padding:4px 6px;white-space:nowrap}.utt td.w{white-space:normal}
+.utt button.lnk{background:none;border:0;color:#58a6ff;cursor:pointer;padding:0;font:inherit;text-align:left}.utf{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin:8px 0}.utf label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network security · FortiGate</div><h1 id="h1">FortiGate Administration</h1><div class="mut sm" id="sub">Every FortiGate - health, firmware, licences, rule base, audit and what to do next - each change approved by a second person</div></div><span class="sp"></span>
  <span class="muted" id="up"></span><button type="button" id="back" hidden>← All FortiGates</button><a class="btn" href="firewall-audit.html">Firewall audit</a><button type="button" id="pollb" hidden>⟳ Poll now</button><button type="button" id="auditb" hidden>Run the audit</button></div>
@@ -49,6 +55,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
   <div class="flt"><input id="ovq" placeholder="Search name, site, model, FortiOS" aria-label="Search the fleet overview"><select id="ovf" aria-label="Show"><option value="">All FortiGates</option><option value="down">Down</option><option value="api">Read failing (key / certificate)</option><option value="fw">FortiOS behind the target</option><option value="lic">Licences expired or due in 30 days</option><option value="vpn">Tunnels / SD-WAN down</option><option value="backup">No backup in 2 days</option><option value="plans">Plans open</option></select><select id="ovv" aria-label="Connected"><option value="">Any connection</option><option value="direct">Standalone (address / DDNS)</option><option value="lan">LAN (management IP)</option><option value="fmg">FortiManager</option></select><span class="sm mut" id="ovs"></span></div>
   <div class="tw" id="ov"></div></section>
  <section class="card" id="hac" hidden><h2>High availability (HA) <span class="c" id="han"></span><span class="sp"></span><span class="sm mut">read only - a change is a manual plan a second person approves and a person applies in the FortiGate GUI</span></h2><div id="hak" class="k" style="margin:0 0 10px"></div><div id="ha"></div></section>
+ <section class="card" id="utc" hidden><h2>Users &amp; Traffic <span class="c" id="utn"></span><span class="sp"></span><label class="sm">Window <select id="uth"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option></select></label><a class="btn" href="sdwan.html">SD-WAN detail</a></h2><div class="sm mut">From the FortiGate traffic logs in the SIEM: who and which applications use the bandwidth, and the SD-WAN links that carry it. Behavioural indicators, not proof. User controls are AD group membership only - a four-eyes change.</div><div id="utk" class="k" style="margin:8px 0"></div><div id="ut"></div></section>
  <div class="g2"><section class="card"><div class="k" id="kp" style="margin:0"></div></section><section class="card"><h2>What the AI noticed</h2><ul class="ins" id="ins"></ul></section></div>
  <section class="card" id="certc" hidden><h2>Certificates on the FortiGates <span class="c">each FortiGate's HTTPS / API certificate from the SSL / TLS certificate scans - expiry, issuer, trusted or self-signed - and whether the platform's pin still matches it</span></h2><div id="cert"></div></section>
  <section class="card" id="wlc" hidden><h2>Wi-Fi behind the FortiGates <span class="c">the H3C wireless controller: access points, staff and guest devices, open SSIDs and foreign radios - client counts only; read only</span></h2><div id="wl"></div></section>
@@ -505,7 +512,7 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
     if (t.id === 'tgtsave') return tgtSave(); maintain(t); });
   function loadFleet() { if (!ACL) loadAcl(); return req('GET', '/netops/fortigate-admin').then(function (j) { V = j; ME.role = j.role || ME.role; $('fleet').hidden = false; $('dev').hidden = true; $('back').hidden = true; $('h1').textContent = 'FortiGate Administration'; $('sub').textContent = FMG() ? 'Every FortiGate - through FortiManager, standalone or on the LAN: health, firmware, licences, rule base, audit and what to do next - each change approved by a second person' : 'Every FortiGate, managed here directly (no FortiManager): health, firmware, licences, rule base, audit and what to do next - each change approved by a second person';
     $('pollb').hidden = $('auditb').hidden = !can('operator'); if (!FMG() && !((V.status || {}).standalone)) $('pollb').hidden = true; /* LAN FortiGates only: the network poller reads them */ $('askc').hidden = !can('operator'); $('aiview').hidden = can('operator'); $('aist').textContent = j.ai && j.ai.enabled ? 'Reads the FortiGates and the audit; a change is only ever a plan a second person approves.' : 'AI not available: ' + ((j.ai && j.ai.reason) || '');
-    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawOv(); drawFleet(); aiWork(); loadDp(); loadWl(); loadCerts(); loadHa(); },
+    $('aistat').textContent = j.ai && j.ai.enabled ? 'AI on' : 'AI off' + (j.ai && j.ai.reason ? ' - ' + j.ai.reason : ''); $('askb').disabled = !(j.ai && j.ai.enabled); drawOv(); drawFleet(); aiWork(); loadDp(); loadWl(); loadCerts(); loadHa(); loadUt(); },
     function (e) { $('err').innerHTML = '<div class="card"><div class="err">' + esc(e.status === 404 ? 'FortiGate Administration is not on this server yet - run the platform update.' : e.status === 503 ? e.message : e.message) + '</div></div>'; }); }
   function openDev(name, keep) { return req('GET', '/netops/fortigate-admin/devices/' + encodeURIComponent(name)).then(function (j) { D = j; if (!keep) { TAB = 'rules'; RF = ''; RQ = ''; } $('fleet').hidden = true; $('dev').hidden = false; $('back').hidden = false; if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name); drawDev(); aiDraw(); drawDevCert(); }, say); }
   // the AI Security Administrator's open work (the AI Firewall Engineer's patrol): the whole fleet, or the FortiGate that is open
@@ -614,6 +621,88 @@ pre.fix{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;p
       req('POST', '/netops/fortigate-ha/plans/' + encodeURIComponent(id2) + '/applied', { note: nt.trim() }).then(function (p) { flash(p.id + ' marked applied - the next read verifies it.'); return loadHa(); }, say); }
   });
   $('ov').addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('[data-hago]'); if (!a) return; e.preventDefault(); var el = a.getAttribute('data-hago') && document.getElementById('hacl-' + a.getAttribute('data-hago')); (el || $('hac')).scrollIntoView({ block: 'start' }); });
+
+  /* ---------- Users & Traffic (GET /netops/fortigate-traffic, engine/netops/fgt-traffic.js) ----------
+     Names for operators and above (the server decides and audits; a viewer's answer has none). Every value from the logs goes
+     through esc(). The user controls are AD GROUP membership only: a group from the user's own AD record added to / removed from a
+     FortiGate LDAP user-group list an administrator named - the existing four-eyes list change; never a typed DN. */
+  var UV = null, UU = '', UG = null;
+  function fmtB(b) { b = Number(b) || 0; return b >= 1099511627776 ? (b / 1099511627776).toFixed(1) + ' TB' : b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 1048576 ? Math.round(b / 1048576) + ' MB' : b >= 1024 ? Math.round(b / 1024) + ' KB' : b + ' B'; }
+  function loadUt() { var q = '?hours=' + encodeURIComponent($('uth').value) + (UU ? '&user=' + encodeURIComponent(UU) : '');
+    return req('GET', '/netops/fortigate-traffic' + q).then(function (j) { UV = j; drawUt(); }, function (e) { UV = null; $('utc').hidden = false; $('utk').innerHTML = ''; $('ut').innerHTML = '<div class="empty">' + esc(e.status === 404 ? 'Users & Traffic is not on this SIEM yet - run the platform update.' : 'Traffic not read: ' + e.message) + '</div>'; }); }
+  // a bar chart: [{label, v}] horizontally, the value written beside each bar
+  function hbars(id, rows, fmt) { var W = 560, bh = 18, mx = Math.max.apply(null, rows.map(function (r) { return r.v; }).concat([1])), o = '<svg viewBox="0 0 ' + W + ' ' + (rows.length * (bh + 6) + 6) + '" role="img" aria-label="' + esc(id) + '" data-utchart="' + esc(id) + '">';
+    rows.forEach(function (r, i) { var y = 4 + i * (bh + 6), w = Math.max(2, (W - 260) * r.v / mx); o += '<text x="0" y="' + (y + 13) + '" font-size="11" fill="currentColor">' + esc(String(r.label).slice(0, 28)) + '</text><rect class="bar" x="170" y="' + y + '" width="' + w.toFixed(1) + '" height="' + bh + '" rx="4" fill="' + (r.c || '#58a6ff') + '"/><text x="' + (176 + w).toFixed(1) + '" y="' + (y + 13) + '" font-size="11" fill="#8b93a4">' + esc(fmt ? fmt(r.v) : r.v) + '</text>'; });
+    return o + '</svg>'; }
+  // a line chart over the window's buckets: [{label, series[]}]
+  function lines(id, sets) { var W = 560, H = 120, n = Math.max.apply(null, sets.map(function (s) { return s.series.length; }).concat([2])), mx = Math.max.apply(null, [].concat.apply([1], sets.map(function (s) { return s.series; }))), C = ['#58a6ff', '#2fd47a', '#e3b341', '#f0883e', '#bc8cff'];
+    var o = '<svg viewBox="0 0 ' + W + ' ' + (H + 16 + sets.length * 14) + '" role="img" aria-label="' + esc(id) + '" data-utchart="' + esc(id) + '"><line x1="0" y1="' + H + '" x2="' + W + '" y2="' + H + '" stroke="rgba(127,140,160,.4)"/>';
+    sets.forEach(function (s, k) { var pts = s.series.map(function (v, i) { return (i * W / (n - 1)).toFixed(1) + ',' + (H - 4 - (H - 10) * v / mx).toFixed(1); }).join(' ');
+      o += '<polyline class="ln" fill="none" stroke="' + C[k % 5] + '" stroke-width="2" points="' + pts + '"/><text x="0" y="' + (H + 14 + k * 14) + '" font-size="11" fill="' + C[k % 5] + '">' + esc(String(s.label).slice(0, 60)) + '</text>'; });
+    return o + '</svg>'; }
+  function drawUt() {
+    var v = UV; if (!v) return; $('utc').hidden = false;
+    if (!v.configured) { $('utn').textContent = ''; $('utk').innerHTML = ''; $('ut').innerHTML = '<div class="empty">' + esc(v.note || 'No FortiGate traffic log in the SIEM yet.') + '</div>'; return; }
+    var T = v.totals || {}, named = !!v.named, h = '';
+    $('utn').textContent = (v.hours === 1 ? 'last hour' : v.hours === 168 ? 'last 7 days' : 'last 24 hours') + (named ? '' : ' · counts only (names for operators)');
+    $('utk').innerHTML = tile('Traffic', fmtB(T.bytes), (T.sessions || 0).toLocaleString() + ' sessions', '') + tile('Users', T.users, 'with a name in the logs', '') + tile('Applications', T.apps, 'application control', '') + tile('Blocked', T.blocked, 'sessions', T.blocked ? 'warn' : 'ok')
+      + tile('Without identity', v.noid.share_pct == null ? '–' : v.noid.share_pct + '%', v.noid.ips + ' IP(s), no user name', v.noid.share_pct > 20 ? 'warn' : '') + tile('SD-WAN sessions', T.sdwan_sessions, v.sdwan.logged ? 'steered by SD-WAN rules' : 'no SD-WAN fields logged', '');
+    h += '<div class="utb"><h3>Bandwidth over the window</h3>' + lines('traffic trend', [{ label: 'all traffic', series: v.series.map(function (x) { return x.bytes; }) }]) + '</div>';
+    // per user
+    h += '<div class="utg"><div class="utb" id="utusers"><h3>Users by bandwidth</h3>';
+    if (!named) h += '<div class="sm">' + esc((v.users && v.users.count) || 0) + ' user(s) in this window. User names are shown to operators and administrators only (PDPL) - every view with names is recorded.</div>';
+    else if (!v.users.length) h += '<div class="empty">No traffic with a user name - see "Without identity".</div>';
+    else h += hbars('users by bandwidth', v.users.slice(0, 10).map(function (u) { return { label: u.who, v: u.bytes }; }), fmtB) + '<div class="tw"><table class="utt"><thead><tr><th>User</th><th>Total</th><th>Sent / received</th><th>Apps</th><th>Blocked</th><th>Active</th><th>IPs</th><th>FortiGate · link</th></tr></thead><tbody>'
+      + v.users.map(function (u) { return '<tr><td><button type="button" class="lnk" data-utuser="' + esc(u.who) + '">' + esc(u.who) + '</button></td><td>' + esc(fmtB(u.bytes)) + '</td><td>' + esc(fmtB(u.sent) + ' / ' + fmtB(u.received)) + '</td><td>' + esc(u.apps) + '</td><td>' + esc(u.blocked) + '</td><td>' + esc(u.active_min + ' min') + '</td><td class="w">' + esc(u.ips.join(', ')) + '</td><td class="w">' + esc(u.fortigates.join(', ') + (u.links.length ? ' · ' + u.links.join(', ') : '')) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    h += '</div><div class="utb"><h3>Unusual hours <span class="sm mut">indicators, not proof</span></h3>';
+    if (!named) h += '<div class="sm mut">Shown to operators and administrators.</div>';
+    else h += (v.unusual.rows.length ? '<ul class="sm">' + v.unusual.rows.map(function (x) { return '<li><button type="button" class="lnk" data-utuser="' + esc(x.who) + '">' + esc(x.who) + '</button> - ' + esc(x.why) + ' (z ' + esc(x.z) + ')</li>'; }).join('') + '</ul>' : '<div class="sm">Nobody unusual in the last hour.</div>')
+      + '<div class="sm mut">' + esc(v.unusual.method) + (v.unusual.not_enough_history ? ' · ' + v.unusual.not_enough_history + ' user(s) with too little history to judge' : '') + '. ' + esc(v.unusual.note) + '</div>';
+    h += '<h3 style="margin-top:10px">Without identity</h3><div class="sm">' + esc(fmtB(v.noid.bytes) + ' from ' + v.noid.ips + ' IP address(es) with no user name (' + (v.noid.share_pct == null ? '–' : v.noid.share_pct) + '% of the traffic). ' + v.noid.why) + '</div>'
+      + (named && v.noid.top.length ? '<div class="sm mut">' + esc(v.noid.top.slice(0, 8).map(function (x) { return x.ip + ' ' + fmtB(x.bytes); }).join(' · ')) + '</div>' : '') + '</div></div>';
+    h += '<div id="utu"></div>';
+    // per application
+    h += '<div class="utg"><div class="utb"><h3>Applications by bandwidth</h3>' + (v.apps.length ? hbars('applications by bandwidth', v.apps.slice(0, 10).map(function (a) { return { label: a.app, v: a.bytes, c: /high|critical/i.test(a.risk || '') ? '#ff7b72' : /elevated|medium/i.test(a.risk || '') ? '#e3b341' : '#58a6ff' }; }), fmtB)
+      + '<div class="tw"><table class="utt"><thead><tr><th>Application</th><th>Category</th><th>Risk</th><th>Traffic</th><th>Sessions</th><th>Blocked</th><th>Users</th></tr></thead><tbody>' + v.apps.map(function (a) { return '<tr><td>' + esc(a.app) + '</td><td>' + esc(a.category || '–') + '</td><td>' + esc(a.risk || '–') + '</td><td>' + esc(fmtB(a.bytes)) + '</td><td>' + esc(a.sessions) + '</td><td>' + esc(a.blocked) + '</td><td>' + esc(a.users) + '</td></tr>'; }).join('') + '</tbody></table></div>'
+      : '<div class="empty">No application in the traffic logs - turn on Application Control on the internet rules.</div>') + '</div>';
+    h += '<div class="utb"><h3>Top applications over the window</h3>' + (v.app_trend.length ? lines('applications trend', v.app_trend.map(function (a) { return { label: a.app, series: a.series }; })) : '<div class="sm mut">No application trend.</div>') + '</div></div>';
+    // SD-WAN
+    var S = v.sdwan;
+    h += '<div class="utb" id="utsd"><h3>SD-WAN traffic <a class="sm" href="sdwan.html">SD-WAN detail →</a></h3><div class="sm mut">' + esc(S.note) + '</div>';
+    if (S.links.length) h += '<div class="utg"><div>' + hbars('traffic per SD-WAN link', S.links.slice(0, 10).map(function (l) { return { label: l.fortigate + ' ' + l.link, v: l.bytes, c: l.sla.some(function (x) { return x.out_of_sla; }) ? '#ff7b72' : '#2fd47a' }; }), fmtB) + '</div><div>' + lines('SD-WAN link trend', S.links.slice(0, 5).map(function (l) { return { label: l.fortigate + ' ' + l.link, series: l.series }; })) + '</div></div>'
+      + '<table class="utt"><thead><tr><th>FortiGate</th><th>Link</th><th>Traffic</th><th>Users</th><th>Top applications</th></tr></thead><tbody>' + S.links.map(function (l) { return '<tr><td>' + esc(l.fortigate) + '</td><td>' + esc(l.link) + '</td><td>' + esc(fmtB(l.bytes)) + '</td><td>' + esc(l.users) + '</td><td class="w">' + esc(l.top_apps.map(function (a) { return a.app + ' ' + fmtB(a.bytes); }).join(', ')) + '</td></tr>'; }).join('') + '</tbody></table>';
+    if (S.rules.length) h += '<h3 style="margin-top:8px">Per SD-WAN rule</h3><table class="utt"><thead><tr><th>FortiGate</th><th>Rule</th><th>Link</th><th>Traffic</th><th>Sessions</th></tr></thead><tbody>' + S.rules.map(function (r) { return '<tr><td>' + esc(r.fortigate) + '</td><td>' + esc(r.rule) + '</td><td>' + esc(r.link) + '</td><td>' + esc(fmtB(r.bytes)) + '</td><td>' + esc(r.sessions) + '</td></tr>'; }).join('') + '</tbody></table>';
+    h += '<h3 style="margin-top:8px">SLA (health checks, latest read) next to the traffic</h3>' + (S.sla.length ? '<table class="utt" id="utsla"><thead><tr><th>FortiGate</th><th>Health check</th><th>Member</th><th>State</th><th>Latency · jitter · loss</th><th>Carrying (window)</th></tr></thead><tbody>' + S.sla.map(function (x) {
+      return '<tr' + (x.out_of_sla ? ' class="oos"' : '') + '><td>' + esc(x.fortigate) + '</td><td>' + esc(x.health_check) + '</td><td>' + esc(x.member) + '</td><td>' + (x.out_of_sla ? '<span class="pill high">out of SLA</span>' : '<span class="pill ok">' + esc(x.state) + '</span>') + '</td><td>' + esc([x.latency_ms, x.jitter_ms].map(function (q) { return q == null ? '–' : q + ' ms'; }).join(' · ') + ' · ' + (x.loss_pct == null ? '–' : x.loss_pct + '%')) + '</td><td class="w">'
+        + esc(x.carrying ? fmtB(x.carrying.bytes) + (x.carrying.top_apps.length ? ' - ' + x.carrying.top_apps.map(function (a) { return a.app; }).join(', ') : '') : 'no SD-WAN traffic logged on it') + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="sm mut">No SD-WAN health check read yet (the FortiGate\'s SD-WAN performance SLAs, read with its API key).</div>') + '</div>';
+    $('ut').innerHTML = h; drawUser();
+  }
+  function drawUser() {
+    var u = UV && UV.user, el = $('utu'); if (!el) return; if (!u) { el.innerHTML = ''; return; }
+    var h = '<div class="utb" id="utdet"><h3>' + esc(u.who) + ' <button type="button" class="sm" id="utclose">✕ close</button></h3><div class="sm">' + esc(fmtB(u.bytes) + ' · ' + u.sessions + ' sessions · ' + u.blocked + ' blocked · active ' + u.active_min + ' min · IPs ' + (u.ips.join(', ') || '–') + ' · FortiGate ' + (u.fortigates.join(', ') || '–') + ' · SD-WAN ' + (u.links.join(', ') || '–')) + '</div>'
+      + '<div class="utg"><div>' + lines('user trend', [{ label: u.who + ' - bandwidth', series: u.series.map(function (x) { return x.bytes; }) }]) + '<table class="utt"><thead><tr><th>Application</th><th>Category</th><th>Traffic</th><th>Blocked</th></tr></thead><tbody>' + u.apps.map(function (a) { return '<tr><td>' + esc(a.app) + '</td><td>' + esc(a.category || '–') + '</td><td>' + esc(fmtB(a.bytes)) + '</td><td>' + esc(a.blocked) + '</td></tr>'; }).join('') + '</tbody></table></div>'
+      + '<div><table class="utt"><thead><tr><th>Site</th><th>Category</th><th>Requests</th><th>Blocked</th><th>Risky let through</th></tr></thead><tbody>' + u.sites.map(function (x) { return '<tr><td>' + esc(x.site) + '</td><td>' + esc(x.category || '–') + '</td><td>' + esc(x.requests) + '</td><td>' + esc(x.blocked) + '</td><td>' + (x.risky_allowed ? '<span class="pill high">' + esc(x.risky_allowed) + '</span>' : '0') + '</td></tr>'; }).join('') + '</tbody></table></div></div>'
+      + (can('operator') ? '<div id="utgrp"><button type="button" id="utgb">AD group membership…</button></div>' : '') + '<div class="sm mut">' + esc(UV.note) + '</div></div>';
+    el.innerHTML = h;
+  }
+  function drawGroups() {
+    var g = UG, el = $('utgrp'); if (!el || !g) return; var L = g.lists || [];
+    el.innerHTML = '<div class="sm" style="margin:6px 0">' + esc(g.explain) + ' <a href="' + esc(g.ad_manage) + '">AD Management (add the person to a group) →</a></div>'
+      + (!L.length ? '<div class="empty">No FortiGate LDAP user-group list is named yet - an administrator names one (a FortiGate → Allow / block → user group).</div>'
+      : !g.user.groups.length ? '<div class="empty">' + esc(g.user.sam) + ' is in no AD group the sync read.</div>'
+      : '<div class="utf"><label>FortiGate list<select id="utgl">' + L.map(function (x) { return '<option value="' + esc(x.id) + '">' + esc(x.label + ' (' + x.target + ')') + '</option>'; }).join('') + '</select></label><label>Change<select id="utgo"><option value="add">add the group</option><option value="remove">remove the group</option></select></label>'
+        + '<label>AD group (from ' + esc(g.user.sam) + '\'s AD record)<select id="utgg">' + g.user.groups.map(function (x) { return '<option value="' + esc(x.dn) + '">' + esc(x.name) + '</option>'; }).join('') + '</select></label>'
+        + '<label>FortiGates<input id="utgd" value="' + esc((UV.user.fortigates || []).join(', ')) + '" maxlength="300"></label><label style="grid-column:1/-1">Why<textarea id="utgr" maxlength="500" placeholder="Why this group (at least 10 characters)"></textarea></label></div><button type="button" id="utgp">Propose for approval</button> <span class="sm mut">a different person with the firewall approval scope approves it in Changes; the whole group is affected</span>');
+  }
+  $('uth').addEventListener('change', function () { loadUt(); });
+  $('utc').addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-utuser],#utclose,#utgb,#utgp'); if (!t) return;
+    if (t.hasAttribute('data-utuser')) { UU = t.getAttribute('data-utuser'); UG = null; loadUt().then(function () { var d = $('utdet'); if (d) d.scrollIntoView({ block: 'nearest' }); }); }
+    else if (t.id === 'utclose') { UU = ''; UG = null; loadUt(); }
+    else if (t.id === 'utgb') req('GET', '/netops/fortigate-traffic/user-groups?user=' + encodeURIComponent(UU)).then(function (g) { UG = g; drawGroups(); }, say);
+    else if (t.id === 'utgp') { var b = { user: UU, list: $('utgl').value, op: $('utgo').value, group_dn: $('utgg').value, devices: $('utgd').value.split(/[,\s]+/).filter(Boolean), reason: $('utgr').value.trim() };
+      t.disabled = true; req('POST', '/netops/fortigate-traffic/group-change', b).then(function (r) { flash(r.change.id + ' recorded - ' + r.note); }, function (er) { t.disabled = false; say(er); }); }
+  });
 
   $('back').addEventListener('click', function () { history.replaceState(null, '', location.pathname + location.search); $('err').innerHTML = ''; loadFleet(); });
   $('fx').addEventListener('input', drawFleet);

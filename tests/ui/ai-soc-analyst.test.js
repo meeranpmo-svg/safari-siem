@@ -50,8 +50,17 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
       ['print', 'Printing ' + XSS, 'not connected', 0, 0], ['at_rest', 'Files at rest', 'ok', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
       .map(([channel, name, state, findings, high]) => ({ channel, name, state, findings, high, error: null, connect: state === 'ok' ? null : 'Forward the synthetic ' + channel + ' logs' })),
     types: [{ type: 'card', name: 'Payment card', findings: 1, items: 3 }], trend: [], top_users: { hidden: true }, note: 'Indicators, not proof.' };
+  // Email Signatures summary (GET /api/itam/email-signatures/summary, the engine's shape) - SYNTHETIC counts, a hostile template name; for the
+  // card and the copilot's email_signature_status tool
+  const SIG0 = { set_up: true, at: new Date(NOW).toISOString(), templates: { total: 2, active: 2, waiting_approval: 1, names: [{ id: 'T0001', name: 'Default ' + XSS, method: 'transport', active: true }] },
+    transport: { rules: 2, in_sync: 1, drifted: 1, missing: 0, failed: 0, extra_sig: 0, not_deployed: 0 }, mailbox: { in_scope: 10, in_sync: 9, out_of_date: 1, failed: 0, not_deployed: 0 },
+    coverage: { in_scope: 40, applied: 34, pct: 85 }, data_quality: { users: 40, with_issue: 3, missing_title: 2, missing_department: 0, missing_phone: 1, missing_name_ar: 2, bad_phone: 0, mismatches: 1 },
+    approvals_waiting: { versions: 1, deployments: 0, total: 1 }, deployments: { failed: 0 }, last_deploy: { at: '2026-12-06T10:00:00.000Z', ok: true },
+    last_readback: { at: '2026-12-07T08:00:00.000Z', ok: true, error_kind: null, other_rules: 3, other_rules_changed_7d: 1, other_rules_redirecting: 0, last_rule_change: '2026-12-06T22:15:00.000Z', drifted_changed_at: '2026-12-06T22:14:00.000Z' },
+    exo: { ready: true, runner: { state: 'ok' } }, logo: { set: true, reachable: true } };
+  let SIGV = SIG0;
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -62,6 +71,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
     if (u.pathname === '/api/soc/dlp') return json(200, DLPV);
+    if (u.pathname === '/api/itam/email-signatures/summary') return json(200, SIGV);
     if (u.pathname === '/api/soc/netops/h3c-wlan') return (WLOFF || WLX).get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/soc/usecases') { ORDER.push('usecases'); return json(200, UCV()); }
@@ -152,6 +162,22 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('dl1', 'dlp_status', { channel: 'web' })]), say('2 web-upload findings, 1 high risk - review them on DLP Detection & Response.')];
     await p.click('[data-dlq="web"]');
     ok(await wait(p, () => /2 web-upload findings, 1 high risk/.test(document.getElementById('chat').textContent) && /read: dlp_status/.test(document.getElementById('chat').textContent)), 'What is uploaded to cloud / AI sites? answered from dlp_status');
+    // Email signatures: the card (coverage, rules in sync / drifted / missing, last read-back, approvals - counts only, no markup), links to
+    // Email Signatures and M365 & AD Audit, and three one-click questions answered from the copilot's read-only email_signature_status tool
+    ok(await wait(p, () => !document.getElementById('sgc').hidden && /coverage/.test(document.getElementById('sgb').textContent)), 'the email signatures card');
+    const sgb = (await p.textContent('#sgb')).replace(/\s+/g, ' ');
+    ok(/85% coverage \(34 of 40\) · rules: 1 in sync, 1 drifted, 0 missing · last read-back 2026-12-07 08:00 ok · 1 approval\(s\) waiting/.test(sgb) && /1 ZYB-SIG- transport rule\(s\) changed outside the platform/.test(sgb), 'coverage, rules, read-back, approvals, the drift: ' + sgb.slice(0, 260));
+    ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#sgb img')) && (await p.$$('[data-sgq]')).length === 3 && await p.$eval('#sgb a[href="email-signatures.html"]', () => true).catch(() => false) && await p.$eval('#sgb a[href="m365-ad-audit.html"]', () => true).catch(() => false), 'no markup; three questions; links to Email Signatures and M365 & AD Audit');
+    script = [turn([use('sg1', 'email_signature_status', {})]), say('One ZYB-SIG- rule changed outside the platform on 6 Dec at 22:14 - compare it with the approved version and review the change on M365 & AD Audit.')];
+    await p.click('[data-sgq="chg"]');
+    ok(await wait(p, () => /One ZYB-SIG- rule changed outside the platform/.test(document.getElementById('chat').textContent) && /read: email_signature_status/.test(document.getElementById('chat').textContent)), 'Changed outside the platform? answered from email_signature_status');
+    script = [turn([use('sg2', 'email_signature_status', {})]), say('34 of 40 people have the right signature; 1 mailbox is out of date.')];
+    await p.click('[data-sgq="ok"]'); ok(await wait(p, () => /34 of 40 people have the right signature/.test(document.getElementById('chat').textContent)), 'Everyone on the right signature? answered');
+    script = [turn([use('sg3', 'email_signature_status', {})]), say('3 people miss details: 2 titles, 1 phone, 2 Arabic names - fix them in AD Management.')];
+    await p.click('[data-sgq="dq"]'); ok(await wait(p, () => /3 people miss details/.test(document.getElementById('chat').textContent)), 'Who misses AD details? answered (counts only)');
+    SIGV = { set_up: false, templates: { total: 0 } }; await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('sgc').hidden && /Email signatures not set up yet/.test(document.getElementById('sgb').textContent)) && !(await p.$('[data-sgq]')), 'not set up: what to do, no questions');
+    SIGV = SIG0; await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
     // a draft
     script = [turn([use('d1', 'get_alert', { id: a1.id })]), say('AI DRAFT - review before use\nINCIDENT REPORT\nSummary: brute force then success for dave (' + a1.id + ').\nRoot cause: not yet established.')];
     await p.selectOption('#dk', 'incident_report'); await p.click('#draft');
