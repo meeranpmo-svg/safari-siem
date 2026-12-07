@@ -273,6 +273,57 @@ test('DLP status: the copilot reads the DLP counts as a viewer would (no person,
   } finally { w2.cleanup(); }
 });
 
+test('Microsoft 365 backup status: counts only (no user, site or file name), a workload narrows it; not set up / not linked say so', async () => {
+  // what IT Asset Management answers at GET /api/itam/m365-backup/summary - SYNTHETIC, and with names it must NOT pass on (a target
+  // label, a stray user name) to prove the projection drops them
+  const sum = { configured: true, at: '2026-12-07T06:00:00.000Z', protected_pct: 96, user: 'alice.syn@example.test',
+    coverage: [{ workload: 'mail', total: 50, native: 40, veeam: 2, both: 6, none: 2, protected_pct: 96, scopes: ['alice.syn@example.test'] }, { workload: 'sharepoint', total: 10, native: 10, veeam: 0, both: 0, none: 0, protected_pct: 100 }],
+    rpo: [{ workload: 'mail', hours: 9.5, target_hours: 24, ok: true }, { workload: 'sharepoint', hours: 30, target_hours: 24, ok: false }],
+    last_runs: [{ workload: 'mail', state: 'ok', at: '2026-12-07T02:00:00Z', failed_scopes: 0 }, { workload: 'sharepoint', state: 'partial', failed_scopes: 1 }], failed_scopes: 1, failing_scopes: 0,
+    anomalies: { open: 1, worst: 'critical', latest: [{ workload: 'sharepoint', at: '2026-12-07T02:10:00Z', severity: 'critical', pinned: true, scope_name: 'Finance SYN site' }] },
+    storage: [{ id: 'nas1', label: 'NAS of Bob Synthetic', kind: 'local', role: 'primary', reach: 'ok', days_to_full: 40, immutable: false }],
+    restore_test: { state: 'passed', at: '2026-12-05T00:00:00Z', failed: 0 }, approvals_waiting: 2, veeam: { set: true, connected: true, failures: 1 } };
+  let calls = 0;
+  const w = world({ m365Backup: async () => { calls++; return sum; } }); try {
+    w.set([turn([use('m1', 'm365_backup_status', {})]), say('One critical ransomware-like flag in SharePoint backups; the last good point is pinned.')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Any ransomware signs in our Microsoft 365 backups?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'm365_backup_status'));
+    assert.match(w.calls[0].system, /m365_backup_status/); assert.match(w.calls[0].system, /pinned/);
+    const res = w.calls[1].messages.at(-1).content[0].content;
+    assert.match(res, /"protected_pct":96/); assert.match(res, /"worst":"critical"/); assert.match(res, /"last_good_pinned":true/); assert.match(res, /"approvals_waiting":2/); assert.match(res, /m365-backup\.html/);
+    assert.ok(!/alice|Bob Synthetic|Finance SYN|nas1/.test(res), 'no user, site, target or file name in the tool result');
+    w.set([turn([use('m2', 'm365_backup_status', { workload: 'sharepoint' })]), say('SharePoint RPO is over target.')]);
+    await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'SharePoint backups?' } });
+    const res2 = w.calls[3].messages.at(-1).content[0].content; assert.match(res2, /"workload":"sharepoint"/); assert.ok(!/"workload":"mail"/.test(res2), 'a workload narrows the answer');
+  } finally { w.cleanup(); }
+  const w2 = world({ m365Backup: async () => ({ configured: false, note: 'Microsoft 365 Backup is not set up yet - connect the backup app and a storage target' }) }); try {
+    w2.set([turn([use('m3', 'm365_backup_status', {})]), say('Not set up.')]);
+    await w2.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'M365 backup?' } });
+    assert.match(w2.calls[1].messages.at(-1).content[0].content, /not set up yet/);
+  } finally { w2.cleanup(); }
+  const w3 = world({ m365Backup: async () => { throw Object.assign(new Error('not found'), { status: 404 }); } }); try {
+    w3.set([turn([use('m4', 'm365_backup_status', {})]), say('Not available.')]);
+    await w3.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'M365 backup?' } });
+    assert.match(w3.calls[1].messages.at(-1).content[0].content, /not part of this installation/);
+  } finally { w3.cleanup(); }
+  const w4 = world(); try {
+    w4.set([turn([use('m5', 'm365_backup_status', {})]), say('Not linked.')]);
+    await w4.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'M365 backup?' } });
+    assert.match(w4.calls[1].messages.at(-1).content[0].content, /not linked to this SIEM/);
+  } finally { w4.cleanup(); }
+  assert.equal(calls, 2);
+});
+
+test('Microsoft 365 backup status: off for an organisation whose brand does not switch the module on - no tool, no prompt line', () => {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), cp = require('node:child_process');
+  const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '../engine/util/brand.default.json'), 'utf8')); raw.modules_on = [];
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'brand-off-')), 'brand.json'); fs.writeFileSync(f, JSON.stringify(raw));
+  const out = cp.execFileSync(process.execPath, ['-e', "const { createCopilot } = require('./soc/copilot'); const c = createCopilot({ state: { collection: () => ({ get() {}, put() {}, all: () => [] }) }, alerts: {}, cases: {} }); process.stdout.write(JSON.stringify({ tools: c.TOOLS.map((t) => t.name), off: require('./util/brand').modules_off }))"],
+    { cwd: path.join(__dirname, '../engine'), env: Object.assign({}, process.env, { SENTRA_BRAND_FILE: f }) }).toString();
+  const j = JSON.parse(out); assert.ok(j.off.includes('m365-backup')); assert.ok(!j.tools.includes('m365_backup_status'), 'no tool when the module is off');
+  assert.ok(require('../engine/soc/copilot').createCopilot({ state: { collection: () => ({ get() {}, put() {}, all: () => [] }) }, alerts: {}, cases: {} }).TOOLS.some((t) => t.name === 'm365_backup_status'), 'on for this brand (Safari)');
+});
+
 test('wireless status: the copilot reads the H3C Wireless counts and findings (no client identities); read only; says when it is not there', async () => {
   const forAI = () => ({ at: Date.now(), kpis: { aps: 6, aps_up: 5, clients: 16, busiest: { ap: 'AP-05', band: '5 GHz', util_pct: 82 }, cochannel: 2, weak_pct: 25, rogues: 1 },
     findings: [{ severity: 'high', title: 'AP-03 is not running on the controller', todo: 'Check its PoE switch port' }], advice: [{ title: 'AP-02 2.4 GHz: channel 6 → 1', why: 'overlaps AP-01' }], changes_enabled: false });

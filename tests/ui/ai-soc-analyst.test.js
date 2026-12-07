@@ -45,6 +45,10 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   // H3C Wireless through the real engine over the simulated WX controller (synthetic) - for the card and the copilot's wireless_status tool
   const { wlan } = require('./wlan-stub'); let WLX = await wlan(), WLOFF = null;
   // DLP Detection & Response overview (the engine's shape) - SYNTHETIC counts, for the card and the copilot's dlp_status tool
+  // Microsoft 365 backup summary (GET /api/itam/m365-backup/summary, the engine's shape) - SYNTHETIC counts with one critical anomaly and a
+  // hostile target label, for the card and the copilot's m365_backup_status tool; M365OFF: a scratch brand copy without the module
+  const { m365View, offOrgJs } = require('./m365bk-stub');
+  let MBV = m365View({ anomalies: { open: 1, worst: 'critical', latest: [{ workload: 'sharepoint', at: new Date(NOW).toISOString(), severity: 'critical', pinned: true }] }, approvals_waiting: 1 }), M365OFF = false;
   const DLPV = { at: new Date(NOW).toISOString(), window_h: 24, role: 'viewer', named: false, kpis: { open: 4, high: 1, medium: 2, people: 2, proposals_waiting: 1 }, proposals: 1, connected: { actions_enabled: false },
     channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1], ['usb', 'USB / removable media', 'no data', 0, 0],
       ['print', 'Printing ' + XSS, 'not connected', 0, 0], ['at_rest', 'Files at rest', 'ok', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
@@ -60,7 +64,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     exo: { ready: true, runner: { state: 'ok' } }, logo: { set: true, reachable: true } };
   let SIGV = SIG0;
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, m365Backup: async () => MBV, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -71,6 +75,8 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
     if (u.pathname === '/api/soc/dlp') return json(200, DLPV);
+    if (u.pathname === '/api/itam/m365-backup/summary') return json(200, MBV);
+    if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u.pathname)) { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(offOrgJs()); }
     if (u.pathname === '/api/itam/email-signatures/summary') return json(200, SIGV);
     if (u.pathname === '/api/soc/netops/h3c-wlan') return (WLOFF || WLX).get(WHO.role).then((r) => json(r.status, r.body));
     if (u.pathname === '/api/soc/netops/dynamics/perf') return DPX.get(WHO.role).then((r) => json(r.status, r.body));
@@ -199,6 +205,22 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     WHO = { user: 'omar.syn', role: 'operator' };
     const r403 = await p.evaluate(() => fetch('/api/soc/soc/analyst/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto: false }) }).then((r) => r.status));
     ok(r403 === 403 && state.collection('soc_ai_settings').get('settings').auto === true, 'the engine refuses an operator (403), the setting unchanged');
+    // Microsoft 365 backup: the card (verdict, coverage, RPO, anomalies, approvals, storage, restore test - counts only, a hostile target
+    // name stays text), three questions answered from the copilot's read-only m365_backup_status tool, links into the sections; module off: no card
+    await p.goto(url); ok(await wait(p, () => !document.getElementById('mbc').hidden && /anomaly flag/.test(document.getElementById('mbb').textContent)), 'the Microsoft 365 backup card');
+    { const mb = (await p.textContent('#mbb')).replace(/\s+/g, ' ');
+      ok(/Mailboxes 116\/120 · OneDrive 118\/118 · SharePoint 28\/30 · 1 anomaly flag\(s\) \(critical\) · 1 approval\(s\) waiting/.test(mb) && /RPO: Mailboxes 10 h · OneDrive 10 h · SharePoint 11 h/.test(mb) && /restore test: passed/.test(mb) && /first target is full in 200 day/.test(mb), 'the card: ' + mb.slice(0, 300));
+      ok(/1 ransomware-like change pattern\(s\) in Microsoft 365 backup runs - SharePoint/.test(mb) && await p.$eval('#mbb a[href="m365-backup.html#anomalies"]', () => true).catch(() => false) && await p.$eval('#mbb a[href="m365-backup.html#storage"]', () => true).catch(() => false), 'the anomaly with its link, links into the sections');
+      ok(!(await p.evaluate(() => window.__xss)) && (await p.$$('[data-mbq]')).length === 3, 'no markup; three questions'); }
+    script = [turn([use('mb1', 'm365_backup_status', {})]), say('One critical ransomware-like flag in SharePoint backups; the last good point is pinned - check EDR alerts the same day.')];
+    await p.click('[data-mbq="rw"]');
+    ok(await wait(p, () => /critical ransomware-like flag in SharePoint backups/.test(document.getElementById('chat').textContent) && /read: m365_backup_status/.test(document.getElementById('chat').textContent)), 'Any ransomware signs? answered from m365_backup_status');
+    script = [turn([use('mb2', 'm365_backup_status', { workload: 'mail' })]), say('Mailboxes: 116 of 120 protected.')]; await p.click('[data-mbq="cov"]');
+    ok(await wait(p, () => /Mailboxes: 116 of 120 protected/.test(document.getElementById('chat').textContent)), 'Are all mailboxes protected? answered');
+    script = [turn([use('mb3', 'm365_backup_status', {})]), say('The NAS fills in about 200 days.')]; await p.click('[data-mbq="st"]');
+    ok(await wait(p, () => /fills in about 200 days/.test(document.getElementById('chat').textContent)), 'When will storage run out? answered');
+    M365OFF = true; await p.goto(url); await wait(p, () => !document.getElementById('main').hidden); await p.waitForTimeout(800);
+    ok(await p.$eval('#mbc', (x) => x.hidden) && !(await p.$('[data-mbq]')), 'module off (brand): no card'); M365OFF = false;
     // Dynamics 365 performance not connected: what to connect, no questions
     DPX.cleanup(); DPX = dynPerf({ configured: false }); await p.goto(url);
     ok(await wait(p, () => !document.getElementById('dpc').hidden && /Not connected yet/.test(document.getElementById('dpb').textContent)) && !(await p.$('[data-dpq]')), 'Dynamics performance not connected: what to connect');
