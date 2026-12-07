@@ -25,6 +25,10 @@
   CAT.push(["eam", "Assets & Licences", "Enterprise asset management", "Work orders, maintenance plans, spare stock, purchase requests, deploy and retire, with machine learning and an AI advisor", [], { sku: "itam", requires: ["itam"], added: "2026-11-21" }]);
   CAT.push(["workflow", "Command Center", "Workflow automation", "Business requests to the IT teams with ML routing, SLA breach risk, bottlenecks and demand forecasts; scheduled evidence requests", [], { sku: "itsm", added: "2026-11-21" }]);
   AREA.brisk = "brisk"; PAGE.eam = "eam"; PAGE["workflow-automation"] = "workflow";
+  // Microsoft 365 Backup (Dec 2026): mailboxes, OneDrive and SharePoint through Graph + VB365 monitoring - its own module so an organisation
+  // that does not have it (brand: not in modules_on, the default) never sees it; part of Backup & recovery's solutions
+  CAT.push(["m365-backup", "Servers & Cloud", "Microsoft 365 backup", "Mailboxes, OneDrive and SharePoint backed up through Microsoft Graph (incremental, deduplicated, encrypted, NAS / S3 / Azure with immutability) and Veeam Backup for Microsoft 365 monitored, restores four-eyes", [], { sku: "ops", requires: ["backup"], added: "2026-12-07" }]);
+  PAGE["m365-backup"] = "m365-backup";
   // Dynamics 365 (the hub and its depth pages) is one subject: the Applications & performance module, wherever the menu puts it
   ["dynamics-365", "dynamics-performance", "dynamics-diagnosis"].forEach(function (k) { PAGE[k] = "apps"; });
   ["Professional", "Enterprise"].forEach(function (k) { if (Array.isArray(SOLUTIONS[k])) ["eam", "workflow"].forEach(function (id) { if (SOLUTIONS[k].indexOf(id) < 0) SOLUTIONS[k].push(id); }); });
@@ -47,7 +51,7 @@
     virtualization: ['virtualization', 'vmware-servers', 'vsphere-studio', 'nutanix-vms', 'virtual-network-map', 'capacity', 'virt-power', 'ai-virt-admin', 'server-availability', 'remote-console', 'dr-replication'],
     windows: ['windows-servers', 'windows-admin', 'ad-exchange', 'server-availability', 'capacity', 'remote-console'],
     exchange: ['exchange-servers', 'exchange-admin', 'exchange-hybrid', 'ad-exchange', 'email-route-map', 'email-dashboard', 'email-security', 'libraesva', 'server-availability', 'remote-console'],
-    backup: ['backup', 'storage', 'dr-studio', 'dr-replication', 'dr-drills', 'server-availability'],
+    backup: ['backup', 'm365-backup', 'storage', 'dr-studio', 'dr-replication', 'dr-drills', 'server-availability'],
     databases: ['databases', 'db-morning', 'db-dashboard', 'db-health-statement', 'db-connections', 'db-sessions', 'oracle-tuning', 'db-servers', 'db-audit', 'oracle-licences', 'oracle-licence-report', 'db-replication', 'ai-dba', 'ai-sql-dba', 'oracle-linux-servers', 'solaris-servers', 'server-availability', 'remote-console'] };
   var OWN = { 'my-work.html': 1, 'my-workspace.html': 1, 'index.html': 1, 'workflow-automation.html': 1 };   // every role: requests to and from the IT teams
   function init() {

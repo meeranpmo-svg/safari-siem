@@ -2292,6 +2292,7 @@ window.ZYB_NAV = [
     "g": "Storage & backup"
    },
    {"h": "veeam.html", "s": "Veeam Backup & Replication", "t": "Veeam Backup & Replication - jobs, repositories, 3-2-1-1-0 and the AI Backup Administrator", "d": "Every Veeam job with its last result, missed and long-running runs, repositories with free space, fill dates and immutability, the 3-2-1-1-0 rule, malware detections and the licence; start / stop / retry / enable / disable a job as a proposal a second administrator approves; the AI Backup Administrator explains and proposes", "fw": {"nca": ["2-9"], "iso": ["8.13"]}, "k": ["veeam", "backup", "replication", "restore", "repository", "immutable", "3-2-1"]},
+   {"h": "m365-backup.html", "s": "Microsoft 365 Backup", "t": "Microsoft 365 Backup - mailboxes, OneDrive and SharePoint backed up through Graph and Veeam Backup for Microsoft 365 in one view", "d": "Native, incremental backup of Exchange Online mailboxes, OneDrive and SharePoint through Microsoft Graph (deduplicated, compressed, AES-256 encrypted) to a NAS, S3-compatible storage or Azure Blob with object lock; Veeam Backup for Microsoft 365 monitored next to it; coverage, RPO, storage forecast, restore tests, ransomware-like change detection; restores and exports as four-eyes requests", "fw": {"nca": ["2-9", "2-7"], "pdpl": ["Art. 19"]}, "g": "Storage & backup"},
    {
     "h": "backup.html",
     "s": "Backup Coverage",
