@@ -186,6 +186,8 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
   }
 
   /* ---------- Maintain: the lists to act on (viewers: counts only) */
+  // azure-cloud.html#maintain=<tab> (Operations Command, Network Estate, the AI SOC engineer) opens that Maintain tab
+  (function () { var m = /#maintain=([a-z]+)/.exec(location.hash); if (m && /^(backup|patches|defender|ports|cost|register|power|connection)$/.test(m[1])) MT = m[1]; })();
   var MTABS = [['backup', 'Backup'], ['patches', 'Patches'], ['defender', 'Defender'], ['ports', 'Open management ports'], ['cost', 'Cost clean-up'], ['register', 'Register missing VMs'], ['power', 'VM power'], ['connection', 'Connection']];
   function planBtn(kind, target, port, label) { return can('operator') ? '<button type="button" class="sm" data-plan="' + esc(kind) + '" data-t="' + esc(target) + '"' + (port ? ' data-port="' + esc(port) + '"' : '') + '>' + esc(label || 'Plan…') + '</button>' : ''; }
   function vmCell(x) { return '<b>' + esc(x.name) + '</b><div class="mut sm">' + esc(x.subscription_name) + ' · ' + esc(x.resource_group) + '</div>'; }

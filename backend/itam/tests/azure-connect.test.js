@@ -145,7 +145,7 @@ test('connect azure: step 6 optional data checks, step 7 the separate action app
   // step 8
   x = (await call('POST', '/azure-cloud/connect/check', { step: 'first_read' }, OP)).json; assert.equal(x.result.vms, 3);
   const pl = Object.fromEntries(x.result.places.map((p) => [p.key, p])); assert.equal(pl.azure.page, 'azure-cloud.html'); assert.equal(pl.azure.state, 'ok'); assert.equal(pl.register.state, 'partly'); assert.match(pl.register.detail, /0 of 3/);
-  assert.equal(pl.patch.page, 'patch-management.html'); assert.equal(pl.ops.state, 'not shown');
+  assert.equal(pl.patch.page, 'patch-management.html'); assert.equal(pl.ops.state, 'ok'); assert.equal(pl.ops.page, 'ops-command.html');
   // the Maintain → Connection re-check runs every read-only check again
   x = (await call('POST', '/azure-cloud/connect/check', { step: 'all' }, OP)).json.result; assert.deepEqual(Object.keys(x).sort(), ['action', 'data', 'egress', 'signin', 'subscriptions']);
   const steps = (await call('GET', '/azure-cloud/connect', undefined, OP)).json; assert.equal(steps.done, true, 'every required step passed'); assert.equal(steps.current, null);

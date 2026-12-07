@@ -33,6 +33,9 @@
  *               verifies it. No Azure write call is added: the only writes are the existing VM power actions (action credential)
  *   AI          "Ask about Azure" (intel-kit / ai-guard): read tools over the overview and the Maintain lists; it may only propose a
  *               power change or a manual plan on the asker's behalf (four-eyes), at most two per question; no tag or person sent
+ *   PUT  /azure-cloud/dynamics-tag        admin     {tag: "key=value" | ""} - the Dynamics 365 integration VMs              audited
+ *   GET  /azure-cloud/summary             viewer    counts only for Operations Command (no VM, tag, subscription or person name;
+ *                                                   a section not read is null, never 0)
  *   GET  /azure-cloud/fleet               viewer    ?subscription&resource_group&region&os&power&risk&backup&patch&defender&tag&q
  *   GET  /azure-cloud/connect             viewer    the assistant (step states; details, IDs and the guide for operators)
  *   POST /azure-cloud/connect/step        admin     {step: app|action|data, state: done|skipped|reset}
@@ -295,6 +298,7 @@ function createAzureCloud(app, opts = {}) {
         defender: { high, total: D.length, top: D.slice(0, 5).map((d) => ({ name: d.name, severity: d.severity })), names: D.slice(0, 50).map((d) => d.name) },
         advisor: A.map((a) => ({ category: a.category, impact: a.impact, problem: a.problem, solution: a.solution, savings: a.savings || 0, currency: a.currency || null, target_sku: a.targetSku || null })),
         tags, owner, in_register: !!asset, asset_id: asset ? asset.id : null, risk, reasons,
+        vnets: [...new Set(N.map((n) => (/\/virtualnetworks\/([^/]+)/.exec(n.subnet || '') || [])[1]).filter(Boolean))],
         risk_band: riskBand(risk), os_family: osFam({ os_type: v.osType, os: v.osName }), backup_state: backupState, patch_state: patchState,
         defender_state: !dfRead && !D.length ? 'not read' : high ? 'high' : D.length ? 'findings' : 'healthy', cost };
     }).sort((a, b) => b.risk - a.risk || String(a.name).localeCompare(String(b.name)));
@@ -329,6 +333,51 @@ function createAzureCloud(app, opts = {}) {
       register: vms.filter((v) => !v.in_register).map(ref),
     };
     return { vms, orphan_disks: orphanDisks, orphan_ips: orphanIps, scores, totals, by_region: group('location'), by_power: group('power'), by_size: group('size').slice(0, 12), by_os: group('os_type'), insights: insights(vms, totals), filters, maintain };
+  }
+  // ---------- what other pages show (Operations Command, Network Estate, the SOC copilot, the Executive and CIO dashboards): counts and
+  // states; the only names are Azure resource names - network.open_ports (VM, NSG, rule) and subscriptions.by_subscription - never a tag,
+  // an owner or a person. A section that could not
+  // be read is null ("not read"), never 0.
+  function summary() {
+    const S = settings(), sn = snap(), cv = C.view({ role: 'viewer' }), sec = (sn && sn.sections) || {}, rd = (k) => !!sn && (!sec[k] || sec[k].ok !== false);
+    const cur = cv.steps.find((s) => s.key === cv.current) || null;
+    const out = { connected: !!S.credential_id, page: 'azure-cloud.html', at: sn ? sn.at : null, read: !!sn,
+      connect: { done: cv.done, current: cv.current, current_label: cur ? cur.label : null, failing: cv.steps.filter((s) => s.state === 'fail').map((s) => s.key) },
+      errors: Object.keys(sec).filter((k) => sec[k].ok === false).map((k) => ({ section: k, error: sec[k].error || 'error' })) };
+    const pend = plans().all((p) => p.status === 'proposed').length, pendPw = acts().all((a) => a.state === 'pending').length;
+    out.approvals_waiting = { plans: pend, power: pendPw };
+    const month = new Date(now()).toISOString().slice(0, 7);
+    out.plans = { waiting: pend, done_month: plans().all((p) => ['done', 'verified'].includes(p.status) && String(p.verified_at || p.done_at || '').slice(0, 7) === month).length, verified_month: plans().all((p) => p.status === 'verified' && String(p.verified_at || '').slice(0, 7) === month).length };
+    out.history = null;   // no history is kept of the Azure read (only the last snapshot): no trend is drawn from it
+    const dt = settings().dynamics_tag || null;
+    out.dynamics = { tag: dt, vms: null, note: dt ? '' : 'not linked - tag the integration VMs, e.g. role=dynamics, and set that tag on Azure Cloud Servers' };
+    if (!sn) return Object.assign(out, { vms: null, risk: null, backup: null, patches: null, defender: null, ports: null, cost: null, not_in_register: null, subscriptions: null, network: { egress: C.egress(), hybrid: { state: 'not read', why: 'Azure has not been read yet' } } });
+    const A = analyse(sn), V = A.vms, n = (f) => V.filter(f).length;
+    out.vms = { total: V.length, running: n((v) => v.power === 'running'), stopped: n((v) => v.power === 'stopped'), deallocated: n((v) => v.power === 'deallocated') };
+    out.vms.other = out.vms.total - out.vms.running - out.vms.stopped - out.vms.deallocated;
+    out.risk = { high: n((v) => v.risk_band === 'high'), medium: n((v) => v.risk_band === 'medium'), low: n((v) => v.risk_band === 'low') };
+    out.backup = rd('backup') ? { protected: n((v) => v.backup_state === 'ok'), old: n((v) => v.backup_state === 'old'), none: n((v) => v.backup_state === 'none'), failed: n((v) => v.backup_state === 'failed') } : null;
+    out.patches = rd('patches') ? { critical: n((v) => v.patch_state === 'critical'), security: n((v) => v.patch_state === 'security'), current: n((v) => v.patch_state === 'current' || v.patch_state === 'other'), not_assessed: n((v) => v.patch_state === 'not assessed') } : null;
+    out.defender = rd('defender') ? { vms_unhealthy: n((v) => v.defender.total > 0), findings: V.reduce((s, v) => s + v.defender.total, 0), high: V.reduce((s, v) => s + v.defender.high, 0) } : null;
+    out.ports = rd('nsg') && rd('nics') ? { vms: n((v) => v.open_ports.length > 0), internet: n((v) => v.open_ports.length > 0 && v.public_ips.length > 0) } : null;
+    out.cost = { orphan_disks: rd('disks') ? A.orphan_disks.length : null, orphan_ips: rd('pips') ? A.orphan_ips.length : null, stopped_billed: out.vms.stopped, rightsize: rd('advisor') ? A.maintain.cost.rightsize.length : null,
+      advisor_savings: rd('advisor') ? A.totals.advisor_savings : null, currency: rd('advisor') ? A.totals.currency : null };   // Azure Advisor's own figure - never an estimate
+    out.not_in_register = n((v) => !v.in_register);
+    // the network view (Network Estate, the SOC copilot): the egress check, management ports open (VM, NSG and rule are infrastructure
+    // names - never a tag or a person), public IPs, VNets per region; the hybrid link (VPN / ExpressRoute gateways) is not in the read
+    const eg = C.egress();
+    const byReg = {}; for (const v of V) { const r = byReg[v.location || 'unknown'] = byReg[v.location || 'unknown'] || { region: v.location || 'unknown', vms: 0, vnets: new Set() }; r.vms++; for (const x of v.vnets || []) r.vnets.add(x); }
+    out.network = { egress: eg, public_ip_vms: rd('pips') && rd('nics') ? n((v) => v.public_ips.length > 0) : null, orphan_ips: out.cost.orphan_ips,
+      open_ports: out.ports ? V.filter((v) => v.open_ports.length).flatMap((v) => v.open_ports.map((o) => ({ vm: v.name, port: o.port, label: o.label, nsg: o.nsg || null, rule: o.rule || null, internet: v.public_ips.length > 0 }))).sort((a, b) => b.internet - a.internet).slice(0, 50) : null,
+      vnets: rd('nics') ? new Set(V.flatMap((v) => v.vnets || [])).size : null, regions: Object.values(byReg).map((r) => ({ region: r.region, vms: r.vms, vnets: r.vnets.size })).sort((a, b) => b.vms - a.vms),
+      hybrid: { state: 'not read', why: 'VPN / ExpressRoute gateways are not part of the Azure read' } };
+    if (dt) { const [tk, tv] = [low(dt.split('=')[0]), low(dt.slice(dt.indexOf('=') + 1))];
+      out.dynamics.vms = V.filter((v) => Object.entries(v.tags || {}).some(([k, x]) => low(k) === tk && low(x) === tv)).map((v) => ({ name: clip(v.name, 64), power: v.power, risk_band: v.risk_band, backup_state: v.backup_state })); }
+    const SS = subStrip(A, A.scores);
+    out.subscriptions = { total: SS.length, reader_missing: SS.filter((s) => s.reader === 'no').length, reader_ok: SS.filter((s) => s.reader === 'yes' || s.reader === 'read').length, reader_checked: SS.some((s) => s.reader === 'yes' || s.reader === 'no'),
+      // per subscription: its name (an Azure resource name, not a person) and counts
+      by_subscription: SS.map((s) => ({ name: clip(s.name || s.id, 80), vms: s.vms, running: V.filter((v) => v.subscription === s.id && v.power === 'running').length, high: s.high, reader: s.reader })) };
+    return out;
   }
   // one row per subscription: VMs, risk, Reader OK (the assistant's last subscription check; "read" = VMs came from it)
   function subStrip(A, scores) {
@@ -399,6 +448,18 @@ function createAzureCloud(app, opts = {}) {
     namesSeen.set(k, { at: t, n: 0 }); audit(who, 'read.names', 'azure', Object.assign({ repeats_before: m ? m.n : 0 }, what || {}));
   }
 
+  // the Dynamics 365 integration VMs (data gateway, middleware): picked by ONE tag the administrator names (key=value, e.g. role=dynamics)
+  // - the Dynamics 365 page shows their power, risk and backup; with no tag set they are "not linked"
+  const TAG_RE = /^[A-Za-z0-9._-]{1,64}=[^=\u0000-\u001f]{1,128}$/;
+  function setDynamicsTag(b0, who) {
+    if (!isHuman(who.user)) throw bad('a person sets the Dynamics integration tag', 403);
+    const b = body(b0 || {}).str('tag', { max: 200 }).done(), tag = b.tag || '';
+    if (tag && !TAG_RE.test(tag)) throw bad('tag: key=value, e.g. role=dynamics (a key of letters, digits . _ -; one "=")');
+    const prev = settings();
+    col().put(Object.assign({ id: 'settings' }, prev, { dynamics_tag: tag || null, updated_by: who.user, updated_at: iso() }));
+    audit(who, 'settings.dynamics_tag', 'azure', { tag: tag || null, was: prev.dynamics_tag || null });
+    return { dynamics_tag: tag || null };
+  }
   function putSettings(b0, who) {
     if (!isHuman(who.user)) throw bad('a person sets the Azure connection', 403);
     const b = body(b0 || {}).str('credential_id', { max: 40, re: /^cr_[0-9a-f]{12}$/, msg: 'credential_id: an Asset Discovery credential id' }).str('action_credential_id', { max: 40, re: /^(cr_[0-9a-f]{12})?$/, msg: 'action_credential_id: an Asset Discovery credential id or empty' })
@@ -559,11 +620,13 @@ function createAzureCloud(app, opts = {}) {
 
   async function tick() { const S = settings(), sn = snap(); if (!S.credential_id) return; if (sn && now() - Date.parse(sn.at) < S.refresh_hours * 3600000) return; await refresh({ user: 'system:azure-cloud', role: 'system', ip: '' }); }
   const C = createAzureConnect(app, { now, request, login: LOGIN, arm: ARM, egressProbe: opts.egressProbe, cloud: { settings, refresh, view, setCredential } });
-  return { refresh, view, analyse, fleet, putSettings, register, propose, decide, proposePlan, decidePlan, donePlan, ask, auditNames, tick, credentials, settings, setCredential, connect: C, aiStatus: K.aiStatus, TOOLS: K.TOOLS, ACTIONS, PLAN_KINDS, Q };
+  return { refresh, view, summary, setDynamicsTag, analyse, fleet, putSettings, register, propose, decide, proposePlan, decidePlan, donePlan, ask, auditNames, tick, credentials, settings, setCredential, connect: C, aiStatus: K.aiStatus, TOOLS: K.TOOLS, ACTIONS, PLAN_KINDS, Q };
 }
 
 function registerAzureCloud(srv, app, X, opts = {}) {
   srv.route('GET', '/azure-cloud', (ctx) => { ctx.need('viewer'); const v = X.view(ctx.who.role); if ((v.vms || []).length || (v.plans || []).length) X.auditNames(ctx.who, { what: 'overview' }); return v; });
+  srv.route('PUT', '/azure-cloud/dynamics-tag', (ctx) => { ctx.need('admin'); return X.setDynamicsTag(ctx.body, ctx.who); }, { maxBody: 512 });
+  srv.route('GET', '/azure-cloud/summary', (ctx) => { ctx.need('viewer'); return X.summary(); });
   srv.route('GET', '/azure-cloud/fleet', (ctx) => { ctx.need('viewer'); const v = X.fleet(ctx.query || {}, ctx.who.role); if (v.rows.length) X.auditNames(ctx.who, { what: 'fleet' }); return v; });
   srv.route('GET', '/azure-cloud/connect', (ctx) => { ctx.need('viewer'); return X.connect.view(ctx.who); });
   srv.route('POST', '/azure-cloud/connect/step', (ctx) => { ctx.need('admin'); return X.connect.setStep(ctx.body, ctx.who); }, { maxBody: 512 });

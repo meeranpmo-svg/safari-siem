@@ -23,7 +23,7 @@
  *   7 action         optional: a SEPARATE app with Virtual Machine Contributor for the four-eyes VM power changes - the steps, then
  *                    the same sign-in test; chosen as the action credential only when it signs in
  *   8 first_read     reads Azure now and lists where Azure appears (Azure Cloud Servers, Unified Patch Management, the asset register,
- *                    Capacity Planning, the Servers, Hyper-V & Azure Command Center) with their state and links (brand.pageFor)
+ *                    Capacity Planning, the Servers, Hyper-V & Azure Command Center, Operations Command) with their state and links (brand.pageFor)
  * Every Azure call here is a READ: the token, GET /subscriptions and Resource Graph queries (pinned in tests/azure-connect.test.js).
  */
 const net = require('node:net');
@@ -280,7 +280,7 @@ function createAzureConnect(app, o) {
       { key: 'register', label: 'Asset register', page: p('inventory.html'), state: vms && !T.not_in_register ? 'ok' : vms ? 'partly' : 'empty', detail: vms ? (vms - (T.not_in_register || 0)) + ' of ' + vms + ' VM(s) in the register' + (T.not_in_register ? ' - add the rest on Azure Cloud Servers → Maintain → Register missing VMs' : '') : 'no VM read yet' },
       { key: 'capacity', label: 'Capacity Planning', page: p('capacity.html'), state: A.capacityPlan || vms ? 'ok' : 'unknown', detail: 'Azure right-sizing and stopped-but-billed VMs' },
       { key: 'infra', label: 'Servers, Hyper-V & Azure Command Center', page: p('infra-command.html'), state: A.infraUnified ? 'ok' : 'unknown', detail: 'Azure VMs beside the physical servers and Hyper-V' },
-      { key: 'ops', label: 'Operations Command', page: null, state: 'not shown', detail: 'Azure is not on Operations Command; its status is on the pages above' },
+      { key: 'ops', label: 'Operations Command', page: p('ops-command.html'), state: vms ? 'ok' : 'empty', detail: 'the Azure VMs tile and panel: power, risk, backup, patches, Defender, ports, cost, approvals waiting (counts only)' },
     ];
     return { vms, places };
   }
@@ -394,7 +394,9 @@ function createAzureConnect(app, o) {
   // the subscriptions strip: Reader per subscription from the last check (or from what was read, when not checked)
   function readerBySub() { const s = prog().steps.subscriptions; const m = {}; for (const x of (s && s.subs) || []) m[x.id] = { reader: x.reader, name: x.name, in_list: x.in_list, at: s.at }; return m; }
 
-  return { view, check, saveCredentials, saveAction, setStep, readerBySub, checklist, guide, egressText, signinText, aadCode, STEPS: STEP_KEYS };
+  // the last egress check, for the network views: per host its result code and when (no credential is involved)
+  function egressState() { const e = prog().steps.egress; return e && e.hosts ? { state: e.state, at: e.at, hosts: e.hosts.map((h) => ({ host: h.host, state: h.state, code: h.code })) } : null; }
+  return { view, check, egress: egressState, saveCredentials, saveAction, setStep, readerBySub, checklist, guide, egressText, signinText, aadCode, STEPS: STEP_KEYS };
 }
 
 module.exports = { createAzureConnect, tlsProbe, egressText, signinText, aadCode, guide, AADSTS, HOSTS, STEPS, GUID };

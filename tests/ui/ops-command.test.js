@@ -56,6 +56,16 @@ const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
 const { wlan } = require('./wlan-stub'); let WLX = null;
 // DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404) until set below
 let DLPV = null;
+// Azure Cloud Servers' summary (GET /api/itam/azure-cloud/summary, the engine's shape) - SYNTHETIC counts; null = not installed (404)
+let AZV = null;
+const HOSTAZ = 'vm-<img src=x onerror="window.__xss=1">';
+const azView = (o) => Object.assign({ connected: true, read: true, page: 'azure-cloud.html', at: NOW, connect: { done: true, current: null, current_label: null, failing: [] }, errors: [{ section: 'defender', error: 'authz' }],
+  approvals_waiting: { plans: 1, power: 1 }, plans: { waiting: 1, done_month: 2, verified_month: 1 }, history: null,
+  vms: { total: 4, running: 2, stopped: 1, deallocated: 1, other: 0 }, risk: { high: 1, medium: 1, low: 2 }, backup: { protected: 2, old: 0, none: 1, failed: 1 },
+  patches: { critical: 1, security: 1, current: 1, not_assessed: 1 }, defender: null, ports: { vms: 1, internet: 1 },
+  cost: { orphan_disks: 2, orphan_ips: 1, stopped_billed: 1, rightsize: 1, advisor_savings: 120, currency: 'USD' }, not_in_register: 2,
+  network: { egress: null, public_ip_vms: 1, orphan_ips: 1, vnets: 2, regions: [], open_ports: [{ vm: HOSTAZ, port: 3389, label: 'RDP', nsg: 'nsg-<b>x</b>', rule: 'allow-rdp', internet: true }], hybrid: { state: 'not read' } },
+  subscriptions: { total: 2, reader_missing: 1, reader_ok: 1, reader_checked: true, by_subscription: [{ name: 'sub-<script>window.__xss=2</script>', vms: 4, running: 2, high: 1, reader: 'yes' }] } }, o || {});
 const dlpView = (o) => Object.assign({ at: NOW, window_h: 24, role: 'operator', named: true,
   kpis: { open: 5, high: 2, medium: 2, people: 3, outbound_mail: 412, exposed_files: 2, files_with_data: 37, proposals_waiting: 1 },
   channels: [['email', 'Outbound email', 'ok', 2, 1], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 2, 1], ['web', 'Web uploads (FortiGate)', 'ok', 1, 0],
@@ -98,6 +108,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'Start with FGT-SYN-01 <img src=x onerror=alert(5)>', proposed: ['FGCH-000005', 'NAC-00002', 'SUP-00003'] }); }); return; }
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
+    if (u === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
     if (u === '/api/soc/dlp') return DLPV ? json(200, DLPV) : json(404, { error: 'not found' });
     if (u === '/api/itam/email-signatures/summary') return SIGV ? json(200, SIGV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
@@ -348,6 +359,29 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   MBV = m365View(); M365OFF = true; const q0 = mbQ.length; await back();
   ok(!(await p.$('#p-m365bk')) && !/M365 backup/.test(await p.$eval('#kp', (e) => e.innerText)) && mbQ.length === q0, 'module off (brand): no card, no tile, no request');
   M365OFF = false; MBV = null;
+  // Azure (Azure Cloud Servers' summary): no tile before it exists; not connected - where to connect it, no tile; the tile running / total
+  // (red: a management port open to the internet, critical patches, a failed backup or a high-risk VM), the panel with every area and
+  // "not read" for a section not read (never 0), the stacked bars per area, at most 3 attention items opening their Maintain tab; amber;
+  // green; counts only - a hostile VM, NSG or subscription name never reaches the page
+  ok(!/Azure VMs/.test(await p.$eval('#kp', (e) => e.innerText)), 'no Azure tile before the summary is there');
+  AZV = { connected: false, read: false, at: null, vms: null }; await back();
+  ok(/Azure is not connected yet - Integration Hub → Microsoft Azure \(Connect Azure\)/.test(await p.textContent('#p-azure')) && !/Azure VMs/.test(await p.$eval('#kp', (e) => e.innerText)) && await p.$eval('#p-azure', (e) => e.getAttribute('data-go')) === 'connections.html#cn-azure', 'Azure not connected: where to connect it, no tile');
+  AZV = azView(); await back();
+  { const kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/Azure VMs 2 \/ 4 1 high risk/.test(kp) && await p.$eval('#kp .t[data-go="azure-cloud.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'the Azure tile: running / total, red: ' + kp.slice(-80)); }
+  { const az = (await p.textContent('#p-azure')).replace(/\s+/g, ' ');
+    ok(/2 running · 1 stopped · 1 deallocated · risk 1 high, 1 medium · no backup 1, failed 1 · critical patches 1 · Defender findings not read · management ports open 1 \(internet 1\) · cost items 5 · not in the register 2 · approvals waiting 2 · read /.test(az), 'the Azure panel, "not read" for Defender: ' + az); }
+  ok(await p.$eval('#c-azure', (c) => { const ch = window.Chart && window.Chart.getChart(c); return !!ch && ch.data.labels.join(',') === 'Power,Risk,Backup,Patches,Defender,Ports,Register' && ch.data.datasets.map((d) => d.label).join(',') === 'OK,Needs attention,Not read' && ch.data.datasets[2].data[4] === 4; }), 'stacked bars per area: OK / needs attention / not read (Defender not read)');
+  { const aa = await p.$$eval('#att .act', (L) => L.filter((a) => /Azure · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go')]));
+    ok(aa.length === 3, 'at most 3 Azure items: ' + aa.length);
+    ok(/1 Azure VM\(s\) with a management port \(RDP \/ SSH \/ WinRM\) open to the internet/.test(aa[0][0]) && aa[0][1] === 'azure-cloud.html#maintain=ports' && aa.some((x) => x[1] === 'azure-cloud.html#maintain=patches') && aa.some((x) => x[1] === 'azure-cloud.html#maintain=backup'), 'worst first, each opening its Maintain tab: ' + JSON.stringify(aa)); }
+  ok(!(await p.evaluate(() => window.__xss)) && !/vm-<img|nsg-<b>|sub-<script/.test(await p.textContent('main')), 'counts only: a hostile VM, NSG or subscription name never reaches the page');
+  AZV = azView({ ports: { vms: 0, internet: 0 }, patches: { critical: 0, security: 0, current: 3, not_assessed: 1 }, backup: { protected: 3, old: 0, none: 1, failed: 0 }, risk: { high: 0, medium: 1, low: 3 } }); await back();
+  ok(await p.$eval('#kp .t[data-go="azure-cloud.html"]', (t) => /warn/.test(t.className)).catch(() => false), 'a VM without backup: an amber tile');
+  AZV = azView({ ports: { vms: 0, internet: 0 }, patches: { critical: 0, security: 0, current: 4, not_assessed: 0 }, backup: { protected: 4, old: 0, none: 0, failed: 0 }, risk: { high: 0, medium: 0, low: 4 }, errors: [], approvals_waiting: { plans: 0, power: 0 },
+    cost: { orphan_disks: 0, orphan_ips: 0, stopped_billed: 0, rightsize: 0 }, vms: { total: 4, running: 4, stopped: 0, deallocated: 0, other: 0 }, subscriptions: { total: 1, reader_missing: 0, reader_ok: 1, by_subscription: [] }, defender: { vms_unhealthy: 0, findings: 0, high: 0 } }); await back();
+  ok(await p.$eval('#kp .t[data-go="azure-cloud.html"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'all clear: a green tile');
+  AZV = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
