@@ -8,7 +8,7 @@
  */
 const fs = require('fs'), path = require('path');
 // modules made for one organisation: off by default, on only when the brand lists them in modules_on (the same list as brand/index.js)
-const EXCLUSIVE = Object.freeze({ 'm365-backup': ['m365-backup'] });
+const EXCLUSIVE = Object.freeze({ 'm365-backup': ['m365-backup'], 'ai-swarm': ['ai-security-swarm'] });
 const BAD = /[<>&"'`\r\n]/, TEXT = ['name', 'short', 'name_ar', 'short_ar', 'domain', 'website', 'report_header', 'portal_host'];
 function check(b, from) {
   if (!b || typeof b !== 'object') throw new Error('brand: ' + from + ' is not an object');

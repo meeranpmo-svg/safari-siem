@@ -3,7 +3,7 @@
 /* brand/index.js - the brand setting (brand.json) with the derived fields, for tools and page tests. */
 const fs = require('fs'), path = require('path');
 const BAD = /[<>&"'`\r\n]/;
-const EXCLUSIVE = Object.freeze({ 'm365-backup': ['m365-backup'] });
+const EXCLUSIVE = Object.freeze({ 'm365-backup': ['m365-backup'], 'ai-swarm': ['ai-security-swarm'] });
 function derive(raw, dir) {
   const b = Object.assign({}, raw);
   for (const k of ['name', 'short', 'name_ar', 'short_ar', 'domain', 'website', 'report_header', 'portal_host']) {

@@ -26,7 +26,8 @@
     "ndmo"
   ],
   "modules_on": [
-    "m365-backup"
+    "m365-backup",
+    "ai-swarm"
   ],
   "modules_off": [
     "fw-sama",

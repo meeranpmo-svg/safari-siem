@@ -26,9 +26,10 @@ test('brand: a server file replaces the installed copy; a broken one is refused,
   fs.writeFileSync(f, JSON.stringify(GOOD));
   const b = brand.load({ SENTRA_BRAND_FILE: f });
   assert.equal(b.name, 'Synthetic Org Limited'); assert.equal(b.li_ar, 'ل' + GOOD.short_ar); assert.equal(b.portal_host_re, 'soc\\.synthetic\\.example');
-  // a module made for one organisation (brand.EXCLUSIVE: Microsoft 365 Backup) is off - with its page - unless modules_on names it
-  assert.deepEqual(b.modules_off, ['m365-backup']); assert.ok(b.pages_off.includes('m365-backup'));
-  fs.writeFileSync(f, JSON.stringify(Object.assign({}, GOOD, { modules_on: ['m365-backup'] }))); const on = brand.load({ SENTRA_BRAND_FILE: f }); assert.deepEqual(on.modules_off, []); assert.ok(!on.pages_off.includes('m365-backup'));
+  // a module made for one organisation (brand.EXCLUSIVE: Microsoft 365 Backup, the AI Security Swarm) is off - with its page - unless modules_on names it
+  assert.deepEqual(b.modules_off, ['m365-backup', 'ai-swarm']); assert.ok(b.pages_off.includes('m365-backup') && b.pages_off.includes('ai-security-swarm'));
+  fs.writeFileSync(f, JSON.stringify(Object.assign({}, GOOD, { modules_on: ['m365-backup'] }))); const on = brand.load({ SENTRA_BRAND_FILE: f }); assert.deepEqual(on.modules_off, ['ai-swarm']); assert.ok(!on.pages_off.includes('m365-backup') && on.pages_off.includes('ai-security-swarm'));
+  fs.writeFileSync(f, JSON.stringify(Object.assign({}, GOOD, { modules_on: ['m365-backup', 'ai-swarm'] }))); const both = brand.load({ SENTRA_BRAND_FILE: f }); assert.deepEqual(both.modules_off, []); assert.ok(!both.pages_off.includes('ai-security-swarm'));
   for (const [k, v, re] of [['name', 'Evil <script>', /may not contain/], ['short', 'A & B', /may not contain/], ['name', 'Two\nlines', /may not contain/], ['short', "O'Org", /may not contain/],
     ['domain', 'http://x.example/', /plain DNS name/], ['portal_host', 'soc example', /plain DNS name/], ['platform_ip', 'ten.zero', /IPv4/], ['logo', 'https://x.example/logo.png', /image data URI/], ['name', '', /missing/]]) {
     fs.writeFileSync(f, JSON.stringify(Object.assign({}, GOOD, { [k]: v })));
