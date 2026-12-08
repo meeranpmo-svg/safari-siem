@@ -48,10 +48,13 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
   const { wlan } = require('./wlan-stub'); let WLX = null;
   // Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
   const AZF = require('./fixtures/azure-summary'); let AZV = null;
+  // Post-quantum readiness summary - SYNTHETIC (fixtures/pqc-summary.js); PQV null = the real engine (nothing read), PQFAIL = the request fails
+  const PQF = require('./fixtures/pqc-summary'); let PQV = null, PQFAIL = false;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
+    if (u.pathname === '/api/itam/certs/pqc/summary' && (PQFAIL || PQV)) return PQFAIL ? json(500, { error: 'internal error' }) : json(200, PQV);
     if (u.pathname.startsWith('/api/itam/')) {
       const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
@@ -125,6 +128,25 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
     ok(!/vm-<img|nsg-<b|sub-<script/.test(ax) && !(await a.evaluate(() => window.__xss)) && (await a.getAttribute('#azlink', 'href')) === 'azure-cloud.html', 'counts only, no markup; links Azure Cloud Servers'); await a.close();
     AZV = AZF.azView({ backup: null }); [a, oka] = await azPage('servers running'); ok(/not measured\s*servers backed up/.test(await a.textContent('#az')), 'a section not read: "not measured", never 0 %'); await a.close();
     AZV = AZF.azClean(); [a, oka] = await azPage('servers running'); ok(/healthy/.test(await a.textContent('#azv')) && /Nothing needs attention/.test(await a.textContent('#azv')), 'all clear: healthy'); await a.close(); AZV = null;
+    // Cryptography & post-quantum: the real engine with nothing read -> short guidance, never zeros; healthy -> on track (PQ not
+    // deployed yet is not red); F grades -> red with the verdict; high-priority only -> amber; the summary failing -> card hidden
+    const pqPage = async (re) => { const g = await ctx.newPage(); g.on('pageerror', (x) => errs.push(x.message)); await g.goto(url); const okg = await wait(g, (x) => new RegExp(x).test((document.getElementById('pq') || {}).textContent || ''), re); return [g, okg]; };
+    let [g, okg] = await pqPage('Not measured yet');
+    ok(okg && await g.isVisible('#pqcard') && !(await g.$('#pq [data-pq]')) && !/\b0%|F 0/.test(await g.textContent('#pq')), 'post-quantum not read: short guidance, no zeros, no alarm'); await g.close();
+    PQV = PQF.pqView(); [g, okg] = await pqPage('Cryptography: on track');
+    let gx = (await g.$eval('#pq', (x) => x.innerText)).replace(/\s+/g, ' ');
+    ok(okg && (await g.getAttribute('#pq [data-pq]', 'data-pq')) === 'ok' && /no failing TLS, no high-priority system exposed; post-quantum roadmap phase 1 of 5 \(66.7%\)/.test(gx), 'healthy: on track, the roadmap phase: ' + gx.slice(0, 220));
+    ok(/70.5% \/ 15.4% \/ 0%/.test(gx) && /F 0 · C 0/.test(gx) && /services still on TLS 1.0 \/ 1.1/.test(gx) && !/example|192\.0\.2/.test(gx), 'percentages and counts only - no host or certificate name');
+    ok(/pqc-readiness\.html$/.test(await g.getAttribute('#pqlink', 'href')), 'Detail opens Post-Quantum Readiness'); await g.close();
+    PQV = PQF.pqBad(); [g, okg] = await pqPage('action needed');
+    gx = (await g.$eval('#pq', (x) => x.innerText)).replace(/\s+/g, ' ');
+    ok(okg && (await g.getAttribute('#pq [data-pq]', 'data-pq')) === 'bad' && /Cryptography: action needed - 2 service\(s\) on failing TLS \(grade F\); 4 high-priority system\(s\) on quantum-vulnerable encryption; post-quantum roadmap phase 1 of 5/.test(gx), 'attention: red with the reasons in business terms: ' + gx.slice(0, 260));
+    ok(/F 2 · C 1/.test(gx) && /\b3\s*services still on TLS 1.0 \/ 1.1/.test(gx), 'TLS F / C and legacy TLS counts'); await g.close();
+    PQV = PQF.pqView({ high_priority_vulnerable: 2 }); [g, okg] = await pqPage('needs a look');
+    ok(okg && (await g.getAttribute('#pq [data-pq]', 'data-pq')) === 'warn', 'high-priority vulnerable only: amber, not red'); await g.close();
+    PQFAIL = true; { const g0 = await ctx.newPage(); g0.on('pageerror', (x) => errs.push(x.message)); await g0.goto(url); await wait(g0, () => document.querySelectorAll('.pl').length === 5); await g0.waitForTimeout(800);
+      ok(!(await g0.isVisible('#pqcard')) && (await g0.$$('.pl')).length === 5, 'the summary failing: the card is hidden, the rest of the page renders'); await g0.close(); }
+    PQFAIL = false; PQV = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); await e.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n);
