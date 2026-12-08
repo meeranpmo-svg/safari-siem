@@ -45,7 +45,7 @@ const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
   ok(/Unlimited/.test(await page.$eval('#lic', (e) => e.innerText)) && /120/.test(await page.$eval('#lic', (e) => e.innerText)), 'usage shown against unlimited');
   ok(await page.waitForFunction(() => /What the records say/.test((document.getElementById('recs') || {}).innerText || '')).then(() => true, () => false), 'the suggestions card renders');
   const rc = (await page.$eval('#recs', (e) => e.innerText)).replace(/\s+/g, ' ');
-  ok(/3 module\(s\) added to the catalogue: Business risk & capital, Enterprise asset management, Workflow automation/.test(rc) && /nothing anyone used disappears/.test(rc), 'new modules named, with the keep-on rule: ' + rc.slice(0, 220));
+  ok(/5 module\(s\) added to the catalogue: Business risk & capital, Enterprise asset management, Workflow automation, Microsoft 365 backup, AI Security Swarm/.test(rc) && /nothing anyone used disappears/.test(rc), 'new modules named, with the keep-on rule: ' + rc.slice(0, 220));
   ok(await page.$$eval('#mods .mod', (L) => L.filter((x) => /Business risk & capital|Enterprise asset management|Workflow automation/.test(x.innerText) && /new/.test(x.innerText)).length === 3), 'the three new modules carry a "new" badge');
   ok(await page.evaluate(() => window.ZybModules.moduleOf('risk-start.html') === 'brisk' && window.ZybModules.moduleOf('eam.html') === 'eam' && window.ZybModules.moduleOf('workflow-automation.html') === 'workflow'), 'Business Risk, EAM and Workflow pages now belong to a module');
   ok(await page.evaluate(() => window.ZYB_NAV.every((a) => (a.pages || []).every((x) => !!window.ZybModules.moduleOf(x.h)))), 'every menu page belongs to a module');

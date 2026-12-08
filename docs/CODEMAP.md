@@ -45,6 +45,7 @@ Pages: 351 live of 352 HTML files · backend routes: 2436 (1128 called by a page
 | AI & Automation | `ai-security-engineer.html` | AI Security Engineer | `siem:engine/netops/routes.js`<br>`siem:engine/compliance/sama-intel-routes.js` | sentra-siem state: nac_hist |
 | AI & Automation | `ai-security.html` | AI Security | `siem:engine/soc/ai-security-routes.js` | — |
 | AI & Automation | `ai-soc-analyst.html` | AI SOC Analyst | `siem:engine/soc/copilot-routes.js` | — |
+| AI & Automation | `ai-security-swarm.html` | AI Security Swarm | `siem:engine/soc/swarm/routes.js` (+ `soc/routes.js` approvals) | sentra-siem state: soc_swarm_runs, soc_swarm_settings, soc_swarm_learn |
 | AI & Automation | `ai-sql-dba.html` | AI Database Administrator | `itam:engine/sqldba.js` | sentra-itam store: db_inventory |
 | AI & Automation | `ai-team.html` | Team Overview | `siem:engine/duty/routes.js`<br>`itam:engine/duty.js`<br>`itam:engine/roles.js` | sentra-itam store: me_ec_computers<br>sentra-itam store: desk_patch<br>sentra-itam store: virt_capacity<br>sentra-itam store: job_roles<br>sentra-itam store: role_assignments |
 | AI & Automation | `ai-virt-admin.html` | AI Virtualization Admin | `itam:engine/virt-admin.js`<br>`itam:engine/duty.js`<br>`itam:engine/virt-ai.js` | sentra-itam store: virt_capacity<br>sentra-itam store: virt_changes<br>sentra-itam store: virt_admin_cfg<br>sentra-itam store: counters<br>sentra-itam store: me_ec_computers<br>sentra-itam store: desk_patch |

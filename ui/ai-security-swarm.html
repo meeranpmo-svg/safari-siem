@@ -1,0 +1,191 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Security Swarm</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-secops.css"><script src="vendor/zyb-soc.js"></script>
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- AI Security Swarm: specialist AI agents (identity, endpoint, network, email, cloud, data, exposure, threat intel) investigate one
+     trigger in parallel with read-only tools; a correlator merges what they found into ONE case draft. Everything here comes from
+     /api/soc/soc/swarm* (engine/soc/swarm/). The swarm never executes: a person accepts the draft and each proposed action becomes an
+     approval request that a DIFFERENT named person approves (POST /api/soc/approvals/:id/decide). Model text is shown with esc() only and
+     never becomes a link; every link on this page is built by this code. Below the operator role users and mailboxes are pseudonymised. -->
+<style>
+.sw-hero{background:linear-gradient(120deg,rgba(124,77,255,.20),rgba(47,127,208,.16) 45%,rgba(38,166,154,.14));border:1px solid var(--so-line);border-radius:14px;padding:14px 16px;margin-bottom:12px}
+.sw-hero p{margin:4px 0 0;font-size:12.5px;color:var(--so-mute)}
+.sw-start{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-bottom:12px}
+.sw-start .so-p{grid-column:auto}
+.inp{background:var(--so-bg,#0b0d12);color:var(--so-ink);border:1px solid var(--so-line);border-radius:8px;padding:7px 9px;font:13px Inter,"Segoe UI",system-ui,sans-serif;width:100%;box-sizing:border-box}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.agents{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.ag{border-radius:12px;padding:10px 12px;border:1px solid var(--so-line);background:var(--so-panel);position:relative;overflow:hidden;min-width:0}
+.ag::before{content:"";position:absolute;left:0;top:0;right:0;height:4px;background:var(--c,#5b8def)}
+.ag h3{margin:2px 0 6px;font-size:14px;display:flex;gap:6px;align-items:center}
+.ag .st{margin-left:auto;font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px;background:rgba(127,140,160,.18)}
+.ag .st.running{background:rgba(91,141,239,.25);color:#9dbbff;animation:pulse 1.4s infinite}.ag .st.done{background:rgba(47,179,68,.18);color:#56d364}.ag .st.stopped,.ag .st.failed{background:rgba(229,72,77,.18);color:#ff8589}.ag .st.not_sent{opacity:.7}
+@keyframes pulse{50%{opacity:.55}}
+.ag .m{font-size:11.5px;color:var(--so-mute)}.ag .f{font-size:12.5px;margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.cl{font-size:12px;margin:4px 0;padding-left:8px;border-left:2px solid #2fb344;overflow-wrap:anywhere}.cl.unv{border-left-color:#f59f00}
+.tag{display:inline-block;font-size:10.5px;font-weight:700;border-radius:999px;padding:1px 7px;margin-left:4px}.tag.unv{background:rgba(245,159,0,.2);color:#f5b544}.tag.ver{background:rgba(47,179,68,.18);color:#56d364}
+.verdict{font-size:20px;font-weight:800}.verdict.true_positive{color:#ff8589}.verdict.benign{color:#56d364}.verdict.needs_person{color:#f5b544}
+.risk{display:flex;align-items:center;gap:12px}.risk .n{font-size:34px;font-weight:800}.bar{height:8px;border-radius:6px;background:rgba(127,140,160,.2);overflow:hidden;flex:1}.bar i{display:block;height:100%;background:linear-gradient(90deg,#2fb344,#f59f00,#e5484d)}
+.chain{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.chain span{border-radius:8px;padding:4px 9px;font-size:12px;background:rgba(124,77,255,.2);border:1px solid rgba(124,77,255,.4)}.chain b{color:var(--so-mute)}
+.list{font-size:12.5px;margin:0;padding-left:18px}.list li{margin:3px 0;overflow-wrap:anywhere}
+.act{border:1px solid var(--so-line);border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12.5px}
+.graph svg{width:100%;height:auto;max-height:340px}
+.graph text{font:11px Inter,sans-serif;fill:var(--so-ink)}
+table.t{width:100%;border-collapse:collapse;font-size:12.5px}table.t th,table.t td{padding:6px 8px;border-bottom:1px solid var(--so-line);text-align:left;vertical-align:top}table.t tr[data-run]{cursor:pointer}table.t tr[data-run]:hover{background:rgba(255,255,255,.04)}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2430;border:1px solid #2e3747;border-radius:10px;padding:10px 16px;z-index:9999;max-width:90vw}
+@media(max-width:900px){.sw-start{grid-template-columns:1fr}}
+@media(max-width:640px){main.so{padding:10px}.agents{grid-template-columns:1fr}.risk .n{font-size:28px}}
+</style></head><body><main class="so">
+<div class="so-head"><div><div class="eb">AI Team · Security operations</div><h1>AI Security Swarm</h1></div><span class="sp"></span>
+ <span class="so-chip" id="aist"><i></i>checking…</span><button type="button" class="so-btn" id="refresh" aria-label="Refresh">⟳ Refresh</button></div>
+<div id="err"></div>
+<div class="sw-hero" id="hero"><b>A team of specialist AI agents that investigate together.</b>
+ <p>Identity, endpoint, network, email, cloud, data, exposure and threat-intelligence specialists read the platform in parallel with read-only tools; a correlator merges their findings into one case draft with cited evidence. The swarm never executes anything: a person accepts the draft and each proposed action is approved by a <b>different named person</b> - never the AI, never the person who asked. <b>Prompt injection is mitigated, not solved</b>: read the cited evidence before you accept.</p></div>
+<div class="so-kpis" id="kpis"></div>
+<div class="sw-start">
+ <section class="so-p" id="startp"><h2>Send to the swarm <span class="c">an alert, an XDR incident or a case</span></h2>
+  <div class="row"><select class="inp" id="kind" style="max-width:150px" aria-label="Trigger kind"><option value="alert">Alert</option><option value="incident">XDR incident</option><option value="case">Case</option></select>
+   <input class="inp" id="tid" maxlength="60" placeholder="ALR-0000123 / XDR-… / CASE-000001" aria-label="Trigger id" style="flex:1;min-width:160px"><button type="button" class="so-btn pri" id="go">Start the swarm</button></div>
+  <div class="so-note" id="startnote">Analysts and above start a swarm; it is budgeted (agents, steps, tokens, time).</div></section>
+ <section class="so-p" id="askp"><h2>Ask the swarm <span class="c">a question the specialists answer together</span></h2>
+  <div class="row"><textarea class="inp" id="q" rows="2" maxlength="2000" style="flex:1" placeholder="e.g. Is any Azure VM exposed with RDP open to the internet, and is it backed up?" aria-label="Question"></textarea><button type="button" class="so-btn pri" id="ask">Ask</button></div></section>
+</div>
+<section class="so-p w12" id="runp" hidden style="margin-bottom:12px"><h2 id="runh">Run</h2><div class="m so-note" id="runm"></div><div class="agents" id="agents" style="margin-top:10px"></div></section>
+<section id="draftp" hidden>
+ <div class="so-grid">
+  <section class="so-p"><h2>Verdict <span class="c">the correlator's draft - for a person to judge</span></h2><div id="verdict"></div></section>
+  <section class="so-p w8"><h2>Incident risk <span class="c">risk fusion - every point named, computed by code</span></h2><div id="risk"></div></section>
+ </div>
+ <div class="so-grid">
+  <section class="so-p w6"><h2>Attack chain <span class="c">ATT&amp;CK tactics in order</span></h2><div id="chain"></div><h2 style="margin-top:12px">Summary <span class="c">AI text, shown as text</span></h2><div class="f" id="summary"></div></section>
+  <section class="so-p w6 graph"><h2>Entity graph <span class="c">users, hosts, IPs, mailboxes - linked when found together</span></h2><div id="graph"></div></section>
+ </div>
+ <div class="so-grid">
+  <section class="so-p w6"><h2>Timeline</h2><ul class="list" id="timeline"></ul></section>
+  <section class="so-p w6"><h2>Cited evidence <span class="c">"unverified" = no tool returned it</span></h2><div id="evidence"></div></section>
+ </div>
+ <div class="so-grid">
+  <section class="so-p w6"><h2>What is missing <span class="c">data sources not connected, specialists stopped</span></h2><ul class="list" id="missing"></ul><h2 style="margin-top:12px">Related alerts <span class="c">share an entity - merge into the case?</span></h2><div id="related"></div></section>
+  <section class="so-p w6"><h2>Proposed actions <span class="c">from the fixed playbook list - a different person approves each</span></h2><div id="actions"></div><div id="leads"></div><div id="decide" style="margin-top:10px"></div></section>
+ </div>
+</section>
+<div class="so-grid">
+ <section class="so-p w8"><h2>Run history</h2><div class="so-tw" id="history"></div></section>
+ <section class="so-p"><h2>Specialist precision <span class="c">from people's accept / reject</span></h2><div id="precision"></div></section>
+</div>
+<section class="so-p w12" id="setp" hidden><h2>Settings <span class="c">administrators - which specialists, budgets, automatic runs, the daily hunt</span></h2><div id="settings"></div></section>
+</main>
+<script>
+(function(){
+  'use strict';
+  var S=window.zybSoc, esc=S.esc, $=function(i){return document.getElementById(i);};
+  var OV=null, RUN=null, POLL=null, ROLE='viewer';
+  var SPEC={};
+  var VERD={true_positive:'True positive',benign:'Benign',needs_person:'Needs a person'};
+  // links come only from here: a page of this dashboard set with an id the code checked
+  function alertHref(id){return /^[A-Za-z0-9_.:-]{1,40}$/.test(id)?'soc-alerts.html?q='+encodeURIComponent(id):'soc-alerts.html';}
+  function caseHref(id){return /^CASE-\d{1,10}$/.test(id)?'soc-cases.html?id='+encodeURIComponent(id):'soc-cases.html';}
+  function note(t){return '<p class="so-note">'+esc(t)+'</p>';}
+  function can(r){return S.can(r);}
+  function tile(l,v,s,cls){return '<div class="so-kpi '+(cls||'')+'"><div class="l">'+esc(l)+'</div><div class="v">'+esc(String(v))+'</div><div class="s">'+esc(s||'')+'</div></div>';}
+  function loadOverview(){return S.req('GET','/soc/swarm').then(function(o){OV=o;SPEC={};o.specialists.forEach(function(s){SPEC[s.id]=s;});drawOverview();}).catch(function(e){$('err').innerHTML=e.status===404?'<p class="err">'+esc(e.message||'The AI Security Swarm is not part of this installation')+'</p>':S.errHtml(e,'the AI Security Swarm');});}
+  function drawOverview(){
+    var st=OV.status||{},b=OV.budget||{};
+    $('aist').className='so-chip '+(st.enabled?'on':'off');$('aist').innerHTML='<i></i>'+esc(st.enabled?'AI on · '+(st.model||''):'AI off - '+(st.reason||''));
+    $('kpis').innerHTML=tile('Swarm runs today',b.runs||0,(b.auto_runs||0)+' automatic (cap '+(OV.settings.auto.enabled?b.auto_cap:'off')+')','purple')+tile('Tokens today',S.n(b.tokens||0),'at most '+S.n(b.max_tokens_per_swarm)+' per swarm','')
+      +tile('Specialists',OV.settings.specialists.length+' of '+OV.specialists.length,'up to '+OV.settings.max_agents+' at once','ok')+tile('Automatic runs',OV.settings.auto.enabled?'on':'off','high / critical alerts, daily cap '+OV.settings.auto.daily_runs,OV.settings.auto.enabled?'warn':'')
+      +tile('Daily hunt',OV.settings.hunt.enabled?'on':'off','at '+String(OV.settings.hunt.hour_utc).padStart(2,'0')+':00 UTC, at most '+OV.settings.hunt.max_leads+' leads',OV.settings.hunt.enabled?'warn':'')+'<div id="kp2"></div>';
+    S.req('GET','/soc/swarm/summary').then(function(s){var k=$('kp2');if(!k)return;k.outerHTML=tile('Drafts waiting',s.drafts_waiting,'for a person to accept or reject',s.drafts_waiting?'warn':'ok')+tile('Proposals waiting',s.approvals_waiting,'for a different approver',s.approvals_waiting?'crit':'ok');}).catch(function(){var k=$('kp2');if(k)k.remove();/* the counts above stay */});
+    $('precision').innerHTML='<table class="t"><tr><th>Specialist</th><th>Accepted / decided</th><th>Precision</th></tr>'+OV.precision.map(function(p){return '<tr><td>'+esc((SPEC[p.id]||{}).name||p.id)+'</td><td>'+esc(p.accepted+' / '+p.decided)+'</td><td>'+(p.precision==null?'<span class="so-note">'+esc(p.note)+'</span>':esc(Math.round(p.precision*100)+'%'))+'</td></tr>';}).join('')+'</table>'+note('A specialist counts when it cited evidence in a draft a person decided. The swarm never changes its own prompts.');
+    $('go').disabled=$('ask').disabled=!can('analyst')||!st.enabled;
+    $('startnote').textContent=!can('analyst')?'Your role can watch the swarm; analysts and above start one.':!st.enabled?'The AI is off: '+(st.reason||''):'Analysts and above start a swarm; it is budgeted (agents, steps, tokens, time).';
+    if(can('admin'))drawSettings();
+  }
+  function drawSettings(){
+    var s=OV.settings;$('setp').hidden=false;
+    $('settings').innerHTML='<div class="row" style="margin-bottom:8px">'+OV.specialists.map(function(x){return '<label class="so-chip"><input type="checkbox" data-spec="'+esc(x.id)+'"'+(s.specialists.indexOf(x.id)>=0?' checked':'')+'> '+esc(x.name)+'</label>';}).join('')+'</div>'
+      +'<div class="row">'+[['max_agents','Max agents',1,8],['max_steps','Max steps / agent',2,12],['max_tokens','Max tokens / swarm',20000,2000000],['wall_clock_s','Time limit (s)',30,900]].map(function(f){return '<label class="so-note">'+esc(f[1])+' <input class="inp" type="number" style="width:120px" id="set-'+f[0]+'" min="'+f[2]+'" max="'+f[3]+'" value="'+esc(s[f[0]])+'"></label>';}).join('')+'</div>'
+      +'<div class="row" style="margin-top:8px"><label class="so-chip"><input type="checkbox" id="set-auto"'+(s.auto.enabled?' checked':'')+'> Automatic runs on new high / critical alerts</label><label class="so-note">min severity <input class="inp" type="number" style="width:70px" id="set-autosev" min="2" max="4" value="'+esc(s.auto.min_severity)+'"></label><label class="so-note">daily cap <input class="inp" type="number" style="width:80px" id="set-autocap" min="1" max="100" value="'+esc(s.auto.daily_runs)+'"></label></div>'
+      +'<div class="row" style="margin-top:8px"><label class="so-chip"><input type="checkbox" id="set-hunt"'+(s.hunt.enabled?' checked':'')+'> Daily threat hunt</label><label class="so-note">hour (UTC) <input class="inp" type="number" style="width:70px" id="set-hunth" min="0" max="23" value="'+esc(s.hunt.hour_utc)+'"></label><label class="so-note">max leads <input class="inp" type="number" style="width:70px" id="set-huntn" min="1" max="20" value="'+esc(s.hunt.max_leads)+'"></label><button type="button" class="so-btn pri" id="save">Save settings</button></div>'
+      +note('Both automatic runs and the hunt are off until an administrator switches them on; they run as the service identity ai:swarm with the analyst role and every result is a draft for a person.');
+  }
+  function saveSettings(){
+    var sp=[].map.call(document.querySelectorAll('[data-spec]:checked'),function(i){return i.getAttribute('data-spec');}),num=function(id){return parseInt($(id).value,10);};
+    var b={specialists:sp,max_agents:num('set-max_agents'),max_steps:num('set-max_steps'),max_tokens:num('set-max_tokens'),wall_clock_s:num('set-wall_clock_s'),auto:{enabled:$('set-auto').checked,min_severity:num('set-autosev'),daily_runs:num('set-autocap')},hunt:{enabled:$('set-hunt').checked,hour_utc:num('set-hunth'),max_leads:num('set-huntn')}};
+    S.req('PUT','/soc/swarm/settings',b).then(function(){S.toast('Settings saved');return loadOverview();}).catch(function(e){S.toast(e.message);});
+  }
+  function loadHistory(){return S.req('GET','/soc/swarm/runs?limit=30').then(function(r){
+    $('history').innerHTML=r.items.length?'<table class="t"><tr><th>Run</th><th>Trigger</th><th>State</th><th>Verdict</th><th>Risk</th><th>Agents</th><th>Tokens</th><th>Decision</th></tr>'+r.items.map(function(x){return '<tr data-run="'+esc(x.id)+'" tabindex="0"><td>'+esc(x.id)+'<div class="so-note">'+esc(S.dt(x.at))+(x.auto?' · automatic':'')+'</div></td><td>'+esc(x.title)+'</td><td>'+esc(x.state)+(x.stopped.length?'<div class="so-note">stopped: '+esc(x.stopped.join(', '))+'</div>':'')+'</td><td>'+esc(x.verdict?VERD[x.verdict]||x.verdict:'–')+'</td><td>'+esc(x.risk==null?'–':x.risk)+'</td><td>'+esc(x.agents)+'</td><td>'+esc(S.n(x.tokens))+'</td><td>'+esc(x.decision||(x.state==='done'?'waiting':'–'))+'</td></tr>';}).join('')+'</table>':note('No swarm has run yet. Send an alert to the swarm or ask it a question.');
+  }).catch(function(e){$('history').innerHTML=S.errHtml(e,'the swarm history');});}
+  function start(b){S.req('POST','/soc/swarm/runs',b).then(function(r){S.toast('Swarm '+r.id+' started');show(r);loadHistory();}).catch(function(e){S.toast(e.message);});}
+  function open(id){S.req('GET','/soc/swarm/runs/'+encodeURIComponent(id)).then(show).catch(function(e){S.toast(e.message);});}
+  function show(r){RUN=r;drawRun();clearTimeout(POLL);if(r.state==='running')POLL=setTimeout(function(){open(r.id);},2000);else{loadHistory();if(OV)loadOverview();}}
+  function drawRun(){
+    var r=RUN;$('runp').hidden=false;
+    $('runh').innerHTML=esc(r.id)+' · '+esc(r.title)+' <span class="c">'+esc(r.state)+'</span>';
+    $('runm').textContent='Asked by '+r.requested_by+(r.auto?' (automatic)':'')+' · '+S.dt(r.at)+' · '+S.n(r.tokens||0)+' tokens · budget: '+r.settings.max_agents+' agents, '+r.settings.max_steps+' steps each, '+S.n(r.settings.max_tokens)+' tokens, '+r.settings.wall_clock_s+' s'+(r.stopped&&r.stopped.length?' · STOPPED: '+r.stopped.join(', '):'')+(r.plan&&r.plan.ml?' · plan: '+(r.plan.ml.used?'rules + dispatch model':'rules')+' ('+r.plan.ml.note+')':'')+(r.names_note?' · '+r.names_note:'');
+    $('agents').innerHTML=r.agents.map(function(a){var sp=SPEC[a.id]||{},pl=(r.plan.specialists||[]).filter(function(x){return x.id===a.id;})[0],f=a.finding;
+      return '<div class="ag" data-agent="'+esc(a.id)+'" style="--c:'+esc(/^#[0-9a-fA-F]{6}$/.test(sp.colour||'')?sp.colour:'#5b8def')+'"><h3>'+esc(a.name)+'<span class="st '+esc(a.state)+'">'+esc(a.state.replace('_',' '))+'</span></h3>'
+        +'<div class="m">'+esc(a.steps+' steps · '+S.n(a.tokens)+' tokens · '+Math.round((a.ms||0)/100)/10+' s')+'</div>'
+        +(pl?'<div class="m">why: '+esc(pl.why.join('; '))+'</div>':a.reason?'<div class="m">'+esc(a.reason)+'</div>':'')
+        +(a.tools.length?'<div class="m">tools: '+esc(a.tools.map(function(t){return t.record+' '+t.tool;}).join(', '))+'</div>':'')
+        +((a.refused||[]).length?'<div class="m" style="color:#ff8589">refused: '+esc(a.refused.join(', '))+'</div>':'')
+        +(a.state==='stopped'&&a.reason?'<div class="m" style="color:#ff8589">'+esc(a.reason)+'</div>':'')
+        +(f?'<div class="f">'+esc(f.summary)+'</div>'+f.claims.map(function(c){return '<div class="cl'+(c.verified?'':' unv')+'">'+esc(c.text)+(c.record?' <span class="so-note">['+esc(c.record)+']</span>':'')+'<span class="tag '+(c.verified?'ver':'unv')+'">'+(c.verified?'cited':'unverified')+'</span></div>';}).join(''):'')+'</div>';}).join('');
+    drawDraft();
+  }
+  function drawGraph(g){
+    var N=g.nodes.slice(0,24);if(!N.length)return note('No entity found yet.');
+    var W=520,H=320,cx=W/2,cy=H/2,R=Math.min(W,H)/2-40,pos={},COL={user:'#7c4dff',mailbox:'#f59f00',host:'#e5484d',vm:'#26a69a',ip:'#2f7fd0',domain:'#ff6b9a',hash:'#b39bff'};
+    N.forEach(function(n,i){var t=2*Math.PI*i/N.length;pos[n.id]=[cx+R*Math.cos(t),cy+R*Math.sin(t)];});
+    var e=g.edges.filter(function(x){return pos[x.a]&&pos[x.b];}).map(function(x){var a=pos[x.a],b=pos[x.b];return '<line x1="'+a[0].toFixed(1)+'" y1="'+a[1].toFixed(1)+'" x2="'+b[0].toFixed(1)+'" y2="'+b[1].toFixed(1)+'" stroke="rgba(160,170,190,.55)" stroke-width="'+Math.min(4,x.weight)+'"/>';}).join('');
+    var v=N.map(function(n){var p=pos[n.id];return '<g><circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="9" fill="'+(COL[n.type]||'#888')+'"'+(n.verified?'':' stroke="#f59f00" stroke-dasharray="3 2" stroke-width="2" fill-opacity=".35"')+'><title>'+esc(n.type+': '+n.value+(n.verified?'':' (unverified)'))+'</title></circle><text x="'+(p[0]+12).toFixed(1)+'" y="'+(p[1]+4).toFixed(1)+'">'+esc((n.value.length>22?n.value.slice(0,21)+'…':n.value))+'</text></g>';}).join('');
+    return '<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Entity graph">'+e+v+'</svg><div class="so-note">'+Object.keys(COL).map(function(k){return '<span style="color:'+COL[k]+'">●</span> '+esc(k);}).join(' &nbsp; ')+' · dashed = unverified</div>';
+  }
+  function drawDraft(){
+    var r=RUN,D=r.draft;if(!D){$('draftp').hidden=true;return;}$('draftp').hidden=false;
+    $('verdict').innerHTML='<div class="verdict '+esc(D.verdict)+'">'+esc(VERD[D.verdict]||D.verdict)+'</div><div class="so-note">confidence '+esc(D.confidence)+' · '+esc(D.verified+' cited claim(s), '+D.unverified+' unverified')+' · correlator: '+esc(D.correlator||'')+'</div>';
+    $('risk').innerHTML='<div class="risk"><span class="n">'+esc(D.risk.score)+'</span><div class="bar"><i style="width:'+Math.max(0,Math.min(100,+D.risk.score||0))+'%"></i></div><span>'+esc(D.risk.band)+'</span></div><ul class="list">'+D.risk.points.map(function(p){return '<li><b>+'+esc(p.points)+'</b> '+esc(p.factor)+' - '+esc(p.why)+'</li>';}).join('')+'</ul>';
+    $('chain').innerHTML=D.attack_chain.length?'<div class="chain">'+D.attack_chain.map(function(c,i){return (i?'<b>→</b>':'')+'<span>'+esc(c.tactic)+(c.technique?' · '+esc(c.technique):'')+(c.verified?'':'<span class="tag unv">unverified</span>')+'</span>';}).join('')+'</div>':note('No attack chain could be supported from cited evidence.');
+    $('summary').textContent=D.summary||'';
+    $('graph').innerHTML=drawGraph(D.graph);
+    $('timeline').innerHTML=D.timeline.length?D.timeline.map(function(t){return '<li>'+esc(S.dt(t.at))+' · '+esc(t.what)+' <span class="so-note">('+esc(t.source)+')</span>'+(t.verified?'':'<span class="tag unv">unverified</span>')+'</li>';}).join(''):'<li class="so-note">No timed event.</li>';
+    var ev=[];r.agents.forEach(function(a){if(a.finding)a.finding.claims.forEach(function(c){ev.push('<div class="cl'+(c.verified?'':' unv')+'"><b>'+esc(a.name)+'</b> · '+esc(c.text)+(c.tool?' <span class="so-note">('+esc(c.tool)+' '+esc(c.record)+')</span>':'')+'<span class="tag '+(c.verified?'ver':'unv')+'">'+(c.verified?'cited':'unverified')+'</span></div>');});});
+    $('evidence').innerHTML=ev.join('')||note('No claim came back.');
+    $('missing').innerHTML=D.missing.length?D.missing.map(function(m){return '<li>'+esc(m.what)+' <span class="so-note">('+esc(m.specialist)+')</span></li>';}).join(''):'<li class="so-note">Nothing reported missing.</li>';
+    var dec=r.decision, canDec=!!r.can_decide;
+    $('related').innerHTML=D.related.length?D.related.map(function(x){return '<div class="act"><label><input type="checkbox" data-merge="'+esc(x.id)+'"'+(canDec?'':' disabled')+'> <a href="'+esc(alertHref(x.id))+'">'+esc(x.id)+'</a> '+esc(x.rule_name)+' · shares '+esc(x.shared.join(', '))+(x.case_id?' · already in '+esc(x.case_id):'')+'</label></div>';}).join(''):note('No other open alert shares an entity in the last 72 hours.');
+    $('actions').innerHTML=(D.actions.length?D.actions.map(function(a){return '<div class="act" data-action="'+esc(a.id)+'"><label><input type="checkbox" data-act="'+esc(a.id)+'"'+(canDec?' checked':' disabled')+'> <b>'+esc(a.id)+'</b> '+esc(a.title)+'</label><div>targets: '+esc(a.targets.join(', '))+'</div><div class="so-note">'+esc(a.playbook_id+' · '+a.playbook)+' · '+esc(a.reason)+'</div>'
+      +(a.approval_id?'<div class="row" style="margin-top:4px"><span class="so-chip">'+esc(a.approval_id)+' · '+esc(a.status)+'</span><button type="button" class="so-btn ok" data-apr="approved" data-id="'+esc(a.approval_id)+'">Approve</button><button type="button" class="so-btn bad" data-apr="rejected" data-id="'+esc(a.approval_id)+'">Reject</button></div><div class="so-note">A different named person approves - not '+esc(r.requested_by)+' (asked), not '+esc(dec?dec.by:'')+' (accepted), never an AI.</div>':'')+'</div>';}).join(''):note('No action proposed.'))
+      +(D.dropped_actions&&D.dropped_actions.length?'<div class="so-note">Left out by the platform: '+esc(D.dropped_actions.map(function(x){return x.action_id+' ('+x.why+')';}).join('; '))+'</div>':'');
+    $('leads').innerHTML=D.leads&&D.leads.length?'<h2 style="margin-top:10px">Hunt leads</h2>'+D.leads.map(function(l,i){return '<div class="act"><label><input type="checkbox" data-lead="'+i+'"'+(canDec?'':' disabled')+'> <b>'+esc(l.title)+'</b></label> <span class="so-chip">risk '+esc(l.risk)+'</span>'+(l.case_id?' <a href="'+esc(caseHref(l.case_id))+'">'+esc(l.case_id)+'</a>':'')+'</div>';}).join(''):'';
+    $('decide').innerHTML=dec?'<p class="so-note">'+esc(dec.decision==='accept'?'Accepted':'Rejected')+' by '+esc(dec.by)+(dec.note?': '+esc(dec.note):'')+'</p>'+(dec.case_id?'<a class="so-btn" href="'+esc(caseHref(dec.case_id))+'">Open '+esc(dec.case_id)+'</a>':'')
+      :canDec?'<input class="inp" id="dnote" maxlength="1000" placeholder="Note (required to reject)" aria-label="Decision note"><div class="row" style="margin-top:6px"><button type="button" class="so-btn ok" id="accept">Accept - open the case and request approvals</button><button type="button" class="so-btn bad" id="reject">Reject the draft</button></div>'
+      :r.state==='done'?note(can('operator')?'A service or AI identity cannot decide.':'An operator or administrator accepts or rejects the draft.'):'';
+  }
+  function decide(kind){
+    var b={decision:kind,note:($('dnote')||{}).value||undefined};
+    if(kind==='accept'){b.actions=[].map.call(document.querySelectorAll('[data-act]:checked'),function(i){return i.getAttribute('data-act');});b.merge=[].map.call(document.querySelectorAll('[data-merge]:checked'),function(i){return i.getAttribute('data-merge');});b.leads=[].map.call(document.querySelectorAll('[data-lead]:checked'),function(i){return +i.getAttribute('data-lead');});b.open_case=true;}
+    S.req('POST','/soc/swarm/runs/'+encodeURIComponent(RUN.id)+'/decide',b).then(function(x){S.toast(kind==='accept'?'Accepted'+(x.decision.case_id?' - '+x.decision.case_id+', '+x.decision.approvals.length+' approval request(s) for a different person':''):'Rejected');open(RUN.id);}).catch(function(e){S.toast(e.message);});
+  }
+  function approve(id,decision){S.req('POST','/approvals/'+encodeURIComponent(id)+'/decide',{decision:decision,comment:'from the AI Security Swarm page'}).then(function(){S.toast(id+' '+decision);open(RUN.id);}).catch(function(e){S.toast(e.message);});}
+  document.addEventListener('click',function(e){
+    var t=e.target;if(!t.closest)return;
+    if(t.id==='go'){var k=$('kind').value,id=$('tid').value.trim();if(!id){S.toast('Give the id of the '+k);return;}var b={kind:k};b[k+'_id']=id;start(b);return;}
+    if(t.id==='ask'){var q=$('q').value.trim();if(q.length<8){S.toast('Ask in at least 8 characters');return;}start({kind:'question',question:q});return;}
+    if(t.id==='refresh'){loadOverview();loadHistory();if(RUN)open(RUN.id);return;}
+    if(t.id==='save'){saveSettings();return;}
+    if(t.id==='accept'){decide('accept');return;}
+    if(t.id==='reject'){if(!($('dnote').value||'').trim()){S.toast('Say why the draft is wrong (note)');return;}decide('reject');return;}
+    var a=t.closest('[data-apr]');if(a){approve(a.getAttribute('data-id'),a.getAttribute('data-apr'));return;}
+    var h=t.closest('tr[data-run]');if(h){open(h.getAttribute('data-run'));}
+  });
+  document.addEventListener('keydown',function(e){var h=e.target.closest&&e.target.closest('tr[data-run]');if(h&&(e.key==='Enter'||e.key===' ')){e.preventDefault();open(h.getAttribute('data-run'));}});
+  S.ready(function(){ROLE=S.role();loadOverview().then(function(){
+    loadHistory();
+    // "Send to the swarm" from another page: ?alert=<id> (or ?incident= / ?case=) fills the form; ?run=<id> opens a run
+    var u=new URLSearchParams(location.search);
+    if(u.get('run')&&/^SWR-\d{6}$/.test(u.get('run')))open(u.get('run'));
+    ['alert','incident','case'].forEach(function(k){var v=u.get(k);if(v&&/^[A-Za-z0-9_.:-]{1,60}$/.test(v)){$('kind').value=k;$('tid').value=v;}});
+  });});
+})();
+</script>
+</body></html>

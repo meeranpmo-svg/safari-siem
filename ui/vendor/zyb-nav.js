@@ -5301,6 +5301,21 @@ window.ZYB_NAV = [
     "g": "Security analysts & engineers"
    },
    {
+    "h": "ai-security-swarm.html",
+    "s": "AI Security Swarm",
+    "t": "AI Security Swarm",
+    "d": "A coordinated team of specialist AI security agents (identity, endpoint, network, email, cloud, data, exposure, threat intel) that investigate one alert, incident, case or question together with read-only tools; a correlator merges their cited findings into one case draft - timeline, entity graph, attack chain, risk score with every point named - and proposes actions from the fixed playbook list that a different named person approves",
+    "fw": {
+     "nca": [
+      "2-12"
+     ],
+     "pdpl": [
+      "Art. 19"
+     ]
+    },
+    "g": "Security analysts & engineers"
+   },
+   {
     "h": "ai-security-engineer.html",
     "s": "AI Security Engineer",
     "t": "AI Security Engineer (Firewalls)",

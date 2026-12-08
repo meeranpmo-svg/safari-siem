@@ -29,6 +29,10 @@
   // that does not have it (brand: not in modules_on, the default) never sees it; part of Backup & recovery's solutions
   CAT.push(["m365-backup", "Servers & Cloud", "Microsoft 365 backup", "Mailboxes, OneDrive and SharePoint backed up through Microsoft Graph (incremental, deduplicated, encrypted, NAS / S3 / Azure with immutability) and Veeam Backup for Microsoft 365 monitored, restores four-eyes", [], { sku: "ops", requires: ["backup"], added: "2026-12-07" }]);
   PAGE["m365-backup"] = "m365-backup";
+  // AI Security Swarm (Dec 2026): specialist AI agents investigating together - its own module, made for one organisation (brand: off
+  // unless modules_on lists ai-swarm), part of the AI analysts' solutions
+  CAT.push(["ai-swarm", "AI & Automation", "AI Security Swarm", "Specialist AI security agents (identity, endpoint, network, email, cloud, data, exposure, threat intel) that investigate together and hand a person one case draft; actions are proposals a different person approves", [], { sku: "ai", requires: ["ai-guard", "siem-core"], added: "2026-12-08" }]);
+  PAGE["ai-security-swarm"] = "ai-swarm";
   // Dynamics 365 (the hub and its depth pages) is one subject: the Applications & performance module, wherever the menu puts it
   ["dynamics-365", "dynamics-performance", "dynamics-diagnosis"].forEach(function (k) { PAGE[k] = "apps"; });
   ["Professional", "Enterprise"].forEach(function (k) { if (Array.isArray(SOLUTIONS[k])) ["eam", "workflow"].forEach(function (id) { if (SOLUTIONS[k].indexOf(id) < 0) SOLUTIONS[k].push(id); }); });
