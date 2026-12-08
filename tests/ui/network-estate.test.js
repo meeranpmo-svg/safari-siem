@@ -38,7 +38,7 @@ const sigView = (o) => Object.assign({ set_up: true, templates: { total: 1, acti
 // DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404)
 let DLPV = null;
 // Azure Cloud Servers' summary (GET /api/itam/azure-cloud/summary) - SYNTHETIC (fixtures/azure-summary.js); null = not installed (404)
-let AZV = null; const AZF = require('./fixtures/azure-summary');
+let AZV = null, AZFAIL = false; const AZF = require('./fixtures/azure-summary');
 const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 24, role: 'operator', named: true,
   kpis: { open: 4, high: 1, medium: 2, people: 3, exposed_files: 1, proposals_waiting: 1 },
   channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1],
@@ -74,7 +74,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/itam/email-signatures/summary') return SIGV ? j(200, SIGV) : j(404, { error: 'not here' });
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? j(200, MBV) : j(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { r.writeHead(200, { 'Content-Type': 'application/javascript' }); return r.end(offOrgJs()); }
-    if (u === '/api/itam/azure-cloud/summary') return AZV ? j(200, AZV) : j(404, { error: 'not here' });
+    if (u === '/api/itam/azure-cloud/summary') return AZFAIL ? j(500, { error: 'internal error' }) : AZV ? j(200, AZV) : j(404, { error: 'not here' });
     if (u === '/api/soc/dlp') return DLPV ? j(200, DLPV) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/dynamics/perf') return DPOFF ? j(404, { error: 'not here' }) : DPX.get(WHO.role).then((r) => j(r.status, r.body));
@@ -205,7 +205,25 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     ok((await p.$$('#az [data-azport]')).length === 1 && azt.includes(AZF.HOST_VM) && azt.includes(AZF.HOST_NSG + ' · allow-rdp') && /RDP 3389/.test(azt) && /1 VM\(s\) reachable from the internet/.test(azt), 'the open-port rows: VM, NSG and rule as text');
     ok(/1 VM\(s\) with a public IP · 1 public IP\(s\) attached to nothing/.test(azt) && /VNets: 2 · uaenorth: 3 VM\(s\), 1 VNet\(s\)/.test(azt) && /Hybrid link \(VPN \/ ExpressRoute gateways\): not read/.test(azt) && /2 of 4 VM\(s\) running · 1 high risk · no backup 1 · critical patches 1 · approvals waiting 2/.test(azt), 'public IPs, VNets per region, hybrid not read, the counts: ' + azt.slice(0, 300));
     ok(!(await p.evaluate(() => window.__xss)) && !(await p.$('#az img')) && !(await p.$('#az b[onclick]')) && await p.$eval('#az a[href="azure-cloud.html#maintain=ports"]', () => true).catch(() => false) && await p.$eval('#az a[href="azure-cloud.html#maintain=connection"]', () => true).catch(() => false), 'hostile names stay text; links to Open ports and Connection'); await p.close();
-    AZV = AZF.azClean(); p = await open(); await p.waitForSelector('#kp [data-az]'); ok(await p.$eval('#kp [data-az]', (t) => /\bok\b/.test(t.className)), 'all clear: a green Azure tile'); await p.close(); AZV = null;
+    AZV = AZF.azClean(); p = await open(); await p.waitForSelector('#kp [data-az]'); ok(await p.$eval('#kp [data-az]', (t) => /\bok\b/.test(t.className)), 'all clear: a green Azure tile'); await p.close();
+    // Azure performance in the same card (Azure Monitor, counts only): healthy; overloaded / an anomaly in the attention tone; not read →
+    // what to do, never zeros; the summary failing → no card, the rest of the page renders. Each opens Azure Cloud Servers → Performance
+    const PFV = (o) => Object.assign({ at: new Date(Date.now() - 1800000).toISOString(), read: 4, not_read: 0, not_collected: 0, throttled: false, errors: {}, running: 4, running_read: 4, running_not_read: 0, cpu_high: 0, mem_low: 0, overloaded: 0, downsize: 1, idle: 0, anomalies: 0 }, o || {});
+    const COV = { servers_seen: 4, servers_expected: 4, known_missing: 0, subscriptions: { visible: 1, read: 1, no_reader: 0, not_in_list: 0, not_visible: 0 }, unread_subscriptions: 0, sections_not_read: [], truncated: [], unknown_power: 0, gaps: 0 };
+    const azPf = async () => { await p.waitForSelector('#az [data-azperf]'); return [await p.$eval('#az [data-azperf]', (e) => e.getAttribute('data-azperf')), (await p.textContent('#az')).replace(/\s+/g, ' ')]; };
+    AZV = Object.assign(AZF.azClean(), { performance: PFV(), coverage: COV, arc: null, rightsizing: { under: 1, over: 0, idle: 0, schedule: 0, anomalies: 0 } }); p = await open(); await p.waitForSelector('#azc:not([hidden])');
+    { const [st, t] = await azPf(); ok(st === 'ok' && /Performance \(Azure Monitor, 7 days\): healthy 4 of 4 running VM\(s\) read · downsize 1 · idle 0 · read /.test(t) && await p.$eval('#az [data-azperf] a', (a) => a.getAttribute('href')) === 'azure-cloud.html#performance' && !(await p.$('#az [data-azperf] ~ ul .dot.warn')), 'performance healthy, opening Performance: ' + t.slice(0, 200));
+      ok(/Azure VMs 4 \/ 4 running \/ total · all 4 seen/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the tile: servers seen'); } await p.close();
+    AZV = Object.assign(AZF.azClean(), { performance: PFV({ running_read: 3, running_not_read: 1, cpu_high: 1, mem_low: 1, overloaded: 2, anomalies: 1 }), coverage: Object.assign({}, COV, { servers_expected: 6, unread_subscriptions: 1 }) }); p = await open(); await p.waitForSelector('#azc:not([hidden])');
+    { const [st, t] = await azPf(); ok(st === 'attention' && /needs attention 3 of 4 running VM\(s\) read, 1 not read/.test(t) && /2 VM\(s\) overloaded \(p95 CPU over 85 %: 1, under 10 % memory free: 1\)/.test(t) && /1 VM\(s\) with unusual use in the last 24 h/.test(t) && (await p.$$('#az [data-azperf] + ul .dot.warn')).length === 2 && await p.$eval('#az [data-azperf] .pill', (e) => /warn/.test(e.className)), 'overloaded and the anomaly: the attention tone: ' + t.slice(0, 300));
+      ok(/4 of 6 seen/.test(await p.$eval('#kp', (e) => e.innerText)) && await p.$eval('#kp [data-az]', (t) => /warn/.test(t.className)), 'the tile: amber, 4 of 6 seen'); } await p.close();
+    AZV = Object.assign(AZF.azClean(), { performance: null, coverage: COV }); p = await open(); await p.waitForSelector('#azc:not([hidden])');
+    { const [st, t] = await azPf(); ok(st === 'none' && /Performance \(Azure Monitor\): not read Azure performance metrics not read yet - Read now on Azure Cloud Servers → Performance; the app needs the Reader role .*management\.azure\.com:443/.test(t) && !/overloaded|downsize 0/.test(t), 'not read: guidance, never zeros: ' + t.slice(0, 300)); } await p.close();
+    AZV = Object.assign(AZF.azClean(), { performance: PFV({ running_read: 0, running_not_read: 4, read: 0, errors: { 403: 4 }, overloaded: null, cpu_high: null, mem_low: null, downsize: null, idle: null, anomalies: null }) }); p = await open(); await p.waitForSelector('#azc:not([hidden])');
+    { const [st, t] = await azPf(); ok(st === 'none' && /Azure refused the metrics \(HTTP 403\): give the app the Reader role/.test(t), 'refused: the Reader role'); } await p.close();
+    AZFAIL = true; p = await open(); await p.waitForTimeout(800);
+    ok(await p.$eval('#azc', (x) => x.hidden) && !/Azure VMs/.test(await p.$eval('#kp', (e) => e.innerText)) && (await p.$$('#kp .t, #kp > *')).length > 2, 'the summary failing: no Azure card, the rest of the page renders'); await p.close();
+    AZFAIL = false; AZV = null;
     // Email signatures - the Exchange Online dependency: no engine → no card; the tile (red: a ZYB-SIG- rule missing), the runner failing
     // with why (a timeout reaching Exchange Online), the rules, the push and its throughput, the logo not reachable, data quality, links;
     // the runner refusing the sign-in; not set up → the empty state, no tile; a hostile template name stays text; counts only

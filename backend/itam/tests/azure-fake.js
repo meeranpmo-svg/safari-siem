@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE.
 'use strict';
 // A fake Azure (sign-in, Resource Graph, Resource Manager) with SYNTHETIC servers, for tests/azure-cloud.test.js and the page test.
-const SUB2 = '55555555-5555-4555-8555-555555555555';
+const SUB2 = '55555555-5555-4555-8555-555555555555', SUB3 = '66666666-6666-4666-8666-666666666666', SUB4 = '77777777-7777-4777-8777-777777777777';
 const SUB = '11111111-1111-4111-8111-111111111111', TEN = '22222222-2222-4222-8222-222222222222', APP = '33333333-3333-4333-8333-333333333333', APP2 = '44444444-4444-4444-8444-444444444444';
 const VM = (n) => '/subscriptions/' + SUB + '/resourcegroups/rg-syn/providers/microsoft.compute/virtualmachines/' + n;
 const NSG = '/subscriptions/' + SUB + '/resourcegroups/rg-syn/providers/microsoft.network/networksecuritygroups/nsg-syn';
@@ -25,6 +25,15 @@ function fakeAzure(calls, o = {}) {
       if (/limit 1/.test(q) && o.dataStatus && o.dataStatus[(/securescores/.test(q) && 'defender') || (/protecteditems/.test(q) && 'backup') || (/patchassessment/.test(q) && 'updates') || (/advisor/.test(q) && 'advisor')] !== undefined) {
         const st = o.dataStatus[(/securescores/.test(q) && 'defender') || (/protecteditems/.test(q) && 'backup') || (/patchassessment/.test(q) && 'updates') || 'advisor'];
         return st === 'empty' ? R([]) : { status: st, json: {} }; }
+      // the kinds beyond standalone VMs (o.vmssVms, o.scaleSets, o.arc, o.arcExt, o.classic, o.shutdown) - none unless a test gives them
+      if (/virtualmachinescalesets\/virtualmachines'/.test(q)) return R(o.vmssVms || []);
+      if (/virtualmachinescalesets'/.test(q)) return R(o.scaleSets || []);
+      if (/hybridcompute\/machines\/extensions/.test(q)) return R(o.arcExt || []);
+      if (/hybridcompute\/machines'/.test(q) && !/patch/.test(q)) return R(o.arc || []);
+      if (/classiccompute/.test(q)) return R(o.classic || []);
+      if (/devtestlab\/schedules/.test(q)) return R(o.shutdown || []);
+      // o.endlessVmPages: every page of the VM query says there is another (the page cap must stop it and report it)
+      if (/virtualmachines'/.test(q) && !/patch/.test(q) && o.endlessVmPages) return { status: 200, json: { data: o.vms || [], $skipToken: 'more-synthetic' } };
       if (/virtualmachines'/.test(q) && !/patch/.test(q)) return R(o.vms || [
         { id: VM('web-syn'), name: 'web-syn', location: 'uaenorth', resourceGroup: 'rg-syn', subscriptionId: SUB, tags: { owner: 'a.syn' }, osType: 'Windows', osName: 'Windows Server 2022', vmSize: 'Standard_D4s_v5', powerState: 'PowerState/running', licenseType: '' },
         { id: VM('app-syn'), name: 'app-syn', location: 'uaenorth', resourceGroup: 'rg-syn', subscriptionId: SUB, tags: {}, osType: 'Linux', vmSize: 'Standard_B2s', powerState: 'PowerState/stopped' },
@@ -43,8 +52,22 @@ function fakeAzure(calls, o = {}) {
     // ARM: the subscriptions the app can see (GET only)
     if (/\/subscriptions\?api-version/.test(url) && req.method === 'GET') return { status: 200, json: { value: (o.visible || [{ id: SUB, name: 'Safari Production (synthetic)' }]).map((x) => ({ subscriptionId: x.id, displayName: x.name, state: 'Enabled' })) } };
     if (/\/(start|powerOff|deallocate|restart)\?api-version/.test(url)) return { status: o.actStatus || 202, json: null, text: '' };
+    // Azure Monitor metrics (GET, per resource): o.metrics(resourceId, query) → { status, json } (default: no data - 404)
+    if (/\/providers\/Microsoft\.Insights\/metrics\?api-version=2023-10-01&/.test(url) && req.method === 'GET') { const u = new URL(url), id = u.pathname.split('/providers/Microsoft.Insights/metrics')[0]; return o.metrics ? o.metrics(id, u.searchParams) : { status: 404, json: null }; }
+    // the sizes of a region (GET): o.sizes (default: 403 - the table is used)
+    if (/\/providers\/Microsoft\.Compute\/locations\/[a-z0-9]+\/vmSizes\?api-version=2024-07-01$/.test(url) && req.method === 'GET') return o.sizes ? { status: 200, json: { value: o.sizes } } : { status: 403, json: {} };
     return { status: 404, json: null };
   };
 }
 
-module.exports = { fakeAzure, SUB, SUB2, TEN, APP, APP2, VM, NSG };
+// Azure Monitor's answer for one resource: hourly points from fn(i) → { cpu, cpuMax, mem, os, data, netIn, netOut } (a field left out = no value)
+function metricsAnswer(params, fn) {
+  const [from, to] = String(params.get('timespan')).split('/'), step = params.get('interval') === 'PT5M' ? 300000 : 3600000, t0 = Date.parse(from), n = Math.round((Date.parse(to) - t0) / step);
+  const pts = (pick) => Array.from({ length: n }, (_, i) => Object.assign({ timeStamp: new Date(t0 + i * step).toISOString() }, pick(fn(i, t0 + i * step) || {})));
+  const M = (name, pick) => ({ name: { value: name }, timeseries: [{ data: pts(pick) }], errorCode: 'Success' });
+  return { status: 200, json: { value: [M('Percentage CPU', (x) => (x.cpu == null ? {} : { average: x.cpu, maximum: x.cpuMax == null ? x.cpu : x.cpuMax })), M('Available Memory Bytes', (x) => (x.mem == null ? {} : { average: x.mem, minimum: x.mem })),
+    M('OS Disk IOPS Consumed Percentage', (x) => (x.os == null ? {} : { average: x.os })), M('Data Disk IOPS Consumed Percentage', (x) => (x.data == null ? {} : { average: x.data })),
+    M('Network In Total', (x) => (x.netIn == null ? {} : { total: x.netIn })), M('Network Out Total', (x) => (x.netOut == null ? {} : { total: x.netOut }))] } };
+}
+
+module.exports = { fakeAzure, metricsAnswer, SUB, SUB2, SUB3, SUB4, TEN, APP, APP2, VM, NSG };

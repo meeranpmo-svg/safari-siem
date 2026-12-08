@@ -399,4 +399,4 @@ function createAzureConnect(app, o) {
   return { view, check, egress: egressState, saveCredentials, saveAction, setStep, readerBySub, checklist, guide, egressText, signinText, aadCode, STEPS: STEP_KEYS };
 }
 
-module.exports = { createAzureConnect, tlsProbe, egressText, signinText, aadCode, guide, AADSTS, HOSTS, STEPS, GUID };
+module.exports = { createAzureConnect, tlsProbe, egressText, signinText, aadCode, guide, AADSTS, HOSTS, STEPS, GUID, DATA, IAM_CLI };

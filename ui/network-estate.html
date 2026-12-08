@@ -181,6 +181,18 @@
   // Azure did not let the platform read is "not read", never 0. Not connected: one line and no tile.
   var AZ = null, AZAT = 0;
   function loadAz() { if (!window.zybAzure) return; if (AZ !== null && Date.now() - AZAT < SIDE_MS) return drawAz(); window.zybAzure.load().then(function (v) { AZ = v ? { v: v, s: window.zybAzure.summary(v) } : false; AZAT = Date.now(); drawAz(); }); }
+  // the measured use of the running VMs (Azure Monitor, 7 days - counts only): overloaded and anomalies in the attention tone; not read
+  // yet says what to do (Read now / the Reader role / egress to management.azure.com), never zeros; it opens Azure Cloud Servers → Performance
+  function azPerf(P, when) {
+    if (!P) return '';
+    var go = ' <a class="sm" href="' + esc(P.page) + '">Performance →</a>';
+    if (!P.read) return '<p class="sm" data-azperf="none"><b>Performance</b> (Azure Monitor): ' + pill('not read', '') + ' <span class="mut">' + esc(P.note + ' - ' + P.guidance) + '</span>' + go + '</p>';
+    var c = function (x) { return x == null ? 'not read' : String(x); }, hot = P.overloaded || P.anomalies;
+    return '<p class="sm" data-azperf="' + (hot ? 'attention' : 'ok') + '"><b>Performance</b> (Azure Monitor, 7 days): ' + pill(hot ? 'needs attention' : 'healthy', hot ? 'warn' : 'ok') + ' '
+      + esc(P.running_read + ' of ' + P.running + ' running VM(s) read' + (P.running_not_read ? ', ' + P.running_not_read + ' not read' : '') + ' · downsize ' + c(P.downsize) + ' · idle ' + c(P.idle) + ' · read ' + when(P.at)) + go + '</p>'
+      + (hot ? '<ul class="ins">' + (P.overloaded ? '<li><span class="dot warn"></span><span>' + esc(P.overloaded + ' VM(s) overloaded (p95 CPU over 85 %: ' + c(P.cpu_high) + ', under 10 % memory free: ' + c(P.mem_low) + ')') + '<div class="mut sm">A resize is a four-eyes plan on Azure Cloud Servers</div></span></li>' : '')
+        + (P.anomalies ? '<li><span class="dot warn"></span><span>' + esc(P.anomalies + ' VM(s) with unusual use in the last 24 h against their own week') + '<div class="mut sm">Open the VM on Azure Cloud Servers → Performance</div></span></li>' : '') + '</ul>' : '');
+  }
   function drawAz() {
     var el = $('az'); if (!AZ || !AZ.s) { $('azc').hidden = true; return; } $('azc').hidden = false;
     var u = AZ.s, v = AZ.v, N = v.network || {}, n = window.zybAzure.n, pg = function (h) { return typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; }, tab = function (t) { return pg('azure-cloud.html') + '#maintain=' + t; };
@@ -195,6 +207,7 @@
     if (kp && !kp.querySelector('[data-az]')) { kp.insertAdjacentHTML('beforeend', tile('Azure VMs', u.tile.v, u.tile.sub, u.tile.tone)); var t = kp.lastElementChild; if (t) t.setAttribute('data-az', '1'); }
     var OP = N.open_ports;
     el.innerHTML = '<div class="sug"><b>' + pill(u.tone === 'bad' ? 'at risk' : u.tone === 'warn' ? 'needs attention' : 'healthy', u.tone) + '</b><span class="sm">' + esc('read ' + when(u.at) + ' · ' + K.vms.running + ' of ' + K.vms.total + ' VM(s) running · ' + K.risk.high + ' high risk · no backup ' + n(K.backup && K.backup.none) + ' · critical patches ' + n(K.patches && K.patches.critical) + ' · approvals waiting ' + K.waiting) + '</span>' + link('ports', 'Azure Cloud Servers') + '</div>'
+      + azPerf(u.perf, when)
       + eg
       + '<p class="sm"><b>Management ports open</b> (RDP / SSH / WinRM): ' + esc(OP ? OP.length + ' rule(s), ' + n(K.ports && K.ports.internet) + ' VM(s) reachable from the internet' : 'not read') + link('ports', 'Open ports') + '</p>'
       + (OP && OP.length ? '<table><thead><tr><th>VM</th><th>Port</th><th>NSG · rule</th><th>Exposure</th></tr></thead><tbody>' + OP.map(function (o) { return '<tr data-azport="1"><td><b>' + esc(o.vm) + '</b></td><td>' + pill(o.label + ' ' + o.port, o.internet ? 'bad' : 'warn') + '</td><td>' + esc((o.nsg || '?') + ' · ' + (o.rule || '?')) + '</td><td>' + (o.internet ? pill('internet', 'bad') : 'any source, no public IP') + '</td></tr>'; }).join('') + '</tbody></table>' : '')

@@ -127,7 +127,7 @@ test('azure manual plans: four-eyes - the proposer, AI and service identities re
   const au = e.app.store.auditTail(300), acts = au.map((a) => a.action);
   for (const a of ['azure.plan.propose', 'azure.plan.approve', 'azure.plan.done', 'azure.plan.verified']) assert.ok(acts.includes(a), a);
   assert.equal(au.find((a) => a.action === 'azure.plan.verified').by, 'system:azure-cloud');
-  assert.ok(!calls.some((c) => c.method !== 'POST' || !/oauth2|ResourceGraph/.test(c.url)), 'plans write nothing to Azure: the reads only');
+  assert.ok(!calls.some((c) => !(c.method === 'POST' && /oauth2|ResourceGraph/.test(c.url)) && !(c.method === 'GET' && /\/subscriptions\?api-version=2022-12-01$/.test(c.url))), 'plans write nothing to Azure: the reads only (token, Resource Graph, GET /subscriptions)');
   const vv = (await call('GET', '/azure-cloud', undefined, VIEW)).json; assert.ok(vv.plans.every((p) => p.proposed_by === undefined && p.reason === undefined), 'a viewer sees no people or reasons');
 });
 
@@ -143,14 +143,15 @@ test('azure allow-list pinned: every call is a token, a Resource Graph query, GE
     : /\/subscriptions\?api-version=2022-12-01$/.test(c.url) && c.method === 'GET' ? 'subscriptions' : /\/virtualmachines\/[a-z0-9._-]+\/(start|powerOff|deallocate|restart)\?api-version=2024-07-01$/.test(c.url) && c.method === 'POST' ? 'power' : 'OTHER ' + c.method + ' ' + c.url);
   assert.deepEqual([...new Set(kinds)].sort(), ['graph', 'power', 'subscriptions', 'token']);
   const power = calls.filter((c, i) => kinds[i] === 'power'); assert.equal(power.length, 1); assert.equal(power[0].auth, 'Bearer bearer-4444', 'the power action with the action credential only');
-  const q = calls.filter((c, i) => kinds[i] === 'graph').map((c) => JSON.parse(c.body).query); assert.ok(q.every((x) => /^(Resources|ResourceContainers|RecoveryServicesResources|PatchAssessmentResources|AdvisorResources|SecurityResources)\b/.test(x) && !/\b(update|delete|set|patch)\s*\(/i.test(x)), 'Resource Graph read queries only');
+  const q = calls.filter((c, i) => kinds[i] === 'graph').map((c) => JSON.parse(c.body).query); assert.ok(q.every((x) => /^(Resources|ResourceContainers|ComputeResources|RecoveryServicesResources|PatchAssessmentResources|AdvisorResources|SecurityResources)\b/.test(x) && !/\b(update|delete|set|patch)\s*\(/i.test(x)), 'Resource Graph read queries only');
   // and in the source: the only request methods the two modules can send
   const src = (f) => fs.readFileSync(path.join(__dirname, '..', 'engine', f), 'utf8');
   const methods = (s) => (s.match(/method: '([A-Z]+)'/g) || []).map((m) => m.slice(9, -1)).sort();
   assert.deepEqual(methods(src('azure-cloud.js')), ['POST', 'POST', 'POST'], 'azure-cloud.js: token, Resource Graph, the existing power action');
   assert.deepEqual(methods(src('azure-connect.js')), ['GET', 'POST', 'POST'], 'azure-connect.js: GET /subscriptions, token, Resource Graph');
+  assert.deepEqual(methods(src('azure-perf.js')), ['GET'], 'azure-perf.js: GET only (subscriptions, metrics, VM sizes - behind its own path allow-list)');
   assert.deepEqual(Object.values(AZ.ACTIONS).sort(), ['deallocate', 'powerOff', 'restart', 'start'], 'the power actions are unchanged');
-  assert.ok(!/method: '(PUT|PATCH|DELETE)'/.test(src('azure-cloud.js') + src('azure-connect.js')), 'no PUT / PATCH / DELETE request to Azure');
+  assert.ok(!/method: '(PUT|PATCH|DELETE)'/.test(src('azure-cloud.js') + src('azure-connect.js') + src('azure-perf.js')), 'no PUT / PATCH / DELETE request to Azure');
 });
 
 test('azure elsewhere: Unified Patch Management reads Update Manager for Azure VMs in the register; the brand keeps the page on', async (t) => {

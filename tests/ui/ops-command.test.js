@@ -57,7 +57,7 @@ const { wlan } = require('./wlan-stub'); let WLX = null;
 // DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404) until set below
 let DLPV = null;
 // Azure Cloud Servers' summary (GET /api/itam/azure-cloud/summary, the engine's shape) - SYNTHETIC counts; null = not installed (404)
-let AZV = null;
+let AZV = null, AZFAIL = false;
 const HOSTAZ = 'vm-<img src=x onerror="window.__xss=1">';
 const azView = (o) => Object.assign({ connected: true, read: true, page: 'azure-cloud.html', at: NOW, connect: { done: true, current: null, current_label: null, failing: [] }, errors: [{ section: 'defender', error: 'authz' }],
   approvals_waiting: { plans: 1, power: 1 }, plans: { waiting: 1, done_month: 2, verified_month: 1 }, history: null,
@@ -114,7 +114,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/soc/netops/fortigate-admin/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { asked.push(JSON.parse(b)); json(200, { answer: 'Start with FGT-SYN-01 <img src=x onerror=alert(5)>', proposed: ['FGCH-000005', 'NAC-00002', 'SUP-00003'] }); }); return; }
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
-    if (u === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
+    if (u === '/api/itam/azure-cloud/summary') return AZFAIL ? json(500, { error: 'internal error' }) : AZV ? json(200, AZV) : json(404, { error: 'not found' });
     if (u === '/api/soc/dlp') return DLPV ? json(200, DLPV) : json(404, { error: 'not found' });
     if (u === '/api/itam/email-signatures/summary') return SIGV ? json(200, SIGV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
@@ -389,6 +389,37 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   AZV = azView({ ports: { vms: 0, internet: 0 }, patches: { critical: 0, security: 0, current: 4, not_assessed: 0 }, backup: { protected: 4, old: 0, none: 0, failed: 0 }, risk: { high: 0, medium: 0, low: 4 }, errors: [], approvals_waiting: { plans: 0, power: 0 },
     cost: { orphan_disks: 0, orphan_ips: 0, stopped_billed: 0, rightsize: 0 }, vms: { total: 4, running: 4, stopped: 0, deallocated: 0, other: 0 }, subscriptions: { total: 1, reader_missing: 0, reader_ok: 1, by_subscription: [] }, defender: { vms_unhealthy: 0, findings: 0, high: 0 } }); await back();
   ok(await p.$eval('#kp .t[data-go="azure-cloud.html"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'all clear: a green tile');
+  // Azure performance (Azure Monitor metrics in the same summary, counts only): healthy - a panel with the counts and a chart, the tile
+  // opens Azure Cloud Servers → Performance and says how many servers are seen; overloaded / an anomaly - amber and in the attention list;
+  // not read yet - what to do (Read now / Reader / egress), never zeros; the summary failing - the rest of the page still renders
+  const AZOK = { ports: { vms: 0, internet: 0 }, patches: { critical: 0, security: 0, current: 4, not_assessed: 0 }, backup: { protected: 4, old: 0, none: 0, failed: 0 }, risk: { high: 0, medium: 0, low: 4 }, errors: [], approvals_waiting: { plans: 0, power: 0 },
+    cost: { orphan_disks: 0, orphan_ips: 0, stopped_billed: 0, rightsize: 0 }, vms: { total: 4, running: 4, stopped: 0, deallocated: 0, other: 0 }, subscriptions: { total: 1, reader_missing: 0, reader_ok: 1, by_subscription: [] }, defender: { vms_unhealthy: 0, findings: 0, high: 0 },
+    arc: null, rightsizing: { under: 0, over: 0, idle: 0, schedule: 0, anomalies: 0 },
+    coverage: { servers_seen: 4, servers_expected: 4, known_missing: 0, subscriptions: { visible: 1, read: 1, no_reader: 0, not_in_list: 0, not_visible: 0 }, unread_subscriptions: 0, sections_not_read: [], truncated: [], unknown_power: 0, gaps: 0 } };
+  const perfV = (o) => Object.assign({ at: NOW, read: 4, not_read: 0, not_collected: 0, throttled: false, errors: {}, running: 4, running_read: 4, running_not_read: 0, cpu_high: 0, mem_low: 0, overloaded: 0, downsize: 0, idle: 0, anomalies: 0 }, o || {});
+  const azAtt = () => p.$$eval('#att .act', (L) => L.filter((a) => /Azure · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go')]));
+  AZV = azView(Object.assign({}, AZOK, { performance: perfV() })); await back();
+  { const pf = (await p.textContent('#p-azperf')).replace(/\s+/g, ' '), kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/4 of 4 running VM\(s\) measured · overloaded 0 \(p95 CPU > 85 %: 0, memory < 10 % free: 0\) · downsize 0 · idle 0 · anomalies 0 · read /.test(pf), 'performance healthy: the counts and when: ' + pf);
+    ok(/Azure VMs 4 \/ 4 running \/ total · all 4 seen/.test(kp) && await p.$eval('#kp .t[data-go="azure-cloud.html#performance"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'healthy: a green tile opening Performance, servers seen: ' + kp.slice(-80));
+    ok(await p.$eval('#c-azperf', (c) => { const ch = window.Chart && window.Chart.getChart(c); return !!ch && ch.data.labels.join(',') === 'Measured,Not read,Overloaded,Downsize,Idle,Anomalies'; }) && await p.$eval('#p-azperf', (e) => e.getAttribute('data-go')) === 'azure-cloud.html#performance', 'the performance chart, the panel opens Performance');
+    ok(!(await azAtt()).some((x) => /#performance$/.test(x[1])), 'healthy: no performance item in the attention list'); }
+  AZV = azView(Object.assign({}, AZOK, { performance: perfV({ running_read: 3, running_not_read: 1, cpu_high: 1, mem_low: 1, overloaded: 2, downsize: 1, idle: 0, anomalies: 1 }), rightsizing: { under: 1, over: 2, idle: 0, schedule: 0, anomalies: 1 },
+    coverage: Object.assign({}, AZOK.coverage, { servers_expected: 6, known_missing: 2, unread_subscriptions: 1 }), arc: { total: 1, connected: 0, disconnected: 1, expired: 0 } })); await back();
+  { const aa = await azAtt(), kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(await p.$eval('#kp .t[data-go="azure-cloud.html#performance"]', (t) => /warn/.test(t.className)).catch(() => false) && /4 of 6 seen/.test(kp), 'overloaded: an amber tile, "4 of 6 seen": ' + kp.slice(-80));
+    ok(aa.some((x) => /2 Azure VM\(s\) overloaded \(p95 CPU over 85 % or under 10 % memory free, 7 days\)/.test(x[0]) && x[1] === 'azure-cloud.html#performance') && aa.some((x) => /1 Azure VM\(s\) with unusual use in the last 24 h/.test(x[0]) && x[1] === 'azure-cloud.html#performance'), 'overloaded and the anomaly in the attention list, opening Performance: ' + JSON.stringify(aa));
+    ok(/3 of 4 running VM\(s\) measured · overloaded 2 .* · 1 running VM\(s\) not read/.test((await p.textContent('#p-azperf')).replace(/\s+/g, ' ')) && await p.$eval('#p-azperf .oc-st', (e) => /warn/.test(e.className)), 'the panel: overloaded, amber, the VM not read'); }
+  AZV = azView(Object.assign({}, AZOK, { performance: null })); await back();
+  { const pf = (await p.textContent('#p-azperf')).replace(/\s+/g, ' ');
+    ok(/Azure performance metrics not read yet - Read now on Azure Cloud Servers → Performance; the app needs the Reader role .*Microsoft\.Insights\/metrics\/read.* management\.azure\.com:443/.test(pf) && !(await p.$('#c-azperf')) && !/overloaded 0/.test(pf), 'not read: guidance, not zeros: ' + pf); }
+  AZV = azView(Object.assign({}, AZOK, { performance: perfV({ running_read: 0, running_not_read: 4, read: 0, not_read: 4, errors: { 403: 4 }, cpu_high: null, mem_low: null, overloaded: null, downsize: null, idle: null, anomalies: null }) })); await back();
+  ok(/no metrics came back for the 4 running VM\(s\) - Azure refused the metrics \(HTTP 403\): give the app the Reader role/.test((await p.textContent('#p-azperf')).replace(/\s+/g, ' ')), 'refused: the Reader role, not zeros');
+  AZV = azView(Object.assign({}, AZOK, { performance: perfV({ running_read: 0, running_not_read: 4, read: 0, errors: { network: 4 }, overloaded: null }) })); await back();
+  ok(/allow egress to management\.azure\.com:443/.test(await p.textContent('#p-azperf')), 'not reachable: the egress host');
+  AZFAIL = true; await back();
+  ok(!(await p.$('#p-azperf')) && /Azure VMs/.test(await p.textContent('#p-azure')) && (await p.$$('#kp .t')).length > 3 && (await p.$$('.oc-p')).length > 5, 'the summary failing: the Azure card says so, the rest of the page renders');
+  AZFAIL = false;
   AZV = null;
   // AI Security Swarm: no tile while it answers 404; the tile (runs today) green / amber (drafts waiting for a person) / red (proposals
   // waiting for a different approver), the attention items opening the swarm page; module off (brand): no tile, no request
