@@ -31,6 +31,12 @@ const STATS = { range_days: 7, from: Date.parse('2026-10-19T09:00:00Z'), source:
   phishing: { total: 12, by_action: { blocked: 12 } }, malware: { total: 2, by_action: { blocked: 2 } },
   series: Array.from({ length: 7 }, (_, i) => ({ t: Date.parse('2026-10-19T09:00:00Z') + i * 86400000, received: 100 + i, sent: 50, internal: 400 })),
   top_received_domains: [{ domain: 'partner' + XSS + '.test', n: 90 }], top_sent_domains: [{ domain: 'reinsurer.test', n: 40 }], note: 'Messages counted once each' };
+// the 30-day history for the kit and the insights strip - SYNTHETIC: received steady with a spike on the last day, sent rising; the
+// availability per day with two days not measured (null) and one bad day; STATS30 / AVH null = not installed (404)
+const D0 = Date.parse('2026-10-26T12:00:00Z') - 29 * 86400000;
+let STATS30 = Object.assign({}, STATS, { range_days: 30, series: Array.from({ length: 30 }, (_, i) => ({ t: D0 + i * 86400000, received: i === 29 ? 900 : 100 + (i % 3), sent: 40 + i * 2, internal: 400 + (i % 2) })) });
+let AVH = { days: 30, step: 'day', buckets: Array.from({ length: 30 }, (_, i) => new Date(D0 + i * 86400000).toISOString().slice(0, 10)), measured_days: 28,
+  series: { availability: Array.from({ length: 30 }, (_, i) => (i < 2 ? null : i === 20 ? 97.5 : 100)), down_minutes: Array.from({ length: 30 }, (_, i) => (i < 2 ? null : i === 20 ? 36 : 0)) } };
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = decodeURIComponent(req.url.split('?')[0]), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
@@ -45,7 +51,9 @@ const STATS = { range_days: 7, from: Date.parse('2026-10-19T09:00:00Z'), source:
     if (u === '/api/itam/mail-report/MR-0001' && req.method === 'GET') return json(200, RPT);
     if (u === '/api/itam/mail-report/MR-0001/approve') return body(() => json(403, { error: 'four-eyes: the person who prepared the report cannot approve it' }));
     if (u === '/api/itam/domains') return json(200, { domains: [{ name: 'corpgroup.test', status: 'active' }, { name: 'old.test', status: 'retired' }] });
+    if (u === '/api/soc/mail/stats' && /range=30/.test(req.url)) return STATS30 ? json(200, STATS30) : json(404, { error: 'not found' });   // the kit's 30-day history
     if (u === '/api/soc/mail/stats') { STATSQ = req.url; return json(200, STATS); }
+    if (u === '/api/itam/mail-availability/history') return AVH ? json(200, AVH) : json(404, { error: 'not found' });
     if (u === '/api/soc/flows/mail') return json(200, GEO);
     if (u === '/api/soc/top') return body((b) => json(200, { values: b.field === 'fields.email_action' ? (/verdict/.test(b.q) ? [{ v: 'blocked', n: 30 }, { v: 'delivered', n: 2 }] : [{ v: 'delivered', n: 800 }, { v: 'blocked', n: 50 }]) : b.field === 'action' ? [{ v: 'receive', n: 700 }, { v: 'fail', n: 4 }, { v: 'defer', n: 2 }] : [] }));
     if (u === '/api/soc/histogram') return body((b) => json(200, { step_ms: 10800000, buckets: [{ t: Date.now() - 7200000, n: /verdict/.test(b.q) ? 3 : 40 }, { t: Date.now() - 3600000, n: /verdict/.test(b.q) ? 1 : 20 }] }));
@@ -87,6 +95,25 @@ const STATS = { range_days: 7, from: Date.parse('2026-10-19T09:00:00Z'), source:
     ok(await p.$$eval('#sts img, #kk img, #svc img, #ctry img, #srcs img, #mapnote img', (a) => a.length) === 0, 'issue text escaped');
     const rp = POSTS.find((x) => x[0] === '/api/itam/mail-route'); ok(rp && rp[1].siem && rp[1].siem.exchange.receive === 700, 'route judged with the SIEM counts');
     ok(await p.$$eval('#vol i', (a) => a.length) === 2, 'mail volume bars');
+    // the shared visual kit and the AI insights strip over the SYNTHETIC 30 days
+    await p.waitForFunction(() => !!document.querySelector('#ed-ins [data-zi]') && !!document.querySelector('#edk-av figure'), null, { timeout: 10000 }).catch(() => null);
+    let K = await p.evaluate(() => ({ ins: (document.getElementById('ed-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#ed-ins li').length,
+      mail: !!document.querySelector('#edk-mail figure[data-zv="timeseries"] [data-zv-band]'), an: document.querySelectorAll('#edk-mail [data-zv-anomaly]').length, held: !!document.querySelector('#edk-mail [data-zv-held]'),
+      av: !!document.querySelector('#edk-av figure[data-zv="timeseries"]'), avAn: document.querySelectorAll('#edk-av [data-zv-anomaly]').length, bud: document.querySelector('#edk-bud figure[data-zv="bullet"]') ? document.querySelector('#edk-bud table').innerText.replace(/\s+/g, ' ') : null }));
+    ok(K.mail && K.an >= 1 && K.held, 'mail per day: usual range, the spike marked, no forecast while it is unusual');
+    ok(K.av && K.avAn >= 1, 'availability per day with the bad day marked (not-measured days left out, never 100 %)');
+    ok(K.bud && /3/.test(K.bud) && /4\.3/.test(K.bud), 'downtime against the budget: ' + K.bud);
+    ok(/Mail received from the Internet is 900 - unusually high against its own history/.test(K.ins) && /Mail sent to the Internet is rising/.test(K.ins) && /Window: 30 day\(s\), daily/.test(K.ins) && K.n >= 3 && K.n <= 5, 'insights: the spike and the rising trend with window and method: ' + K.ins.slice(0, 300));
+    ok(/The mail service is DOWN/.test(K.ins) && /Method: rule: no MX host answering 220 is down/.test(K.ins), 'insights: the rule-based outage item');
+    ok(!/198\.51|corpgroup|syed/.test(K.ins), 'the strip holds counts only');
+    // a short history: "needs more data", nothing judged; the availability history not installed: not read, what to run
+    STATS30 = Object.assign({}, STATS, { series: STATS.series.slice(0, 4) }); AVH = null; await p.click('#refresh');
+    await p.waitForFunction(() => /needs \d+ more days/.test(document.getElementById('ed-ins').innerText), null, { timeout: 10000 }).catch(() => null);
+    K = await p.evaluate(() => ({ ins: (document.getElementById('ed-ins').innerText || '').replace(/\s+/g, ' '), av: document.querySelector('#edk-av figure[data-state="not-read"]') ? document.getElementById('edk-av').innerText : null }));
+    ok(/needs 5 more days of history \(4 of 9\)/.test(K.ins) && !/unusually|is rising/.test(K.ins), 'short history: needs more data, nothing judged: ' + K.ins.slice(0, 200));
+    ok(K.av && /run the platform update/.test(K.av), 'availability history missing: not read, says what to do');
+    STATS30 = null; AVH = { days: 30, step: 'day', buckets: [], measured_days: 0, series: { availability: [], down_minutes: [] } }; await p.click('#refresh');
+    ok(await p.waitForFunction(() => !!document.querySelector('#edk-mail figure[data-state="not-read"]') && !!document.querySelector('#edk-av figure[data-state="not-read"]'), null, { timeout: 10000 }).then(() => true, () => false), 'nothing in the SIEM, nothing measured: not read with what to connect');
     // regulator report
     ok(/No regulator report/.test(await p.$eval('#rptlist', (e) => e.innerText)), 'no report yet - said so');
     await p.click('#rptnew summary'); await p.waitForFunction(() => document.getElementById('rf').value !== '');

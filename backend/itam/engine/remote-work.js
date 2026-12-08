@@ -22,6 +22,8 @@
  *   POST /remote-work/requests/:id/decide    any role   {decision, comment} - an approver of that department or an admin
  *   GET  /remote-work/board                  operator   today, next 14 days, waiting, month by department, readiness
  *   GET  /remote-work/policy                 viewer     the policy
+ *   GET  /remote-work/history?days=7..90     viewer     per working day: people with an approved day at home, requests asked, pending
+ *                                                      (counts only - no name, no department: PDPL), from the requests kept
  *   PUT  /remote-work/policy                 admin      {max_days_month, notice_days, require_laptop, departments}
  */
 const ZYB_ORG = require('./brand');
@@ -190,10 +192,26 @@ function createRemoteWork(app, opts = {}) {
     }
     return out;
   }
+  // the requests kept as daily counts for the page's insights: COUNTS ONLY (no person, no department, no reason - PDPL). Working days
+  // only (the weekend is not a work-from-home day); a day before the first request kept is null (no record), never 0.
+  function history(q) {
+    q = q || {}; const days = q.days || 30, t = today(), all = reqs().all(), keys = [];
+    for (let i = days - 1; i >= 0; i--) { const d = addDays(t, -i); if (!WEEKEND().includes(dayOf(d))) keys.push(d); }
+    const first = all.reduce((m, x) => { const c = String(x.created_at || '').slice(0, 10); return c && (!m || c < m) ? c : m; }, null);
+    const known = (d) => !!first && d >= first;
+    const series = {
+      home: keys.map((d) => (known(d) ? all.filter((x) => x.status === 'approved' && x.days.includes(d)).length : null)),
+      requested: keys.map((d) => (known(d) ? all.filter((x) => String(x.created_at || '').slice(0, 10) === d).length : null)),
+      days_asked: keys.map((d) => (known(d) ? all.filter((x) => ['approved', 'pending'].includes(x.status) && x.days.includes(d)).length : null)),
+    };
+    return { at: new Date(now()).toISOString(), today: t, days, step: 'day', buckets: keys, series, recorded_from: first,
+      labels: { home: 'People working from home (approved)', requested: 'Requests asked', days_asked: 'Approved or waiting for that day' },
+      note: 'Counts only, from the requests kept (13 months). Rejected and cancelled requests are not at home.' };
+  }
   // approved days that have passed are kept for 13 months (the month-by-month view and the audit), then removed (PDPL: no longer needed)
   function prune() { const cut = addDays(today(), -400); for (const x of reqs().all((r) => r.to < cut)) reqs().remove(x.id); }
   if (!(app.noTimers || opts.noTimer)) { const tm = setInterval(guardOf(app, 'remote-work.prune', prune), DAY); if (tm.unref) tm.unref(); }
-  return { me, board, request, decide, cancel, policy, putPolicy, prune, workDays };
+  return { me, board, history, request, decide, cancel, policy, putPolicy, prune, workDays };
 }
 
 function registerRemoteWork(srv, app, R0) {
@@ -206,6 +224,8 @@ function registerRemoteWork(srv, app, R0) {
   srv.route('POST', '/remote-work/requests/:id/decide', (ctx) => { ctx.need('viewer'); return R.decide(ctx.params.id, ctx.body, ctx.who); }, Object.assign({ maxBody: 2048 }, self));
   srv.route('GET', '/remote-work/board', async (ctx) => { ctx.need('operator'); return R.board(ctx.who); });
   srv.route('GET', '/remote-work/policy', (ctx) => { ctx.need('viewer'); return R.policy(); });
+  // daily counts for the insights (no person, no department): nothing to audit on a read
+  srv.route('GET', '/remote-work/history', (ctx) => { ctx.need('viewer'); return R.history(body(ctx.query || {}).int('days', { min: 7, max: 90, def: 30 }).done()); });
   srv.route('PUT', '/remote-work/policy', (ctx) => { ctx.need('admin'); return R.putPolicy(ctx.body, ctx.who); }, { maxBody: 16384 });
   return R;
 }

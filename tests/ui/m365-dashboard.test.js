@@ -69,6 +69,13 @@ const SNAP = { configured: true, updated: new Date().toISOString(), sync: {}, bl
     const first = await p.textContent('.act .t'); ok(/Register MFA for 1 administrator/.test(first), 'first action: the admin without MFA');
     ok(/SPE_E3 renews in 18 days/.test(await p.textContent('#view')), 'renewal action with the reclaim advice');
     ok(await p.$$eval('.donut svg', (L) => L.length === 3), 'posture donuts');
+    // the shared visual kit and the AI insights strip on a SHORT synthetic history (a week): needs more data, nothing judged; the rule item
+    ok(await wait(p, () => !!document.querySelector('#m3-ins [data-zi]') && !!document.querySelector('#m3k-mfa figure')), 'insights strip and kit drawn');
+    let K = await p.evaluate(() => ({ ins: (document.getElementById('m3-ins').innerText || '').replace(/\s+/g, ' '), ts: !!document.querySelector('#m3k-mfa figure[data-zv="timeseries"]') && !document.querySelector('#m3k-mfa [data-zv-band]'),
+      need: (document.querySelector('#m3k-mfa [data-zv-need]') || {}).textContent || '', mult: !!document.querySelector('#m3k-mult figure[data-zv="multiples"]') }));
+    ok(/needs more data/i.test(K.ins) && /MFA coverage: needs 3 more days of history \(6 of 9\)/.test(K.ins) && !/unusually|is rising|is falling/.test(K.ins), 'six days of history: needs more data, nothing judged: ' + K.ins.slice(0, 260));
+    ok(/1 administrator\(s\) without MFA/.test(K.ins) && /Method: rule: any administrator without MFA is high/.test(K.ins), 'rule item: the administrator without MFA');
+    ok(K.ts && /needs 8 more days of history \(6 of 14\)/.test(K.need) && K.mult, 'MFA coverage drawn, no usual range on 6 days; the forecast says what it needs; the other measures as multiples: ' + K.need);
     const ov = (await p.textContent('#view')).replace(/\s+/g, ' ');
     ok(/What drives identity risk/.test(ov) && /administrator without MFA/.test(ov) && /no MFA registered/.test(ov), 'identity-risk drivers summed across the tenant: ' + ov.slice(ov.indexOf('What drives'), ov.indexOf('What drives') + 200));
     ok(/MFA coverage \d+% → 100% in about \d+ days/.test(ov), 'MFA reaches target at the current pace (least squares)');
@@ -95,6 +102,13 @@ const SNAP = { configured: true, updated: new Date().toISOString(), sync: {}, bl
     ok(await wait(p, () => /5 d left|4 d left/.test(document.getElementById('view').textContent)), 'expiring app secret');
     await tab(p, 'ai'); await p.fill('#q', 'what should we fix first?'); await p.click('#ask');
     ok(await wait(p, () => /Register MFA for Admin Syn first/.test(document.body.textContent)), 'AI answer shown');
+    // a longer SYNTHETIC history (21 days): MFA coverage falling, failed sign-ins steady then unusually high today - insights and kit
+    { const H = state.collection('m365_insights_hist'); for (let i = 21; i >= 1; i--) { const d = new Date(Date.now() + 3 * 3600000 - i * D).toISOString().slice(0, 10); H.put({ id: d, day: d, members: 3, mfa_pct: 95 - (21 - i) * 2, compliance_pct: 70, secure_pct: 41, seats_used: 4, noncompliant: 1, failed_pct: 2 + (i % 3) * 0.5, lic: { SPE_E3: 4 } }); } }
+    await p.goto(url); await wait(p, () => !!document.querySelector('#m3-ins [data-zi]') && !!document.querySelector('#m3k-fail [data-zv-band]'));
+    K = await p.evaluate(() => ({ ins: (document.getElementById('m3-ins').innerText || '').replace(/\s+/g, ' '), an: document.querySelectorAll('#m3k-fail [data-zv-anomaly]').length, held: !!document.querySelector('#m3k-fail [data-zv-held]'), cone: !!document.querySelector('#m3k-mfa [data-zv-cone]') }));
+    ok(/MFA coverage is falling/.test(K.ins) && /the wrong way/.test(K.ins) && /Failed sign-ins is [\d.]+% - unusually high against its own history/.test(K.ins) && /Window: 22 day\(s\), daily/.test(K.ins), 'insights: MFA falling, failed sign-ins unusual today, window and method: ' + K.ins.slice(0, 400));
+    ok(K.an >= 1 && K.held && K.cone, 'failed sign-ins: today marked unusual, forecast held; MFA coverage forecast cone with 22 days (the sample of today kept)');
+    ok(!/syn@as\.test|Admin Syn|Busy Syn/.test(K.ins), 'the strip holds counts only');
     ROLE = 'viewer'; await p.goto(url); await wait(p, () => document.querySelectorAll('.kpi').length === 6);
     ok(!(await p.$('#tabs [data-tab="ai"]')), 'viewer: no AI tab');
     await tab(p, 'identities');

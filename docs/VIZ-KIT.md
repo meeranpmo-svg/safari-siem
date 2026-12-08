@@ -125,6 +125,11 @@ hostile labels) is `tests/ui/zyb-viz.test.js`.
 | `GET /api/soc/soc/overview` → `.series` | analyst | Raised and closed alerts (TP / FP / benign) for 14 days |
 | `GET /api/itam/pdpl-studio/history?days=1..90` | viewer | PDPL Studio's daily snapshots: PDPL compliance %, requirements compliant / not compliant per day. Counts only, `null` on a day with no snapshot. |
 | `GET /api/itam/ndmo-intel/history?days=1..90` | viewer | NDMO Studio's daily snapshots: the NDMO score and the controls not passing per day. Counts only, `null` on a day with no snapshot. |
+| `GET /api/itam/itam/overview/history?days=1..90&metric=<id>` | viewer | The ITAM overview's daily snapshots: health score, assets, data quality %, open findings, priority 70+, renewals due, licences over-deployed, unlicensed products. Counts and percentages only, `null` on a day with no snapshot. |
+| `GET /api/itam/mail-availability/history?days=1..90` | viewer | Mail service availability per UTC day (% of measured minutes up), measured, down minutes and outages. `null` on a day not measured. |
+| `GET /api/itam/remote-work/history?days=7..90` | viewer | Per working day: people with an approved work-from-home day, requests asked, approved or waiting. Counts only (no person, no department), `null` before the first request kept. |
+| `GET /api/itam/vuln-dashboard` → `.history` | viewer | The Vulnerability & Testing Dashboard's daily snapshots for 60 days: index, open critical, pillar scores |
+| `GET /api/itam/dash/boards/:id` → `.widgets[].ml.history` | viewer | Each custom-dashboard widget's headline per day (a count or a share, never a record), up to 120 days |
 
 Pages with only a "now" figure and no history show the strip's "needs more data" item. They never show an invented
 trend.

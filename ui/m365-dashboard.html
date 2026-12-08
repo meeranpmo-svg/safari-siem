@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Microsoft 365, Users &amp; Endpoints</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Microsoft 365, Users &amp; Endpoints</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css"><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <style>
 :root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-ok:#2fb344;--d-warn:#f59f00;--d-bad:#e5484d;--d-acc:#5b8def}
 [hidden]{display:none!important}*{box-sizing:border-box}
@@ -24,6 +24,8 @@ table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;co
 .ans{white-space:pre-wrap;background:var(--d-raise);border:1px solid var(--d-line);border-radius:12px;padding:12px;margin-top:10px;font-size:13px}
 .inp,textarea.inp{background:#0b0d12;color:var(--d-ink);border:1px solid var(--d-line);border-radius:8px;padding:6px 9px;font:13px Inter,"Segoe UI",system-ui,sans-serif;width:100%}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+/* the shared visual kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) */
+.m3k-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.m3k-g>div{min-width:0}.m3k-h{font-size:12px;margin:0 0 6px;color:var(--d-mute);font-weight:600}#m3k-mult{margin-top:12px}
 @media(max-width:1100px){.cols,.three{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Microsoft 365 &amp; Users</div><h1>Microsoft 365, Users &amp; Endpoints</h1><div class="sm mute">Identities, licences, the managed device estate and everything with an expiry date - from the tenant itself, with what to do first.</div></div><div class="sp"></div>
@@ -32,6 +34,7 @@ table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;co
 <div id="main" hidden>
  <div id="warn"></div>
  <section class="card"><div class="kpis" id="kpis"></div></section>
+ <div id="m3-ins"></div>
  <div class="tabs" id="tabs" role="tablist"></div>
  <div id="view"></div>
 </div>
@@ -54,7 +57,7 @@ table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;co
     return '<div class="sm" style="margin:6px 0"><b>'+esc(label)+'</b> <span class="mute">'+esc(vs[0]+' → '+vs[vs.length-1]+' over '+T.length+' days')+'</span><br><svg width="'+w+'" height="'+h+'" role="img" aria-label="'+esc(label)+' trend"><polyline points="'+pts+'" fill="none" stroke="'+col+'" stroke-width="2"/></svg></div>';}
   function load(){$('err').hidden=true;return req('GET','/api/soc/m365/insights').then(function(a){A=a;$('main').hidden=false;draw();}).catch(function(e){$('main').hidden=true;$('err').hidden=false;$('err').innerHTML='<h2><i class="ti ti-alert-triangle"></i>Microsoft 365 insights are not available</h2>'+note(e.status===404?'Not installed in the SIEM - run the update (update-platform.ps1).':e.message);});}
   function draw(){
-    if(!A.configured){$('kpis').innerHTML='';$('tabs').innerHTML='';$('warn').innerHTML='';$('view').innerHTML='<section class="card">'+note('Microsoft 365 is not connected yet ('+(A.reason||'no tenant')+'). Enter the tenant, application ID and secret under Tenant & sync; the figures here come from the tenant, never from samples.')+'</section>';return;}
+    if(!A.configured){$('m3-ins').textContent='';$('kpis').innerHTML='';$('tabs').innerHTML='';$('warn').innerHTML='';$('view').innerHTML='<section class="card">'+note('Microsoft 365 is not connected yet ('+(A.reason||'no tenant')+'). Enter the tenant, application ID and secret under Tenant & sync; the figures here come from the tenant, never from samples.')+'</section>';return;}
     var k=A.kpis,sy=A.sync||{};$('up').textContent='Tenant read '+(A.updated?new Date(A.updated).toLocaleString():'—')+(sy.stale?' · STALE':'')+(sy.last_error?' · last sync failed: '+sy.last_error:'');
     var miss=Object.keys(A.blocks||{}).filter(function(b){return !A.blocks[b].ok;});
     $('warn').innerHTML=miss.length?'<div class="warnbox"><b>Not read from Microsoft 365:</b> '+miss.map(function(b){return esc(b+' (needs '+(A.blocks[b].perm||'a permission')+')');}).join(' · ')+'. These figures read "—", never 0.</div>':'';
@@ -64,7 +67,28 @@ table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;co
       +kp(n(k.reclaimable),'seats to reclaim',n(k.seats_used)+' of '+n(k.seats)+' used','licences',k.reclaimable?'#8db0ff':'')+kp(k.next_renewal?k.next_renewal.days+' d':'—','next renewal',k.next_renewal?k.next_renewal.sku:'','licences',k.next_renewal&&k.next_renewal.days<=30?'#f5b544':'');
     var T=[['overview','layout-dashboard','Overview'],['licences','certificate','Licences'],['identities','users','Identities'],['devices','devices','Devices'],['signins','login','Sign-ins'],['apps','key','Apps & secrets']];if(RANK[ROLE]>=1)T.push(['ai','robot','AI analyst']);T.splice(5,0,['guests','user-question','Guests']);
     $('tabs').innerHTML=T.map(function(t){return '<button type="button" role="tab" data-tab="'+t[0]+'" aria-selected="'+(TAB===t[0])+'"><i class="ti ti-'+t[1]+'"></i>'+esc(t[2])+'</button>';}).join('');
-    $('view').innerHTML=TAB==='overview'?overview()+mlRow():TAB==='licences'?licences():TAB==='identities'?identities():TAB==='devices'?devices():TAB==='signins'?signins()+patterns():TAB==='guests'?guests():TAB==='apps'?apps():aiView();}
+    $('view').innerHTML=TAB==='overview'?overview()+mlRow():TAB==='licences'?licences():TAB==='identities'?identities():TAB==='devices'?devices():TAB==='signins'?signins()+patterns():TAB==='guests'?guests():TAB==='apps'?apps():aiView();
+    try{if(TAB==='overview')drawKit();}catch(e){if(window.console)console.warn('kit',e);}
+    try{drawIns();}catch(e){if(window.console)console.warn('insights',e);}}
+  /* ---- the shared visual kit and the AI insights strip, from the tenant's own daily samples (A.trend, up to 90 days; counts and
+     percentages only - no person): failed sign-ins and MFA coverage with their usual range and a forecast once 14 days are kept, the
+     other measures as small multiples; insights per measure (unusual, trend, shift, forecast) plus rule items from the latest read. */
+  var TM=[['mfa_pct','MFA coverage','%','up','m365-security.html#mfa'],['compliance_pct','Device compliance','%','up','m365-dashboard.html'],['secure_pct','Secure Score','%','up','m365-security.html#plan'],
+    ['noncompliant','Non-compliant devices','','down','m365-dashboard.html'],['failed_pct','Failed sign-ins','%','down','m365-security.html#people'],['seats_used','Licence seats used','','none','m365-licences.html'],['members','Active accounts','','none','m365-dashboard.html']];
+  function pts(key){return (A.trend||[]).map(function(t){return {t:Date.parse(t.day+'T12:00:00Z'),v:t[key]};});}
+  function drawKit(){var V=window.zybViz;if(!V||!$('m3k-fail'))return;var T=A.trend||[];
+    var ts=function(el,key,name,slot){var P=pts(key);if(P.some(function(p){return p.v!=null;}))V.timeseries($(el),{title:name+' per day',series:[{name:name,slot:slot,points:P}],anomaly:{k:3.5},forecast:{h:7},step:'day',unit:'%'});
+      else V.empty($(el),A.blocks.signins&&!A.blocks.signins.ok&&key==='failed_pct'?'Sign-ins not read - the app needs '+A.blocks.signins.perm+' (Entra ID P1).':'No daily sample of '+name.toLowerCase()+' yet - one is kept each day once the tenant syncs.',{notRead:true});};
+    ts('m3k-fail','failed_pct','Failed sign-ins %',7);ts('m3k-mfa','mfa_pct','MFA coverage %',0);
+    var items=TM.filter(function(m){return m[0]!=='failed_pct'&&m[0]!=='mfa_pct';}).map(function(m){return {name:m[1]+(m[2]?' '+m[2]:''),points:pts(m[0]),href:m[4]};}).filter(function(x){return x.points.filter(function(p){return p.v!=null;}).length>=2;});
+    if(items.length)V.multiples($('m3k-mult'),{items:items,shared:false});else V.empty($('m3k-mult'),'The small multiples start once two daily samples are kept ('+T.length+' so far).',{notRead:true});}
+  function drawIns(){var X=window.zybInsights;if(!X||!A.configured)return;var L=[],n0=(A.trend||[]).length;
+    TM.forEach(function(m){if(!pts(m[0]).some(function(p){return p.v!=null;}))return;L=L.concat(X.insightsFor({id:'m3-'+m[0],name:m[1],unit:m[2],points:pts(m[0]),goodWhen:m[3],step:'day',window:n0+' day(s), daily',page:m[4]}).filter(function(x){return x.kind!=='steady'&&x.kind!=='forecast'&&!(x.kind==='need'&&m[0]!=='mfa_pct');}));});
+    var k=A.kpis||{},rule=function(id,sev,t,ev,how,page){L.push({id:id,kind:'state',sev:sev,score:sev==='high'?8:5,statement:t,evidence:ev,method:'rule: '+how,window:'latest tenant read',page:page,computed:true});};
+    if(k.admins_no_mfa)rule('m3-adm','high',k.admins_no_mfa+' administrator(s) without MFA.',[['admins without MFA',String(k.admins_no_mfa)],['MFA coverage',k.mfa_pct==null?'not read':k.mfa_pct+'%']],'any administrator without MFA is high','m365-security.html#mfa');
+    if(k.app_creds)rule('m3-apps','medium',k.app_creds+' app secret(s) or certificate(s) expired or ending within 30 days.',[['credentials',String(k.app_creds)]],'an app credential within 30 days of its end is flagged','m365-dashboard.html');
+    if(k.next_renewal&&k.next_renewal.days!=null&&k.next_renewal.days<=30)rule('m3-renew','medium','A licence renews in '+k.next_renewal.days+' day(s) - '+(k.reclaimable||0)+' seat(s) could be reclaimed first.',[['days',String(k.next_renewal.days)],['reclaimable',String(k.reclaimable==null?'not read':k.reclaimable)]],'a renewal within 30 days with seats to reclaim','m365-licences.html');
+    X.strip($('m3-ins'),L,{max:5,empty:'Nothing unusual in the tenant\'s daily history.'});}
   /* ---- added analysis, all from what the engine already returned: identity-risk drivers (points summed per reason across the
      tenant), when MFA and compliance reach target at the current pace (least squares over the daily trend, withheld below 5
      days), sign-in patterns (impossible travel, spraying addresses, hour-of-week in Riyadh time, failures per app), guests. */
@@ -80,7 +104,8 @@ table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;co
       drv='<div class="sm" style="margin-bottom:6px">'+esc(lv.high+' high · '+lv.medium+' medium · '+lv.low+' low')+'</div>'+ks.map(function(k){var v=by[k].p||by[k].n;return '<div class="bar"><span style="min-width:190px">'+esc(k)+'</span><span class="b"><i style="width:'+(v/mx*100).toFixed(1)+'%;background:#e5484d"></i></span><span>'+esc(by[k].n+' people')+'</span></div>';}).join('')+'<div class="sm mute" style="margin-top:6px">Fix the top driver first: one control (for example MFA through conditional access) clears it for everyone at once.</div>';}
     else drv=note('No identity carries a risk point.');
     return '<div class="cols" style="margin-top:12px"><section class="card"><h2><i class="ti ti-chart-bar"></i>What drives identity risk <span class="c">points summed across the tenant</span></h2>'+drv+'</section>'
-      +'<section class="card"><h2><i class="ti ti-target-arrow"></i>When we reach target <span class="c">least squares over the daily trend</span></h2>'+reach('mfa_pct','MFA coverage',100)+'<div style="height:8px"></div>'+reach('compliance_pct','Device compliance',95)+'<div style="height:8px"></div>'+reach('secure_pct','Secure Score',80)+'</section></div>';}
+      +'<section class="card"><h2><i class="ti ti-target-arrow"></i>When we reach target <span class="c">least squares over the daily trend</span></h2>'+reach('mfa_pct','MFA coverage',100)+'<div style="height:8px"></div>'+reach('compliance_pct','Device compliance',95)+'<div style="height:8px"></div>'+reach('secure_pct','Secure Score',80)+'</section></div>'
+      +'<section class="card" id="m3-kit" style="margin-top:12px"><h2><i class="ti ti-chart-dots"></i>Daily history <span class="c">shaded = the usual range · red point = unusual against its own history · cone = 80% forecast range, once 14 days are kept</span></h2><div class="m3k-g"><div><h3 class="m3k-h">Failed sign-ins %</h3><div id="m3k-fail"></div></div><div><h3 class="m3k-h">MFA coverage %</h3><div id="m3k-mfa"></div></div></div><div id="m3k-mult"></div></section>';}
   function patterns(){var P=A.signin_patterns;if(!P)return '';var DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],mx=1;(P.heat||[]).forEach(function(r){r.forEach(function(v){if(v>mx)mx=v;});});
     var heat='<div style="display:grid;grid-template-columns:36px repeat(24,1fr);gap:2px;font-size:10px;align-items:center">'+(P.heat||[]).map(function(r,d){return '<span class="mute">'+DOW[d]+'</span>'+r.map(function(v,h){var off=d===5||d===6||h<7||h>=18,a=v/mx;return '<i title="'+esc(DOW[d]+' '+h+':00 - '+v+' sign-in(s)'+(off?' · outside working hours':''))+'" style="display:block;height:14px;border-radius:2px;background:'+(v?(off?'rgba(245,181,68,'+(0.25+a*0.75).toFixed(2)+')':'rgba(91,141,239,'+(0.2+a*0.8).toFixed(2)+')'):'#1b2030')+'"></i>';}).join('');}).join('')+'<span></span>'+Array.from({length:24},function(_,h){return '<span class="mute" style="text-align:center">'+(h%3?'':h)+'</span>';}).join('')+'</div>';
     var who=function(x){return x.user||x.upn||'an account';};

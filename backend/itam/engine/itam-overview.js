@@ -10,11 +10,17 @@
  *   actions    the next things to do across modules, ranked, each with the page that fixes it
  *   trend      one snapshot of the health per day (background job, guardOf), 90 days kept
  *   GET /itam/overview      viewer (cost figures only where the module itself shows them to the caller's role)
+ *   GET /itam/overview/history?days=1..90&metric=<id>   viewer   the daily snapshots as one series per measure (counts and
+ *              percentages only - no asset, person or cost), null on a day with no snapshot or a measure not recorded that day
  * A module that fails to answer is reported in `errors` with its name, not hidden.
  */
 const { guardOf } = require('./errors');
+const { body } = require('./check');
 const DAY = 86400000;
 const r1 = (x) => Math.round(x * 10) / 10;
+// the measures kept in each daily snapshot (counts and percentages only), with which way is bad - for the history and the insights
+const HIST = [['score', 'ITAM health', 'down'], ['assets', 'Assets in the register', 'none'], ['quality', 'Asset data quality %', 'down'], ['findings_open', 'Open findings', 'up'],
+  ['findings_top', 'Findings with priority 70+', 'up'], ['renewals_due', 'Renewals expired or due', 'up'], ['licences_over', 'Licences over-deployed', 'up'], ['unlicensed', 'Unlicensed products', 'up']];
 
 function createItamOverview(app, opts = {}) {
   const now = opts.now || Date.now;
@@ -90,9 +96,21 @@ function createItamOverview(app, opts = {}) {
   }
   async function snapshot() {
     const v = await view('viewer'), day = new Date(now()).toISOString().slice(0, 10);
-    SNAP.put({ id: day, day, score: v.health.score, measured: v.health.measured, at: new Date(now()).toISOString() });
+    const t = v.tiles, cnt = {}; for (const [k] of HIST) if (k !== 'score') cnt[k] = typeof t[k] === 'number' && Number.isFinite(t[k]) ? t[k] : null;
+    SNAP.put(Object.assign({ id: day, day, score: v.health.score, measured: v.health.measured, at: new Date(now()).toISOString() }, cnt));
     const old = SNAP.all().sort((a, b) => String(a.day).localeCompare(String(b.day))); for (const s of old.slice(0, Math.max(0, old.length - 90))) SNAP.remove(s.id);
     return { day, score: v.health.score };
+  }
+  // the daily snapshots as series: one bucket per day over the last `days` days (UTC day of the snapshot), null when no snapshot was
+  // taken that day or the measure was not recorded (older snapshots kept only the score) - never 0
+  function history(q) {
+    q = q || {}; const days = q.days || 30, ids = q.metric ? [q.metric] : HIST.map((h) => h[0]);
+    const end = Date.parse(new Date(now()).toISOString().slice(0, 10) + 'T00:00:00Z'), keys = [];
+    for (let i = days - 1; i >= 0; i--) keys.push(new Date(end - i * DAY).toISOString().slice(0, 10));
+    const by = new Map(SNAP.all().map((x) => [x.day, x])), series = {};
+    for (const id of ids) series[id] = keys.map((d) => { const x = by.get(d), v = x ? x[id] : null; return typeof v === 'number' && Number.isFinite(v) ? v : null; });
+    return { at: new Date(now()).toISOString(), days, step: 'day', buckets: keys, series, labels: Object.fromEntries(HIST.filter((h) => ids.includes(h[0])).map((h) => [h[0], h[1]])),
+      bad_when: Object.fromEntries(HIST.filter((h) => ids.includes(h[0])).map((h) => [h[0], h[2]])), snapshots: keys.filter((d) => by.has(d)).length };
   }
   let timer = null;
   function start() {
@@ -102,7 +120,7 @@ function createItamOverview(app, opts = {}) {
     timer = setTimeout(loop, 10 * 60000); if (timer.unref) timer.unref();
   }
   function stop() { if (timer) clearTimeout(timer); timer = null; }
-  return { view, cachedView, snapshot, start, stop };
+  return { view, cachedView, snapshot, history, start, stop };
 }
 
 function registerItamOverview(srv, app, O) {
@@ -110,6 +128,10 @@ function registerItamOverview(srv, app, O) {
   srv.route('GET', '/itam/overview', (ctx) => { ctx.need('viewer'); const q = ctx.query || {};
     if (q.fresh !== undefined && !['0', '1'].includes(String(q.fresh))) throw Object.assign(new Error('fresh: 0 or 1'), { status: 400 });
     const role = ctx.role || (ctx.who && ctx.who.role); return O.cachedView ? O.cachedView(role, String(q.fresh) === '1') : O.view(role); });
+  // the daily snapshots as series for the overview's insights (counts and percentages only: nothing to audit on a read)
+  srv.route('GET', '/itam/overview/history', (ctx) => { ctx.need('viewer');
+    const q = body(ctx.query || {}).int('days', { min: 1, max: 90, def: 30 }).oneOf('metric', HIST.map((h) => h[0])).done();
+    return O.history(q); });
 }
 
-module.exports = { createItamOverview, registerItamOverview };
+module.exports = { createItamOverview, registerItamOverview, HIST };

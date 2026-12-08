@@ -70,3 +70,28 @@ test('overview shared: two loads compute once, callers at once share, fresh=1 re
   await call('GET', '/itam/overview?fresh=1', undefined, VW); assert.equal(n, 2, 'fresh=1: computed now');
   assert.equal((await call('GET', '/itam/overview?fresh=2', undefined, VW)).status, 400);
 });
+
+// GET /itam/overview/history: the daily snapshots as one series per measure (counts and percentages only), null on a day with no
+// snapshot and for a measure an older snapshot did not keep (never 0); viewer reads, nobody unauthenticated; days / metric validated
+test('history: daily series from the snapshots, nulls for missing days, roles and validation', async (t) => {
+  const { e, call } = await setup(t);
+  const S = e.app.store.collection('itam_overview_snapshots'), day = (d) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 10);
+  S.put({ id: day(3), day: day(3), score: 61, measured: 3 });   // an older snapshot: the score only
+  S.put({ id: day(1), day: day(1), score: 64, measured: 3, assets: 120, quality: 71.5, findings_open: 9, findings_top: 2, renewals_due: 1, licences_over: 0, unlicensed: null });
+  const r = await call('GET', '/itam/overview/history?days=4', undefined, VW); assert.equal(r.status, 200);
+  const h = r.json; assert.equal(h.step, 'day'); assert.deepEqual(h.buckets, [day(3), day(2), day(1), day(0)]);
+  assert.deepEqual(h.series.score, [61, null, 64, null], 'no snapshot is null, never 0');
+  assert.deepEqual(h.series.assets, [null, null, 120, null], 'a measure the older snapshot did not keep is null');
+  assert.deepEqual(h.series.unlicensed, [null, null, null, null]); assert.equal(h.series.licences_over[2], 0, 'a real 0 stays 0');
+  assert.equal(h.snapshots, 2); assert.equal(h.labels.findings_open, 'Open findings'); assert.equal(h.bad_when.quality, 'down');
+  const one = (await call('GET', '/itam/overview/history?days=2&metric=quality', undefined, VW)).json;
+  assert.deepEqual(Object.keys(one.series), ['quality']); assert.deepEqual(one.series.quality, [71.5, null]);
+  // the daily job keeps the counts from now on
+  await e.app.addons.itamOverview.snapshot(); const today = S.get(day(0));
+  assert.equal(today.assets, 0); assert.ok('findings_open' in today && 'quality' in today, 'counts kept in the snapshot');
+  assert.ok(!/"name"|"owner"|"user"/.test(JSON.stringify(h)), 'no asset or person in the history');
+  for (const [q, re] of [['days=91', /days must be at most 90/], ['days=x', /days must be a whole number/], ['metric=nope', /metric must be one of/]]) {
+    const b = await call('GET', '/itam/overview/history?' + q, undefined, VW); assert.equal(b.status, 400, q); assert.match(b.json.error, re);
+  }
+  assert.equal((await e.req('GET', '/itam/overview/history', { user: '', role: '' })).status >= 400, true, 'needs a signed-in role');
+});

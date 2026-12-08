@@ -52,6 +52,13 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
   ok(/sara\.syn/.test(td) && /Finance/.test(td) && /none on record/.test(td) && /connected/.test(td), 'today: who, department, laptop, VPN: ' + td);
   ok(await p.$eval('#nextc', (c) => /Approved/.test(c.getAttribute('aria-label'))), 'next working days chart');
   ok(await p.$eval('#indc', (x) => x.hidden) && await p.$eval('#polc', (x) => x.hidden), 'an operator sees no indicators and no policy');
+  await p.waitForFunction(() => !!document.querySelector('#wf-ins [data-zi]') && !!document.querySelector('#wfk-ready figure'), null, { timeout: 15000 });
+  let K = await p.evaluate(() => ({ ins: document.getElementById('wf-ins').innerText.replace(/\s+/g, ' '), ts: !!document.querySelector('#wfk-home figure[data-zv="timeseries"]'), cal: !!document.querySelector('#wfk-cal figure[data-zv="heatmap"]'),
+    don: (document.querySelector('#wfk-ready figure[data-zv="donut"]') || {}).textContent || '' }));
+  ok(/1 person\(s\) at home today with no company laptop on record/.test(K.ins) && /Method: rule: anyone at home without a company laptop/.test(K.ins), 'rule item: at home without a laptop (a count)');
+  ok(/needs more data/i.test(K.ins) && /People at home per working day: needs 8 more days of history \(1 of 9\)/.test(K.ins) && /kept from 2026-11-29/.test(K.ins) && !/unusually|is rising|is falling/.test(K.ins), 'one working day kept: needs more data, nothing judged');
+  ok(K.ts && K.cal && /None on record/.test(K.don), 'kit: people at home per day, the calendar, laptop readiness donut');
+  ok(!/sara\.syn|Finance/.test(K.ins + await p.textContent('#wf-kit')), 'the strip and the kit name no person or department');
   await p.close();
   // 4 the administrator: indicators with the note, the policy saved from the page
   WHO = { user: 'admin.syn', role: 'admin' }; p = await open(); await p.waitForFunction(() => !document.getElementById('indc').hidden && !document.getElementById('polc').hidden);
@@ -59,6 +66,17 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
   await p.fill('#pm', '6'); await p.click('#psave'); ok(/Policy saved/.test(await toast(p)), 'policy saved');
   ok((await e.req('GET', '/remote-work/policy', { user: 'admin.syn', role: 'admin' })).json.max_days_month === 6, 'saved in the engine');
   await p.close();
+  // 5 a SYNTHETIC history: 3 people at home on each of the 25 working days before, 10 today - called unusual against its own history
+  const RQ = e.app.store.collection('rw_requests'), WD = []; for (let d = 1; WD.length < 25; d++) { const x = new Date(clock - d * 86400000); if (![5, 6].includes(x.getUTCDay())) WD.push(x.toISOString().slice(0, 10)); }
+  let q = 0; const put = (day, n) => { for (let i = 0; i < n; i++) { q++; RQ.put({ id: 'WFH-S' + q, user: 'syn.p' + q, department: 'finance', from: day, to: day, days: [day], status: 'approved', reason: 'synthetic', created_at: day + 'T05:00:00Z', notes: [] }); } };
+  WD.forEach((d) => put(d, 3)); put('2026-11-29', 9);
+  WHO = { user: 'nora.syn', role: 'operator' }; p = await open(); await p.waitForFunction(() => !!document.querySelector('#wfk-home [data-zv-band]') && !!document.querySelector('#wf-ins [data-zi]'), null, { timeout: 15000 });
+  K = await p.evaluate(() => ({ ins: document.getElementById('wf-ins').innerText.replace(/\s+/g, ' '), an: document.querySelectorAll('#wfk-home [data-zv-anomaly]').length }));
+  ok(/People at home per working day is 10 - unusually high/.test(K.ins) && K.an >= 1, 'the busy day today is called unusual and marked: ' + K.ins.slice(0, 300));
+  ok(!/syn\.p\d/.test(K.ins), 'the strip names no person');
+  await p.close();
+  // a viewer gets no board, so no strip and no kit
+  WHO = { user: 'sara.syn', role: 'viewer' }; p = await open(); ok(await p.$eval('#boardw', (x) => x.hidden) && !(await p.$('#wf-ins [data-zi]')), 'a viewer sees no insights strip (the board is for operators)'); await p.close();
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close(); await e.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

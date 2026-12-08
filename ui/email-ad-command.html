@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email &amp; AD Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email &amp; AD Command</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Email & AD Command: one colourful view of email and the directory - mail flow, DLP on email and sharing, forwarding, mailboxes,
      the mailbox audit, AD accounts and privileged groups, MFA, risky users, Conditional Access, licences and Secure Score - with a
@@ -41,13 +41,21 @@
 .ea-names{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.ea-names table{width:100%;font-size:12px;border-collapse:collapse;table-layout:fixed}.ea-names td{padding:3px 4px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
 .ea-pend{display:inline-block;font-size:11px;padding:1px 8px;border-radius:10px;background:color-mix(in srgb,#b877d9 22%,transparent);color:inherit}
 main{overflow-x:hidden}
+/* the shared visual kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) */
+.eak-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.eak-g>div{min-width:0}
+.eak-h{font-size:12px;margin:0 0 6px;color:var(--mute);font-weight:600}#eak-mult{margin-top:12px}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Command Center · email &amp; identity</div><h1>Email &amp; AD Command</h1></div><span class="sp"></span><span class="muted sm" id="up"></span><button type="button" class="btn" id="rf">Refresh</button></div>
 <div id="err"></div>
 <section class="ea-hero" id="hero"><div class="ea-ring" id="ov-ring" role="button" tabindex="0" data-go="#health" aria-label="overall health - how it is made"><div><b id="ov">–</b><span>overall health</span></div></div><div><div class="ea-areas" id="areas"><div class="empty">Loading…</div></div><p class="sm mut" id="ov-how" style="margin:8px 0 0"></p></div></section>
 <div class="k" id="kp"><div class="empty">Loading…</div></div>
+<div id="ea-ins"></div>
 <section class="card" id="brief" hidden><h2>🤖 AI brief <span class="c">read-only - it summarises the counts and picks the top 3 actions; it cannot change anything</span></h2><button type="button" class="btn" id="brief-go">Write the brief</button><div id="brief-out"></div></section>
 <section class="card" id="anom"><h2>📈 Anomalies &amp; trends <span class="c" id="anom-c">robust z (median / MAD) · listed at |z| ≥ 3.5</span></h2><div class="ea-an" id="anom-b"><div class="empty">Loading…</div></div></section>
+<section class="card" id="ea-kit"><h2>📊 Trends at a glance <span class="c">red point = unusual against its own history · shaded = the usual range · cone = 80 % forecast range, once 14 days are kept · counts only</span></h2>
+ <div class="eak-g"><div><h3 class="eak-h">Area health against the 80 target</h3><div id="eak-areas"></div></div><div><h3 class="eak-h">All mail per day</h3><div id="eak-mail"></div></div>
+  <div><h3 class="eak-h">Secure Score %</h3><div id="eak-score"></div></div><div><h3 class="eak-h">Mailbox audit findings per day</h3><div id="eak-cal"></div></div></div>
+ <h3 class="eak-h" style="margin-top:12px">The watched measures, last 30 days</h3><div id="eak-mult"></div></section>
 <div class="ea-grid" id="grid">
  <section class="ea-p" id="p-flow" data-go="m365-mail.html" tabindex="0"><h2>✉️ Mail flow · 30 days</h2><p class="ea-sub" id="s-flow"></p><div class="cv"><canvas id="c-flow"></canvas></div><div class="ft"><span id="f-flow"></span><a href="m365-mail.html">Email logs →</a></div></section>
  <section class="ea-p" id="p-dom" data-go="m365-mail.html" tabindex="0"><h2>🌍 Top external domains</h2><p class="ea-sub" id="s-dom"></p><div class="cv"><canvas id="c-dom"></canvas></div><div class="ft"><span id="f-dom"></span><a href="m365-mail.html">Email logs →</a></div></section>
@@ -230,9 +238,52 @@ main{overflow-x:hidden}
       sub('ca', en.ca ? n(en.ca.baseline_missing) + ' baseline protection(s) not found by name' : 'Users by Entra ID risk'); foot('ca', en.risky ? n(en.risky.high) + ' high · ' + n(en.risky.medium) + ' medium · ' + n(en.risky.low) + ' low risk user(s)' : ''); }
     else { C.empty($('c-ca'), why(en, 'Entra ID data')); foot('ca', ''); }
     drawAnomalies(j.ml); drawHealth(H); drawMoves(j.movements); drawNames(j);
+    try { drawKit(j); } catch (e) { if (window.console) console.warn('kit', e); }
+    try { drawInsights(j); } catch (e) { if (window.console) console.warn('insights', e); }
     $('note').textContent = (j.note || '') + (j.names_note ? ' ' + j.names_note : '');
     $('up').textContent = 'updated ' + S.ago(j.generated_at) + ' · refreshes every 2 min';
     $('brief').hidden = !(S.can('operator') && j.ai && j.ai.enabled); $('ask').hidden = !(j.ai && j.ai.enabled);
+  }
+  // ---- the shared visual kit: area health as bullets against 80, all mail and Secure Score with their usual range and forecast, the
+  // mailbox audit findings on a calendar, the watched measures as small multiples. Counts and scores only - no account or mailbox.
+  var WPAGE = { mail_volume: 'm365-mail.html', outbound_external: 'm365-mail.html', failed_signins: 'm365-security.html#people', new_privileged: 'ad-audit.html', storage_growth: 'm365-ad-audit.html#use' };
+  var WGOOD = { mail_volume: 'none', outbound_external: 'none', failed_signins: 'down', new_privileged: 'down', storage_growth: 'down' };
+  function dayT(d) { return Date.parse(String(d).slice(0, 10) + 'T12:00:00Z'); }
+  function drawKit(j) {
+    var V = window.zybViz; if (!V) return;
+    var H = j.health, rows = Object.keys(AREA).filter(function (a) { return H.areas[a] && H.areas[a].available; }).map(function (a) { var v = H.areas[a].score; return { label: AREA[a][0], value: v, target: 80, max: 100, tone: v >= 80 ? 'ok' : v >= 60 ? 'warn' : 'bad' }; });
+    if (rows.length) V.bullet($('eak-areas'), rows, { title: 'Area health against the 80 target' });
+    else V.empty($('eak-areas'), 'No area can be measured yet - connect the sources named in each panel below.', { notRead: true });
+    var fl = j.email.flow, S = ok(fl) ? fl.series || [] : [];
+    if (S.length) V.timeseries($('eak-mail'), { title: 'All mail per day', series: [{ name: 'Messages', points: S.map(function (d) { return { t: dayT(d.day), v: d.inbound + d.outbound + (d.internal || 0) }; }) }], anomaly: { k: 3.5 }, forecast: { h: 7 }, step: 'day', unit: 'messages' });
+    else V.empty($('eak-mail'), why(fl, 'mail flow') || 'Connect the Exchange Online message trace to see the mail per day.', { notRead: true });
+    var sc = j.secure_score.score, SH = ok(sc) ? (sc.history || []).filter(function (h) { return h.v != null; }) : [];
+    if (SH.length) V.timeseries($('eak-score'), { title: 'Secure Score %', series: [{ name: 'Secure Score', slot: 2, points: SH.map(function (h) { return { t: dayT(h.day), v: h.v }; }) }], anomaly: { k: 3.5 }, forecast: { h: 7 }, step: 'day', unit: '%' });
+    else V.empty($('eak-score'), ok(sc) ? 'One Secure Score reading so far - the trend starts after a few daily readings.' : why(sc, 'Secure Score'), { notRead: !ok(sc) });
+    var mb = j.mailbox_security.audit;
+    if (ok(mb) && mb.heat && mb.heat.days && mb.heat.days.length) V.heatmap($('eak-cal'), { kind: 'calendar', title: 'Mailbox audit findings per day', valueLabel: 'findings', points: mb.heat.days.map(function (d, i) { return { t: dayT(d), v: mb.heat.cells.reduce(function (a, r) { return a + (r[i] || 0); }, 0) }; }) });
+    else V.empty($('eak-cal'), why(mb, 'mailbox audit'), { notRead: true });
+    var W = (j.ml.watched || []).filter(function (w) { return w.spark && w.spark.length >= 2; });
+    if (W.length) V.multiples($('eak-mult'), { items: W.map(function (w) { return { name: w.label, points: w.spark.map(function (p) { return { t: dayT(p.day), v: p.v }; }), href: WPAGE[w.metric] }; }), shared: false });
+    else V.empty($('eak-mult'), 'No watched measure has two days of history yet - the module keeps one reading a day.', { notRead: true });
+  }
+  // ---- the AI insights strip: deterministic and explainable, from this page's own history (the watched measures, Secure Score, the
+  // delivery failures per day) plus rule-based items from the latest reading. Counts only, the same for every role.
+  function drawInsights(j) {
+    var X = window.zybInsights; if (!X) return; var L = [], ex = function (x) { return x.kind !== 'steady' && x.kind !== 'forecast'; };
+    (j.ml.watched || []).forEach(function (w) { var P = (w.spark || []).map(function (p) { return { t: p.day, v: p.v }; });
+      L = L.concat(X.insightsFor({ id: 'ea-' + w.metric, name: w.label, points: P, goodWhen: WGOOD[w.metric] || 'none', step: 'day', window: P.length + ' day(s), daily', page: WPAGE[w.metric] }).filter(ex)); });
+    var sc = j.secure_score.score; if (ok(sc)) { var SH = (sc.history || []).map(function (h) { return { t: h.day, v: h.v }; });
+      L = L.concat(X.insightsFor({ id: 'ea-score', name: 'Secure Score', unit: '%', points: SH, goodWhen: 'up', step: 'day', window: SH.length + ' day(s), daily', page: 'm365-security.html#plan' }).filter(ex)); }
+    var fl = j.email.flow; if (ok(fl)) { var FS = (fl.series || []).map(function (d) { return { t: d.day, v: d.failed }; });
+      if (FS.some(function (p) { return p.v != null; })) L = L.concat(X.insightsFor({ id: 'ea-failed', name: 'Delivery failures per day', points: FS, goodWhen: 'down', step: 'day', window: FS.length + ' day(s), daily', page: 'm365-mail.html' }).filter(function (x) { return ex(x) && x.kind !== 'need'; })); }
+    var H = j.health, en = j.identity.entra, E = j.email, M = j.mailboxes, rule = function (id, sev, text, ev, how, page) { L.push({ id: id, kind: 'state', sev: sev, score: sev === 'high' ? 8 : 5, statement: text, evidence: ev, method: 'rule: ' + how, window: 'latest reading', page: page, computed: true }); };
+    if (ok(en) && en.mfa && en.mfa.admins_no_mfa) rule('ea-adm', 'high', en.mfa.admins_no_mfa + ' administrator account(s) without MFA - the highest-impact identity gap.', [['admins without MFA', String(en.mfa.admins_no_mfa)], ['MFA coverage', en.mfa.pct + '%']], 'any administrator without MFA is high', 'm365-security.html#mfa');
+    var fw = E.forwarding, fwd = (ok(fw) ? fw.inbox_rules : 0) + (ok(M.sharing) ? M.sharing.counts.forwarding_external : 0);
+    if ((ok(fw) || ok(M.sharing)) && fwd) rule('ea-fwd', 'medium', fwd + ' mailbox forwarding rule(s) send mail outside the organisation.', [['forwarding outside', String(fwd)]], 'any forwarding to an outside address is reviewed', 'm365-mail-admin.html');
+    var low = Object.keys(AREA).filter(function (a) { return H.areas[a] && H.areas[a].available && H.areas[a].score < 60; });
+    low.forEach(function (a) { rule('ea-area-' + a, 'medium', AREA[a][0] + ' health is ' + H.areas[a].score + ' of 100 - below 60.', [['score', String(H.areas[a].score)], ['reasons', String(H.areas[a].reasons.length)]], 'an area below 60 is flagged; every point is explained under "How the health scores are made"', AREA[a][2]); });
+    X.strip($('ea-ins'), L, { max: 5, empty: 'Nothing unusual in the mail, identity and licence history on this page.' });
   }
   function drawAnomalies(ml) {
     var W = ml.watched || [], A = ml.anomalies || [];

@@ -61,10 +61,29 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     ok(/Not available: external AI/.test(await p.textContent('#ai')), 'advisor off until allowed');
     ok((await p.$$('.vg canvas')).length >= 5 && /Past SLA now/.test(await p.textContent('#sla')), 'the graphics: pillars, history, severity, sources, SLA and pipeline');
     ok(!(await p.$eval('#prc', (x) => x.hidden)), 'an operator sees the priority chart');
+    // the shared visual kit and the AI insights strip: on the short history first, then on a seeded SYNTHETIC 21-day history
+    ok(await wait(p, () => !!document.querySelector('#vd-ins [data-zi]') && !!document.querySelector('#vdk-pil figure')), 'insights strip and kit drawn');
+    let K = await p.evaluate(() => ({ ins: (document.getElementById('vd-ins').innerText || '').replace(/\s+/g, ' '), idx: (document.querySelector('#vdk-idx figure') || {}).outerHTML || '',
+      bul: document.querySelectorAll('#vdk-pil figure[data-zv="bullet"]').length, tm: !!document.querySelector('#vdk-src figure[data-zv="treemap"]') }));
+    ok(/2 open finding\(s\) past the remediation SLA/.test(K.ins) && /Method: rule: any finding past its SLA is high/.test(K.ins), 'rule item: findings past the SLA (a count, no host)');
+    ok(/needs more data/i.test(K.ins) && /Testing posture index: needs 9 more days of history \(0 of 9\)/.test(K.ins) && !/unusually|is rising|is falling/.test(K.ins), 'no snapshot yet: needs more data, nothing judged');
+    ok(/data-state="not-read"/.test(K.idx) && /appears tomorrow/.test(K.idx) && K.bul === 1 && K.tm, 'the index chart says when it appears; pillar bullets against 85; findings by source as a treemap');
+    // a SYNTHETIC 21-day history: the index steady around 70 and 40 today, open criticals rising by one a day
+    const day = (i) => new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+    for (let i = 20; i >= 0; i--) col('vulnd_snapshots').put({ id: day(i), index: i ? 70 + (i % 3) - 1 : 40, critical: 21 - i, pillars: { exposure: 60 + (i % 2) }, at: day(i) + 'T06:00:00Z' });
+    p = await page(ctx, 'vuln-dashboard.html');
+    ok(await wait(p, () => !!document.querySelector('#vdk-idx figure[data-zv="timeseries"]')), 'the history drawn on the kit');
+    K = await p.evaluate(() => ({ ins: (document.getElementById('vd-ins').innerText || '').replace(/\s+/g, ' '), an: document.querySelectorAll('#vdk-idx [data-zv-anomaly]').length,
+      band: !!document.querySelector('#vdk-idx [data-zv-band]'), cone: !!document.querySelector('#vdk-crit [data-zv-cone]') }));
+    ok(/Testing posture index is 40 - unusually low/.test(K.ins) && /Window: 21 day/.test(K.ins), 'the index drop today is called unusual against its own history: ' + K.ins.slice(0, 300));
+    ok(/Open critical \(infrastructure\) is rising/.test(K.ins), 'open criticals rising, said as a trend');
+    ok(K.an >= 1 && K.band && K.cone, 'usual range and the unusual day on the index; forecast cone on the criticals');
+    ok(!/10\.20\.0\.5|synthetic web server/.test(K.ins), 'the strip names no host or finding');
     if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT, fullPage: true });   // optional: a picture for review
     WHO = { user: 'vera.syn', role: 'viewer' }; p = await page(ctx, 'vuln-dashboard.html');
     ok(/operators and administrators/.test(await p.textContent('#att')) && !/10\.20\.0\.5/.test(await p.content()), 'a viewer sees no host or finding');
     ok(/Infrastructure exposure/.test(await p.textContent('#pil')), 'a viewer still sees the pillars');
+    ok(await wait(p, () => !!document.querySelector('#vd-ins [data-zi]') && !!document.querySelector('#vdk-crit figure[data-zv="timeseries"]')) && !/10\.20\.0\.5/.test(await p.textContent('#vd-ins')), 'a viewer sees the insights and the kit (counts and scores only)');
     ok(await p.$eval('#prc', (x) => x.hidden), 'a viewer gets no priority chart (it names hosts)');
     const nav = fs.readFileSync(path.join(DASH, 'vendor', 'zyb-nav.js'), 'utf8');
     ok(/"h": "vuln-dashboard.html"/.test(nav) && /vuln-dashboard\.html/.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');

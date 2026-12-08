@@ -3,7 +3,8 @@
 // Browser test for Custom Dashboards (dashboards/server/custom-dashboards.html) against the REAL IT Asset Management engine
 // (engine/dash-builder.js) over SYNTHETIC records: empty state, the starter dashboard (KPI with result / target / current, gauge,
 // grouped table, split, bar), the query builder (condition rows write the query, preview, an error naming the field), adding and
-// removing a widget, the AI proposal filling the builder (fake model), a viewer seeing it read-only, phone width, menu entry.
+// removing a widget, the AI proposal filling the builder (fake model), a viewer seeing it read-only, phone width, menu entry; the visual
+// kit widget types (preview, the upgrade of saved classic widgets, a trend on a synthetic history) and the AI insights strip.
 // Run: PLAYWRIGHT=/opt/node22/lib/node_modules/playwright node custom-dashboards.test.js
 const http = require('http'), fs = require('fs'), path = require('path');
 const ITAM = path.join(__dirname, '..', '..', 'backend', 'itam'), DASH = path.join(__dirname, '..', '..', 'ui');
@@ -64,12 +65,42 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     ok(/check it, preview, then add/.test(await p.textContent('#aiwhy')), 'a person adds it');
     ok(await wait(p, () => /Linux without EDR/.test(document.getElementById('preview').textContent)), 'and it is previewed, not saved');
     ok(await p.evaluate(() => document.querySelectorAll('#board .w').length === 9), 'nothing saved by the AI');
+    // the AI insights strip on one day of history: the rule item for a widget below its target, and "needs more data"
+    let K = await p.evaluate(() => (document.getElementById('cd-ins').innerText || '').replace(/\s+/g, ' '));
+    ok(/Endpoint protection installed is 50% - below its 98% target/.test(K) && /Method: rule: a widget below its own target/.test(K), 'rule item: a widget below its target: ' + K.slice(0, 300));
+    ok(/needs more data/i.test(K) && /needs 8 more days of history \(1 of 9\)/.test(K) && !/unusually|is rising|is falling/.test(K), 'one day of history: needs more data, nothing judged');
+    // the kit widget types in the builder: a ring previewed from the grouped rows; a trend in the preview says when it starts
+    ok(await p.evaluate(() => [...document.querySelectorAll('#wviz optgroup[label="Visual kit"] option')].map((o) => o.value).join() === 'tile,dial,bullet,ranked,columns,ring,treemap,trend,calendar'), 'the builder offers the kit types');
+    await p.fill('#wq', ''); await p.selectOption('#wds', 'assets'); await p.fill('#wq', ''); await p.selectOption('#wviz', 'ring'); await p.selectOption('#wgrp', 'site'); await p.click('#prev');
+    ok(await wait(p, () => !!document.querySelector('#preview figure[data-zv="donut"]')), 'preview: ring drawn by the kit');
+    await p.selectOption('#wviz', 'trend'); await p.click('#prev');
+    ok(await wait(p, () => { const f = document.querySelector('#preview figure[data-state="not-read"]'); return f && /starts once the widget is saved/.test(f.textContent); }), 'preview: the trend says the history starts once saved');
+    await p.click('#bclose');
+    // move the classic widgets to the kit (kpi -> tile, gauge -> dial, bar -> ranked); table, split and list stay classic
+    await p.selectOption('#action', 'kit');
+    ok(await wait(p, () => [...document.querySelectorAll('.toast')].some((t) => /5 widget\(s\) moved to the visual kit/.test(t.textContent))), 'upgrade: 5 widgets moved');
+    ok(await wait(p, () => document.querySelectorAll('#board .w').length === 9 && document.querySelectorAll('#board .cdk [data-zv="kpi"]').length === 3 && !!document.querySelector('#board .cdk figure[data-zv="gauge"]') && !!document.querySelector('#board .cdk figure[data-zv="bars"]')), 'still 9 widgets: 3 tiles, a dial, ranked bars');
+    ok(await p.evaluate(() => /CVE-2024-6387/.test(document.getElementById('board').textContent) && document.querySelectorAll('#board table.t').length >= 2), 'the classic table widgets unchanged');
+    const saved = (await e.req('GET', '/dash/boards', { user: 'nora.syn', role: 'operator' })).json.boards[0].id;
+    const B1 = (await e.req('GET', '/dash/boards/' + saved, { user: 'nora.syn', role: 'operator' })).json;
+    ok(B1.widgets.map((w) => w.viz).join() === 'tile,dial,table,split,tile,table,ranked,split,tile' && B1.widgets.filter((w) => ['tile', 'dial'].includes(w.viz)).every((w) => w.good_q && w.target != null), 'saved in the engine with their queries kept: ' + B1.widgets.map((w) => w.viz).join());
+    await p.selectOption('#action', 'kit');
+    ok(await wait(p, () => [...document.querySelectorAll('.toast')].some((t) => /Nothing to upgrade/.test(t.textContent))), 'a second upgrade has nothing to do');
+    // a SYNTHETIC 20-day history for "Endpoint protection installed" around 90%, 50% today: shown as a trend; the strip calls it unusual
+    const W1 = B1.widgets.find((w) => /Endpoint protection/.test(w.title)), DH = e.app.store.collection('dash_hist');
+    for (let i = 20; i >= 1; i--) { const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10); DH.put({ id: saved + '|' + W1.id + '|' + d, board: saved, widget: W1.id, day: d, value: 90 + (i % 3) - 1 }); }
+    await p.click('[data-edit="' + W1.id + '"]'); await p.selectOption('#wviz', 'trend'); await p.click('#save');
+    ok(await wait(p, () => !!document.querySelector('#board .cdk figure[data-zv="timeseries"] [data-zv-band]') && document.querySelectorAll('#board .cdk [data-zv-anomaly]').length >= 1), 'trend widget: the usual range and the unusual day');
+    K = await p.evaluate(() => (document.getElementById('cd-ins').innerText || '').replace(/\s+/g, ' '));
+    ok(/Endpoint protection installed is 50% - unusually low/.test(K) && /Window: 21 day/.test(K), 'the strip: today unusual against the widget history: ' + K.slice(0, 300));
+    ok(!/SRV-SYN|10\.1\.0/.test(K), 'the strip names no record');
     ok(await p.evaluate(() => (window.ZYB_NAV || []).some((a) => (a.pages || []).some((x) => x.h === 'custom-dashboards.html'))), 'the menu has the page');
     // viewer: read-only
     who = { user: 'vera.syn', role: 'viewer' };
     const v = await browser.newPage({ viewport: { width: 400, height: 900 } }); v.on('pageerror', (x) => errs.push(x.message));
     await v.goto(base + 'custom-dashboards.html?standalone=1');
     ok(await wait(v, () => document.querySelectorAll('#board .w').length === 9), 'viewer sees the shared dashboard');
+    ok(await wait(v, () => !!document.querySelector('#cd-ins [data-zi]') && !!document.querySelector('#board .cdk figure[data-zv="timeseries"]')), 'viewer: the kit widgets and the insights strip');
     ok(await v.evaluate(() => document.getElementById('addw').hidden && document.getElementById('newb').hidden && !document.querySelector('[data-edit]')), 'viewer: no edit controls');
     await v.waitForTimeout(400);
     ok(await v.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone width: no sideways scroll');

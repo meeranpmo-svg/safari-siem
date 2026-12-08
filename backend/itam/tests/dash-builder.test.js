@@ -96,3 +96,29 @@ test('AI proposes a widget, validated against the catalog; nothing saved; a bad 
   r = await call('POST', '/dash/ai/propose', { request: 'list every stored password' }, OP); assert.equal(r.status, 422); assert.match(r.text, /does not fit the catalog/);
   assert.ok(e.app.store.auditTail(30).some((x) => x.action === 'dash.ai.propose' && x.by === 'nora.syn'));
 });
+
+// the shared visual kit as widget types: each validated like its classic twin (grouped ones need group_by, dial / bullet need good_q),
+// the headline is the share for dial / bullet and the total otherwise; ml.history is the daily record the kit widgets draw (counts or
+// shares only, never a record); saved classic widgets keep working, and catalog.upgrade names the kit type for each
+test('visual kit widget types: validated, computed, history kept, classic widgets untouched, upgrade map', async (t) => {
+  const { call, e } = await setup(t);
+  const cat = (await call('GET', '/dash/catalog', undefined, VIEW)).json;
+  for (const v of ['tile', 'dial', 'bullet', 'ranked', 'columns', 'ring', 'treemap', 'trend', 'calendar']) assert.ok(cat.viz.includes(v) && cat.viz_kit.includes(v), v);
+  for (const v of ['kpi', 'gauge', 'bar', 'table', 'donut', 'list', 'split']) assert.ok(cat.viz.includes(v), 'classic ' + v + ' kept');
+  assert.deepEqual(cat.upgrade, { kpi: 'tile', gauge: 'dial', bar: 'ranked', donut: 'ring' });
+  let r;
+  for (const v of ['ranked', 'columns', 'ring', 'treemap']) { r = await call('POST', '/dash/preview', { widget: { title: 'x', dataset: 'vulns', viz: v } }, VIEW); assert.equal(r.status, 400, v); assert.match(r.text, /group_by is required for /); }
+  for (const v of ['dial', 'bullet']) { r = await call('POST', '/dash/preview', { widget: { title: 'x', dataset: 'assets', viz: v } }, VIEW); assert.equal(r.status, 400, v); assert.match(r.text, /good_q is required/); }
+  r = await call('POST', '/dash/preview', { widget: { title: 'x', dataset: 'assets', viz: 'sparkle' } }, VIEW); assert.equal(r.status, 400); assert.match(r.text, /viz/);
+  r = await call('POST', '/dash/preview', { widget: { title: 'By severity', dataset: 'vulns', viz: 'treemap', group_by: 'severity' } }, VIEW); assert.equal(r.status, 200, r.text); assert.ok(r.json.data.groups.length >= 1);
+  const id = (await call('POST', '/dash/boards', { name: 'Kit (synthetic)' }, OP)).json.board.id;
+  const W = [{ id: 'w-old', title: 'Classic KPI', dataset: 'vulns', q: '', viz: 'kpi' }, { id: 'w-tile', title: 'Open findings', dataset: 'vulns', q: '', viz: 'tile' },
+    { id: 'w-trend', title: 'Open findings trend', dataset: 'vulns', q: '', viz: 'trend' }, { id: 'w-rank', title: 'By severity', dataset: 'vulns', q: '', viz: 'ranked', group_by: 'severity', limit: 4 }];
+  assert.equal((await call('PUT', '/dash/boards/' + id, { widgets: W }, OP)).status, 200);
+  const b = (await call('GET', '/dash/boards/' + id, undefined, VIEW)).json, by = Object.fromEntries(b.widgets.map((w) => [w.id, w]));
+  assert.equal(by['w-old'].viz, 'kpi', 'a saved classic widget keeps its type'); assert.equal(by['w-tile'].data.headline, by['w-tile'].data.total);
+  assert.deepEqual(by['w-tile'].ml.history, [{ day: new Date(T0).toISOString().slice(0, 10), value: by['w-tile'].data.total }], 'the daily record');
+  assert.ok(by['w-rank'].data.groups.length >= 1 && by['w-rank'].ml.history.length === 1);
+  assert.ok(!/10\.1\.|host/.test(JSON.stringify(b.widgets.map((w) => w.ml.history))), 'history holds values only');
+  assert.ok(e.app.store.auditTail(20).some((x) => x.action === 'dash.update' && JSON.stringify(x.detail).includes('trend')), 'the change audited with the widget types');
+});

@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Work From Home</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Work From Home</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Work From Home over /api/itam/remote-work: every employee asks for their own days and sees their decisions; a named approver of
      the department (or an administrator) approves or rejects - never the person who asked; IT sees who works from home today with
@@ -10,6 +10,9 @@
 .frm .wide{grid-column:1/-1}.mut{color:#8b93a4}.sm{font-size:12px}.cv{position:relative;height:200px}
 .note{border-left:3px solid #f59f00;padding:6px 10px;border-radius:4px;background:rgba(245,159,0,.08);font-size:12.5px;margin:6px 0}
 .nt{display:inline-block;font-size:11px;padding:1px 7px;border-radius:8px;background:rgba(245,159,0,.15);color:#f5c544;margin:2px 4px 0 0}
+
+/* the shared visual kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) */
+.wfk-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}.wfk-g>div{min-width:0}.wfk-h{font-size:12px;margin:0 0 6px;font-weight:600;opacity:.8}#wf-ins{margin:0 0 12px}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Workplace · people · remote work</div><h1>Work From Home</h1></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="rf">⟳ Refresh</button></div>
 <div id="err"></div>
@@ -20,12 +23,15 @@
 </div>
 <section class="card" id="waitc" hidden><h2>✋ Waiting for my decision</h2><div id="wait"></div></section>
 <div id="boardw" hidden>
+ <div id="wf-ins"></div>
  <div class="grid2">
   <section class="card"><h2>📅 The next 14 working days</h2><div class="cv"><canvas id="nextc"></canvas></div></section>
   <section class="card"><h2>🏢 By department · this month</h2><div class="cv"><canvas id="deptc"></canvas></div></section>
  </div>
  <section class="card"><h2>🧑‍💻 At home today <span class="c" id="vpnst"></span></h2><div id="today"></div></section>
  <section class="card"><h2>⏳ All waiting requests</h2><div id="pend"></div></section>
+ <section class="card" id="wf-kit"><h2>📈 Working days at home <span class="c">counts only, from the requests kept · shaded = the usual range · red point = unusual against its own history</span></h2>
+  <div class="wfk-g"><div><h3 class="wfk-h">People at home per working day</h3><div id="wfk-home"></div></div><div><h3 class="wfk-h">Calendar of days at home</h3><div id="wfk-cal"></div></div><div><h3 class="wfk-h">At home today: company laptop on record</h3><div id="wfk-ready"></div></div></div></section>
  <section class="card" id="indc" hidden><h2>🔎 VPN logons today without an approved day</h2><div id="ind"></div></section>
 </div>
 <section class="card" id="polc" hidden><h2>⚙️ Policy</h2><div id="pol"></div></section>
@@ -75,6 +81,35 @@
       var D = b.departments.filter(function (d) { return d.month_days || d.today; }); if (!D.length) C.empty($('deptc'), 'No approved day this month yet');
       else C.bars($('deptc'), D.map(function (d) { return d.name; }), [{ label: 'Days this month', data: D.map(function (d) { return d.month_days; }), color: 'purple' }, { label: 'People', data: D.map(function (d) { return d.people_month; }), color: 'acc' }], { horizontal: true }); }
   }
+  // the shared visual kit and the AI insights strip (operators, on the board): daily COUNTS from GET /remote-work/history - no person,
+  // no department (PDPL); the readiness donut counts the people at home today, whose names the board already shows to operators.
+  function hp(Hh, k) { return (Hh.series[k] || []).map(function (v, i) { return { t: Date.parse(Hh.buckets[i] + 'T12:00:00Z'), v: v }; }); }
+  function drawKit(Hh) {
+    var Z = window.zybViz, b = B; if (!Z) return;
+    var P = Hh ? hp(Hh, 'home') : [];
+    if (P.some(function (p) { return p.v != null; })) { Z.timeseries($('wfk-home'), { title: 'People at home per working day', series: [{ name: 'At home (approved)', slot: 0, points: P }], anomaly: { k: 3.5 }, forecast: { h: 5 }, step: 'day' });
+      Z.heatmap($('wfk-cal'), { kind: 'calendar', title: 'People at home per working day', valueLabel: 'at home', points: P.filter(function (p) { return p.v != null; }) }); }
+    else { var why = Hh ? 'No request kept yet - the history starts with the first request.' : 'The history could not be read - update the platform (remote-work history).'; Z.empty($('wfk-home'), why, { notRead: true }); Z.empty($('wfk-cal'), why, { notRead: true }); }
+    var L = b.today_list, w = L.filter(function (x) { return x.laptop; }).length;
+    if (L.length) Z.donut($('wfk-ready'), { title: 'At home today: company laptop on record', items: [{ label: 'Laptop on record', value: w, tone: 'ok' }, { label: 'None on record', value: L.length - w, tone: 'bad' }] });
+    else Z.empty($('wfk-ready'), 'Nobody has an approved work-from-home day today.');
+  }
+  function drawInsights(Hh) {
+    var X = window.zybInsights, k = B.kpis, L = []; if (!X) return;
+    if (Hh) { var win = Hh.buckets.length + ' working day(s)' + (Hh.recorded_from ? ', kept from ' + Hh.recorded_from : '');
+      L = L.concat(X.insightsFor({ id: 'wf-home', name: 'People at home per working day', points: hp(Hh, 'home'), goodWhen: 'none', step: 'day', window: win, page: 'work-from-home.html' }).filter(function (x) { return x.kind !== 'steady' && x.kind !== 'forecast'; }));
+      L = L.concat(X.insightsFor({ id: 'wf-req', name: 'Requests asked per working day', points: hp(Hh, 'requested'), goodWhen: 'none', step: 'day', window: win, page: 'work-from-home.html' }).filter(function (x) { return x.kind !== 'steady' && x.kind !== 'forecast' && x.kind !== 'need'; })); }
+    var rule = function (id, sev, text, ev, how) { L.push({ id: id, kind: 'state', sev: sev, score: sev === 'high' ? 8 : 5, statement: text, evidence: ev, method: 'rule: ' + how, window: 'today', page: 'work-from-home.html', computed: true }); };
+    if (k.no_laptop) rule('wf-lap', 'high', k.no_laptop + ' person(s) at home today with no company laptop on record.', [['no company laptop', String(k.no_laptop)], ['at home today', String(k.home_today)]], 'anyone at home without a company laptop on record is high');
+    if (k.over_policy) rule('wf-pol', 'medium', k.over_policy + ' waiting request(s) go over the policy.', [['over the policy', String(k.over_policy)], ['waiting', String(k.pending)]], 'a request beyond the days a month or the notice is flagged to the approver');
+    if (k.no_vpn) rule('wf-vpn', 'medium', k.no_vpn + ' person(s) at home today with no VPN logon yet.', [['no VPN logon yet', String(k.no_vpn)]], 'an approved day with no VPN logon is flagged - an indicator, not proof');
+    X.strip($('wf-ins'), L, { max: 5, empty: 'Nothing unusual in the work-from-home history.' });
+  }
+  function kit() {
+    req('GET', '/remote-work/history?days=60').then(function (h) { return h; }, function () { return null; /* said on the chart */ }).then(function (Hh) {
+      try { drawKit(Hh); } catch (e) { if (window.zybViz) window.zybViz.empty($('wfk-home'), 'The charts could not be drawn: ' + e.message, { notRead: true }); }
+      try { drawInsights(Hh); } catch (e) { $('wf-ins').textContent = 'The insights could not be computed: ' + e.message; } });
+  }
   function drawPolicy() {
     var p = P, rows = Object.keys(p.departments).map(function (id) { var d = p.departments[id]; return '<tr><td>' + esc(d.name) + '</td><td><input type="checkbox" data-pa="' + esc(id) + '"' + (d.allowed ? ' checked' : '') + ' aria-label="' + esc(d.name) + ' may work from home"></td><td><input data-pp="' + esc(id) + '" value="' + esc(d.approvers.join(', ')) + '" placeholder="user names, comma separated" style="width:100%"></td></tr>'; }).join('');
     $('pol').innerHTML = '<div class="frm"><label>Days per month<input type="number" id="pm" min="0" max="23" value="' + esc(p.max_days_month) + '"></label><label>Notice (days)<input type="number" id="pn" min="0" max="30" value="' + esc(p.notice_days) + '"></label>'
@@ -84,7 +119,7 @@
   }
   function load() {
     req('GET', '/remote-work/me').then(function (m) { M = m; $('err').innerHTML = ''; drawMe(); $('up').textContent = 'today ' + m.today;
-      if (can('operator')) req('GET', '/remote-work/board').then(function (b) { B = b; $('boardw').hidden = false; drawBoard(); }).catch(function (e) { $('boardw').hidden = true; $('kp').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+      if (can('operator')) req('GET', '/remote-work/board').then(function (b) { B = b; $('boardw').hidden = false; drawBoard(); kit(); }).catch(function (e) { $('boardw').hidden = true; $('kp').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
       if (can('admin')) req('GET', '/remote-work/policy').then(function (p) { P = p; $('polc').hidden = false; drawPolicy(); }).catch(function (e) { $('pol').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
     }).catch(function (e) { $('mine').innerHTML = ''; $('myreq').innerHTML = ''; $('err').innerHTML = '<div class="card"><div class="empty">' + esc(e.status === 404 ? 'Work From Home is not on this platform yet - run the platform update.' : 'Work From Home could not load: ' + e.message) + '</div></div>'; });
   }

@@ -37,6 +37,8 @@ const ZYB_ORG = require('./brand');
  * banner, EHLO, QUIT); mail is up in a minute when at least one MX answers 220. One bucket per day (measured / up / down
  * minutes and the outages), kept 400 days. Measured against a target, 99.99% by default (about 4.3 minutes a month).
  *   GET  /mail-availability               viewer    30 / 90 / 365-day availability, budget left, outages, design gaps
+ *   GET  /mail-availability/history       viewer    ?days=1..90  per UTC day: availability %, minutes measured / down and outages started
+ *                                                   (counts only, no host); null on a day nothing was measured - never 100 %
  *   POST /mail-availability/target        admin     {target}  99.9 | 99.95 | 99.99 | 99.999          audited
  *
  * Regulator report (pyengine/mail_report_rules.py: mailreport.build): an e-mail outage and / or attack written up for SAMA or
@@ -341,6 +343,19 @@ function createMailReputation(app, opts = {}) {
     const r = await rules('mailavail.assess', { days: av().all((x) => x.id !== '_state'), target: tg, now: now(), facts: l.route || null });
     return Object.assign(r, { current: { up: st.up === undefined ? null : st.up, down_since: st.down_since || null, last_at: st.last_at || null, hosts: st.hosts || [] } });
   }
+  // the daily buckets as series for the Email dashboard's insights: one value per UTC day, null when not measured
+  function availabilityHistory(q) {
+    q = q || {}; const days = q.days || 30, end = Date.parse(dayOf(now()) + 'T00:00:00Z'), keys = [];
+    for (let i = days - 1; i >= 0; i--) keys.push(dayOf(end - i * 86400000));
+    const series = { availability: [], measured_minutes: [], down_minutes: [], outages: [] };
+    for (const d of keys) {
+      const b = av().get(d), m = b && b.measured > 0 ? b.measured : 0;
+      series.availability.push(m ? Math.round(100000 * (b.up || 0) / m) / 1000 : null); series.measured_minutes.push(m || null);
+      series.down_minutes.push(m ? b.down || 0 : null); series.outages.push(m ? (b.outages || []).length : null);
+    }
+    return { at: new Date(now()).toISOString(), days, step: 'day', buckets: keys, series, measured_days: series.measured_minutes.filter((x) => x != null).length,
+      note: 'One probe a minute of the MX hosts; a day with no probe is null (not measured), never counted as up.' };
+  }
   function setTarget(b, who) {
     human(who, 'sets the availability target');
     const prev = (col().get('avail_target') || {}).target || 99.99;
@@ -565,7 +580,7 @@ function createMailReputation(app, opts = {}) {
     const t1 = setInterval(pa, Math.max(30, Number(cfg.availability_probe_sec) || 60) * 1000); if (t1.unref) t1.unref();
     if (cfg.alerts !== false) { const ea = guardOf(app, 'mailrep.alerts', () => evaluateAlerts(MSYS)); const t2 = setInterval(ea, 15 * 60000); if (t2.unref) t2.unref(); }
   }
-  return { check, view, addIp, replaceIp, retireIp, setKey, findings, start, routeView, setProfile, probeOnce, availability, setTarget, buildReport, reports, report, approveReport, evaluateAlerts, alertView, KEY_RE };
+  return { check, view, addIp, replaceIp, retireIp, setKey, findings, start, routeView, setProfile, probeOnce, availability, availabilityHistory, setTarget, buildReport, reports, report, approveReport, evaluateAlerts, alertView, KEY_RE };
 }
 
 function registerMailReputationRoutes(srv, app, M) {
@@ -611,6 +626,8 @@ function registerMailReputationRoutes(srv, app, M) {
     return M.routeView(siem);
   }, { anyRole: 'a read-only judgement of counts the person already read; nothing is stored' });
   srv.route('GET', '/mail-availability', async (ctx) => { ctx.need('viewer'); return M.availability(); });
+  // the daily buckets as series (counts and percentages only, no host): nothing to audit on a read
+  srv.route('GET', '/mail-availability/history', (ctx) => { ctx.need('viewer'); return M.availabilityHistory(body(ctx.query || {}).int('days', { min: 1, max: 90, def: 30 }).done()); });
   srv.route('POST', '/mail-availability/target', (ctx) => {
     ctx.need('admin');   // the service level is a management decision
     const b = body(ctx.body).num('target', { required: true }).rule((o) => ([99.9, 99.95, 99.99, 99.999].includes(o.target) ? null : 'target must be one of 99.9, 99.95, 99.99, 99.999')).done();

@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <style>
 [hidden]{display:none!important}
 .sts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:0 0 12px}.sts>div{border:1px solid var(--edge);border-radius:12px;padding:12px 14px;background:rgba(255,255,255,.02)}
@@ -20,17 +20,22 @@ ol.steps{margin:4px 0 0 18px;padding:0;font-size:12.5px}
 .mv{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:4px 0 10px}.mv>div{border:1px solid var(--edge);border-radius:10px;padding:10px 12px}.mv .v{font-size:24px;font-weight:800}.mv .l{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}.mv .s{font-size:12px;color:var(--mute)}
 .sbar{display:flex;align-items:flex-end;gap:3px;height:130px;border-bottom:1px solid var(--edge)}.sbar i{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;min-width:3px}.sbar b{display:block}
 .g2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+/* the shared visual kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) */
+.edk-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.edk-g>div{min-width:0}.edk-h{font-size:12px;margin:0 0 6px;color:var(--mute);font-weight:600}
 </style></head><body><main data-zyb-fluid>
 <div class="top"><div><div class="eb">SOC · email</div><h1>Email Dashboard</h1><div class="muted small">The mail service at a glance: availability against its target, where mail comes from and goes on a world map, and every service on the route in detail - with what is wrong and how to fix it</div></div>
 <div class="sp"><select id="per" aria-label="Period"><option value="24h">Last 24 hours</option><option value="7d" selected>Last 7 days</option><option value="30d">Last 30 days</option></select>
 <span class="muted" id="up"></span><button type="button" id="refresh">⟳ Refresh</button><a href="email-security.html" style="color:var(--info);text-decoration:none;font-weight:600">Email Security →</a></div></div>
 <div class="sts" id="sts"><div><div class="l">Mail service</div><div class="v mu">…</div></div></div>
 <div class="k" id="kk"></div>
+<div id="ed-ins"></div>
 <div class="card" id="mvol"><h2>Mail volume <span class="c" id="mvc">messages sent, received and internal, and spam</span></h2>
 <div class="mv" id="mvt"><div class="empty">Loading…</div></div>
 <div class="sbar" id="mvs"></div><div class="lgd" id="mvl"><span style="color:#3fb950">■ received from the Internet</span><span style="color:#1f6feb">■ sent to the Internet</span><span style="color:#a371f7">■ internal</span></div>
 <div class="g2" style="margin-top:10px"><div><h2 style="font-size:14px">Most mail received from <span class="c">external domains</span></h2><div class="tw" id="mvr"></div></div><div><h2 style="font-size:14px">Most mail sent to <span class="c">external domains</span></h2><div class="tw" id="mvx"></div></div></div>
 <p class="note" id="mvn"></p></div>
+<div class="card" id="ed-kit"><h2>Trends at a glance <span class="c">last 30 days · shaded = the usual range · red point = unusual against its own history · cone = 80 % forecast range, once 14 days are kept</span></h2>
+<div class="edk-g"><div><h3 class="edk-h">Mail per day (messages)</h3><div id="edk-mail"></div></div><div><h3 class="edk-h">Mail service availability per day</h3><div id="edk-av"></div></div><div><h3 class="edk-h">Downtime budget, 30 days</h3><div id="edk-bud"></div></div></div></div>
 <div class="card"><h2>Where mail comes from and goes <span class="c" id="mapc">SMTP sessions (TCP 25 / 465 / 587) through the firewalls, by country</span></h2>
 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><span class="seg" role="group" aria-label="Direction"><button type="button" data-dir="in" class="on">Inbound (senders)</button><button type="button" data-dir="out">Outbound (recipients)</button></span><span class="muted small" id="mapn"></span></div>
 <div class="mapw"><div><svg id="map" role="img" aria-label="World map of mail sessions"></svg><div class="lgd"><span>fewer</span><i></i><span>more sessions</span><span>· red outline = most sessions blocked</span></div><div class="muted small" id="mapnote"></div></div>
@@ -222,6 +227,45 @@ ol.steps{margin:4px 0 0 18px;padding:0;font-size:12.5px}
   function load(){return domains().then(function(d){return Z.req('GET','/mail/stats?range='+range()+(d.length?'&domains='+encodeURIComponent(d.join(',')):''));}).then(draw)
     .catch(function(e){$('mvt').innerHTML='<div class="empty">'+esc(e&&e.status===404?'Mail volume is not installed on the SIEM yet - run the update.':'The SIEM did not answer: '+((e&&e.message)||'error'))+'</div>';$('mvs').innerHTML='';});}
   $('per').addEventListener('change',load);$('refresh').addEventListener('click',load);
+  load();
+})();
+</script><script>
+// The shared visual kit and the AI insights strip: the 30-day mail series from the SIEM (GET /api/soc/mail/stats?range=30, counts only;
+// a surge in or out is the direction watched - a mail bomb, a spam run, a compromised sender)
+// and the availability per day from IT Asset Management (GET /api/itam/mail-availability/history, counts and percentages, null when
+// not measured); rule-based items from the latest status (service down, Spamhaus listings). Nothing here names a person or a host.
+(function(){
+  'use strict';
+  var $=function(id){return document.getElementById(id);};
+  function get(u){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',u);x.withCredentials=true;x.timeout=120000;x.zybQuiet=true;
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: that part is not read */}ok(x.status>=200&&x.status<300?j:null);};x.onerror=x.ontimeout=function(){ok(null);};x.send();});}
+  function doms(){return get('/api/itam/domains').then(function(j){return (j&&j.domains||[]).filter(function(d){return d.status!=='retired'&&d.name;}).map(function(d){return String(d.name).toLowerCase();}).slice(0,20);});}
+  var dayT=function(t){return typeof t==='number'?t:Date.parse(String(t).slice(0,10)+'T12:00:00Z');};
+  function draw(ms,avh,av,rep){var V=window.zybViz,X=window.zybInsights;
+    var S=ms&&ms.series||[],w=av&&av.windows&&av.windows[0];
+    if(V){
+      if(S.length)V.timeseries($('edk-mail'),{title:'Mail per day',series:[{name:'Received from the Internet',points:S.map(function(x){return {t:dayT(x.t),v:x.received};})},{name:'Sent to the Internet',slot:1,points:S.map(function(x){return {t:dayT(x.t),v:x.sent};})}],anomaly:{k:3.5},forecast:{h:7},step:'day',unit:'messages'});
+      else V.empty($('edk-mail'),ms?'The daily split needs Exchange message tracking and your mail domains (Domains & Hosting).':'The SIEM mail volume did not answer - connect Exchange message tracking or the email gateway.',{notRead:true});
+      var A=avh&&avh.series?avh.series.availability:[],AP=(avh&&avh.buckets||[]).map(function(d,i){return {t:dayT(d),v:A[i]};});
+      if(AP.some(function(p){return p.v!=null;}))V.timeseries($('edk-av'),{title:'Mail service availability per day',series:[{name:'Availability',slot:2,points:AP}],anomaly:{k:3.5},forecast:{h:7},step:'day',unit:'%'});
+      else V.empty($('edk-av'),avh?'Not measured yet - the availability probe of the MX hosts runs once the route is checked (Email Security, Check now).':'Availability history is not installed in IT Asset Management yet - run the platform update.',{notRead:true});
+      if(w&&w.down_minutes!=null&&w.allowed_minutes!=null)V.bullet($('edk-bud'),[{label:'Down, minutes',value:w.down_minutes,target:w.allowed_minutes,max:Math.max(w.allowed_minutes*1.5,w.down_minutes),unit:'min',tone:w.down_minutes>w.allowed_minutes?'bad':w.down_minutes>0.7*w.allowed_minutes?'warn':'ok'}],{title:'Downtime against the '+(av.target||99.99)+'% budget'});
+      else V.empty($('edk-bud'),w&&w.state==='not_measurable'?'Not measurable from the platform - no MX host has answered from here yet.':'No availability measured yet.',{notRead:true});}
+    if(!X)return;var L=[],ex=function(x){return x.kind!=='steady'&&x.kind!=='forecast';},win=function(n){return n+' day(s), daily';};
+    [['received','Mail received from the Internet','down'],['sent','Mail sent to the Internet','down'],['internal','Internal mail','none']].forEach(function(m){var P=S.map(function(x){return {t:dayT(x.t),v:x[m[0]]};});
+      if(m[0]==='internal'&&!P.some(function(p){return p.v!=null;}))return;
+      L=L.concat(X.insightsFor({id:'ed-'+m[0],name:m[1],points:P,goodWhen:m[2],step:'day',window:win(P.length),page:'m365-mail.html'}).filter(function(x){return ex(x)&&!(m[0]!=='received'&&x.kind==='need');}));});
+    if(avh&&avh.series){var B=avh.buckets||[];
+      L=L.concat(X.insightsFor({id:'ed-av',name:'Mail availability',unit:'%',points:B.map(function(d,i){return {t:d,v:avh.series.availability[i]};}),goodWhen:'up',step:'day',window:win(avh.measured_days)+' measured',page:'email-security.html#avail'}).filter(ex));
+      L=L.concat(X.insightsFor({id:'ed-down',name:'Minutes mail was down',points:B.map(function(d,i){return {t:d,v:avh.series.down_minutes[i]};}),goodWhen:'down',step:'day',window:win(avh.measured_days)+' measured',page:'email-security.html#avail'}).filter(function(x){return ex(x)&&x.kind!=='need';}));}
+    var rule=function(id,sev,t,ev,how,page){L.push({id:id,kind:'state',sev:sev,score:sev==='high'?9:5,statement:t,evidence:ev,method:'rule: '+how,window:'latest check',page:page,computed:true});};
+    var c=av&&av.current||{};if(c.up===false)rule('ed-down-now','high','The mail service is DOWN - no MX host answers.',[['since',c.down_since?new Date(c.down_since).toISOString().slice(0,16).replace('T',' ')+' UTC':'now']],'no MX host answering 220 is down','email-security.html#avail');
+    if(w&&w.state==='breached')rule('ed-breach','high','30-day availability '+w.availability+'% is below the '+av.target+'% target.',[['down',w.down_minutes+' min'],['allowed',w.allowed_minutes+' min']],'availability below the target is a breach','email-security.html#avail');
+    var lst=rep&&rep.last?rep.last.counts.listed:null;if(lst)rule('ed-spamhaus','high',lst+' mail address(es) listed on Spamhaus - outbound mail may be refused.',[['listed',String(lst)]],'any Spamhaus listing is high','email-security.html#rep');
+    X.strip($('ed-ins'),L,{max:5,empty:'Nothing unusual in the mail volume and availability history.'});}
+  function load(){doms().then(function(d){return Promise.all([get('/api/soc/mail/stats?range=30'+(d.length?'&domains='+encodeURIComponent(d.join(',')):'')),get('/api/itam/mail-availability/history?days=30'),get('/api/itam/mail-availability'),get('/api/itam/mail-reputation')]);})
+    .then(function(r){try{draw(r[0],r[1],r[2],r[3]);}catch(e){if(window.console)console.warn('kit',e);}});}
+  $('refresh').addEventListener('click',load);
   load();
 })();
 </script></body></html>

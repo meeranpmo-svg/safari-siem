@@ -524,3 +524,25 @@ test('GET /mail-route never waits on Python when the facts changed, and not long
   assert.equal(calls, 2, 'one background re-assessment, not one per request');
   r = await M.routeView(null); assert.equal(r.issues[0].title, 'synthetic issue 2'); assert.equal(r.stale, undefined);
 });
+
+// GET /mail-availability/history: the daily buckets as series for the Email dashboard's insights - availability %, minutes measured
+// and down, outages started; a day with no probe is null (never 100 %); no host in the answer; viewer reads; days validated
+test('availability history: per-day series, null when not measured, roles and validation', async (t) => {
+  const { e, st } = await setup(t, {});
+  const M = e.app.addons.mailReputation, A = e.app.store.collection('mailavail'), dayOf = (x) => new Date(x).toISOString().slice(0, 10);
+  await post(e, '/mail-reputation/check', {});
+  st.smtp = {}; for (let i = 0; i < 6; i++) { clock += 60000; await M.probeOnce(); }
+  st.smtp = { 'mx1.corpgroup.test': { connected: false, error: 'ECONNREFUSED' }, 'corpgroup-test.mail.protection.outlook.com': { connected: false, error: 'ETIMEDOUT' } };
+  for (let i = 0; i < 2; i++) { clock += 60000; await M.probeOnce(); }
+  st.smtp = {}; clock += 60000; await M.probeOnce();
+  A.put({ id: dayOf(clock - 2 * 86400000), measured: 1440, up: 1440, down: 0, outages: [], hosts: { 'mx1.corpgroup.test': { up: 1440, down: 0 } } });
+  const r = await e.req('GET', '/mail-availability/history?days=3', VW); assert.equal(r.status, 200);
+  const h = r.json; assert.deepEqual(h.buckets, [dayOf(clock - 2 * 86400000), dayOf(clock - 86400000), dayOf(clock)]);
+  assert.deepEqual(h.series.availability, [100, null, Math.round(100000 * 7 / 9) / 1000], 'not measured is null, never 100 %');
+  assert.deepEqual(h.series.down_minutes, [0, null, 2]); assert.deepEqual(h.series.outages, [0, null, 1]); assert.deepEqual(h.series.measured_minutes, [1440, null, 9]);
+  assert.equal(h.measured_days, 2); assert.ok(!/corpgroup|ECONNREFUSED/.test(JSON.stringify(h)), 'no host in the history');
+  for (const [q, re] of [['days=91', /days must be at most 90/], ['days=0', /days must be at least 1/], ['days=x', /days must be a whole number/]]) {
+    const b = await e.req('GET', '/mail-availability/history?' + q, VW); assert.equal(b.status, 400, q); assert.match(b.json.error, re);
+  }
+  assert.equal((await e.req('GET', '/mail-availability/history', { user: '', role: '' })).status >= 400, true, 'needs a signed-in role');
+});

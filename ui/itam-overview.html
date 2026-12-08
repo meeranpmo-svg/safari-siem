@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IT Asset Management</title><script src="vendor/zyb-ksa-map.js"></script><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IT Asset Management</title><script src="vendor/zyb-ksa-map.js"></script><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- IT Asset Management overview over /api/itam/itam/overview (read): one view over the ITAM modules' own views - a health score from
      the parts that are measured (each itemised; unmeasured parts are left out, and the score is withheld below three), the next things
@@ -25,11 +25,15 @@ main{max-width:1500px;margin:0 auto;padding:18px 16px 60px}
 .mods{display:flex;gap:6px;flex-wrap:wrap}.chip{display:inline-flex;gap:6px;align-items:center;padding:4px 10px;border:1px solid var(--d-line);border-radius:999px;font-size:12.5px;text-decoration:none;color:var(--d-ink)}.chip i{width:8px;height:8px;border-radius:50%;display:inline-block}
 .empty{color:var(--d-mute);padding:14px;text-align:center}.err{color:var(--bad);font-size:13px}
 .mapg{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;margin:0 0 12px}@media(max-width:1000px){.mapg{grid-template-columns:1fr}}.mapg .card{margin:0}#ksa{width:100%;height:auto;max-height:470px;display:block}.lg{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;margin-top:6px}.lg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+
+/* the shared visual kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) */
+.iok-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px}.iok-g>div{min-width:0}.iok-h{font-size:12px;margin:0 0 6px;font-weight:600;opacity:.8}#io-ins{margin:0 0 12px}
 </style></head><body><main>
 <div class="top"><div><div class="eb">IT assets · overview</div><h1>IT Asset Management</h1></div><span class="sp"></span><span class="mut sm" id="up"></span><button type="button" class="btn" id="rf">⟳</button></div>
 <div class="card"><div class="mods" id="mods"><span class="mut">Loading…</span></div><div class="err" id="errs"></div></div>
 <div class="hero"><div class="card ring" id="ring"></div><div class="card"><h2>What the score is made of</h2><div id="comp"></div><div class="sm mut" id="cwhy" style="margin-top:6px"></div></div>
   <div class="card"><h2>Do next</h2><div id="acts"></div></div></div>
+<div id="io-ins"></div>
 <div class="k" id="tiles"></div>
 <div class="mapg"><div class="card"><h2>Assets by location <span class="mut sm">head office, branches and project sites · colour = how complete the records are</span></h2><svg id="ksa" role="img" aria-label="Map of Saudi Arabia with the number of assets per site"></svg>
   <div class="lg"><span><i style="background:#2fd47a"></i>records 80%+ complete</span><span><i style="background:#f5a623"></i>60-79%</span><span><i style="background:#ff5c5c"></i>below 60%</span><span><i style="background:#4f9be9"></i>not measured</span></div></div>
@@ -37,6 +41,9 @@ main{max-width:1500px;margin:0 auto;padding:18px 16px 60px}
 <div class="g3"><div class="card"><h2>Assets by type</h2><div id="b-type"></div></div><div class="card"><h2>Assets by site</h2><div id="b-site"></div></div><div class="card"><h2>Assets by status</h2><div id="b-status"></div></div>
   <div class="card"><h2>Weakest data fields</h2><div id="b-fields"></div></div><div class="card"><h2>Sites with the weakest records</h2><div id="b-wsites"></div></div><div class="card"><h2>Budget use</h2><div id="b-budget"></div></div></div>
 <div class="card"><h2>Health over time</h2><div id="trend"></div></div>
+<div class="card" id="io-kit"><h2>Daily history <span class="mut sm">shaded = the usual range · red point = unusual against its own history · cone = 80% forecast range, once 14 daily snapshots exist · counts and percentages only</span></h2>
+<div class="iok-g"><div><h3 class="iok-h">ITAM health per day</h3><div id="iok-score"></div></div><div><h3 class="iok-h">Assets by type</h3><div id="iok-type"></div></div></div>
+<h3 class="iok-h" style="margin-top:12px">The other daily measures</h3><div id="iok-mult"></div></div>
 <p class="sm mut" id="note"></p>
 </main>
 <script>
@@ -89,7 +96,42 @@ main{max-width:1500px;margin:0 auto;padding:18px 16px 60px}
     $('errs').textContent = V.errors.length ? 'Not answering: ' + V.errors.map(function (e) { return e.module + ' (' + e.error + ')'; }).join(', ') : '';
     $('note').textContent = V.note; $('up').textContent = 'Updated ' + new Date(V.at).toLocaleTimeString();
   }
-  function load() { req('/itam/overview').then(paint, function (e) { $('mods').innerHTML = '<span class="err">Could not read the overview: ' + esc(e.message) + (e.status === 0 ? ' - the ITAM engine is not reachable.' : '') + '</span>'; }); }
+  // the shared visual kit and the AI insights strip, from the overview's own daily snapshots (GET /itam/overview/history) and the
+  // operations wall's inventory samples (GET /ops-wall/history). Counts and percentages only - no asset, person or cost.
+  var GOOD = { down: 'up', up: 'down', none: 'none' }, PAGE = { score: 'itam-overview.html', assets: 'inventory.html', quality: 'inventory.html', findings_open: 'ai-findings.html', findings_top: 'ai-findings.html', renewals_due: 'renewals-expiry.html', licences_over: 'software-studio.html', unlicensed: 'software-studio.html', coverage: 'ops-wall.html', no_logs: 'ops-wall.html' };
+  function pts(Hh, id) { return (Hh && Hh.series && Hh.series[id] || []).map(function (v, i) { return { t: Date.parse(String(Hh.buckets[i]).slice(0, 10) + 'T12:00:00Z'), v: v }; }); }
+  function drawKit(V, Hh) {
+    var Z = window.zybViz; if (!Z) return;
+    var S = pts(Hh, 'score');
+    if (S.some(function (p) { return p.v != null; })) Z.timeseries($('iok-score'), { title: 'ITAM health per day', series: [{ name: 'ITAM health', slot: 0, points: S }], anomaly: { k: 3.5 }, forecast: { h: 7 }, step: 'day' });
+    else Z.empty($('iok-score'), Hh ? 'No daily health score yet - it is recorded once a day once assets are in the register.' : 'The daily history could not be read - update the ITAM engine.', { notRead: true });
+    var items = (V.breakdown.type || []).filter(function (r) { return r.count > 0; }).map(function (r) { return { label: r.value, value: r.count }; });
+    if (items.length) Z.treemap($('iok-type'), { title: 'Assets by type', items: items }); else Z.empty($('iok-type'), 'No asset in the register yet - import assets or run Discovery.', { notRead: true });
+    var M = Hh ? Object.keys(Hh.series).filter(function (k) { return k !== 'score'; }).map(function (k) { return { name: Hh.labels[k] || k, points: pts(Hh, k), href: PAGE[k] }; }).filter(function (x) { return x.points.filter(function (p) { return p.v != null; }).length >= 2; }) : [];
+    if (M.length) Z.multiples($('iok-mult'), { items: M, shared: false });
+    else Z.empty($('iok-mult'), 'The small multiples start once two daily snapshots with counts are kept (' + (Hh ? Hh.snapshots : 0) + ' so far).', { notRead: true });
+  }
+  function drawInsights(V, Hh, Ow) {
+    var X = window.zybInsights; if (!X) return; var L = [], ex = function (x) { return x.kind !== 'steady' && x.kind !== 'forecast'; };
+    if (Hh) Object.keys(Hh.series).forEach(function (k) { var P = pts(Hh, k);
+      L = L.concat(X.insightsFor({ id: 'io-' + k, name: Hh.labels[k] || k, unit: /%/.test(Hh.labels[k] || '') ? '%' : '', points: P, goodWhen: GOOD[Hh.bad_when[k]] || 'none', step: 'day', window: Hh.snapshots + ' daily snapshot(s) in the last ' + Hh.days + ' days', page: PAGE[k] })
+        .filter(function (x) { return ex(x) && (k === 'score' || x.kind !== 'need'); })); });
+    if (Ow) ['coverage', 'no_logs'].forEach(function (k) { var P = pts(Ow, k); if (P.some(function (p) { return p.v != null; }))
+      L = L.concat(X.insightsFor({ id: 'io-ow-' + k, name: Ow.labels[k] || k, unit: k === 'coverage' ? '%' : '', points: P, goodWhen: GOOD[Ow.bad_when[k]] || 'none', step: 'day', window: Ow.days + ' day(s), daily average of the operations wall samples', page: PAGE[k] }).filter(function (x) { return ex(x) && x.kind !== 'need'; })); });
+    var t = V.tiles, H = V.health, rule = function (id, sev, text, ev, how, page) { L.push({ id: id, kind: 'state', sev: sev, score: sev === 'high' ? 8 : 5, statement: text, evidence: ev, method: 'rule: ' + how, window: 'latest reading', page: page, computed: true }); };
+    if (t.findings_top) rule('io-top', 'high', t.findings_top + ' open finding(s) with priority 70 or more.', [['priority 70+', String(t.findings_top)], ['open findings', String(t.findings_open)]], 'any finding with priority 70+ is high', 'ai-findings.html');
+    if (t.renewals_due) rule('io-ren', 'medium', t.renewals_due + ' renewal(s) expired or due.', [['renewals due', String(t.renewals_due)]], 'any renewal expired or due is flagged', 'renewals-expiry.html');
+    if (t.licences_over) rule('io-lic', 'medium', t.licences_over + ' licence(s) deployed beyond what was bought.', [['over-deployed', String(t.licences_over)]], 'any licence over-deployed is flagged', 'software-studio.html');
+    if (H.score == null && t.assets) rule('io-wh', 'medium', 'The ITAM health score is withheld - ' + H.measured + ' of ' + H.components.length + ' parts measured.', [['parts measured', H.measured + ' of ' + H.components.length]], 'the score is withheld until enough parts are measured', 'itam-overview.html');
+    X.strip($('io-ins'), L, { max: 5, empty: 'Nothing unusual in the asset history on this page.' });
+  }
+  function kit(V) {
+    var q = function (u) { return req(u).then(function (j) { return j; }, function () { return null; }); };   // a history that cannot be read is said on the chart, not raised
+    Promise.all([q('/itam/overview/history?days=90'), q('/ops-wall/history?days=8')]).then(function (r) {
+      try { drawKit(V, r[0]); } catch (e) { if (window.zybViz) window.zybViz.empty($('iok-score'), 'The kit charts could not be drawn: ' + e.message, { notRead: true }); }
+      try { drawInsights(V, r[0], r[1]); } catch (e) { $('io-ins').textContent = 'The insights could not be computed: ' + e.message; } });
+  }
+  function load() { req('/itam/overview').then(function (V) { paint(V); kit(V); }, function (e) { $('mods').innerHTML = '<span class="err">Could not read the overview: ' + esc(e.message) + (e.status === 0 ? ' - the ITAM engine is not reachable.' : '') + '</span>'; }); }
   $('rf').addEventListener('click', load);
   load();
 })();

@@ -99,3 +99,28 @@ test('work from home: the department comes from the directory when it knows the 
   r = await call('POST', '/remote-work/requests', { from: '2026-12-01', to: '2026-12-01', reason: 'synthetic reason', department: 'it' }, { user: 'khalid.syn', role: 'viewer' });
   assert.equal(r.status, 200, r.text); assert.equal(r.json.department, 'it');
 });
+
+// GET /remote-work/history: the requests as daily counts for the page's insights - working days only, null before the first request
+// kept (no record, never 0), approved days at home, requests asked per day; no name, department or reason in the answer (PDPL)
+test('work from home history: counts per working day, null before the first record, no person, validation, roles', async (t) => {
+  const clock = Date.parse('2026-11-29T06:00:00Z');   // Sunday 29 Nov 2026, 09:00 Riyadh
+  const e = await startApp({ noAi: true }); t.after(() => e.close());
+  registerDuty(e.app.srv, e.app, { noTimer: true, now: () => clock, python: process.env.PYTHON || 'python3' });
+  const call = (m, p, b, who) => e.req(m, p, Object.assign(b !== undefined ? { body: b } : {}, who));
+  await call('PUT', '/remote-work/policy', { max_days_month: 8, notice_days: 0, departments: { finance: { allowed: true, approvers: ['fahad.syn'] } } }, ADM);
+  const R = e.app.store.collection('rw_requests');
+  R.put({ id: 'WFH-00001', user: 'sara.syn', department: 'finance', from: '2026-11-24', to: '2026-11-25', days: ['2026-11-24', '2026-11-25'], reason: 'Private reason (synthetic)', status: 'approved', created_at: '2026-11-23T08:00:00Z' });
+  R.put({ id: 'WFH-00002', user: 'omar.syn', department: 'finance', from: '2026-11-25', to: '2026-11-25', days: ['2026-11-25'], reason: 'synthetic', status: 'approved', created_at: '2026-11-24T08:00:00Z' });
+  R.put({ id: 'WFH-00003', user: 'omar.syn', department: 'finance', from: '2026-11-26', to: '2026-11-26', days: ['2026-11-26'], reason: 'synthetic', status: 'rejected', created_at: '2026-11-24T09:00:00Z' });
+  R.put({ id: 'WFH-00004', user: 'lina.syn', department: 'finance', from: '2026-11-29', to: '2026-11-29', days: ['2026-11-29'], reason: 'synthetic', status: 'pending', created_at: '2026-11-26T09:00:00Z' });
+  const r = await call('GET', '/remote-work/history?days=10', undefined, EMP); assert.equal(r.status, 200, r.text);
+  const h = r.json; assert.deepEqual(h.buckets, ['2026-11-22', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-29'], 'working days only (Fri / Sat skipped)');
+  assert.deepEqual(h.series.home, [null, 0, 1, 2, 0, 0], 'before the first request: null; a rejected day is not at home');
+  assert.deepEqual(h.series.requested, [null, 1, 2, 0, 1, 0]); assert.deepEqual(h.series.days_asked, [null, 0, 1, 2, 0, 1], 'pending counts as asked');
+  assert.equal(h.recorded_from, '2026-11-23');
+  assert.ok(!/sara|omar|lina|finance|Private reason/.test(JSON.stringify(h)), 'no person, department or reason in the history');
+  for (const [q, re] of [['days=6', /days must be at least 7/], ['days=91', /days must be at most 90/], ['days=x', /days must be a whole number/]]) {
+    const b = await call('GET', '/remote-work/history?' + q, undefined, EMP); assert.equal(b.status, 400, q); assert.match(b.json.error, re);
+  }
+  assert.equal((await e.req('GET', '/remote-work/history', { user: '', role: '' })).status >= 400, true, 'needs a signed-in role');
+});

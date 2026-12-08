@@ -84,6 +84,20 @@ const REN = { kpis: { renew_30: 1, renew_90: 2 }, timeline: Array.from({ length:
   ok(storage.includes('Forecast') && storage.includes('Band high'), 'storage growth with its forecast band: ' + storage);
   ok(await p.evaluate(() => window.Chart.getChart(document.getElementById('c-flow')).data.datasets.length === 3), 'mail flow: inbound / outbound / internal stacked');
   ok(await p.$$eval('#heat i', (L) => L.length === 8 * 30 && L.some((i) => +i.getAttribute('data-v') > 0)), 'the heat strip: 8 kinds x 30 days with the findings');
+  // ---- the shared visual kit and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js) over the SYNTHETIC history: the mail
+  // spike today is unusual (marked, no forecast while it is), Secure Score has 25 days (usual range and a forecast cone), area bullets,
+  // the findings calendar, the watched measures as multiples; insights name their window and method; rule items from the latest reading
+  await p.waitForFunction(() => !!document.querySelector('#ea-ins [data-zi]'), null, { timeout: 10000 }).catch(() => null);
+  const K = await p.evaluate(() => ({ ins: (document.getElementById('ea-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#ea-ins li').length,
+    band: !!document.querySelector('#eak-mail figure[data-zv="timeseries"] [data-zv-band]'), an: document.querySelectorAll('#eak-mail [data-zv-anomaly]').length, held: !!document.querySelector('#eak-mail [data-zv-held]'), mcone: !!document.querySelector('#eak-mail [data-zv-cone]'),
+    cone: !!document.querySelector('#eak-score [data-zv-cone]'), bullets: document.querySelectorAll('#eak-areas figure[data-zv="bullet"] table tr').length, cal: !!document.querySelector('#eak-cal figure[data-zv="heatmap"]'),
+    mult: document.querySelectorAll('#eak-mult figure[data-zv="multiples"] a, #eak-mult figure[data-zv="multiples"] [data-href], #eak-mult figure[data-zv="multiples"] li').length }));
+  ok(/Daily mail volume is 332 - unusually high against its own history/.test(K.ins) && /Window: \d+ day\(s\), daily/.test(K.ins) && /Method: robust z-score/.test(K.ins) && K.n >= 3 && K.n <= 5, 'insights: the mail spike with its window and method: ' + K.ins.slice(0, 300));
+  ok(/1 administrator account\(s\) without MFA/.test(K.ins) && /Method: rule: any administrator without MFA is high/.test(K.ins), 'insights: the rule-based MFA item from the latest reading');
+  ok(K.band && K.an >= 1 && K.held && !K.mcone, 'all mail per day: usual range, today marked unusual, no forecast while it is');
+  ok(K.cone, 'Secure Score: 25 days - the forecast cone is drawn');
+  ok(K.bullets >= 6 && K.cal && K.mult >= 1, 'area bullets against 80, the findings calendar and the watched multiples: ' + JSON.stringify([K.bullets, K.cal, K.mult]));
+  ok(!(await p.$eval('#ea-ins', (e) => /syn\.|@corp|Syn CFO|attacker/.test(e.textContent))), 'the strip holds counts, never an account');
   // ---- hero, tiles, health
   ok(await p.$eval('#ov', (e) => /^\d+$/.test(e.textContent)), 'the overall health number');
   ok(await p.$$eval('.ea-area', (L) => L.length === 6 && L.every((b) => b.querySelector('b').textContent !== '–')), 'six area rings');
@@ -134,6 +148,10 @@ const REN = { kpis: { renew_30: 1, renew_90: 2 }, timeline: Array.from({ length:
   ok(await p.$eval('#ov', (e) => e.textContent === '–') && /connect the sources/.test(await p.textContent('#ov-how')), 'nothing connected: no score, what to do');
   ok(/message trace/.test(await p.textContent('#p-flow')) && /Microsoft 365 is not connected/.test(await p.textContent('#p-seats')), 'every panel says what to connect');
   ok(!(await p.$eval('#kp', (e) => /\b0 high risk|NaN|undefined/.test(e.textContent))), 'no invented figure');
+  const NR = await p.evaluate(() => ({ mail: !!document.querySelector('#eak-mail figure[data-state="not-read"]'), areas: !!document.querySelector('#eak-areas figure[data-state="not-read"]'), score: !!document.querySelector('#eak-score figure[data-state="not-read"]'),
+    cal: !!document.querySelector('#eak-cal figure[data-state="not-read"]'), ins: (document.getElementById('ea-ins').innerText || '').replace(/\s+/g, ' ') }));
+  ok(NR.mail && NR.areas && NR.score && NR.cal, 'nothing connected: every kit visual says "not read" with what to connect: ' + JSON.stringify(NR));
+  ok(/Needs more data/i.test(NR.ins) && /needs 9 more days of history \(0 of 9\)/.test(NR.ins) && !/unusually|is rising|is falling/.test(NR.ins), 'no history: the strip says it needs more data and judges nothing: ' + NR.ins.slice(0, 200));
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

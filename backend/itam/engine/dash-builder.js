@@ -19,10 +19,19 @@ const { isHuman } = require('./approve-scopes');
  *   bar|table|donut   the q rows grouped by group_by, top limit
  *   list       the first limit rows (a table of records)
  *   split      the q rows grouped by group_by, shown as a strip of counts under a big total
+ *   the shared visual kit (ui/vendor/zyb-viz.js, docs/VIZ-KIT.md) - same data, drawn by the kit on the page:
+ *   tile       KPI tile with the change since the last day and a sparkline of the widget's own history (kpi)
+ *   dial       the gauge as the kit's dial (needs good_q, like gauge)      bullet   the share against its target (needs good_q)
+ *   ranked | columns | ring | treemap   the q rows grouped by group_by: ranked bars, columns, donut, treemap
+ *   trend      the headline's daily history as a time series with its usual range, unusual days and a forecast (14+ days)
+ *   calendar   the headline's daily history as a calendar heatmap
+ * Saved widgets keep their type: the classic types still draw as before, and catalog.upgrade names the kit type each one can
+ * move to (kpi -> tile, gauge -> dial, bar -> ranked, donut -> ring); the page offers the move, a person saves it (audited PUT).
  * Query builder: GET /dash/values gives the fields and their real values for a dataset, so the page builds q from picks.
  * MACHINE LEARNING (no AI model): each widget's headline value is recorded once a day; trend = least-squares slope per week over
  * the history (withheld below 3 days), 30-day forecast, "unusual today" when today's value is 3+ standard deviations from its own
- * history (withheld below 7 days). Every result says how many days it rests on.
+ * history (withheld below 7 days). Every result says how many days it rests on; ml.history is that daily record (day, value - a
+ * count or a share, never a record), which the page's kit widgets and its insights strip read.
  * AI (engine/ai-backend.js - the local model or Claude, per AI Engine): describe a widget in words and the model PROPOSES one
  * through a single tool whose input is validated against the catalog; the proposal is returned for a person to add. The model never
  * saves a widget, sees no records (only the catalog of datasets and fields), and its text is untrusted. ai-guard budget, redaction.
@@ -38,8 +47,10 @@ const { isHuman } = require('./approve-scopes');
  */
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
 const DAY = 86400000;
-const VIZ = ['kpi', 'gauge', 'bar', 'table', 'donut', 'list', 'split'];
-const GROUPED = { bar: 1, table: 1, donut: 1, split: 1 };
+const CLASSIC = ['kpi', 'gauge', 'bar', 'table', 'donut', 'list', 'split'], KIT = ['tile', 'dial', 'bullet', 'ranked', 'columns', 'ring', 'treemap', 'trend', 'calendar'];
+const VIZ = CLASSIC.concat(KIT);
+const GROUPED = { bar: 1, table: 1, donut: 1, split: 1, ranked: 1, columns: 1, ring: 1, treemap: 1 }, NEEDS_GOOD = { gauge: 1, dial: 1, bullet: 1 }, SHARE = { gauge: 1, dial: 1, bullet: 1 };
+const UPGRADE = { kpi: 'tile', gauge: 'dial', bar: 'ranked', donut: 'ring' };
 const low = (v) => String(v == null ? '' : v).toLowerCase().trim();
 const s = (v, n) => String(v == null ? '' : v).slice(0, n);
 const SEV = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
@@ -104,7 +115,7 @@ function validateWidget(w0, i) {
   } catch (e) { throw httpErr(400, at + ': ' + e.message); }
   if (GROUPED[w.viz] && (!w.group_by || !F[w.dataset][w.group_by])) throw httpErr(400, at + '.group_by is required for ' + w.viz + ' - one of: ' + Object.keys(F[w.dataset]).join(', '));
   if (w.group_by && !F[w.dataset][w.group_by]) throw httpErr(400, at + '.group_by: unknown field "' + s(w.group_by, 30) + '" for ' + w.dataset);
-  if (w.viz === 'gauge' && !w.good_q) throw httpErr(400, at + '.good_q is required for a gauge: which of the rows count as good');
+  if (NEEDS_GOOD[w.viz] && !w.good_q) throw httpErr(400, at + '.good_q is required for a ' + (w.viz === 'bullet' ? 'bullet' : 'gauge') + ': which of the rows count as good');
   parseQ(w.q, w.dataset); if (w.good_q) parseQ(w.good_q, w.dataset);
   if (!w.id) w.id = 'w-' + Math.random().toString(36).slice(2, 10);
   return w;
@@ -167,7 +178,7 @@ function createDashBuilder(app, opts = {}) {
     if (w.target != null && out.pct != null) out.on_target = out.pct >= w.target;
     if (GROUPED[w.viz]) Object.assign(out, groupCount(base, w.dataset, w.group_by, w.limit));
     if (w.viz === 'list') out.rows = base.slice(0, w.limit).map((r) => Object.fromEntries([[LABEL_FIELD[w.dataset], r[LABEL_FIELD[w.dataset]]]].concat(Object.keys(F[w.dataset]).slice(0, 4).map((f) => { const v = F[w.dataset][f].get(r); return [f, Array.isArray(v) ? v.slice(0, 3).join(', ') : v]; }))));
-    out.headline = w.viz === 'gauge' || (w.viz === 'kpi' && out.pct != null) ? out.pct : out.total;
+    out.headline = SHARE[w.viz] || ((w.viz === 'kpi' || w.viz === 'tile' || w.viz === 'trend' || w.viz === 'calendar') && out.pct != null) ? out.pct : out.total;
     return out;
   }
   // ---- machine learning on each widget's own daily history ----
@@ -175,7 +186,7 @@ function createDashBuilder(app, opts = {}) {
     const day = new Date(now()).toISOString().slice(0, 10), id = boardId + '|' + w.id + '|' + day;
     if (value != null && !hist().get(id)) hist().put({ id, board: boardId, widget: w.id, day, value });
     const pts = hist().all((h) => h.board === boardId && h.widget === w.id).sort((a, b) => a.day.localeCompare(b.day)).slice(-120);
-    const n = pts.length, res = { days: n };
+    const n = pts.length, res = { days: n, history: pts.map((p) => ({ day: p.day, value: p.value })) };
     if (n >= 2) { const prev = pts[n - 2].value; res.change = value != null && prev != null ? Math.round((value - prev) * 10) / 10 : null; res.direction = res.change > 0 ? 'up' : res.change < 0 ? 'down' : 'flat'; }
     if (n < 3) { res.note = 'trend withheld - ' + n + ' day(s) recorded, 3 needed'; return res; }
     const xs = pts.map((p) => (Date.parse(p.day) - Date.parse(pts[0].day)) / DAY), ys = pts.map((p) => Number(p.value) || 0), mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
@@ -188,7 +199,7 @@ function createDashBuilder(app, opts = {}) {
 
   // ---- routes' logic ----
   function catalog() {
-    return { datasets: Object.entries(DATASETS).map(([id, label]) => ({ id, label, fields: Object.entries(F[id]).map(([f, d]) => ({ id: f, numeric: !!d.num })) })), viz: VIZ, starter: STARTER,
+    return { datasets: Object.entries(DATASETS).map(([id, label]) => ({ id, label, fields: Object.entries(F[id]).map(([f, d]) => ({ id: f, numeric: !!d.num })) })), viz: VIZ, viz_kit: KIT, upgrade: UPGRADE, starter: STARTER,
       grammar: 'field:a,b (any of) · field~text (contains) · -field:x (not) · field>n · a bare word searches the name' };
   }
   function list(who) { return { boards: boards().all((b) => canSee(b, who)).sort((a, b) => String(a.name).localeCompare(String(b.name))).map((b) => ({ id: b.id, name: b.name, owner: b.owner, shared: b.shared, widgets: (b.widgets || []).length, can_edit: canEdit(b, who) })) }; }
@@ -251,7 +262,7 @@ function createDashBuilder(app, opts = {}) {
     const flags = G.injectionSignals(b.request), req = G.redactSecrets(b.request);
     const sys = ('You design one dashboard widget for ' + ZYB_ORG.short + '\'s IT and security platform. Datasets and their fields (nothing else exists):\n') +
       Object.entries(F).map(([d, f]) => '- ' + d + ' (' + DATASETS[d] + '): ' + Object.keys(f).join(', ')).join('\n') +
-      '\nVisualisations: ' + VIZ.join(', ') + ' (bar, table, donut and split need group_by; gauge needs good_q). Filters use: ' + catalog().grammar +
+      '\nVisualisations: ' + VIZ.join(', ') + ' (bar, table, donut, split, ranked, columns, ring and treemap need group_by; gauge, dial and bullet need good_q; tile, trend and calendar show the daily history). Filters use: ' + catalog().grammar +
       '. Asset control fields take present, weak, missing, gap, not_checked, exempt, na. Call propose_widget exactly once; explain in "why" in one sentence. You cannot save anything: a person decides.\n\n' + G.UNTRUSTED_RULE;
     bud.admit(who.user, 'dash.propose', req.length + sys.length);
     const C = loadSdk(), client = new C({ apiKey: getKey(), timeout: (cfgA.timeout_s || 120) * 1000, maxRetries: 1 });
