@@ -94,6 +94,8 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {}, child() { return q
     const dz = await p.textContent('#zd');
     ok(/threat intel/.test(dz) && /203\.0\.113\.66 on abuse-ch-synthetic/.test(dz) && /UEBA not available/.test(dz), 'each factor and missing input explained');
     ok(!(await p.$('#zd img')), 'hostile summary stays text in the drawer');
+    // "Send to the swarm" (AI Security Swarm): a fixed link to the swarm page with this alert filled in, for analysts and above
+    ok(await p.$eval('#zd #toswarm', (a) => a.getAttribute('href')).catch(() => '') === 'ai-security-swarm.html?alert=' + encodeURIComponent(hot.id), 'Send to the swarm, with this alert');
     script = [turn([{ type: 'tool_use', id: 't1', name: 'get_alert', input: { id: hot.id } }]),
       turn([{ type: 'tool_use', id: 't2', name: 'submit_triage', input: { verdict: 'true_positive', confidence: 'medium', severity: 4, summary: 'Sign-in for carol from an IP on an abuse list.', evidence: [{ ref: hot.id, fact: 'risky sign-in' }, { ref: 'ALR-9999999', fact: 'invented' }], next_steps: ['Call carol to confirm'], mitre: ['T1078'], playbook: 'PB-ACCOUNT-COMPROMISE' } }])];
     await p.click('[data-tri="' + hot.id + '"]');

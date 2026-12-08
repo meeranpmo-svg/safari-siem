@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI SOC Analyst</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI SOC Analyst</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-swarm.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <style>
 :root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-acc:#5b8def}
 [hidden]{display:none!important}*{box-sizing:border-box}
@@ -27,7 +27,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
 @media(max-width:640px){main{padding:12px 12px 40px}.top h1{font-size:20px}.msg{max-width:100%}}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Security Operations · AI</div><h1>AI SOC Analyst</h1><div class="sm mute">A conversational analyst grounded in the live SOC: it reads alerts, cases, hunts, behaviour and threat intelligence, cites the records, proposes next steps a person accepts, and drafts runbooks, change requests, incident reports and manager briefs for review. It cannot contain, block or close anything by itself.</div></div><div class="sp"></div>
- <span id="st"></span><a class="btn" href="soc-alerts.html"><i class="ti ti-bell"></i>Alert queue</a></div>
+ <span id="st"></span><a class="btn ai" id="toswarm" hidden href="ai-security-swarm.html"><i class="ti ti-affiliate"></i>Send to the swarm</a><a class="btn" href="soc-alerts.html"><i class="ti ti-bell"></i>Alert queue</a></div>
 <div id="err" class="card" hidden style="margin-bottom:14px"></div>
 <section class="card" id="auto" style="margin-bottom:14px"><h2><i class="ti ti-robot"></i>Works on its own <span class="c">automatic triage of new alerts - drafts a person accepts or rejects in the alert queue; it never closes, assigns or contains</span></h2><div id="autob"><div class="sm mute">Loading…</div></div></section>
 <section class="card" id="ucc" hidden style="margin-bottom:14px"><h2><i class="ti ti-target"></i>Detection coverage <span class="c">the Use Case Library - which detections have their data, what to connect or tune next; ask the AI about it</span></h2><div id="ucb"></div></section>
@@ -99,8 +99,11 @@ main{max-width:1680px;margin:0 auto;padding:18px 16px 60px}
     if(el.id==='dcopy'&&LAST){try{navigator.clipboard.writeText(LAST.answer||'');toast('Copied');}catch(e){toast('Copy is not allowed here - select the text');}return;}
     if(el.id==='ddl'&&LAST){var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([LAST.answer||''],{type:'text/plain'}));a.download=LAST.kind+'-'+new Date().toISOString().slice(0,10)+'.txt';document.body.appendChild(a);a.click();a.remove();return;}});
   document.addEventListener('change',function(ev){if(ev.target.id==='ck'){$('cid').hidden=ev.target.value==='none';if(!$('cid').hidden)$('cid').focus();}});
+  // "Send to the swarm" (AI Security Swarm, brand-gated): shown while the context is an alert or a case; the link is built here from the checked id
+  function swarmBtn(){var b=$('toswarm'),k=$('ck').value,h=window.zybSwarm&&(k==='alert'||k==='case')?window.zybSwarm.href(k,$('cid').value.trim()):'';b.hidden=!h;if(h)b.setAttribute('href',h);}
+  document.addEventListener('change',function(ev){if(ev.target.id==='ck'||ev.target.id==='cid')swarmBtn();});document.addEventListener('input',function(ev){if(ev.target.id==='cid')swarmBtn();});
   document.addEventListener('keydown',function(ev){if(ev.target.id==='q'&&ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();$('ask').click();}});
-  (function(){var u=new URLSearchParams(location.search),k=u.get('kind'),id=u.get('id');if(k&&id&&['alert','case','entity','indicator'].indexOf(k)>=0){$('ck').value=k;$('cid').hidden=false;$('cid').value=id;}})();
+  (function(){var u=new URLSearchParams(location.search),k=u.get('kind'),id=u.get('id');if(k&&id&&['alert','case','entity','indicator'].indexOf(k)>=0){$('ck').value=k;$('cid').hidden=false;$('cid').value=id;}swarmBtn();})();
   var w=new XMLHttpRequest();w.open('GET','/dashboards/whoami.json');w.zybQuiet=true;w.onload=function(){try{ROLE=JSON.parse(w.responseText).role||'viewer';}catch(e){ROLE='viewer';/* unknown identity: least privilege */}start();};w.onerror=function(){start();};w.send();
   // automatic triage (GET / PUT /soc/analyst/settings): off by default; an administrator switches it on and sets how much it may do
   var SEVL={2:'medium and above',3:'high and above',4:'critical only'},AUTO=null;

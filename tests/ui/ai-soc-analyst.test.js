@@ -103,6 +103,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
       const o = ORDER.join(','); ok(o.indexOf(',status') > 0 && o.indexOf('usecases') > o.indexOf(',status'), 'side cards start after the status has drawn: ' + o); }
     await p.goto(url + '?kind=alert&id=' + a1.id); ok(await wait(p, () => !document.getElementById('main').hidden && /AI on/.test(document.getElementById('st').textContent)), 'opens with the AI on');
     ok(await p.$eval('#ck', (s) => s.value) === 'alert' && await p.$eval('#cid', (i) => i.value) !== '', 'the alert from the link is the context');
+    ok(await p.$eval('#toswarm', (a) => !a.hidden && a.getAttribute('href')) === 'ai-security-swarm.html?alert=' + encodeURIComponent(a1.id), 'Send to the swarm: the alert in context, a link built by the page');
     ok((await p.$$('#quick button')).length === 7, 'seven quick questions');
     script = [turn([use('c1', 'get_alert', { id: a1.id })]), turn([use('c2', 'propose_open_case', { title: 'Account compromise dave (synthetic)', alert_ids: [a1.id], reason: 'brute force then success' })]),
       say('Work ' + a1.id + ' first: a brute force then success for dave. ' + XSS + ' I proposed opening a case.')];
@@ -234,7 +235,9 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     script = [turn([use('mb3', 'm365_backup_status', {})]), say('The NAS fills in about 200 days.')]; await p.click('[data-mbq="st"]');
     ok(await wait(p, () => /fills in about 200 days/.test(document.getElementById('chat').textContent)), 'When will storage run out? answered');
     M365OFF = true; await p.goto(url); await wait(p, () => !document.getElementById('main').hidden); await p.waitForTimeout(800);
-    ok(await p.$eval('#mbc', (x) => x.hidden) && !(await p.$('[data-mbq]')), 'module off (brand): no card'); M365OFF = false;
+    ok(await p.$eval('#mbc', (x) => x.hidden) && !(await p.$('[data-mbq]')), 'module off (brand): no card');
+    await p.goto(url + '?kind=alert&id=' + a1.id); await wait(p, () => !document.getElementById('main').hidden);
+    ok(await p.$eval('#toswarm', (a) => a.hidden), 'the AI Security Swarm off (brand): no Send to the swarm'); M365OFF = false;
     // Dynamics 365 performance not connected: what to connect, no questions
     DPX.cleanup(); DPX = dynPerf({ configured: false }); await p.goto(url);
     ok(await wait(p, () => !document.getElementById('dpc').hidden && /Not connected yet/.test(document.getElementById('dpb').textContent)) && !(await p.$('[data-dpq]')), 'Dynamics performance not connected: what to connect');

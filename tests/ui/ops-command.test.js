@@ -97,6 +97,9 @@ const sigView = (o) => Object.assign({ set_up: true, at: NOW, templates: { total
 // Microsoft 365 backup summary (GET /api/itam/m365-backup/summary, the engine's shape) - SYNTHETIC counts (m365bk-stub.js); null = 404;
 // M365OFF = the page loads a scratch brand copy for an organisation without the module (no card, no request)
 const { m365View, offOrgJs } = require('./m365bk-stub'); let MBV = null, M365OFF = false; const mbQ = [];
+// AI Security Swarm summary (GET /api/soc/soc/swarm/summary, the engine's shape) - SYNTHETIC counts; null = 404 (not part of this installation)
+let SWV = null; const swQ = [];
+const swView = (o) => Object.assign({ on: true, status: { enabled: true }, today: { runs: 3, tokens: 9000, auto_runs: 1, auto_cap: 10, hunts: 0 }, running: 0, drafts_waiting: 0, approvals_waiting: 0, auto: false, hunt: false, page: 'ai-security-swarm.html' }, o || {});
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -113,6 +116,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/itam/email-signatures/summary') return SIGV ? json(200, SIGV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
+    if (u === '/api/soc/soc/swarm/summary') { swQ.push(u); return SWV ? json(200, SWV) : json(404, { error: 'The AI Security Swarm is not part of this installation' }); }
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? json(200, MBV) : json(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(offOrgJs()); }
     if (API[u]) return json(200, API[u]);
@@ -382,6 +386,20 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     cost: { orphan_disks: 0, orphan_ips: 0, stopped_billed: 0, rightsize: 0 }, vms: { total: 4, running: 4, stopped: 0, deallocated: 0, other: 0 }, subscriptions: { total: 1, reader_missing: 0, reader_ok: 1, by_subscription: [] }, defender: { vms_unhealthy: 0, findings: 0, high: 0 } }); await back();
   ok(await p.$eval('#kp .t[data-go="azure-cloud.html"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'all clear: a green tile');
   AZV = null;
+  // AI Security Swarm: no tile while it answers 404; the tile (runs today) green / amber (drafts waiting for a person) / red (proposals
+  // waiting for a different approver), the attention items opening the swarm page; module off (brand): no tile, no request
+  ok(!/AI Swarm/.test(await p.$eval('#kp', (e) => e.innerText)), 'no swarm tile while the module answers 404');
+  SWV = swView(); await back();
+  ok(/AI Swarm 3 runs today · 0 draft\(s\), 0 proposal\(s\) waiting/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')) && await p.$eval('#kp .t[data-go="ai-security-swarm.html"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'the swarm tile: runs today, green');
+  SWV = swView({ drafts_waiting: 2 }); await back();
+  ok(await p.$eval('#kp .t[data-go="ai-security-swarm.html"]', (t) => /warn/.test(t.className)).catch(() => false), 'drafts waiting for a person: amber');
+  SWV = swView({ drafts_waiting: 2, approvals_waiting: 1 }); await back();
+  ok(await p.$eval('#kp .t[data-go="ai-security-swarm.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'proposals waiting for approval: red');
+  { const sw = await p.$$eval('#att .act', (L) => L.filter((a) => /AI Swarm · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go')]));
+    ok(sw.length === 2 && /1 AI Swarm proposal\(s\) waiting for approval by a different person/.test(sw[0][0]) && /2 AI Swarm case draft\(s\) waiting for a person/.test(sw[1][0]) && sw.every((x) => x[1] === 'ai-security-swarm.html'), 'attention items, proposals first: ' + JSON.stringify(sw)); }
+  M365OFF = true; const sq0 = swQ.length; await back();
+  ok(!/AI Swarm/.test(await p.$eval('#kp', (e) => e.innerText)) && swQ.length === sq0, 'module off (brand): no swarm tile, no request');
+  M365OFF = false; SWV = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);
