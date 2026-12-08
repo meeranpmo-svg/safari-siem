@@ -197,6 +197,11 @@ function createPqc(app, opts = {}) {
       pct: anyRead ? { vulnerable: r.summary.pct.vulnerable, hybrid: r.summary.pct.hybrid, pq: r.summary.pct.pq, not_read: r.summary.pct['not-read'] } : null,
       high_priority_vulnerable: anyRead ? vul.filter((x) => (x.priority || 0) >= 70).length : null,
       long_lifetime_vulnerable: anyRead ? vul.filter((x) => x.lifetime === 'long' || x.lifetime === 'very_long').length : null,
+      // internet-facing assets on quantum-vulnerable crypto (exposure not known is not counted), and the products whose vendor PQC
+      // support nobody has recorded yet (from the vendor's release notes) - counts only, for the CISO Dashboard
+      internet_vulnerable: anyRead ? vul.filter((x) => x.internet === true).length : null,
+      vendor_support: (r.products || []).length ? (() => { const rec = new Set(VS().all().filter((v) => ['supported', 'planned', 'not-supported'].includes(v.status)).map((v) => v.product));
+        return { products: r.products.length, recorded: r.products.filter((x) => rec.has(x)).length, missing: r.products.filter((x) => !rec.has(x)).length }; })() : null,
       tls, roadmap: ph ? { phase: ph.phase, name: ph.name, progress: ph.progress, of: r.roadmap.length } : null,
       sources_not_read: r.sources.filter((s) => s.applicable !== false && !s.read).length,
       network: netCounts(r.rows),

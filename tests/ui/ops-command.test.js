@@ -50,6 +50,14 @@ const API = {
     risky: { allowed: 30, blocked: 22, gaps: [{ category: 'Proxy Avoidance', site: 'free-proxy.example <img src=x onerror=alert(14)>', allowed: 30, blocked: 10 }] }, unusual: [{ who: 'nora.syn' }] },
   '/api/itam/duty/items': { items: [{ engineer_name: 'AI Hyper-V Administrator', severity: 'medium' }] },
 };
+// the Operations Wall's hourly history (GET /api/itam/ops-wall/history, the engine's shape) - SYNTHETIC; null = not installed (404)
+let OWH = null; const owQ = [];
+const owHist = (o) => { o = o || {}; const H = 3600000, t1 = Math.floor(Date.now() / H) * H, B = []; for (let i = 167; i >= 0; i--) B.push(t1 - i * H);
+  const hr = (t) => new Date(t).getHours(), S = {
+    fw_down: B.map((t, i) => (o.empty ? null : i === 167 && o.spike ? 8 : 0)), nac_risky: B.map((t, i) => (o.empty ? null : 4 + Math.floor(i / 12))),
+    ai_open: B.map((t, i) => (o.empty ? null : 6 + (hr(t) >= 8 && hr(t) <= 17 ? 4 : 0) + (i % 3))), posture: B.map(() => (o.empty ? null : 74)) };
+  return { at: new Date().toISOString(), days: 7, step: 'hour', buckets: B.map((t) => new Date(t).toISOString()), samples: B.map(() => (o.empty ? 0 : 6)), series: S,
+    labels: { fw_down: 'FortiGates down', nac_risky: 'Endpoints at risk', ai_open: 'AI engineers open work', posture: 'Security posture' }, bad_when: { fw_down: 'up', nac_risky: 'up', ai_open: 'up', posture: 'down' }, total_samples: o.empty ? 0 : 1008 }; };
 // Dynamics 365 performance through the real engine (synthetic telemetry): a form slow for everyone, one person slower
 const { dynPerf } = require('./dynperf-stub'); let DPX = dynPerf();
 // H3C Wireless through the real engine over the simulated WX controller (synthetic); null = not installed (404) until set below
@@ -126,6 +134,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/fortigate-admin/sdwan/summary') { sdQ.push(u); return SDV === 'fail' ? json(500, { error: 'internal error' }) : SDV ? json(200, SDV) : json(404, { error: 'not found' }); }
+    if (u === '/api/itam/ops-wall/history') { owQ.push(req.url); return OWH === 'fail' ? json(500, { error: 'internal error' }) : OWH ? json(200, OWH) : json(404, { error: 'not found' }); }
     if (u === '/api/itam/certs/pqc/summary') { pqQ.push(u); return PQV === 'fail' ? json(500, { error: 'internal error' }) : PQV ? json(200, PQV) : json(404, { error: 'not found' }); }
     if (u === '/api/soc/soc/swarm/summary') { swQ.push(u); return SWV ? json(200, SWV) : json(404, { error: 'The AI Security Swarm is not part of this installation' }); }
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? json(200, MBV) : json(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
@@ -514,6 +523,31 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   ok(!(await p.$('#p-pqc')) && !/Crypto assets read/.test(await pqText()), 'the summary failing: no post-quantum tile or panel');
   ok(await p.$('#p-fw canvas') && await p.$('#p-nac'), 'the summary failing: the rest of the page still draws');
   PQV = null;
+  // Estate at a glance + the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js): health score fused from each module's state
+  // (named points), the module matrix, small multiples and the hour-of-week heatmap from the Operations Wall's hourly history;
+  // insights from that history (unusual hour, trend, what changed since yesterday); no history: "needs more data", nothing invented
+  const gl = async () => p.evaluate(() => ({ gauge: (document.querySelector('#oc-score figure') || {}).getAttribute ? document.querySelector('#oc-score figure').getAttribute('data-state') : null,
+    why: document.getElementById('oc-score-why').textContent, mx: [...document.querySelectorAll('#oc-mx tbody tr')].map((r) => r.querySelector('th').textContent + '=' + [...r.querySelectorAll('td')].map((d) => d.getAttribute('data-state')).join('/')),
+    ins: (document.getElementById('oc-ins').innerText || '').replace(/\s+/g, ' '), insN: document.querySelectorAll('#oc-ins li').length, need: document.querySelectorAll('#oc-ins li.zin-need').length,
+    sm: document.querySelectorAll('#oc-sm .zv-sm > *').length, smState: (document.querySelector('#oc-sm figure') || {}).getAttribute ? document.querySelector('#oc-sm figure').getAttribute('data-state') : null,
+    heat: document.querySelectorAll('#oc-heat rect').length, svgA11y: [...document.querySelectorAll('#oc-trend svg[role]')].every((x) => x.querySelector('title') && x.querySelector('desc')) }));
+  await back(); let G = await gl();
+  ok(G.gauge === 'read' && /Out of 100, from \d+ module\(s\) read/.test(G.why) && /Points lost: /.test(G.why), 'glance: an estate health score with the points lost per module: ' + G.why);
+  ok(G.mx.some((x) => /^FortiGate fleet=ok\/bad\/bad$/.test(x)) && G.mx.some((x) => /^Call Manager=bad\/na\/na$/.test(x)), 'glance: the module matrix - read / health / findings, a failing read is red: ' + G.mx.slice(0, 6).join(' | '));
+  ok(/Estate health \d+ \/ 100/.test(G.ins) && /computed from your data/.test(G.ins), 'insights: the fused health score, labelled computed from your data');
+  ok(G.need >= 1 && /history is not available on this server/.test(G.ins) && G.smState === 'not-read' && G.heat === 0, 'no history (404): "needs more data", empty trend states, nothing invented');
+  OWH = owHist({ empty: true }); await back(); G = await gl();
+  ok(/no sample in the last 7 days yet/.test(G.ins) && G.smState === 'not-read', 'history with no sample: says what it needs');
+  OWH = owHist({ spike: true }); await back(); G = await gl();
+  ok(owQ.some((q) => /days=7&step=hour/.test(q)), 'the hourly history is asked: ' + owQ.slice(-1));
+  ok(G.sm === 4 && G.heat >= 160 && G.svgA11y, 'small multiples per measure and the hour-of-week heatmap, each with a title and description');
+  ok(/FortiGates down is 8 - unusually high/.test(G.ins) && /Endpoints at risk is rising/.test(G.ins), 'insights from the history: the unusual hour and the rising trend: ' + G.ins.slice(0, 400));
+  ok(/Window: 7 days, hourly/.test(G.ins) && /Method: robust z-score/.test(G.ins) && G.insN >= 3 && G.insN <= 5, 'each insight names its window and method; 3-5 shown');
+  OWH = owHist(); await back(); G = await gl();
+  ok(!/FortiGates down is 8/.test(G.ins) && G.need === 0, 'without the spike: no unusual hour, nothing needs more data');
+  OWH = 'fail'; await back(); G = await gl();
+  ok(/history is not available/.test(G.ins) && await p.$('#p-fw canvas'), 'the history failing: needs-more note, the panels still draw');
+  OWH = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

@@ -137,3 +137,24 @@ test('estate panels: SIEM modules through the link, IT modules here, AI work fro
   const a = v.anomalies.find((x) => x.metric === 'fw_down'); assert.ok(a, 'FortiGates down is unusual: ' + JSON.stringify(v.anomalies));
   assert.equal(a.panel, 'firewalls'); assert.match(a.why, /usually 0 at this time of day/);
 });
+
+// GET /ops-wall/history: the stored samples as one series per metric (mean per Riyadh day or hour), counts only; a bucket with no
+// sample is null (never 0); viewer reads, nobody unauthenticated; days / step / metric validated with the field named
+test('history: daily and hourly series from the samples, roles and validation', async (t) => {
+  const W = world(); const { e, clock } = await setup(t, W);
+  // 3 days with samples (2, 4, then 6 high alerts), one day with none in between
+  for (const [d, v] of [[4, 2], [3, 4], [1, 6]]) for (const off of [0, 30]) { clock.set(T0 - d * D + off * MIN); W.soc.soc.open_by_severity[3] = v; assert.equal((await e.req('POST', '/ops-wall/sample', OP)).status, 200); }
+  clock.set(T0);
+  const r = await e.req('GET', '/ops-wall/history?days=5', VW); assert.equal(r.status, 200);
+  const h = r.json; assert.equal(h.step, 'day'); assert.equal(h.buckets.length, 5); assert.equal(h.buckets[0], '2026-10-27T21:00:00.000Z', 'Riyadh midnight');
+  assert.deepEqual(h.series.soc_high, [2, 4, null, 6, null], 'mean per day; no sample is null, never 0');
+  assert.deepEqual(h.samples, [2, 2, 0, 2, 0]); assert.equal(h.total_samples, 6); assert.equal(h.labels.soc_high, 'Open high alerts'); assert.equal(h.bad_when.posture, 'down');
+  assert.ok(!JSON.stringify(h).includes('omar.syn'), 'no person in the history');
+  const one = (await e.req('GET', '/ops-wall/history?days=2&step=hour&metric=soc_high', VW)).json;
+  assert.deepEqual(Object.keys(one.series), ['soc_high']); assert.equal(one.step, 'hour'); assert.ok(one.buckets.length >= 24 && one.buckets.length <= 48);
+  assert.equal(one.series.soc_high.filter((x) => x != null).length, 1, 'the one hour with samples yesterday');
+  for (const [q, field] of [['days=9', /days must be at most 8/], ['days=x', /days must be a whole number/], ['step=week', /step must be one of/], ['metric=nope', /metric must be one of/]]) {
+    const b = await e.req('GET', '/ops-wall/history?' + q, VW); assert.equal(b.status, 400); assert.match(b.json.error, field);
+  }
+  assert.equal((await e.req('GET', '/ops-wall/history', { user: '', role: '' })).status === 200, false, 'refused without an identity');
+});

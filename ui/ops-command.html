@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-netonboard.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-swarm.js"></script><script src="vendor/zyb-sdwan.js"></script><script src="vendor/zyb-pqc.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-netonboard.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-swarm.js"></script><script src="vendor/zyb-sdwan.js"></script><script src="vendor/zyb-pqc.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -19,10 +19,17 @@
 /* everything opens its module: a tile, a panel (anywhere but its chart), a bar / segment, a finding */
 .oc-p[data-go]{cursor:pointer;transition:transform .12s,box-shadow .12s}.oc-p[data-go]:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(0,0,0,.35)}
 .oc-p[data-go]:focus-visible,.act[data-go]:focus-visible{outline:2px solid var(--org-accent,#26A69A);outline-offset:2px}
+/* estate at a glance (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) */
+#oc-trend .oc-tg{display:grid;grid-template-columns:200px minmax(0,1fr);gap:16px;align-items:start}#oc-trend .oc-tg2{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;margin-top:12px}
+#oc-trend h3{font-size:12.5px;margin:0 0 6px;color:#8b93a4;font-weight:600}@media (max-width:900px){#oc-trend .oc-tg,#oc-trend .oc-tg2{grid-template-columns:1fr}}
 #kp .t[data-go]{cursor:pointer}.act[data-go]{cursor:pointer}.act[data-go]:hover{background:rgba(255,255,255,.06)}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Command Center · the whole estate</div><h1>Operations Command</h1></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" class="btn" id="rf">Refresh</button></div>
 <div class="k" id="kp"><div class="empty">Loading…</div></div>
+<div id="oc-ins"></div>
+<section class="card" id="oc-trend" style="margin:0 0 12px"><h2>Estate at a glance <span class="sm mut">a health score from every module · each module's state · 7 days of the Operations Wall's samples</span></h2>
+<div class="oc-tg"><div><div id="oc-score"></div><div class="sm mut" id="oc-score-why"></div></div><div><h3>Modules: read, health, open findings</h3><div id="oc-mx"></div></div></div>
+<div class="oc-tg2"><div><h3>7-day trend per measure <span class="mut">(hourly, same scale per measure)</span></h3><div id="oc-sm"></div></div><div><h3 id="oc-heat-t">By hour of the week</h3><div id="oc-heat"></div></div></div></section>
 <div class="oc-grid" id="grid"></div>
 <section class="card" id="aisa" style="margin-top:12px"><h2>🤖 AI Security Administrator <span class="sm mut" id="aistat">checking…</span></h2><div class="sm mut">One assistant across the network security estate - the FortiGates, the firewall audit, Network Access Control and NDR. It answers and proposes; every proposal is approved by a different person - never the AI, never the person who asked.</div><div class="aig"><div><h3 class="sm" style="margin:10px 0 4px">What the security engineers are working on</h3><div id="aiw"><div class="sm mut">Loading…</div></div></div><div><div id="aiask" hidden><h3 class="sm" style="margin:10px 0 4px">Ask it</h3><div class="chips"><button type="button" class="btn" data-aiq="What needs attention first across the firewalls, network access and NDR, and why?">Attention first</button><button type="button" class="btn" data-aiq="Which FortiGates are down, out of sync or behind on firmware?">Firewalls</button><button type="button" class="btn" data-aiq="Which firewall rules are risky and why is the audit score low?">Rules &amp; audit</button><button type="button" class="btn" data-aiq="Which endpoints are the riskiest on the network, and should any be quarantined?">Risky endpoints</button><button type="button" class="btn" data-aiq="Is any NDR detection likely an attack, and what is the response?">NDR detections</button></div><textarea id="aiq" maxlength="2000" aria-label="Question for the AI Security Administrator" placeholder="Is the beaconing host also a risky endpoint? Which site has the weakest firewall?"></textarea><p><button type="button" class="btn" id="aib">Ask</button></p><div id="aians" aria-live="polite"></div></div><div id="aiview" class="sm mut" hidden>Asking the AI Security Administrator needs the operator role.</div></div></div></section>
 <div class="card" style="margin-top:12px"><h2>What needs attention now</h2><div class="sm mut">The learned findings of every module, most serious first. Each one is also a work item for the AI engineer that owns it.</div><div id="att"></div></div>
@@ -92,6 +99,9 @@
     // Post-quantum readiness and TLS (vendor/zyb-pqc.js, counts only - no host, subject or owner): crypto assets read / not read, % vulnerable /
     // hybrid / PQ, high-priority vulnerable, TLS F / C and TLS 1.0 / 1.1, the roadmap phase; a quiet request - failing it hides only its card
     { id: 'pqc', name: 'Post-quantum', page: PGF('pqc-readiness.html'), get: function () { return window.zybPqc ? window.zybPqc.load().then(function (v) { if (v == null) throw Object.assign(new Error('not available'), { status: -1 }); return v; }) : Promise.reject(Object.assign(new Error('off'), { status: -1 })); } },
+    // the Operations Wall's samples as hourly series (GET /api/itam/ops-wall/history, counts only): the trend, heatmap and AI insights of
+    // "Estate at a glance"; read every 5 minutes; failing it leaves "needs more data", nothing else changes
+    { id: 'owh', name: 'Estate history', page: 'ops-wall.html', heavy: true, get: function () { return itam('/ops-wall/history?days=7&step=hour'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   // performance (from the field: slow pages, "the server took too long"): the heavy aggregates (servers in the SIEM, browsing,
@@ -132,6 +142,57 @@
   function goFrom(e) { var a = e.target.closest && e.target.closest('[data-go]'); if (!a || e.target.tagName === 'CANVAS' || (e.target.closest('a') && e.target.closest('a') !== a)) return; e.preventDefault(); go(a.getAttribute('data-go')); }
   document.addEventListener('click', goFrom);
   document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-go]')) goFrom(e); });
+  // ---- Estate at a glance (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js): computed in this page from the data
+  // above and the Operations Wall's hourly samples - no model call. Health score = 100 minus a weighted fusion of each module's state
+  // (fine 0, watch 0.5, act 1; a module not read is left out and named); per-module matrix: read / health / open findings; small
+  // multiples and an hour-of-week heatmap of the samples; insights: unusual hours, trends, shifts, forecasts, what changed since yesterday
+  var GL = [['fw', 'fwc'], ['nac', 'rc'], ['ndr', 'nc'], ['hv', 'vc'], ['uc', 'pc'], ['cc', 'ccc'], ['siem', 'sc'], ['edr', 'ec'], ['syn', 'dync'], ['ucl', 'uclc'], ['web', 'webc'], ['dperf', 'dperfc'],
+    ['wlan', 'wlanc'], ['dlp', 'dlpc'], ['netob', 'netobc'], ['esig', 'esigc'], ['azure', 'azc'], ['m365bk', 'm365bkc'], ['swarm', 'swarmc'], ['sdwan', 'sdwanc'], ['pqc', 'pqcc']];
+  var OWM = ['soc_critical', 'fw_down', 'links_down', 'nac_risky', 'ndr_high', 'hv_high', 'phones_unreg', 'ai_high', 'ai_open', 'soc_open', 'accc_score', 'posture'];
+  function glance(R, att, k) {
+    var V = window.zybViz, I = window.zybInsights; if (!V || !I) return;
+    var bySrc = {}; SRC.forEach(function (x) { bySrc[x.id] = x; });
+    var rows = [], factors = [];
+    GL.forEach(function (g) {
+      var s = bySrc[g[0]], r = R[g[0]]; if (!s || !on(s) || !r) return;
+      if (!r.ok && r.e && r.e.status === -1) return;   // not part of this installation: no row
+      var tone = k[g[1]] || '', read = r.ok ? { state: 'ok', text: 'read' } : r.e && r.e.status === 404 ? { state: 'na', text: 'not installed yet' } : { state: 'bad', text: why(r.e) };
+      var n = att.filter(function (a) { return a.page && s.page && a.page.split('#')[0] === s.page.split('#')[0]; }).length;
+      rows.push({ label: s.name, href: s.page.split('#')[0], cells: { read: read, health: tone ? { state: tone === 'bad' ? 'bad' : tone === 'warn' ? 'warn' : 'ok', text: tone === 'bad' ? 'needs action' : tone === 'warn' ? 'needs a look' : 'fine' } : { state: 'na', text: r.ok ? 'not set up yet' : 'not read' },
+        att: { state: n ? (att.some(function (a) { return a.page.split('#')[0] === s.page.split('#')[0] && SEVR[a.sev] >= 3; }) ? 'bad' : 'warn') : r.ok ? 'ok' : 'na', text: n ? n + ' on the attention list' : r.ok ? 'none' : 'not read' } } });
+      factors.push({ name: s.name, weight: 1, value: tone === 'bad' ? 1 : tone === 'warn' ? 0.5 : tone === 'ok' ? 0 : null, why: tone });
+    });
+    var F = I.fuse(factors), health = F.score == null ? null : 100 - F.score, lost = F.factors.filter(function (f) { return f.points > 0; });
+    V.gauge($('oc-score'), { value: health, label: 'Estate health', title: 'Estate health score', bands: [{ to: 50, tone: 'bad' }, { to: 80, tone: 'warn' }, { to: 100, tone: 'ok' }] });
+    $('oc-score-why').textContent = health == null ? 'No module read yet - connect them in the Integration Hub.' : 'Out of 100, from ' + F.factors.length + ' module(s) read' + (F.not_read.length ? ', ' + F.not_read.length + ' not set up' : '') + '. ' + (lost.length ? 'Points lost: ' + lost.slice(0, 4).map(function (f) { return f.name + ' ' + Math.round(f.points); }).join(', ') + '.' : 'Every module read is fine.');
+    if (rows.length) V.matrix($('oc-mx'), { title: 'Each module: read, health, open findings', rowHeader: 'Module', checks: [{ id: 'read', label: 'Read' }, { id: 'health', label: 'Health' }, { id: 'att', label: 'Findings' }], rows: rows });
+    else V.empty($('oc-mx'), 'No module is set up yet - connect them in the Integration Hub.', { notRead: true });
+    // the insights: the score first, then the samples
+    var L = [];
+    if (health != null) L.push({ id: 'health', kind: 'fusion', sev: health < 50 ? 'high' : health < 80 ? 'medium' : 'info', score: 100 - health, statement: 'Estate health ' + health + ' / 100' + (lost.length ? ' - most points lost on ' + lost.slice(0, 2).map(function (f) { return f.name; }).join(' and ') + '.' : ' - every module read is fine.'),
+      evidence: lost.slice(0, 3).map(function (f) { return [f.name, '-' + Math.round(f.points)]; }).concat([['modules read', String(F.factors.length)]]), method: F.method, window: 'now', page: '', computed: true });
+    var H = R.owh, hv = H && H.ok && H.v && H.v.series ? H.v : null, tot = hv ? hv.total_samples || 0 : 0;
+    if (!hv || !tot) {
+      L.push({ id: 'owh-need', kind: 'need', sev: 'info', needMore: true, statement: 'Trends: ' + (hv ? 'the Operations Wall has no sample in the last 7 days yet - it samples the estate every 10 minutes; trends need 9 hours of samples.' : 'the Operations Wall history is not available on this server (' + (H && !H.ok ? why(H.e) : 'not read') + ').'),
+        evidence: [['samples', String(tot)]], method: 'no method run - no history', window: '7 days', page: 'ops-wall.html', computed: true });
+      V.empty($('oc-sm'), hv ? 'No sample yet - the Operations Wall samples every 10 minutes; the first trend shows within the hour.' : 'The Operations Wall history is not on this server yet - run the platform update.', { notRead: true });
+      V.empty($('oc-heat'), 'The hour-of-week pattern needs the Operations Wall\'s samples.', { notRead: true });
+    } else {
+      var T = hv.buckets.map(function (b) { return Date.parse(b); }), ids = OWM.filter(function (id) { return (hv.series[id] || []).some(function (x) { return x != null; }); });
+      V.multiples($('oc-sm'), { items: ids.slice(0, 8).map(function (id) { return { name: hv.labels[id] || id, values: hv.series[id], href: 'ops-wall.html' }; }), shared: false });
+      var hid = ['soc_open', 'ai_open', 'nac_risky'].filter(function (id) { return ids.indexOf(id) >= 0; })[0];
+      if (hid) { $('oc-heat-t').textContent = 'By hour of the week: ' + (hv.labels[hid] || hid); V.heatmap($('oc-heat'), { title: (hv.labels[hid] || hid) + ' by hour of the week', points: T.map(function (t, i) { return { t: t, v: hv.series[hid][i] }; }), valueLabel: hv.labels[hid] }); }
+      else V.empty($('oc-heat'), 'No measure with samples yet for the hour-of-week pattern.', { notRead: true });
+      ids.forEach(function (id) { L = L.concat(I.insightsFor({ id: id, name: hv.labels[id] || id, points: T.map(function (t, i) { return { t: t, v: hv.series[id][i] }; }), goodWhen: hv.bad_when[id] === 'down' ? 'up' : 'down', step: 'hour', window: '7 days, hourly', page: 'ops-wall.html' }, { quiet: false }).filter(function (x) { return x.kind !== 'steady' && x.kind !== 'forecast' && x.kind !== 'forecast-held'; })); });
+      // what changed since yesterday: the last hour against the same hour 24 h before
+      var last = T.length - 1, prev = last - 24, now2 = {}, then2 = {}, gw = {};
+      if (prev >= 0) { ids.forEach(function (id) { now2[id] = hv.series[id][last]; then2[id] = hv.series[id][prev]; gw[id] = hv.bad_when[id] === 'down' ? 'up' : 'down'; });
+        var CH = I.compare(now2, then2, { labels: hv.labels, goodWhen: gw, window: 'since the same hour yesterday' }).changes.filter(function (c) { return c.worse; });
+        if (CH.length) L.push({ id: 'changed', kind: 'changed', sev: 'low', score: CH[0].share / 20, statement: 'Since the same hour yesterday: ' + CH.slice(0, 3).map(function (c) { return c.label + ' ' + c.from + ' → ' + c.to; }).join('; ') + '.',
+          evidence: CH.slice(0, 3).map(function (c) { return [c.label, c.share + '% of the change']; }), method: 'difference per measure, ranked by its share of the total relative change', window: 'last hour vs 24 h before', page: 'ops-wall.html', computed: true }); }
+    }
+    I.strip($('oc-ins'), L, { max: 5, empty: 'Nothing unusual in the estate\'s data.' });
+  }
   function draw(R) {
     var g = [], att = [], k = { web: '', webc: '', webs: '', ucl: '', uclc: '', ucls: '', dyn: '', dync: '', dyns: '', sso: '', ssoc: '', ssos: '', fwu: '', fwuc: '', fwus: '', fw: '–', fwc: '', risky: '–', rc: '', ndr: '–', nc: '', vms: '–', vc: '', ph: '–', pc: '', cc: '–', ccc: '', work: 0, wc: 'ok', siem: '–', sc: '', edr: '–', ec: '', vpn: '', vpnc: '', vpns: '' }, later = [];
     var r = R.fw, src = SRC[0], src8 = SRC[8], src0 = SRC[0], src1 = SRC[1], src2 = SRC[2], src3 = SRC[3], src4 = SRC[4], src5 = SRC[5];
@@ -494,6 +555,7 @@
       (a.fix ? '<div class="sm mut">' + esc(a.fix) + '</div>' : '') + ' <a class="sm" href="' + esc(a.page) + '">open</a></div>'; }).join('') : '<p class="oc-note">Nothing needs attention from the connected modules.</p>';
     // the FortiGates' own logs in the SIEM: asked once, after the list is drawn (it adds its items to the list)
     fwSiem(R.fw && R.fw.ok && R.fw.v ? (R.fw.v.devices || []) : []);
+    try { glance(R, att, k); } catch (e) { /* the glance section keeps its last drawing - logged for support */ if (window.console) console.warn('glance', e); }
     $('up').textContent = 'updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   }
   function load(force) { if (BUSY) return Promise.resolve(); BUSY = true; var R = {}, t = Date.now();

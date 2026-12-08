@@ -6,6 +6,7 @@
  * COUNTS ONLY - no host, subject, owner or note is in the summary or put in it. A figure not read is null, never 0.
  *   zybPqc.load()        → Promise<summary | null>   (null when not installed, refused or failed: the caller hides its card)
  *   zybPqc.summary(v)    → null | { configured, read, state, tone, note, tile{v,sub,tone}, kpis, network, findings[{sev,t,todo,page}], attention, page }
+ *   kpis also carry the TLS grades A / B (tls_a, tls_b), internet-facing vulnerable assets and vendor support not yet recorded (CISO Dashboard)
  * Tone: red for any F grade; amber for high-priority vulnerable assets; C grades and TLS 1.0 / 1.1 are listed (low); post-quantum
  * simply not deployed yet is NOT red - that is expected today. */
 (function () {
@@ -32,6 +33,8 @@
     var k = { assets_read: num(A.read), assets_not_read: num(A.not_read), managed: num(A.managed), vulnerable_pct: P ? num(P.vulnerable) : null, hybrid_pct: P ? num(P.hybrid) : null, pq_pct: P ? num(P.pq) : null,
       high_priority: num(v.high_priority_vulnerable), long_lifetime: num(v.long_lifetime_vulnerable), tls_endpoints: T ? num(T.endpoints) : null, tls_graded: T ? num(T.graded) : null,
       tls_f: tlsRead ? num(T.F) : null, tls_c: tlsRead ? num(T.C) : null, tls_legacy: tlsRead ? num(T.legacy_tls) : null, sources_not_read: num(v.sources_not_read),
+      tls_a: tlsRead ? num(T.A) : null, tls_b: tlsRead ? num(T.B) : null, internet_vulnerable: num(v.internet_vulnerable),
+      vendor_products: v.vendor_support ? num(v.vendor_support.products) : null, vendor_missing: v.vendor_support ? num(v.vendor_support.missing) : null,
       phase: R ? num(R.phase) : null, phase_name: R ? String(R.name || '') : '', phase_progress: R ? num(R.progress) : null, phases: R ? num(R.of) : null };
     var ip = N.ipsec || null, ss = N.ssh || null;
     var network = { ipsec_tunnels: ip ? num(ip.tunnels) : null, ipsec_classical_only: ip ? num(ip.classical_only) : null, ipsec_hybrid: ip ? num(ip.hybrid) : null,

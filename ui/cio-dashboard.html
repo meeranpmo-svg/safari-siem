@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GM IT Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-leader.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GM IT Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-leader.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-pqc.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0B0C10;--panel:#13151B;--raise:#1A1D25;--border:#2E3440;--edge:#252933;--text:#ECEEF2;--title:#fff;--mute:#8C93A1;--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--info:#79b8ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -29,6 +29,10 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
 .est a{display:block;text-decoration:none;color:inherit;border-radius:10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--h) 45%,transparent);background:linear-gradient(150deg,color-mix(in srgb,var(--h) 22%,var(--raise)),var(--raise) 75%)}
 .est a .v{font-size:20px;font-weight:800;color:#fff}.est a .l{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#c9d1dc}.est a .s{font-size:11.5px;color:var(--mute)}
 .est a .d{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:var(--st)}
+/* the kit (vendor/zyb-viz.js): trends with their usual range and forecast, the post-quantum card */
+#cio-ins{margin:0 0 12px}.ctg{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.ctg h3,#pqrm h3{font-size:12px;margin:0 0 6px;color:var(--mute);font-weight:600}
+.pqg{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}.pqk{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}#pqrm{margin-top:12px}
+@media (max-width:760px){.ctg,.pqg{grid-template-columns:1fr}}
 @media print{.top{display:none}body{background:#fff;color:#000}.card,.t,.hero{background:#fff;border-color:#ccc}}
 </style></head><body><main>
 <div class="top"><span class="muted" id="up"></span><button type="button" id="refresh">⟳ Refresh</button></div>
@@ -37,6 +41,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
 <div class="rings" id="rings"></div></section>
 <div id="zl-ai"></div>
 <div class="k" id="kk"><div class="empty">Loading…</div></div>
+<div id="cio-ins"></div>
 <div class="g">
   <div class="card" id="estc"><h2>🛰️ Estate health <span class="c"><button type="button" class="sm" data-go="ops-wall.html?view=estate">Operations Wall →</button></span></h2><div id="est"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>💰 IT budget <span class="c"><button type="button" class="sm" data-go="budget.html">Open →</button></span></h2><div id="bud"><div class="empty">Loading…</div></div></div>
@@ -50,8 +55,10 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
   <div class="card"><h2>🤖 AI engineering team <span class="c"><button type="button" class="sm" data-go="ai-team.html">Open →</button></span></h2><div id="team"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>🎯 Detection &amp; response <span class="c"><button type="button" class="sm" data-go="soc-response.html">Open →</button></span></h2><div id="soc"><div class="empty">Loading…</div></div></div>
   <div class="card"><h2>🗒️ Latest board brief <span class="c"><button type="button" class="sm" data-go="ai-ciso.html">Open →</button></span></h2><div id="brief"><div class="empty">Loading…</div></div></div>
+  <div class="card" id="trc"><h2>📉 Trends &amp; forecast <span class="c"><button type="button" class="sm" data-go="ai-ciso.html">Open →</button></span></h2><div class="ctg"><div><h3>Security posture, daily - with its usual range and a forecast once there is enough history</h3><div id="cio-ts"></div></div><div><h3>Risks and decisions, daily</h3><div id="cio-sm"></div></div></div></div>
+  <div class="card" id="pqcc"><h2>🔐 Post-quantum &amp; TLS <span class="c"><button type="button" class="sm" id="pqgo" data-go="pqc-readiness.html">Open →</button></span></h2><div id="pqc"><div class="empty">Loading…</div></div></div>
 </div>
-<p class="note">Estate health is the Operations Wall's view of the FortiGate fleet, network access, Hyper-V, Call Manager and the AI engineers, with what is unusual for this time of day. Figures come from IT Asset Management (budget, support contracts, licences, the AI CISO overview of posture, risks, decisions and the AI engineers) and the SIEM (Applications Manager, SOC metrics through the AI CISO overview). Strategic programmes are not tracked in the platform, so none are shown.</p>
+<p class="note">Estate health is the Operations Wall's view of the FortiGate fleet, network access, Hyper-V, Call Manager and the AI engineers, with what is unusual for this time of day. Figures come from IT Asset Management (budget, support contracts, licences, the AI CISO overview of posture, risks, decisions and the AI engineers) and the SIEM (Applications Manager, SOC metrics through the AI CISO overview). Strategic programmes are not tracked in the platform, so none are shown. The AI insights are computed in the browser from these figures and their history (robust z-score, Theil-Sen trend, damped Holt forecast) - no AI model, nothing invented; each names its method and window.</p>
 </main>
 <script>
 (function(){
@@ -142,6 +149,50 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
       +tile('Heavy batch in business hours',K.batch_in_business_hours,'to reschedule',K.batch_in_business_hours?'warn':'ok','dynamics-performance.html')+'</div>'
       +'<p class="sm"><b>'+esc(S.sentence)+'</b>'+(OWN[S.where]?' Who acts: <b>'+esc(OWN[S.where])+'</b>.':'')+'</p>'
       +(S.findings.length?'<ul class="sm">'+S.findings.slice(0,3).map(function(f){return '<li><b>'+esc(f.t)+'</b> - '+esc(f.todo)+'</li>';}).join('')+'</ul>':'');}
+  // Post-quantum & TLS (vendor/zyb-pqc.js, GET /api/itam/certs/pqc/summary): COUNTS ONLY - no host, certificate or owner. The share of
+  // crypto assets quantum-vulnerable / hybrid / PQ, high-priority vulnerable (amber), TLS F (red) and C, TLS 1.0 / 1.1, the roadmap phase.
+  // Not read: what to run, never zeros. The summary failing (null): the card is hidden and the rest of the page draws.
+  function drawPqc(v){var V=window.zybViz,Q=window.zybPqc,S=v&&Q?Q.summary(v):null;
+    if(!S||!V){$('pqcc').hidden=true;return null;}
+    $('pqcc').hidden=false;$('pqgo').setAttribute('data-go',S.page);var el=$('pqc');el.textContent='';
+    if(!S.configured){V.empty(el,S.note,{notRead:true,title:'Post-quantum readiness not read yet'});return S;}
+    var K=S.kpis,g=document.createElement('div');g.className='pqg';el.appendChild(g);
+    var d=document.createElement('div');g.appendChild(d);
+    V.donut(d,{title:'Crypto assets by quantum readiness',items:[{label:'Quantum-vulnerable',value:K.vulnerable_pct},{label:'Hybrid',value:K.hybrid_pct},{label:'Post-quantum',value:K.pq_pct}],unit:'%',
+      centre:K.assets_read==null?'not read':String(K.assets_read),centreLabel:'crypto assets read',size:140,empty:'Crypto assets not read yet - connect the sources on Post-Quantum Readiness.'});
+    var kk=document.createElement('div');kk.className='pqk';g.appendChild(kk);
+    var T=function(o){var c=document.createElement('div');kk.appendChild(c);V.kpi(c,o);};
+    T({label:'High-priority vulnerable',value:K.high_priority,sub:'score ≥ 70 - plan hybrid key exchange',tone:K.high_priority==null?'':K.high_priority?'warn':'ok',href:S.page,notRead:K.high_priority==null?'not read yet':false});
+    T({label:'TLS grade F',value:K.tls_f,sub:'each names its reason and fix',tone:K.tls_f==null?'':K.tls_f?'bad':'ok',href:S.page,notRead:K.tls_f==null?'run a TLS scan on Certificates':false});
+    T({label:'TLS grade C',value:K.tls_c,sub:K.tls_graded==null?'':'of '+K.tls_graded+' endpoint(s) graded',href:S.page,notRead:K.tls_c==null?'run a TLS scan on Certificates':false});
+    T({label:'TLS 1.0 / 1.1 accepted',value:K.tls_legacy,sub:'endpoints to move to TLS 1.2+',href:S.page,notRead:K.tls_legacy==null?'run a TLS scan on Certificates':false});
+    var rm=document.createElement('div');rm.id='pqrm';el.appendChild(rm);
+    if(K.phase!=null){var rh=document.createElement('h3');rh.textContent='Roadmap: phase '+K.phase+' of '+(K.phases||5)+(K.phase_name?' - '+K.phase_name:'');rm.appendChild(rh);var rb=document.createElement('div');rm.appendChild(rb);V.bullet(rb,[{label:'Phase '+K.phase+' of '+(K.phases||5),value:K.phase_progress,max:100,unit:'%'}],{title:'Post-quantum roadmap progress'});}
+    else V.empty(rm,'Roadmap phase not set yet - set it on Post-Quantum Readiness.',{notRead:true});
+    var p=document.createElement('p');p.className='note';p.textContent=S.state==='on track'?'On track: no TLS grade F and no high-priority asset on vulnerable cryptography. Post-quantum not deployed yet is expected today.':S.findings.slice(0,2).map(function(f){return f.t;}).join(' · ')+'.';el.appendChild(p);
+    return S;}
+  // the trends: the AI CISO's daily posture history (ciso overview .trend) - a time series with its usual range (median ± 3.5 robust z)
+  // and a damped Holt forecast once 14 days are kept; risks / critical / decisions as small multiples
+  function drawTrends(C){var V=window.zybViz;if(!V)return;
+    var H=C&&Array.isArray(C.trend)?C.trend:null;
+    if(!H||!H.length){V.empty($('cio-ts'),C?'No posture history yet - the AI CISO keeps one reading a day; the trend starts tomorrow.':'The AI CISO overview did not answer, so there is no history to chart.',{notRead:true});V.empty($('cio-sm'),'Risks and decisions show once the AI CISO has kept a few days.',{notRead:true});return;}
+    V.timeseries($('cio-ts'),{title:'Security posture, daily',series:[{name:'Security posture',points:H.map(function(h){return {t:h.at,v:h.overall};})}],anomaly:{k:3.5},forecast:{h:7},step:'day',unit:'',empty:'Posture not scored yet on any day kept.'});
+    V.multiples($('cio-sm'),{items:[{name:'Open risks',points:H.map(function(h){return {t:h.at,v:h.risks};}),href:'ai-ciso.html'},{name:'Critical risks',points:H.map(function(h){return {t:h.at,v:h.critical};}),href:'ai-ciso.html'},{name:'Waiting for a decision',points:H.map(function(h){return {t:h.at,v:h.decisions};}),href:'ai-ciso.html'}],shared:false});}
+  // the AI insights strip (vendor/zyb-insights.js): deterministic and explainable, from this page's data and its history only
+  function drawInsights(R,C,PQ){var I=window.zybInsights;if(!I)return;var L=[];
+    var H=C&&Array.isArray(C.trend)?C.trend:[];
+    if(C){var win=H.length+' day(s), daily';
+      [['overall','Security posture','up'],['critical','Critical risks','down'],['risks','Open risks','down']].forEach(function(m){L=L.concat(I.insightsFor({id:'ciso-'+m[0],name:m[1],points:H.map(function(h){return {t:h.at,v:h[m[0]]};}),goodWhen:m[2],step:'day',window:win,page:'ai-ciso.html'}).filter(function(x){return m[0]==='overall'?x.kind!=='steady':x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));});}
+    else L.push({id:'ciso-need',kind:'need',sev:'info',needMore:true,statement:'Posture and risk trends: '+why(R.ciso,'the AI CISO overview')+'.',evidence:[],method:'no method run - no history',window:'90 days',page:'ai-ciso.html',computed:true});
+    var W=R.owh&&okj(R.owh),tot=W&&W.series?W.total_samples||0:0;
+    if(tot){var TT=W.buckets.map(function(b){return Date.parse(b);});
+      Object.keys(W.series).forEach(function(id){var sr=W.series[id];if(!sr.some(function(x){return x!=null;}))return;
+        L=L.concat(I.insightsFor({id:'ow-'+id,name:W.labels[id]||id,points:TT.map(function(t,i){return {t:t,v:sr[i]};}),goodWhen:W.bad_when[id]==='down'?'up':'down',step:'hour',window:'7 days, hourly',page:'ops-wall.html'}).filter(function(x){return x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));});}
+    else L.push({id:'ow-need',kind:'need',sev:'info',needMore:true,statement:'Estate trends: '+(W?'the Operations Wall has no sample in the last 7 days yet.':'the Operations Wall history is not available ('+(R.owh?why(R.owh,'the Operations Wall history'):'not read')+').'),evidence:[['samples',String(tot)]],method:'no method run - no history',window:'7 days',page:'ops-wall.html',computed:true});
+    if(PQ&&PQ.configured){var f=PQ.findings[0];
+      if(f&&f.sev!=='low')L.push({id:'pqc-now',kind:'state',sev:f.sev==='high'?'high':'medium',score:f.sev==='high'?8:5,statement:'Post-quantum & TLS: '+f.t+'.',evidence:[['TLS F',PQ.kpis.tls_f==null?'not read':String(PQ.kpis.tls_f)],['high priority',PQ.kpis.high_priority==null?'not read':String(PQ.kpis.high_priority)]],method:'rule: any TLS grade F is red; high-priority vulnerable (score ≥ 70) is amber',window:'latest scan',page:'pqc-readiness.html',computed:true});
+      L.push({id:'pqc-need',kind:'need',sev:'info',needMore:true,statement:'Post-quantum & TLS: no history is kept yet, so its trend needs more data - the figures above are the latest scan.',evidence:[],method:'no method run - no history',window:'latest scan',page:'pqc-readiness.html',computed:true});}
+    I.strip($('cio-ins'),L,{max:5,empty:'Nothing unusual in the figures on this page.'});}
   function draw(R){
     var B=(function(b){return b&&b.summary?b:null;})(okj(R.budget)), C=okj(R.ciso), SC=okj(R.contracts), LI=okj(R.licences);
     var APM=R.apmStatus.json&&R.apmStatus.json.configured&&R.apmMon.json&&Array.isArray(R.apmMon.json.items)?R.apmMon.json.items.filter(function(m){return m.managed!==false;}):null;
@@ -199,12 +250,16 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
     try{drawWf(R.wf);}catch(e){$('wf').innerHTML=na('Workflow Automation could not be drawn: '+(e&&e.message||e));}
     drawDp(R.dperf);
     try{drawAz(R.azure);}catch(e){$('azd').innerHTML=na('Azure could not be drawn: '+(e&&e.message||e));}
+    try{drawTrends(C);}catch(e){console.warn('trends',e);$('cio-ts').innerHTML=na('The trends could not be drawn: '+(e&&e.message||e));}
+    var PQ=null;try{PQ=drawPqc(R.pqc);}catch(e){console.warn('pqc',e);$('pqcc').hidden=true;}
+    try{drawInsights(R,C,PQ);}catch(e){console.warn('insights',e);}
     $('up').textContent='updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
   }
   var busy=false;
   function load(){if(busy)return;busy=true;
-    var Q={budget:'/api/itam/budget',ciso:'/api/itam/ciso/overview',contracts:'/api/itam/support-contracts',licences:'/api/itam/licences',apmStatus:'/api/soc/integrations/apm/status',apmMon:'/api/soc/integrations/apm/monitors',wf:'/api/itam/workflow/attention',wall:'/api/itam/ops-wall',dperf:'/api/soc/netops/dynamics/perf',azure:'/api/itam/azure-cloud/summary'},K=Object.keys(Q);
-    Promise.all(K.map(function(k){return get(Q[k]);})).then(function(rs){busy=false;var R={};K.forEach(function(k,i){R[k]=rs[i];});
+    var Q={budget:'/api/itam/budget',ciso:'/api/itam/ciso/overview',contracts:'/api/itam/support-contracts',licences:'/api/itam/licences',apmStatus:'/api/soc/integrations/apm/status',apmMon:'/api/soc/integrations/apm/monitors',wf:'/api/itam/workflow/attention',wall:'/api/itam/ops-wall',dperf:'/api/soc/netops/dynamics/perf',azure:'/api/itam/azure-cloud/summary',owh:'/api/itam/ops-wall/history?days=7&step=hour'},K=Object.keys(Q);
+    var pq=window.zybPqc?window.zybPqc.load().catch(function(){return null; /* no post-quantum status: its card is hidden */}):Promise.resolve(null);
+    Promise.all(K.map(function(k){return get(Q[k]);}).concat([pq])).then(function(rs){busy=false;var R={};K.forEach(function(k,i){R[k]=rs[i];});R.pqc=rs[K.length];
       try{draw(R);}catch(e){$('kk').innerHTML=na('The page could not be drawn: '+(e&&e.message||e));}});}
   document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-go]');if(b)location.href=b.getAttribute('data-go');});
   $('refresh').addEventListener('click',load);

@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security Operations Overview</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-ksa-map.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-secops.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/zyb-copilot.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security Operations Overview</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-ksa-map.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-secops.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/zyb-copilot.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <style>.so-map{width:100%;height:auto;max-height:470px;display:block}
 .so-mseg{display:inline-flex;gap:0;border:1px solid var(--so-line);border-radius:999px;overflow:hidden;margin-left:auto}.so-mseg button{background:transparent;color:var(--so-mute);border:0;padding:4px 12px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer}
 .so-mseg button[aria-pressed="true"]{background:linear-gradient(135deg,#7c4dff,#3d8bff);color:#fff}.so-mseg button:hover{color:var(--so-ink)}
@@ -15,6 +15,7 @@
  <span id="srcs"></span><span class="so-chip" id="up">loading…</span><button type="button" class="so-btn" id="refresh" aria-label="Refresh">⟳ Refresh</button><a class="so-btn pri" href="soc-alerts.html">Open the Alert Queue →</a></div>
 <div id="err"></div>
 <div class="so-kpis" id="kpis"></div>
+<div id="so-ins"></div>
 <div class="so-grid">
  <section class="so-p w8"><h2 style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">Security by location <span class="c" id="mapsub">head office, branches and project sites</span><span class="so-mseg" role="group" aria-label="What the map shows"><button type="button" data-mm="alerts" aria-pressed="true">Open alerts</button><button type="button" data-mm="sources" aria-pressed="false">Log sources</button><button type="button" data-mm="events" aria-pressed="false">Events 24 h</button></span></h2><svg id="ksa" class="so-map" role="img" aria-label="Map of Saudi Arabia: security per site"></svg><div class="so-mstat" id="mstat"></div></section>
  <section class="so-p"><h2>By site <span class="c" id="mapc"></span></h2><ul class="so-list" id="bysite"></ul><p class="so-note" id="mapn"></p></section>
@@ -22,6 +23,10 @@
 <div class="so-grid">
  <section class="so-p w8"><h2>Alert volume <span class="c">last 14 days · raised vs how they were closed</span></h2><div class="so-ch tall"><canvas id="c-vol"></canvas></div></section>
  <section class="so-p"><h2>Open alerts by priority <span class="c">explainable score</span><a href="soc-alerts.html">queue →</a></h2><div class="so-ch tall"><canvas id="c-band"></canvas></div></section>
+</div>
+<div class="so-grid" id="so-kit">
+ <section class="so-p w8"><h2>Alerts raised - usual range and forecast <span class="c">red point = unusual against its own days · cone = 80% range, once 14 days are kept</span></h2><div id="so-ts"></div></section>
+ <section class="so-p"><h2>Open alerts by hour of the week <span class="c">when the alerts still open were raised (local time)</span></h2><div id="so-heat"></div></section>
 </div>
 <div id="ml" hidden>
 <div class="so-grid">
@@ -117,7 +122,7 @@
   var MM='alerts',MD=null,LVC={crit:'#ff5c6c',warn:'#ffb020',ok:'#2fd47a',info:'#4fa3ff'};
   function siteKey(x){return String(x||'').trim().toLowerCase();}
   function loadMap(){
-    if(!window.zybKsaMap)return;
+    if(!window.zybKsaMap){try{heat(null,'The open alerts are read with the site map, which is not on this server.');}catch(e){console.warn('heat',e);}return;}
     Promise.all([S.req('GET','/alerts?status=open&limit=500'),S.req('GET','/onboard/sources').catch(function(){return {sources:[],sites:[]};/* onboarding not readable: alerts by address only */}),
       ireq('/ipam').catch(function(){return {subnets:[]};/* no address plan: alerts placed by their log source only */})]).then(function(r){
       var A=r[0].items||[],OB=r[1]||{},SRC=OB.sources||[],SITES=OB.sites||[],SN=(r[2].subnets||[]).filter(function(x){return x.site;}),by={},un=0;
@@ -130,7 +135,8 @@
           for(var i=0;i<vals.length&&!st;i++){var n=ip2n(vals[i]);for(var j=0;j<SN.length;j++)if(inCidr(n,SN[j].cidr)){st=site(SN[j].site);break;}}}
         if(!st){un++;return;}var sv=a.severity||0;st.alerts++;st.max=Math.max(st.max,sv);if(sv>=4)st.crit++;else if(sv===3)st.high++;else if(sv===2)st.med++;else st.low++;});
       MD={sites:Object.keys(by).map(function(k){return by[k];}),un:un,alerts:A.length,subnets:SN.length,sources:SRC.length};drawMap();
-    },function(e){$('bysite').innerHTML='<li class="so-note">'+esc(e.message)+'</li>';});
+      try{heat(A);}catch(e){console.warn('heat',e);}
+    },function(e){$('bysite').innerHTML='<li class="so-note">'+esc(e.message)+'</li>';try{heat(null,'The open alerts could not be read: '+e.message);}catch(x){console.warn('heat',x);}});
   }
   function lvOf(st){if(MM==='alerts')return st.crit||st.max>=4?'crit':st.high||st.max>=3?'warn':st.alerts?'info':'ok';
     return st.sil?'warn':st.rec?'ok':st.src?'info':'info';}
@@ -152,6 +158,25 @@
     $('mapn').textContent=(MD.un?MD.un+' open alert(s) are not linked to a site (their log source has no site and no address is in a site\'s subnet). ':'')+(pts.length>placed?(pts.length-placed)+' site(s) have no Saudi city in their name and are listed but not drawn. ':'');}
   document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-mm]');if(b){MM=b.getAttribute('data-mm');[].forEach.call(document.querySelectorAll('[data-mm]'),function(x){x.setAttribute('aria-pressed',String(x===b));});drawMap();return;}
     var li=ev.target.closest&&ev.target.closest('.so-site2');if(li)location.href=MM==='alerts'?'soc-alerts.html':'soc-sources.html';});
+  // the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) from the overview's 14 days: alerts raised with their
+  // usual range (median ± 3.5 robust z) and a damped Holt forecast; the false-positive share of closures; raised and false positives
+  // moving together (Spearman, not causation). Deterministic, computed in the browser from these figures - no AI model.
+  function kit(o){var V=window.zybViz,X=window.zybInsights;if(!V||!X)return;var R=o.series||[],P=function(f){return R.map(function(r){return {t:Date.parse(r.day+'T12:00:00Z'),v:f(r)};});};
+    if(R.length)V.timeseries($('so-ts'),{title:'Alerts raised per day',series:[{name:'Raised',points:P(function(r){return r.raised;})}],anomaly:{k:3.5},forecast:{h:7},step:'day'});
+    else V.empty($('so-ts'),'No alert history yet - the chart starts with the first day of detections.',{notRead:true});
+    var win=R.length+' day(s), daily',L=X.insightsFor({id:'raised',name:'Alerts raised per day',points:P(function(r){return r.raised;}),goodWhen:'down',step:'day',window:win,page:'soc-alerts.html'});
+    var fps=P(function(r){var c=(r.tp||0)+(r.fp||0)+(r.benign||0);return c?Math.round(1000*(r.fp||0)/c)/10:null;});
+    L=L.concat(X.insightsFor({id:'fp',name:'False-positive share of closures',unit:'%',points:fps,goodWhen:'down',step:'day',window:win,page:'soc-alerts.html'}).filter(function(x){return x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));
+    var rho=X.spearman(R.map(function(r){return r.raised;}),R.map(function(r){return r.fp||0;}));
+    if(rho.ok&&rho.strength==='strong'&&rho.direction==='together')L.push({id:'rho',kind:'correlation',sev:'low',score:2,statement:'Alerts raised and false positives move together (rho '+rho.rho+') - the extra volume is mostly noise; tune the noisy rules first. '+rho.caveat,
+      evidence:[['Spearman rho',String(rho.rho)],['days',String(rho.n)]],method:'Spearman rank correlation',window:win,page:'soc-alerts.html',computed:true});
+    X.strip($('so-ins'),L,{max:5,empty:'Nothing unusual in the last '+R.length+' days of alerts.'});}
+  // the open alerts by the hour of the week they were raised - a one-hue heatmap from the alerts the map already read
+  function heat(A,why){var V=window.zybViz;if(!V)return;
+    if(!A){V.empty($('so-heat'),why||'The open alerts could not be read.',{notRead:true});return;}
+    var pts=A.map(function(a){var t=a.ts_first||a.created||a.ts;t=typeof t==='number'?t:Date.parse(t);return isFinite(t)?{t:t,v:1}:null;}).filter(Boolean);
+    if(!pts.length){V.empty($('so-heat'),'No open alert - nothing to place on the week.');return;}
+    V.heatmap($('so-heat'),{kind:'week',title:'Open alerts by hour of the week',points:pts,valueLabel:'open alerts raised'});}
   function load(){loadWf();loadMl();loadMap();
     return S.req('GET','/soc/overview').then(function(o){$('err').innerHTML='';draw(o);}).catch(function(e){$('err').innerHTML=S.errHtml(e,'the Security Operations overview');$('up').textContent='not loaded';});
   }
@@ -174,6 +199,7 @@
       {label:'Closed: true positive',type:'bar',stack:'c',data:o.series.map(function(r){return r.tp;}),color:'crit'},
       {label:'Closed: false positive',type:'bar',stack:'c',data:o.series.map(function(r){return r.fp;}),color:'mute'},
       {label:'Closed: benign',type:'bar',stack:'c',data:o.series.map(function(r){return r.benign;}),color:'ok'}],{title:'Alerts raised and closed per day'});
+    try{kit(o);}catch(e){console.warn('kit',e);}
     var bs=BAND.filter(function(b){return op.bands[b[0]];});
     C.ring($('c-band'),bs.length?bs.map(function(b){return b[1];}):['No open alerts'],bs.length?bs.map(function(b){return op.bands[b[0]];}):[1],bs.length?bs.map(function(b){return b[2];}):['line'],{v:S.n(op.total),l:'open'},
       {title:'Open alerts by priority band',onClick:function(i){if(bs[i])location.href='soc-alerts.html?label='+bs[i][0];}});

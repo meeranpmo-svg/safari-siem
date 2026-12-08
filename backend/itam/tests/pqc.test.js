@@ -178,10 +178,14 @@ test('summary for Operations Command / Network Estate: counts only (no host, sub
   assert.equal(s.network.ipsec.classical_only, 2); assert.equal(s.network.ipsec.hybrid, 1);
   assert.deepEqual(s.network.ssh.by_host_key, { rsa: 1, 'ecdsa-nistp256': 1 }); assert.equal(s.network.ssh.hybrid_kex, 1);
   assert.equal(s.roadmap.of, 5); assert.ok(s.roadmap.name);
+  // the CISO Dashboard's counts: internet-facing vulnerable assets (exposure not known is not counted), vendor support not recorded
+  const full = (await get('/pqc', VIEW)).json, iv = full.rows.filter((x) => x.status === 'vulnerable' && x.internet === true).length;
+  assert.ok(iv >= 1, 'the FortiGate IPsec gateway is internet-facing'); assert.equal(s.internet_vulnerable, iv);
+  assert.equal(s.vendor_support.products, full.products.length); assert.equal(s.vendor_support.recorded + s.vendor_support.missing, full.products.length);
   const all = JSON.stringify(s);
   for (const name of ['example.com', 'core-sw-syn', 'to-dr-syn', 'web@example.com', 'Synthetic Root CA', '192.0.2']) assert.ok(!all.includes(name), name + ' is not in the summary');
   const e2 = await setup(t, { endpoints: false, facts: false, azure: false, m365: false, estate: false });
   const n = (await e2.get('/certs/pqc/summary', VIEW)).json;
   assert.equal(n.read, false); assert.equal(n.pct, null); assert.equal(n.high_priority_vulnerable, null); assert.match(n.guidance, /Nothing read yet/);
-  assert.equal(n.network.ipsec, null);
+  assert.equal(n.network.ipsec, null); assert.equal(n.internet_vulnerable, null, 'not read: null, never 0');
 });

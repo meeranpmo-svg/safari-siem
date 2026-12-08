@@ -13,6 +13,8 @@ const H = require(path.join(ITAM, 'tests', 'helpers'));
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
 const XSS = '<img src=x onerror=alert(1)>';
 const DAY = 86400000;
+// Post-quantum & TLS summary - SYNTHETIC counts (fixtures/pqc-summary.js); PQV null = not installed (404), 'fail' = 500
+const PQF = require('./fixtures/pqc-summary'); let PQV = null;
 
 (async () => {
   const e = await H.startApp({ noAi: true, config: { ciso: { all_frameworks: false } } });   // the organisation's frameworks (Safari: NCA ECC, Aramco CCC - not SAMA)
@@ -54,6 +56,7 @@ const DAY = 86400000;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
+    if (u.pathname === '/api/itam/certs/pqc/summary') return PQV === 'fail' ? json(500, { error: 'internal error' }) : PQV ? json(200, PQV) : json(404, { error: 'not found' });
     if (u.pathname.startsWith('/api/itam/')) {
       const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
       const up = http.request({ host: '127.0.0.1', port: e.port, method: req.method, path: req.url, headers: h }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
@@ -111,6 +114,38 @@ const DAY = 86400000;
     socUp = true; await p.clock.runFor(25000);
     ok(await wait(p, () => /live · synced/.test(document.getElementById('livet').textContent)), 'it recovers on its own');
     ok(socCalls.length >= 5 && socCalls.every((q) => /status=open/.test(q)), 'polled the open alerts repeatedly');
+    // the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js): posture and alerts with their usual range, the
+    // unusual day flagged, the forecast only with 14 days (and not while the latest day is unusual); insights from the page's own history
+    const q = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); q.on('pageerror', (x) => errs.push(x.message));
+    const qo = async () => { await q.goto(base + 'dashboards/ciso-dashboard.html'); await wait(q, () => !document.getElementById('main').hidden); await wait(q, () => !!document.querySelector('#ci-ins [data-zi]'));
+      return q.evaluate(() => { const t = (l) => [...document.querySelectorAll('#pqc .zv-kpi')].find((k) => k.querySelector('.zv-kl span').textContent === l), tile = (l) => { const k = t(l); return k ? (k.getAttribute('data-tone') || '') + ':' + k.querySelector('.zv-kv').textContent : null; };
+        return { ins: (document.getElementById('ci-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#ci-ins li').length,
+          ts: !!document.querySelector('#ci-ts figure[data-zv="timeseries"] [data-zv-band]'), tsNeed: (document.querySelector('#ci-ts [data-zv-need]') || {}).textContent || '',
+          alAn: document.querySelectorAll('#ci-al [data-zv-anomaly]').length, alHeld: !!document.querySelector('#ci-al [data-zv-held]'), alCone: !!document.querySelector('#ci-al [data-zv-cone]'),
+          old: document.querySelectorAll('#trend polyline').length + document.querySelectorAll('#aline polyline').length,
+          hidden: document.getElementById('pqcc').hidden, head: document.querySelector('#pqcc h2').textContent, text: (document.getElementById('pqc').innerText || '').replace(/\s+/g, ' '),
+          bars: document.querySelector('#pqc figure[data-zv="bars"]') ? [...document.querySelectorAll('#pqc figure[data-zv="bars"] table tr')].map((r) => [...r.children].map((c) => c.textContent).join(' ')).join(' | ') + ' | ' + [...document.querySelectorAll('#pqc .zv-legend li')].map((l) => l.textContent).join(',') : null,
+          nr: !!document.querySelector('#pqc figure[data-state="not-read"]'), legacy: tile('TLS 1.0 / 1.1 accepted'), inet: tile('Internet-facing, quantum-vulnerable'), hp: tile('High-priority vulnerable'), vend: tile('Vendor support not recorded'),
+          go: document.getElementById('pqgo').getAttribute('href'), cm: document.getElementById('cmsec').textContent, kpis: document.getElementById('kpis').textContent }; }); };
+    let Q = await qo();
+    ok(/Alerts per day is 45 - unusually high against its own history/.test(Q.ins) && /Security posture is falling/.test(Q.ins) && /Window: \d+ day\(s\), daily/.test(Q.ins) && /Method: robust z-score/.test(Q.ins) && Q.n >= 3 && Q.n <= 5, 'insights: the unusual alert day and the falling posture, each with its window and method: ' + Q.ins.slice(0, 400));
+    ok(Q.ts && /needs \d+ more days? of history \(1[23] of 14\)/.test(Q.tsNeed) && Q.old === 3, 'posture with its usual range; the forecast needs more history (said); the existing trend charts kept: ' + Q.tsNeed);
+    ok(Q.alAn >= 1 && Q.alHeld && !Q.alCone, 'alerts: the unusual day marked, no forecast while the latest day is unusual');
+    ok(Q.hidden, 'post-quantum not installed (404): the card is hidden');
+    PQV = PQF.pqView(); Q = await qo(); await wait(q, () => !document.getElementById('pqcc').hidden); Q = await qo();
+    ok(!Q.hidden && /NCA ECC 2-8 Cryptography · NCS-1:2020/.test(Q.head) && /NCA ECC 2-8 \(Cryptography\) and NCS-1:2020/.test(Q.text) && /Cryptography \(NCA ECC 2-8, NCS-1:2020\)/.test(Q.cm), 'the card maps to NCA ECC 2-8 and NCS, and the compliance card points to it');
+    ok(Q.bars && /Category A B C F \| Endpoints 6 5 0 0/.test(Q.bars) && /11 graded/.test(Q.text), 'healthy: the TLS grade distribution as a stacked bar: ' + Q.bars);
+    ok(Q.legacy === ':0' && Q.inet === ':2' && Q.hp === 'good:0' && Q.vend === ':3' && /of 8 product\(s\)/.test(Q.text), 'healthy: TLS 1.0 / 1.1, internet-facing vulnerable, high priority, vendor support missing: ' + [Q.legacy, Q.inet, Q.hp, Q.vend]);
+    ok(/Roadmap: phase 1 of 5 - Inventory/.test(Q.text) && /66\.7%/.test(Q.text) && /On track/.test(Q.text) && Q.go === 'pqc-readiness.html', 'healthy: roadmap, on track (PQ not deployed is not red), opens Post-Quantum Readiness');
+    PQV = PQF.pqBad(); await qo(); await wait(q, () => !!document.querySelector('#pqc figure[data-zv="bars"]')); Q = await qo();
+    ok(Q.hp === 'warn:4' && Q.legacy === ':3' && /Endpoints 5 3 1 2/.test(Q.bars), 'attention: high priority amber, TLS 1.0 / 1.1 counted, F and C in the grade bar: ' + Q.bars);
+    ok(/HIGH Post-quantum & TLS: 2 TLS endpoint\(s\) graded F/.test(Q.ins) && /Method: rule: any TLS grade F is red/.test(Q.ins), 'attention: the F grade in the insights, with its rule');
+    if (process.env.SHOTS) await q.screenshot({ path: process.env.SHOTS + '/ciso.png', fullPage: true });
+    PQV = PQF.pqNone(); await qo(); await wait(q, () => !!document.querySelector('#pqc figure')); Q = await qo();
+    ok(!Q.hidden && Q.nr && /Nothing read yet - run a TLS scan/.test(Q.text) && !Q.bars && !Q.hp && !/\b0%|\b0\b/.test(Q.text), 'not read: what to run, never zeros: ' + Q.text.slice(0, 160));
+    PQV = 'fail'; Q = await qo();
+    ok(Q.hidden && /critical alerts open/.test(Q.kpis) && Q.old === 3, 'the summary failing: the card hidden, the rest of the page draws');
+    PQV = null; await q.close();
     // menu
     ok(await p.evaluate(() => { const a = (window.ZYB_NAV || []).find((x) => x.id === 'cmd'); return !!(a && a.pages.some((x) => x.h === 'ciso-dashboard.html')); }), 'CISO Dashboard is in Command & Leadership');
     const early = fs.readFileSync(path.join(DASH, 'vendor/zyb-early.js'), 'utf8'); ok(/cisodash: 'ciso-dashboard\.html'/.test(early), 'the portal\'s CISO view opens it');

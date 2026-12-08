@@ -37,6 +37,8 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {}, child() { return q
   require(path.join(SIEM, 'engine/soc/routes')).register(api, deps);
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, deps);
   let WHO = { user: 'nora.syn', role: 'analyst' }, insCalls = 0;
+  // the overview's 14-day series replaced with a SYNTHETIC one (OVS) for the strip's cases; null = the real engine's
+  let OVS = null; const ser = (raised, fp) => raised.map((r, i) => ({ day: new Date(T - (raised.length - 1 - i) * DAY).toISOString().slice(0, 10), raised: r, tp: 1, fp: fp ? fp[i] : 0, benign: 1 }));
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
@@ -47,6 +49,7 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {}, child() { return q
       if (u.pathname === '/api/soc/soc/overview/insights') insCalls++;
       let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => {
         const r = await api.call(req.method, '/api/soc' + u.pathname.slice(8) + u.search, { role: WHO.role, user: WHO.user, body: b ? JSON.parse(b) : undefined });
+        if (OVS && u.pathname === '/api/soc/soc/overview' && r.status === 200) r.body = Object.assign({}, r.body, { series: OVS });
         json(r.status, r.body);
       }); return;
     }
@@ -74,6 +77,22 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {}, child() { return q
     const ef = await T2(p, 'eff');
     ok(/Synthetic ransomware/.test(ef) && /high value/.test(ef) && /noise/.test(ef), 'detection efficacy: high value and noise: ' + ef.slice(0, 200));
     ok(await p.$$eval('#slaw tbody tr', (r) => r.length) === 4 && /%/.test(await T2(p, 'slaw')), 'SLA attainment for 4 weeks');
+    // the kit and the AI insights strip: alerts raised with the usual range, the open alerts by hour of the week, insights from the 14 days
+    const kitv = (q) => q.evaluate(() => ({ ts: !!document.querySelector('#so-ts figure[data-zv="timeseries"] [data-zv-band]'), cone: !!document.querySelector('#so-ts [data-zv-cone]'), held: !!document.querySelector('#so-ts [data-zv-held]'),
+      need: (document.querySelector('#so-ts [data-zv-need]') || {}).textContent || '', heat: document.querySelectorAll('#so-heat rect').length, heatT: (document.querySelector('#so-heat svg title') || {}).textContent || '',
+      ins: (document.getElementById('so-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#so-ins li').length, vol: !!document.querySelector('#c-vol') }));
+    { await wait(p, () => !!document.querySelector('#so-ins [data-zi]') && document.querySelectorAll('#so-heat rect').length > 0); const K = await kitv(p);
+      ok(K.ts && K.vol && /computed from your data/.test(K.ins) && /Method:/.test(K.ins) && K.n >= 1 && K.n <= 5, 'kit: alerts raised with the usual range, the strip with its method; the existing volume chart kept: ' + K.ins.slice(0, 240));
+      ok(K.heat >= 160 && /hour of the week/i.test(K.heatT), 'the open alerts by hour of the week'); }
+    const q = await browser.newPage({ viewport: { width: 1500, height: 1100 } }); q.on('pageerror', (x) => errs.push(x.message));
+    const qo = async () => { await q.goto(base); await wait(q, () => !!document.querySelector('#so-ins [data-zi]')); return kitv(q); };
+    OVS = ser([9, 10, 11, 9, 10, 12, 10, 11, 9, 10, 11, 10, 9, 80], [4, 5, 5, 4, 5, 6, 5, 5, 4, 5, 5, 5, 4, 70]); let K = await qo();
+    ok(/HIGH Alerts raised per day is 80 - unusually high against its own history/.test(K.ins) && /Window: 14 day\(s\), daily/.test(K.ins) && K.held && !K.cone, 'a spike: flagged high with its usual range; no forecast while the latest day is unusual: ' + K.ins.slice(0, 260));
+    OVS = ser([9, 14, 11, 16, 10, 18, 12, 15, 9, 17, 13, 10, 19, 11], [3, 8, 5, 10, 4, 12, 6, 9, 3, 11, 7, 4, 13, 5]); K = await qo();
+    ok(/Alerts raised and false positives move together \(rho 1\)/.test(K.ins) && /not causation/.test(K.ins) && K.cone, 'raised and false positives moving together, with the not-causation caveat; 14 days: the forecast cone');
+    OVS = ser([9, 10, 11, 9, 10]); K = await qo();
+    ok(/Alerts raised per day: needs 4 more days of history \(5 of 9\)/.test(K.ins) && /needs 9 more days of history \(5 of 14\)/.test(K.need), 'a short history: needs more data, said in the strip and under the chart');
+    OVS = null; await q.close();
     // the shift brief through the Copilot
     ok(await wait(p, () => !!document.getElementById('briefme')), 'brief button once the Copilot is ready');
     await p.click('#briefme');

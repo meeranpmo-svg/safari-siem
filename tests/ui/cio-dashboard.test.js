@@ -40,12 +40,24 @@ const D = {
 };
 // Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js); AZV null = not installed (404)
 const AZF = require('./fixtures/azure-summary'); let AZV = null;
+// Post-quantum & TLS summary - SYNTHETIC counts (fixtures/pqc-summary.js); PQV null = not installed (404), 'fail' = 500
+const PQF = require('./fixtures/pqc-summary'); let PQV = null;
+// the AI CISO's daily posture history (ciso overview .trend) - SYNTHETIC; CTR null = none kept yet
+let CTR = null; const DAY = 86400000;
+const ctrend = (n, o) => { o = o || {}; return Array.from({ length: n }, (_, i) => ({ day: 'd' + i, at: NOW - (n - 1 - i) * DAY, overall: i === n - 1 && o.drop ? 40 : 70 + (i % 3), risks: 3 + (i % 2), critical: 1, decisions: 1 })); };
+// the Operations Wall hourly history (GET /api/itam/ops-wall/history) - SYNTHETIC; OWH null = not installed (404)
+let OWH = null;
+const owHist = (spike) => { const H = 3600000, t1 = Math.floor(NOW / H) * H, B = Array.from({ length: 168 }, (_, i) => t1 - (167 - i) * H);
+  return { days: 7, step: 'hour', buckets: B.map((t) => new Date(t).toISOString()), samples: B.map(() => 6), total_samples: 1008, series: { fw_down: B.map((t, i) => (spike && i === 167 ? 8 : 0)) }, labels: { fw_down: 'FortiGates down' }, bad_when: { fw_down: 'up' } }; };
 (async () => {
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname.startsWith('/api/')) {
       if (MODE === 'none') return json(404, { error: 'not found' });
+      if (u.pathname === '/api/itam/certs/pqc/summary') return PQV === 'fail' ? json(500, { error: 'internal error' }) : PQV ? json(200, PQV) : json(404, { error: 'not found' });
+      if (u.pathname === '/api/itam/ops-wall/history') return OWH ? json(200, OWH) : json(404, { error: 'not found' });
+      if (u.pathname === '/api/itam/ciso/overview' && CTR) return json(200, Object.assign({}, D[u.pathname], { trend: CTR }));
       if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
       if (u.pathname === '/api/soc/netops/dynamics/perf') return DPM ? DPS[DPM].get(WHO.role).then((x) => json(x.status, x.body)) : json(404, { error: 'not found' });
       let b = D[u.pathname]; if (!b) return json(404, { error: 'not in this test' });
@@ -117,6 +129,48 @@ const AZF = require('./fixtures/azure-summary'); let AZV = null;
     ok(az.includes(AZF.HOST_SUB + ': 4 VM(s), 2 running, 1 high risk') && !(await page.evaluate(() => window.__xss)) && !(await page.$('#azd script')), 'a hostile subscription name stays text');
     await page.click('#azd [data-go="azure-cloud.html#maintain=backup"]'); await page.waitForURL(/azure-cloud\.html#maintain=backup/); ok(true, 'a tile opens its Maintain tab');
     AZV = null;
+    // Post-quantum & TLS (vendor/zyb-pqc.js, counts only): not installed - card hidden; healthy - the share vulnerable / hybrid / PQ, the
+    // tiles, the roadmap phase X of 5; attention - red for a TLS grade F, amber for high-priority vulnerable; not read - what to run,
+    // never zeros; the summary failing - the card hidden, the rest draws. Post-quantum not deployed is never red on its own.
+    const pq = async () => page.evaluate(() => { const c = document.getElementById('pqcc'), t = (l) => [...document.querySelectorAll('#pqc .zv-kpi')].find((k) => k.querySelector('.zv-kl span').textContent === l);
+      const tile = (l) => { const k = t(l); return k ? (k.getAttribute('data-tone') || '') + ':' + k.querySelector('.zv-kv').textContent : null; };
+      return { hidden: c.hidden, text: (document.getElementById('pqc').innerText || '').replace(/\s+/g, ' '), donut: !!document.querySelector('#pqc figure[data-zv="donut"]'), nr: !!document.querySelector('#pqc figure[data-state="not-read"]'),
+        hp: tile('High-priority vulnerable'), f: tile('TLS grade F'), c: tile('TLS grade C'), legacy: tile('TLS 1.0 / 1.1 accepted'), go: document.getElementById('pqgo').getAttribute('data-go'),
+        links: [...document.querySelectorAll('#pqc a')].map((a) => a.getAttribute('href')), ins: (document.getElementById('cio-ins').innerText || '').replace(/\s+/g, ' ') }; });
+    await open(); let Q = await pq();
+    ok(Q.hidden, 'post-quantum not installed (404): the card is hidden');
+    PQV = PQF.pqView(); await open(); await page.waitForSelector('#pqc figure'); Q = await pq();
+    ok(!Q.hidden && Q.donut && /Quantum-vulnerable/.test(Q.text) && /70\.5%/.test(Q.text) && /Hybrid/.test(Q.text) && /34 crypto assets read/.test(Q.text), 'healthy: the share vulnerable / hybrid / PQ and the assets read: ' + Q.text.slice(0, 200));
+    ok(Q.hp === 'good:0' && Q.f === 'good:0' && Q.c === ':0' && Q.legacy === ':0', 'healthy: tiles - high priority and F fine, C and TLS 1.0 / 1.1 listed: ' + [Q.hp, Q.f, Q.c, Q.legacy]);
+    ok(/Roadmap: phase 1 of 5 - Inventory/.test(Q.text) && /Phase 1 of 5/.test(Q.text) && /66\.7%/.test(Q.text) && /On track/.test(Q.text) && /expected today/.test(Q.text), 'healthy: roadmap phase X of 5 with %, on track (PQ not deployed is not red)');
+    ok(Q.go === 'pqc-readiness.html' && Q.links.length && Q.links.every((h) => h === 'pqc-readiness.html'), 'the card opens Post-Quantum Readiness');
+    ok(/Post-quantum & TLS: no history is kept yet/.test(Q.ins), 'insights: post-quantum has no history yet - needs more data');
+    PQV = PQF.pqBad(); await open(); await page.waitForSelector('#pqc figure'); Q = await pq();
+    ok(Q.f === 'crit:2' && Q.hp === 'warn:4' && Q.c === ':1' && Q.legacy === ':3', 'attention: F red, high priority amber, C and TLS 1.0 / 1.1 counted: ' + [Q.hp, Q.f, Q.c, Q.legacy]);
+    ok(/HIGH Post-quantum & TLS: 2 TLS endpoint\(s\) graded F/.test(Q.ins) && /Method: rule: any TLS grade F is red/.test(Q.ins), 'attention: the F grade in the insights, with its rule');
+    PQV = PQF.pqNone(); await open(); await page.waitForSelector('#pqc figure'); Q = await pq();
+    ok(!Q.hidden && Q.nr && /Nothing read yet - run a TLS scan/.test(Q.text) && !Q.donut && !Q.hp && !/\b0%|\b0\b/.test(Q.text), 'not read: what to run, never zeros: ' + Q.text.slice(0, 160));
+    PQV = 'fail'; await open(); Q = await pq();
+    ok(Q.hidden && /SAR 96\.0M/.test(await T('#kk')) && /Cyber Security/.test(await T('#bud')), 'the summary failing: the card hidden, the rest of the page draws');
+    PQV = null;
+    // trends and the AI insights strip: no posture history - "needs more data", nothing invented; a short history - needs N more days;
+    // 20 days with a drop - the drop flagged with its usual range, the band and the forecast cone drawn; the estate's hourly history
+    const tr = async () => page.evaluate(() => ({ ts: (document.querySelector('#cio-ts figure') || { getAttribute: () => null }).getAttribute('data-state'), band: !!document.querySelector('#cio-ts [data-zv-band]'),
+      anom: document.querySelectorAll('#cio-ts [data-zv-anomaly]').length, cone: !!document.querySelector('#cio-ts [data-zv-cone]'), held: !!document.querySelector('#cio-ts [data-zv-held]'), sm: document.querySelectorAll('#cio-sm .zv-sm > [role=listitem]').length,
+      ins: (document.getElementById('cio-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#cio-ins li').length }));
+    await open(); let TR = await tr();
+    ok(TR.ts === 'not-read' && /Security posture: needs 9 more days of history \(0 of 9\)/.test(TR.ins) && /Estate trends: the Operations Wall history is not available/.test(TR.ins), 'no history: needs more data, the chart says why: ' + TR.ins.slice(0, 300));
+    CTR = ctrend(5); await open(); TR = await tr();
+    ok(/Security posture: needs 4 more days of history \(5 of 9\)/.test(TR.ins) && TR.ts !== 'not-read', 'a short history: needs N more days, the days kept still drawn');
+    CTR = ctrend(20, { drop: true }); OWH = owHist(true); await open(); TR = await tr();
+    ok(/Security posture is 40 - unusually low against its own history/.test(TR.ins) && /Window: 20 day\(s\), daily/.test(TR.ins) && /Method: robust z-score/.test(TR.ins), 'the posture drop found, with its window and method: ' + TR.ins.slice(0, 300));
+    ok(!TR.cone && TR.held && /no forecast while the latest reading is unusual/.test(TR.ins), 'a forecast is withheld while the latest reading is unusual (it would steer it)');
+    CTR = ctrend(20); await open(); { const T2 = await tr(); ok(T2.cone && /Security posture: about 7\d(\.\d)? expected in 7 days \(80% range/.test(T2.ins), 'a settled 20-day history: the forecast cone and the expected value with its range: ' + T2.ins.slice(0, 300)); }
+    CTR = ctrend(20, { drop: true }); await open(); TR = await tr();
+    ok(TR.band && TR.anom >= 1 && TR.sm >= 3, 'the usual-range band, the anomaly point, the forecast cone, risks and decisions as small multiples: ' + JSON.stringify([TR.band, TR.anom, TR.cone, TR.sm]));
+    ok(/FortiGates down is 8 - unusually high/.test(TR.ins) && TR.n <= 5 && /computed from your data/.test(TR.ins), 'the estate\'s hourly history in the insights, at most 5 shown');
+    if (process.env.SHOTS) { PQV = PQF.pqBad(); await open(); await page.waitForSelector('#pqc figure'); await page.screenshot({ path: process.env.SHOTS + '/cio.png', fullPage: true }); PQV = null; }
+    CTR = null; OWH = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log(bad ? 'FAILED ' + bad + '/' + n + ' checks' : 'OK ' + n + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

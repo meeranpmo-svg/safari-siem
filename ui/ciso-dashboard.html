@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CISO Dashboard</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CISO Dashboard</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-pqc.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <style>
 :root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-acc:#5b8def}
 [hidden]{display:none!important}*{box-sizing:border-box}
@@ -36,6 +36,9 @@ svg text{font:11px Inter,"Segoe UI",system-ui,sans-serif;fill:#c9d1dc}
 .es a{display:block;text-decoration:none;color:inherit;border-radius:12px;padding:9px 11px;border:1px solid color-mix(in srgb,var(--h) 45%,transparent);background:linear-gradient(150deg,color-mix(in srgb,var(--h) 24%,var(--d-raise)),var(--d-raise) 75%)}
 .es a b{display:block;font-size:22px;font-weight:900;color:#fff}.es a span{font-size:11px;color:#c9d1dc;text-transform:uppercase;letter-spacing:.05em}
 .cv{position:relative;height:180px}
+/* the kit (vendor/zyb-viz.js): posture and alerts with their usual range and forecast; post-quantum & TLS */
+.ctg{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}.ctg h3,#pqrm h3,.pqg h3{font-size:12px;margin:0 0 6px;color:var(--d-mute);font-weight:600}
+.pqg{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.pqk{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}#pqrm{margin-top:12px}
 @media (max-width:1200px){.hero,.cols3,.cols2{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.live .dot,.al.new{animation:none}.ring circle.fg{transition:none}}
 </style></head><body><main>
@@ -44,6 +47,7 @@ svg text{font:11px Inter,"Segoe UI",system-ui,sans-serif;fill:#c9d1dc}
 <div id="err"></div>
 <div id="main" hidden>
 <section class="card hero"><div class="ring" id="ring"></div><div><div id="grade" style="font-size:22px;font-weight:900"></div><div class="sm mute" id="gradet"></div><svg id="trend" viewBox="0 0 420 120" role="img" aria-label="Posture trend and forecast" style="width:100%;margin-top:8px"></svg><div class="sm" id="fct"></div></div><div class="kpis" id="kpis"></div></section>
+<div id="ci-ins"></div>
 <div class="cols3" id="estsec">
  <section class="card"><h2><i class="ti ti-flame"></i>Firewall fleet security <span class="c" id="fwc"></span><a href="fortigate-fleet.html" style="margin-left:auto">open ›</a></h2><div id="fwsec"><div class="empty">Loading…</div></div></section>
  <section class="card"><h2><i class="ti ti-shield-lock"></i>Network access &amp; detection <span class="c">learned risk · NDR</span><a href="fortigate-nac.html" style="margin-left:auto">open ›</a></h2><div id="acsec"><div class="empty">Loading…</div></div></section>
@@ -53,6 +57,10 @@ svg text{font:11px Inter,"Segoe UI",system-ui,sans-serif;fill:#c9d1dc}
  <section class="card"><h2><i class="ti ti-chart-radar"></i>Posture by domain <span class="c">solid = now · dashed = 7 days ago</span></h2><svg id="radar" viewBox="0 0 360 300" role="img" aria-label="Domains"></svg></section>
  <section class="card"><h2><i class="ti ti-arrows-up-down"></i>What moved <span class="c" id="mvs"></span></h2><div id="movers"></div></section>
  <section class="card"><h2><i class="ti ti-target-arrow"></i>Focus now <span class="c">ML · from the records</span></h2><div id="focus"></div></section>
+</div>
+<div class="cols2" id="ci-kit">
+ <section class="card" id="trc"><h2><i class="ti ti-chart-dots"></i>Posture &amp; alerts - usual range and forecast <span class="c">red point = unusual against its own history · cone = 80% range, once 14 days are kept</span></h2><div class="ctg"><div><h3>Security posture, daily</h3><div id="ci-ts"></div></div><div><h3>Alerts per day</h3><div id="ci-al"></div></div></div></section>
+ <section class="card" id="pqcc" hidden><h2><i class="ti ti-lock-square"></i>Post-quantum &amp; TLS <span class="c">NCA ECC 2-8 Cryptography · NCS-1:2020 · counts only</span><a href="pqc-readiness.html" id="pqgo" style="margin-left:auto">open ›</a></h2><div id="pqc"></div></section>
 </div>
 <div class="cols2">
  <section class="card"><h2><i class="ti ti-broadcast"></i>Open alerts - live <span class="c" id="alc"></span></h2>
@@ -162,14 +170,61 @@ svg text{font:11px Inter,"Segoe UI",system-ui,sans-serif;fill:#c9d1dc}
     $('cmc').textContent='NCA ECC · Aramco CCC';
     var nc=C.nca,ar=C.aramco;
     $('cmsec').innerHTML='<div style="display:grid;grid-template-columns:minmax(0,1fr);gap:10px"><div><div class="cv" style="height:150px"><canvas id="ncring"></canvas></div><div class="sm mute" style="text-align:center">'+(nc?'NCA ECC register (indicative)':'NCA ECC not assessed yet')+' · <a href="nca-ecc.html">open</a></div></div>'
-      +'<div><div class="cv" style="height:150px"><canvas id="arring"></canvas></div><div class="sm mute" style="text-align:center">'+(ar?esc(ar.stages_done+'/'+ar.stages+' stages · '+(ar.days_left==null?'no certificate yet':ar.days_left<0?'certificate expired':ar.days_left+' days to expiry')):'Aramco CCC not assessed yet')+' · <a href="aramco-ccc.html">open</a></div></div></div>';
+      +'<div class="sm mute">Cryptography (NCA ECC 2-8, NCS-1:2020): see Post-quantum &amp; TLS below.</div>'+'<div><div class="cv" style="height:150px"><canvas id="arring"></canvas></div><div class="sm mute" style="text-align:center">'+(ar?esc(ar.stages_done+'/'+ar.stages+' stages · '+(ar.days_left==null?'no certificate yet':ar.days_left<0?'certificate expired':ar.days_left+' days to expiry')):'Aramco CCC not assessed yet')+' · <a href="aramco-ccc.html">open</a></div></div></div>';
     var rc=function(v){return v>=80?'ok':v>=50?'warn':'crit';};
     if(CH){if(nc)CH.ring($('ncring'),['Met','Gap'],[nc.score,100-nc.score],[rc(nc.score),'mute'],{v:nc.score+'%',l:'NCA ECC'});else CH.empty($('ncring'),'not assessed');
       if(ar)CH.ring($('arring'),['Ready','Gap'],[ar.score,100-ar.score],[rc(ar.score),'mute'],{v:ar.score+'%',l:'Aramco CCC'});else CH.empty($('arring'),'not assessed');}
   }
+  // Post-quantum & TLS (vendor/zyb-pqc.js, GET /api/itam/certs/pqc/summary) with the CISO's emphasis - COUNTS ONLY, no host, certificate
+  // or owner: the TLS grade distribution A / B / C / F, endpoints still accepting TLS 1.0 / 1.1, internet-facing quantum-vulnerable assets,
+  // high-priority vulnerable (score >= 70), vendor-support records still missing; the roadmap phase. Mapped to NCA ECC 2-8 (Cryptography)
+  // and the National Cryptographic Standards (NCS-1:2020). Red for any grade F, amber for high-priority vulnerable; post-quantum simply not
+  // deployed yet is never red. Not read: what to run, never zeros. The summary failing (null): the card is hidden, the rest draws.
+  function drawPqc(v){var V=window.zybViz,Q=window.zybPqc,S=v&&Q?Q.summary(v):null;
+    if(!S||!V){$('pqcc').hidden=true;return null;}
+    $('pqcc').hidden=false;$('pqgo').setAttribute('href',S.page);var el=$('pqc');el.textContent='';
+    if(!S.configured){V.empty(el,S.note,{notRead:true,title:'Post-quantum readiness not read yet'});return S;}
+    var K=S.kpis,g=document.createElement('div');g.className='pqg';el.appendChild(g);
+    var gh=document.createElement('h3');gh.textContent='TLS grades of the endpoints scanned'+(K.tls_graded==null?'':' ('+K.tls_graded+' graded)');g.appendChild(gh);
+    var gb=document.createElement('div');g.appendChild(gb);
+    if(K.tls_a==null&&K.tls_f==null)V.empty(gb,'No TLS endpoint graded yet - run a TLS scan on Certificates → TLS checks.',{notRead:true});
+    else V.bars(gb,{title:'TLS grade distribution',categories:['Endpoints'],series:[{name:'A',values:[K.tls_a],tone:'ok'},{name:'B',values:[K.tls_b],slot:0},{name:'C',values:[K.tls_c],tone:'warn'},{name:'F',values:[K.tls_f],tone:'bad'}],stacked:true,horizontal:true,rowHeight:30});
+    var kk=document.createElement('div');kk.className='pqk';g.appendChild(kk);
+    var T=function(o){var c=document.createElement('div');kk.appendChild(c);V.kpi(c,o);};
+    T({label:'TLS 1.0 / 1.1 accepted',value:K.tls_legacy,sub:'endpoints to move to TLS 1.2+',href:S.page,notRead:K.tls_legacy==null?'run a TLS scan on Certificates':false});
+    if(K.internet_vulnerable!=null)T({label:'Internet-facing, quantum-vulnerable',value:K.internet_vulnerable,sub:'harvest now, decrypt later - first in line',href:S.page,notRead:false});
+    T({label:'High-priority vulnerable',value:K.high_priority,sub:'score ≥ 70 - plan hybrid key exchange',tone:K.high_priority==null?'':K.high_priority?'warn':'ok',href:S.page,notRead:K.high_priority==null?'not read yet':false});
+    T({label:'Vendor support not recorded',value:K.vendor_missing,sub:K.vendor_products==null?'':'of '+K.vendor_products+' product(s) - ask each vendor for its PQC plan',href:S.page,notRead:K.vendor_missing==null?'no product in the inventory yet':false});
+    var rm=document.createElement('div');rm.id='pqrm';el.appendChild(rm);
+    if(K.phase!=null){var rh=document.createElement('h3');rh.textContent='Roadmap: phase '+K.phase+' of '+(K.phases||5)+(K.phase_name?' - '+K.phase_name:'');rm.appendChild(rh);var rb=document.createElement('div');rm.appendChild(rb);V.bullet(rb,[{label:'Phase '+K.phase+' of '+(K.phases||5),value:K.phase_progress,max:100,unit:'%'}],{title:'Post-quantum roadmap progress'});}
+    else V.empty(rm,'Roadmap phase not set yet - set it on Post-Quantum Readiness.',{notRead:true});
+    var p=document.createElement('p');p.className='sm mute';p.textContent=(S.state==='on track'?'On track: no TLS grade F and no high-priority asset on vulnerable cryptography; post-quantum not deployed yet is expected today. ':S.findings.slice(0,2).map(function(f){return f.t;}).join(' · ')+'. ')+'Evidence for NCA ECC 2-8 (Cryptography) and NCS-1:2020: the inventory and the TLS checks on Post-Quantum Readiness.';el.appendChild(p);
+    return S;}
+  // posture and alerts with the kit: the usual range (median ± 3.5 robust z), unusual points, a damped Holt forecast once 14 days are kept
+  function drawKit(){var V=window.zybViz;if(!V)return;
+    var H=(O.trend||[]).filter(function(h){return h.overall!=null;});
+    if(H.length)V.timeseries($('ci-ts'),{title:'Security posture, daily',series:[{name:'Security posture',points:H.map(function(h){return {t:h.at,v:h.overall};})}],anomaly:{k:3.5},forecast:{h:7},step:'day'});
+    else V.empty($('ci-ts'),'No posture history yet - the AI CISO keeps one reading a day; the trend starts tomorrow.',{notRead:true});
+    var S=(I&&I.alerts&&I.alerts.series)||[];
+    if(S.length)V.timeseries($('ci-al'),{title:'Alerts per day',series:[{name:'Alerts',slot:6,points:S.map(function(x){return {t:Date.parse(x.day+'T12:00:00Z'),v:x.total};})}],anomaly:{k:3.5},forecast:{h:7},step:'day'});
+    else V.empty($('ci-al'),'No alert history from the SOC yet - it shows once the SIEM link answers.',{notRead:true});}
+  // the AI insights strip (vendor/zyb-insights.js): deterministic and explainable, from this page's data and its history only
+  function drawIns(PQ){var X=window.zybInsights;if(!X)return;var L=[],H=O.trend||[],win=H.length+' day(s), daily';
+    L=L.concat(X.insightsFor({id:'posture',name:'Security posture',points:H.map(function(h){return {t:h.at,v:h.overall};}),goodWhen:'up',step:'day',window:win,page:'ai-ciso.html'}).filter(function(x){return x.kind!=='steady';}));
+    (O.posture&&O.posture.domains||[]).forEach(function(d){L=L.concat(X.insightsFor({id:'dom-'+d.id,name:d.name,points:H.map(function(h){return {t:h.at,v:h.domains?h.domains[d.id]:null};}),goodWhen:'up',step:'day',window:win,page:'ai-ciso.html'}).filter(function(x){return x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));});
+    L=L.concat(X.insightsFor({id:'critical',name:'Critical risks',points:H.map(function(h){return {t:h.at,v:h.critical};}),goodWhen:'down',step:'day',window:win,page:'ai-ciso.html'}).filter(function(x){return x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));
+    var S=(I&&I.alerts&&I.alerts.series)||[];
+    L=L.concat(X.insightsFor({id:'alerts',name:'Alerts per day',points:S.map(function(x){return {t:Date.parse(x.day+'T12:00:00Z'),v:x.total};}),goodWhen:'down',step:'day',window:S.length+' day(s), daily',page:'soc-alerts.html'}).filter(function(x){return x.kind!=='steady'&&x.kind!=='need';}));
+    if(PQ&&PQ.configured){var f=PQ.findings[0];
+      if(f&&f.sev!=='low')L.push({id:'pqc-now',kind:'state',sev:f.sev==='high'?'high':'medium',score:f.sev==='high'?8:5,statement:'Post-quantum & TLS: '+f.t+'.',evidence:[['TLS F',PQ.kpis.tls_f==null?'not read':String(PQ.kpis.tls_f)],['high priority',PQ.kpis.high_priority==null?'not read':String(PQ.kpis.high_priority)],['TLS 1.0/1.1',PQ.kpis.tls_legacy==null?'not read':String(PQ.kpis.tls_legacy)]],method:'rule: any TLS grade F is red; high-priority vulnerable (score ≥ 70) is amber',window:'latest scan',page:'pqc-readiness.html',computed:true});
+      L.push({id:'pqc-need',kind:'need',sev:'info',needMore:true,statement:'Post-quantum & TLS: no history is kept yet, so its trend needs more data - the card shows the latest scan.',evidence:[],method:'no method run - no history',window:'latest scan',page:'pqc-readiness.html',computed:true});}
+    X.strip($('ci-ins'),L,{max:5,empty:'Nothing unusual in the posture, risk and alert history.'});}
   function loadEstate(){itam('/ops-wall').then(function(W){try{drawEstate(W);}catch(e){$('fwsec').innerHTML=na2('could not be drawn: '+e.message);}},function(){try{drawEstate(null);}catch(e){ /* the cards keep their loading text; the overview error above says why */ }});}
   function load(){drawWf();return Promise.all([itam('/ciso/overview'),itam('/ciso/insights'),itam('/ciso/briefs?limit=1').catch(function(){return {briefs:[]};})]).then(function(R){O=R[0];I=R[1];$('main').hidden=false;$('err').innerHTML='';
-      drawTop();drawRadar();drawMovers();drawAlertLine();drawLists();loadEstate();var b=(R[2].briefs||[])[0];if(b)itam('/ciso/briefs/'+encodeURIComponent(b.id)).then(drawBrief,function(){drawBrief(b);});else drawBrief(null);},
+      drawTop();drawRadar();drawMovers();drawAlertLine();drawLists();loadEstate();try{drawKit();}catch(e){console.warn('kit',e);}
+      var pq=window.zybPqc?window.zybPqc.load().catch(function(){return null; /* no post-quantum status: its card is hidden */}):Promise.resolve(null);
+      pq.then(function(v){var PQ=null;try{PQ=drawPqc(v);}catch(e){console.warn('pqc',e);$('pqcc').hidden=true;}try{drawIns(PQ);}catch(e){console.warn('insights',e);}});
+      var b=(R[2].briefs||[])[0];if(b)itam('/ciso/briefs/'+encodeURIComponent(b.id)).then(drawBrief,function(){drawBrief(b);});else drawBrief(null);},
     function(e){$('main').hidden=true;$('err').innerHTML='<div class="card"><p>'+esc(e.status===404?'The CISO dashboard needs the platform update (update-platform.ps1).':e.status===409?e.message:'IT Asset Management is not reachable ('+e.message+').')+'</p></div>';});}
   // ---- live alerts: polled every 10 s while visible, at once when the tab comes back, backing off when the SOC does not answer
   function liveState(st,txt){var l=$('live');l.className='live '+st;$('livet').textContent=txt;}

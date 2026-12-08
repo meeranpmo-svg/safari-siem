@@ -18,6 +18,8 @@ const G = require('./ai-guard');
  *   anomalies  each metric against the SAME TIME OF DAY over the previous 7 days (±1 h, at least 6 samples): z >= 3 in the bad
  *              direction is unusual - a quiet 03:00 is not compared with a busy 10:00
  *   shift      what moved since the shift started (shifts at 07:00, 15:00, 23:00 Riyadh by default)
+ *   history    the stored samples as a series per metric, averaged per Riyadh hour or day (GET /ops-wall/history, counts only - no
+ *              person or host), for the dashboards' trend charts and their deterministic insights (vendor/zyb-insights.js)
  * AI: a read-only shift-handover analyst over the wall (ai-guard, untrusted output, operators only).
  */
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
@@ -196,6 +198,22 @@ function createOpsWall(app, opts = {}) {
     for (const x of samples().all()) if (t - x.t > 8 * DAY) samples().remove(x.id);
     return { id, at: new Date(t).toISOString(), measured: Object.values(m).filter((v) => v != null).length };
   }
+  // the samples as series: one bucket per Riyadh hour or day over the last `days` days, each metric the mean of its samples in the
+  // bucket (null when none was read - never 0), with the number of samples per bucket; one metric or all
+  function history(q) {
+    const t = now(), days = q.days || 7, step = q.step === 'hour' ? H : DAY, ids = q.metric ? [q.metric] : METRICS.map((m) => m[0]);
+    const startOf = (x) => (step === DAY ? Math.floor((x + RIYADH) / DAY) * DAY - RIYADH : Math.floor(x / H) * H);
+    const from = startOf(t - (days - 1) * DAY), hist = samples().all().filter((x) => x.t >= from && x.t <= t && x.m), keys = [];
+    for (let b = from; b <= t; b += step) keys.push(b);
+    const acc = keys.map(() => ({ n: 0, s: {} }));
+    for (const x of hist) {
+      const i = Math.floor((startOf(x.t) - from) / step); if (i < 0 || i >= keys.length) continue; acc[i].n++;
+      for (const id of ids) { const v = x.m[id]; if (typeof v === 'number' && Number.isFinite(v)) { const a = acc[i].s[id] = acc[i].s[id] || [0, 0]; a[0] += v; a[1]++; } }
+    }
+    const series = {}; for (const id of ids) series[id] = acc.map((a) => (a.s[id] ? Math.round(100 * a.s[id][0] / a.s[id][1]) / 100 : null));
+    return { at: new Date(t).toISOString(), days, step: step === DAY ? 'day' : 'hour', buckets: keys.map((b) => new Date(b).toISOString()), samples: acc.map((a) => a.n),
+      series, labels: Object.fromEntries(ids.map((id) => [id, LABEL[id]])), bad_when: Object.fromEntries(METRICS.filter((m) => ids.includes(m[0])).map((m) => [m[0], m[3]])), total_samples: hist.length };
+  }
   async function view(who) { const v = await model(); v.ai = aiStatus(); v.can_act = (RANK[who.role] || 0) >= RANK.operator; return v; }
 
   // ---------- AI shift-handover analyst (read-only)
@@ -252,13 +270,17 @@ function createOpsWall(app, opts = {}) {
     return { answer: final, steps, model: md, injection_signals: [...new Set(flags)] };
   }
   if (!(app.noTimers || opts.noTimer)) { const tm = setInterval(guardOf(app, 'ops-wall.sample', () => sample()), 10 * MIN); if (tm.unref) tm.unref(); }
-  return { view, model, sample, ask, aiStatus, shiftStart, TOOLS, METRICS };
+  return { view, model, sample, history, ask, aiStatus, shiftStart, TOOLS, METRICS };
 }
 
 function registerOpsWall(srv, app, W0) {
   const W = W0 || createOpsWall(app);
   app.addons = app.addons || {}; app.addons.opsWall = W;
   srv.route('GET', '/ops-wall', (ctx) => { ctx.need('viewer'); return W.view(ctx.who); });
+  // the stored samples as daily / hourly series (counts only: no person, no host - nothing to audit on a read)
+  srv.route('GET', '/ops-wall/history', (ctx) => { ctx.need('viewer');
+    const q = body(ctx.query || {}).int('days', { min: 1, max: 8, def: 7 }).oneOf('step', ['day', 'hour'], { def: 'day' }).oneOf('metric', METRICS.map((m) => m[0])).done();
+    return W.history(q); });
   srv.route('POST', '/ops-wall/sample', async (ctx) => { ctx.need('operator'); const r = await W.sample(); if (app.audit) app.audit({ by: ctx.who.user, role: ctx.who.role, ip: ctx.who.ip || '', action: 'ops-wall.sample', target: 'ops-wall', detail: r }); return r; });
   srv.route('GET', '/ops-wall/ai/status', (ctx) => { ctx.need('operator'); return W.aiStatus(); });
   srv.route('POST', '/ops-wall/ai/ask', (ctx) => { ctx.need('operator'); return W.ask(ctx.body, ctx.who); }, { maxBody: 8192 });
