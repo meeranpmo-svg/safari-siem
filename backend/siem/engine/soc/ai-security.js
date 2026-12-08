@@ -26,6 +26,7 @@ const FORBIDDEN_TOOL = /^(isolate|contain|block|unblock|disable|enable|delete|re
 const FEATURES = [
   { id: 'soc.copilot', name: 'SOC Copilot', module: './copilot', decides: 'the analyst accepts or rejects each proposal; it runs as them' },
   { id: 'soc.triage', name: 'AI SOC analyst (alert triage)', module: './analyst', decides: 'an analyst accepts or rejects the draft' },
+  { id: 'soc.swarm', name: 'AI Security Swarm', module: './swarm/swarm', decides: 'a person accepts or rejects the case draft; each proposed action is approved by a different named person (never the asker, never an AI)' },
   { id: 'soc.case-brief', name: 'AI case brief', module: './investigate', decides: 'an analyst adds it as their note or discards it' },
   { id: 'soc.hunt-assist', name: 'AI hunt assistant', module: './investigate', decides: 'the analyst runs the queries' },
   { id: 'soc.ueba-assess', name: 'AI behaviour assessment', module: './behaviour', decides: 'advisory only - changes nothing' },
@@ -41,6 +42,12 @@ function registries() {
   try { const { createCopilot } = require('./copilot'); const c = createCopilot({ state: { collection: () => ({ get() {}, put() {}, all: () => [] }) }, alerts: {}, cases: {} }); add('soc.copilot', c.TOOLS); }
   catch (e) { out.push({ feature: 'soc.copilot', error: e.message }); }
   try { const A = require('./analyst'); add('soc.triage', A.TOOLS, (t) => A.TOOL_ROLE[t.name] || null); } catch (e) { out.push({ feature: 'soc.triage', error: e.message }); }
+  // the swarm: the union of the specialists' fixed subsets (the copilot's read tools + the swarm's own), each final tool, the correlator's
+  try {
+    const { createCopilot } = require('./copilot'), stub = { state: { collection: () => ({ get() {}, put() {}, all: () => [] }) }, alerts: {}, cases: {} };
+    const W = require('./swarm/tools').createSwarmTools({ copilot: createCopilot(stub) }), SPx = require('./swarm/specialists');
+    add('soc.swarm', W.defs([...new Set(SPx.SPECIALISTS.flatMap((x) => x.tools))]).concat([SPx.SUBMIT, require('./swarm/correlator').SUBMIT_CASE]));
+  } catch (e) { out.push({ feature: 'soc.swarm', error: e.message }); }
   try { const { createInvestigate } = require('./investigate'); const I = createInvestigate({ state: { collection: () => ({ get() {}, put() {}, all: () => [] }) }, alerts: {}, cases: {} }); add('soc.case-brief', I.BRIEF_TOOLS); add('soc.hunt-assist', I.HUNT_TOOLS); }
   catch (e) { out.push({ feature: 'soc.case-brief', error: e.message }); }
   try { const { createBehaviour } = require('./behaviour'); add('soc.ueba-assess', createBehaviour({}).TOOLS); } catch (e) { out.push({ feature: 'soc.ueba-assess', error: e.message }); }

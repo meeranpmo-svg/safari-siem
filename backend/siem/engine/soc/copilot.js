@@ -386,7 +386,18 @@ function createCopilot(deps = {}) {
     return { id: c.id, title: c.title, turns, proposals: props.all((p) => p.conversation === c.id).sort((a, b) => a.at - b.at) };
   }
 
-  return { ask, decide, proposals, conversations, conversation, status: () => AI.status(), TOOLS, PAGES, KINDS };
+  // the READ tools for another guarded AI feature (the AI Security Swarm, swarm/tools.js) - one implementation, not a copy. A
+  // propose_* tool is never offered; the role is checked again and the input schema-checked here, whatever the caller did before.
+  const READ_TOOLS = TOOLS.filter((t) => !t.propose);
+  async function readTool(name, input, who) {
+    const def = READ_TOOLS.find((t) => t.name === name), w = who || {};
+    if (!def) throw httpErr(404, 'no read tool ' + String(name).slice(0, 60));
+    if (!allowed(def, w.role)) throw httpErr(403, name + ' is not available to the ' + (w.role || 'viewer') + ' role');
+    const err = check(def.input_schema, input || {}); if (err) throw httpErr(400, 'invalid input: ' + err);
+    return run(name, input || {}, { user: w.user, role: w.role, proposals: [] });
+  }
+
+  return { ask, decide, proposals, conversations, conversation, status: () => AI.status(), readTool, READ_TOOLS, TOOLS, PAGES, KINDS };
 }
 
 module.exports = { createCopilot, PAGES, KINDS, PROPOSE };

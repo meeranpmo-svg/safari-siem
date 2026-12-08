@@ -5,7 +5,7 @@
  * auto-discovery). It only READS the discovery engine's scopes + results and triggers a run — it never reimplements
  * scanning and never bypasses the pre-scan gate (startRun enforces that server-side; bulk.js also refuses an active
  * run when scope.gate.open is false). Node stdlib only.
- *   createDiscoveryClient({config, log}) → { scope(id, who), run(id, who), results(query, who), assets(query, who) }
+ *   createDiscoveryClient({config, log}) → { scope(id, who), run(id, who), results(query, who), assets(query, who), … read-only summaries }
  * Config (config.onboard.discovery): { base_url:"http://127.0.0.1:9130", prefix:"/api/itam/discovery",
  *   secret_file:"/etc/sentra-itam/proxy-secret", timeout_ms:20000 }. The proxy secret authenticates the server-to-server
  * call exactly like sentra-itam → sentra-siem does in reverse (X-Sentra-Proxy-Secret + X-Auth-User/Role).
@@ -48,12 +48,13 @@ function createDiscoveryClient({ config, log } = {}) {
     if (v.length < 16) { const e = new Error('discovery proxy secret missing or too short'); e.status = 503; throw e; }
     return v;
   }
-  async function call(method, path, who, qs, pre) {
+  async function call(method, path, who, qs, pre, payload) {
     const headers = { 'X-Sentra-Proxy-Secret': secret(), 'X-Auth-User': String((who && who.user) || 'system:sentra-siem').slice(0, 200), 'X-Auth-Role': who && who.role === 'admin' ? 'admin' : 'viewer', Accept: 'application/json' };
+    if (payload !== undefined) headers['Content-Type'] = 'application/json';
     let url = base + (pre === undefined ? prefix : pre) + path;
     if (qs) { const p = new URLSearchParams(qs); url += '?' + p.toString(); }
     let r;
-    try { r = await request(url, { method, headers, timeoutMs }); } catch (e) { const er = new Error(`discovery not reachable (${e.code || 'error'})`); er.status = 502; throw er; }
+    try { r = await request(url, { method, headers, timeoutMs, body: payload === undefined ? undefined : JSON.stringify(payload) }); } catch (e) { const er = new Error(`discovery not reachable (${e.code || 'error'})`); er.status = 502; throw er; }
     if (r.status === 401 || r.status === 403) { const e = new Error('discovery refused the platform credentials'); e.status = 502; throw e; }
     if (r.status >= 300 || !r.json) { const e = new Error((r.json && r.json.error) || `discovery HTTP ${r.status}`); e.status = r.status < 500 ? r.status : 502; throw e; }
     return r.json;
@@ -76,6 +77,13 @@ function createDiscoveryClient({ config, log } = {}) {
     async azureSummary(who) { return call('GET', '/azure-cloud/summary', who, null, prefix.replace(/\/discovery$/, '')); },
     /* Microsoft 365 Backup: the counts-only summary (no names) for the SOC copilot - read only */
     async m365BackupSummary(who) { return call('GET', '/m365-backup/summary', who, null, prefix.replace(/\/discovery$/, '')); },
+    /* for the AI Security Swarm's specialists (engine/soc/swarm/tools.js) - every one READ ONLY, as the viewer role unless the caller is an admin:
+     * CrowdStrike Falcon's summary (counts), the Falcon state of named machines (POST only for the list; nothing stored), the
+     * vulnerability dashboard (counts for a viewer) and the patch hub (versions, behind / overdue / end of life) */
+    async falconSummary(who) { return call('GET', '/falcon/summary', who, null, prefix.replace(/\/discovery$/, '')); },
+    async falconPresence(machines, who) { return call('POST', '/falcon/presence', who, null, prefix.replace(/\/discovery$/, ''), { machines }); },
+    async vulnPosture(who) { return call('GET', '/vuln-dashboard', who, null, prefix.replace(/\/discovery$/, '')); },
+    async patching(who) { return call('GET', '/patching', who, null, prefix.replace(/\/discovery$/, '')); },
   };
 }
 

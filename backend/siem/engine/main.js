@@ -288,6 +288,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('soc/views-routes.js'); // User Behaviour insights + AI behaviour assessment, Threat Intelligence sightings + retro-hunt
   if (state) routeModules.push('soc/copilot-routes.js'); // SOC Copilot: conversational agent over the SOC read tools; proposals a person accepts (after analyst / investigate / views)
   if (state) routeModules.push('soc/ai-security-routes.js'); // AI Security: inventory, usage ledger, quality, unusual use, daily guard-rail red team (no model call)
+  if (state) routeModules.push('soc/swarm/routes.js'); // AI Security Swarm (single-customer, brand modules_on 'ai-swarm'): specialist agents in parallel over the copilot's read tools, a correlator's case draft, proposals a different person approves (after copilot)
   routeModules.push('dfir/routes.js');       // DFIR: forensic super-timeline + host/user triage over the event store, triage-collection requests (read-only; execution via the response agent)
   if (state) routeModules.push('soc/ircenter-routes.js');
   if (state) routeModules.push('soc/soar-routes.js'); // SOAR - Automated Response: playbook matches with learned confidence, runs to four-eyes approvals, opt-in auto-propose, AI brief // Incident Response Center: incidents by phase, SLA breach risk, similar past cases, AI incident commander (after xdr + dfir)

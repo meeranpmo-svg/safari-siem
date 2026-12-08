@@ -7,6 +7,7 @@
  *     → { create(input, by), get(id), list(filter), update(id, patch, by), setStatus(id, status, by, {resolution, note, close_alerts}),
  *         assign(id, owner, by), note(id, text, by), addEvidence(id, {name, ref, kind}, by), addTask(id, {title}, by),
  *         setTask(id, taskId, done, by), addAlerts(id, alertIds, by), applyPlaybook(id, playbookId, by),
+ *         requestActions(id, actions[], by, {exclude, source, ref}) (proposed response actions -> approval requests),
  *         approvals: { list(filter), get(id), decide(id, decision, by, comment) }, slaState(case, nowMs), SLA }
  *
  * Case object (ARCH): { id: "CASE-000123", title, severity, status, owner, alerts[], timeline[{at,by,kind,text}],
@@ -263,6 +264,28 @@ function createCases(opts = {}) {
     return c;
   }
 
+  /** requestActions(id, [{action_id, targets[], rationale, task_title?}], by, {exclude[], source, ref}) - response actions proposed
+   *  outside a playbook (the AI Security Swarm's draft, accepted by a person). Each must be a known ACTIONS id; they become approval
+   *  requests exactly like a playbook's (never executed by the engine). `exclude` names people who may not decide them (the person
+   *  who asked for the investigation and the one who accepted the draft), on top of the requester. */
+  function requestActions(id, list, by, o = {}) {
+    must(id);
+    if (!Array.isArray(list) || !list.length) throw new WorkflowError(400, 'actions: at least one');
+    const ids = [];
+    for (const [i, r] of list.entries()) {
+      const act = playbooks.ACTIONS[r && r.action_id];
+      if (!act) throw new WorkflowError(400, `actions[${i}].action_id is not a response action of the playbooks`);
+      const targets = Array.isArray(r.targets) ? r.targets.map((x) => String(x).slice(0, 200)).slice(0, 100) : [];
+      const a = { id: next('approval', 'APR', 6), case_id: id, task_id: '', action_id: r.action_id, title: act.title, target_type: act.target, targets, params: { targets },
+        rationale: String(r.rationale || '').slice(0, 600), status: 'pending', requested_at: now(), requested_by: by || 'system', decided_at: 0, decided_by: '', comment: '',
+        execution: 'not-executed-by-engine', source: String(o.source || '').slice(0, 40), ref: String(o.ref || '').slice(0, 40),
+        excluded: [...new Set((o.exclude || []).map((x) => String(x || '').trim().toLowerCase()).filter(Boolean))] };
+      apr.put(a); ids.push(a.id);
+    }
+    col.patch(id, (x) => { x.approvals = (x.approvals || []).concat(ids); tl(x, by, 'approval', `${ids.length} response action(s) proposed${o.source ? ' by ' + o.source : ''} awaiting approval (not executed by the engine)`); x.updated = now(); });
+    return ids;
+  }
+
   function slaState(c, nowMs) {
     const t = nowMs || now();
     const ackAt = c.acked_at || 0;
@@ -323,6 +346,7 @@ function createCases(opts = {}) {
       if (a.status !== 'pending') throw new WorkflowError(409, `approval ${id} already ${a.status}`);
       // four-eyes: whoever asked for the response action may not decide it (approve or reject)
       if (by && a.requested_by && String(by).toLowerCase() === String(a.requested_by).toLowerCase()) throw new WorkflowError(403, `${id} was requested by ${by} - another administrator must decide it`);
+      if (by && (a.excluded || []).includes(String(by).trim().toLowerCase())) throw new WorkflowError(403, `${id}: ${by} asked for or accepted this proposal - a different person must decide it`);
       const r = apr.patch(id, (x) => { x.status = decision; x.decided_at = now(); x.decided_by = by || ''; x.comment = String(comment || ''); });
       if (col.get(a.case_id)) {
         col.patch(a.case_id, (c) => {
@@ -345,7 +369,7 @@ function createCases(opts = {}) {
 
   return {
     create, get: (id) => view(col.get(id)), view,
-    list, all: (fn) => col.all(fn), update, setStatus, assign, note, addEvidence, addTask, setTask, addAlerts, applyPlaybook,
+    list, all: (fn) => col.all(fn), update, setStatus, assign, note, addEvidence, addTask, setTask, addAlerts, applyPlaybook, requestActions,
     approvals, slaState, SLA, STATUSES, RESOLUTIONS,
   };
 }

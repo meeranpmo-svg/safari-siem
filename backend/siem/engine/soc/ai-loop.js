@@ -18,6 +18,10 @@ const S = require('../util/ai-schema');
  *   - UNTRUSTED_RULE ends the system prompt; G.sharedBudget admits before the first call and records after the last
  *     (tokens spent before a failure count too);
  *   - `seen` collects every id / value a tool returned, so a feature can mark output that cites anything else as unverified.
+ * Optional, for a caller that runs several loops under one budget (the AI Security Swarm, swarm/swarm.js):
+ *   stop(usage) → a reason ('time limit', 'token budget' …) or '' - asked before every model call; a reason ends the loop with
+ *                 note 'stopped: <reason>' (no further call is made; what was spent is still recorded)
+ *   onTurn({ usage, steps }) - after every model answer and every round of tool results, for a live view (a failure is ignored)
  */
 const RANK = { viewer: 0, analyst: 1, operator: 2, admin: 3 };
 const MAX_RESULT = 20000;
@@ -58,11 +62,14 @@ async function runLoop(o) {
   const messages = [{ role: 'user', content: o.prompt }], steps = [], flags = [], seen = new Set();
   let usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0 }, result = null, note = '', invalid = '';
   try {
+    const turn = () => { if (typeof o.onTurn === 'function') { try { o.onTurn({ usage, steps }); } catch (e) { L.warn('ai-loop: onTurn failed', { feature: o.feature, err: String(e && e.message) }); } } };
     for (let s = 0; s < (o.maxSteps || 10) && !result; s++) {
+      const why = typeof o.stop === 'function' ? o.stop(usage) : '';
+      if (why) { note = 'stopped: ' + why; break; }
       const resp = await o.client.messages.create({ model: o.model, max_tokens: 8000, thinking: { type: 'adaptive' }, output_config: { effort: o.effort || 'high' },
         system: o.system + '\n\n' + G.UNTRUSTED_RULE, tools: api, messages, cache_control: { type: 'ephemeral' } });
       for (const k of Object.keys(usage)) usage[k] += (resp.usage && resp.usage[k]) || 0;
-      messages.push({ role: 'assistant', content: resp.content });
+      messages.push({ role: 'assistant', content: resp.content }); turn();
       if (resp.stop_reason === 'refusal') { note = 'the AI declined the request'; break; }
       if (resp.stop_reason === 'pause_turn') continue;
       const uses = resp.content.filter((b) => b.type === 'tool_use');
@@ -84,6 +91,7 @@ async function runLoop(o) {
           steps.push({ tool: b.name, input: b.input, ok: false, ms: Date.now() - t0, error: String(e.message || e).slice(0, 200) });
         }
       }
+      turn();
       if (result) break;
       messages.push({ role: 'user', content: out });
     }
