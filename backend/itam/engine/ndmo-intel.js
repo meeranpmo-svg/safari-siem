@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE.
 'use strict';
 const ZYB_ORG = require('./brand');
-const { createIntelKit, registerIntel, trend, beta } = require('./intel-kit');
+const { createIntelKit, registerIntel, registerHistory, trend, beta } = require('./intel-kit');
 /*
  * NDMO Studio ({P} = /api/itam; Compliance -> NDMO). The intelligence view over the NDMO Data Management and Personal Data Protection
  * register (engine/ndmo.js - 15 domains, Python rules, controls recorded by one person and approved by another). Nothing is decided
@@ -100,7 +100,9 @@ function createNdmoIntel(app, opts = {}) {
     tools: [{ name: 'ndmo', description: 'NDMO score, domains with maturity and movement, the biggest gains, regressions, likely-to-fail controls.', run: async () => { const v = await view(); if (!v.sections.length) return { error: 'NDMO register not installed' }; return { kpis: v.kpis, ring: v.ring, domains: v.sections[0].items.map((i) => i.title + ': ' + i.label), gains: v.sections[1].items.map((i) => i.title + ' - ' + i.sub), likely: v.sections[4].items.map((i) => i.title + ' - ' + i.sub), regressed: v.sections[5].items.map((i) => i.title + ' - ' + i.sub), official: v.sections[6].text }; } },
       { name: 'controls', description: 'NDMO controls in one domain (code DG, MCM, DQ, DO, DCM, DAM, DSI, RMD, BIA, DVR, OD, FOI, DC, PDP, DSP) with result and why.', input_schema: { type: 'object', properties: { domain: { type: 'string', enum: ['DG', 'MCM', 'DQ', 'DO', 'DCM', 'DAM', 'DSI', 'RMD', 'BIA', 'DVR', 'OD', 'FOI', 'DC', 'PDP', 'DSP'] } }, required: ['domain'], additionalProperties: false },
         run: async (inp) => { const C = await collect(); if (!C.v) return { error: 'NDMO register not installed' }; return C.v.controls.filter((c) => c.domain === inp.domain).map((c) => ({ id: c.id, title: c.title, result: c.result, why: K.clip(c.why, 300), severity: c.severity })); } }] });
-  return { view, snapshot, ask: K.ask, start: () => K.start(snapshot), stop: K.stop, TOOLS: K.TOOLS };
+  // the NDMO register's score per day, and how many controls did not pass that day (counts only)
+  function history(q) { return K.series(q.days || 30, { score: (h) => h.score, not_met: (h) => (h.r ? Object.values(h.r).filter((x) => x !== 'met' && x !== 'auto_pass' && x !== 'not_applicable').length : null) }); }
+  return { view, snapshot, history, ask: K.ask, start: () => K.start(snapshot), stop: K.stop, TOOLS: K.TOOLS };
 }
-function registerNdmoIntel(srv, app, X) { registerIntel(srv, X, '/ndmo-intel'); }
+function registerNdmoIntel(srv, app, X) { registerIntel(srv, X, '/ndmo-intel'); registerHistory(srv, X, '/ndmo-intel'); }
 module.exports = { createNdmoIntel, registerNdmoIntel };

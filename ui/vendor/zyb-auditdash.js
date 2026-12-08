@@ -42,7 +42,9 @@
   function rb(r){var x=RES[r]||[r,'secondary'];return P.badge(x[0],x[1]);}
   function colour(n){return n>=80?'#0ca30c':n>=50?'#fab219':'#d03b3b';}
 
-  function load(){return P.req('GET','/audit-dashboard').then(function(v){V=v;draw();}).catch(function(e){var m='<div class="alert alert-warning mb-0">'+esc(why(e))+'</div>';$('fws').innerHTML='<div class="col-12">'+m+'</div>';$('att').innerHTML='';$('prog').innerHTML='';$('teams').innerHTML='';$('kpis').innerHTML='';$('depts').innerHTML='';$('hero').hidden=true;});}
+  // the page's kit and insights strip (audit-dashboard.html) draw from the same answer: no second request
+  function told(v){try{document.dispatchEvent(new CustomEvent('zyb-auditdash',{detail:v}));}catch(e){ /* no CustomEvent (very old browser): only the kit and the insights are left out */ }}
+  function load(){return P.req('GET','/audit-dashboard').then(function(v){V=v;draw();told(v);}).catch(function(e){var m='<div class="alert alert-warning mb-0">'+esc(why(e))+'</div>';$('fws').innerHTML='<div class="col-12">'+m+'</div>';$('att').innerHTML='';$('prog').innerHTML='';$('teams').innerHTML='';$('kpis').innerHTML='';$('depts').innerHTML='';$('hero').hidden=true;told(null);});}
   function draw(){var v=V,s=v.summary;
     $('kpis').innerHTML=P.tile(s.assessed+' / '+s.of,'Frameworks assessed')+P.tile(s.gaps,'Verified gaps',s.gaps?'text-red':'')
       +P.tile(s.overdue_findings===null?'—':s.overdue_findings,'Overdue audit findings',s.overdue_findings?'text-red':'')+P.tile(s.overdue_requests,'Overdue evidence requests',s.overdue_requests?'text-orange':'')

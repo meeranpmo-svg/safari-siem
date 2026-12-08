@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Compliance Overview</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-intel.js"></script>
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Compliance Overview</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-intel.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <style>
 #cp{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:14px;margin:0 0 14px}@media(max-width:1100px){#cp{grid-template-columns:1fr}}
@@ -8,9 +8,13 @@
 .mx{border-collapse:separate;border-spacing:3px;font-size:11.5px}.mx td,.mx th{text-align:center;padding:0}.mx td{width:46px;height:30px;border-radius:6px;font-weight:700}.mx th{font-weight:400;color:#8b93a4;padding:0 4px}
 .bk{display:grid;grid-template-columns:120px 1fr 60px;gap:8px;align-items:center;font-size:12.5px;margin:4px 0}.bk .t{height:9px;border-radius:5px;background:#232837;overflow:hidden}.bk .t i{display:block;height:100%;background:#6b7280}
 .lg span{display:inline-flex;gap:5px;align-items:center;margin-right:10px;font-size:11px;color:#8b93a4}.lg i{width:9px;height:9px;border-radius:2px;display:inline-block}
+/* the kit (vendor/zyb-viz.js): overall fully met with its usual range and forecast, the framework status matrix, each framework's daily trend */
+#co-kit{display:grid;grid-template-columns:minmax(0,170px) minmax(0,1.4fr) minmax(0,1fr);gap:14px;margin:0 0 14px}@media(max-width:1100px){#co-kit{grid-template-columns:1fr}}#co-kit h4{margin:0 0 6px;font-size:12px;color:#8b93a4;font-weight:600}#co-ins{margin:0 0 14px}
 .mv{font-size:11px;font-weight:700;border-radius:999px;padding:1px 7px}.mv.up{background:rgba(47,179,68,.18);color:#5fd27a}.mv.dn{background:rgba(229,72,77,.18);color:#ff7b80}
 </style></head><body><main data-zyb-fluid>
 <div class="zi-top"><div><div class="zi-eb">Governance, risk &amp; compliance · executive summary</div><h1>Compliance Overview</h1><div class="zi-m zi-s">Every framework as its register measures it today, the ten work items that close the most, the risks above appetite, and how remediation is being delivered - side by side for management.</div></div><div class="zi-sp"></div><span class="zi-m zi-s" id="zi-asof"></span><button type="button" class="zi-btn" id="zi-refresh">Refresh</button></div>
+<div id="co-ins"></div>
+<section class="cpc" id="co-kit" aria-label="Compliance trend and status" hidden><div><h4>Fully met, all frameworks</h4><div id="co-g"></div></div><div><h4>Fully met per day, all frameworks - usual range and forecast</h4><div id="co-ts"></div></div><div><h4>Framework status</h4><div id="co-mx"></div></div><div style="grid-column:1/-1"><h4>Each framework, fully met per day (same 0-100 scale)</h4><div id="co-pm"></div></div></section>
 <section id="cp" aria-label="Compliance cockpit">
  <div class="cpc"><h3>Readiness radar<span>fully met per framework · dashed = coverage (assessed share)</span></h3><div id="cp-radar"></div><div class="cpm" id="cp-ov"></div></div>
  <div class="cpc"><h3>Frameworks<span>share of items fully · partly · not met · not assessed, 30-day movement, daily trend</span></h3><div class="lg"><span><i style="background:#2fb344"></i>fully</span><span><i style="background:#f5b544"></i>partly</span><span><i style="background:#e5484d"></i>not met</span><span><i style="background:#4a5162"></i>not assessed</span></div><div id="cp-fw"></div></div>
@@ -36,7 +40,34 @@
     g+='<polygon fill="rgba(57,135,229,.28)" stroke="#3987e5" stroke-width="2" points="'+A.map(function(f,i){return pt(i,f.pct_fully||0).join(',');}).join(' ')+'"/>';
     A.forEach(function(f,i){var q=pt(i,f.pct_fully||0);g+='<circle cx="'+q[0]+'" cy="'+q[1]+'" r="3.5" fill="#3987e5"><title>'+E(f.name+': '+(f.pct_fully==null?'not assessed':f.pct_fully+' % fully met')+', coverage '+(f.coverage==null?'—':f.coverage+' %'))+'</title></circle>';});
     return '<svg viewBox="0 0 300 270" style="width:100%;max-width:420px;display:block;margin:auto" role="img" aria-label="Readiness radar">'+g+'</svg>';}
-  function draw(v){var V=v.visual;if(!V){$('cp').hidden=true;return;}
+  // frameworks the organisation is not under (brand modules_off fw-*, e.g. SAMA / IA) are never drawn by the kit or the insights
+  var OFFM=(window.ZYB_ORG&&window.ZYB_ORG.modules_off)||[],offFw=function(f){return OFFM.indexOf('fw-'+f.id)>=0||(typeof window.zybOffTest==='function'&&window.zybOffTest(String(f.name||'')));};
+  var dt=function(d){return String(d)+'T12:00:00Z';},pts=function(S){return (S||[]).map(function(x){return {t:dt(x.date),v:x.value};});};
+  // the kit, from GET /overview-intel (.visual) only: the mean fully-met share as a gauge and as a daily series with its usual range and a
+  // forecast once 14 days are kept; a status matrix per framework (coverage, fully met, not met, 30-day movement); each framework as a small multiple
+  function kit(V){var Z=window.zybViz;if(!Z)return;$('co-kit').hidden=false;var o=V.overall,F=V.frameworks.filter(function(f){return f.available&&!offFw(f);});
+    Z.gauge($('co-g'),{label:'Fully met',value:o.value,max:100,unit:'%',bands:[{to:50,tone:'bad'},{to:80,tone:'warn'},{to:100,tone:'ok'}],sub:o.value==null?'nothing assessed yet':o.move_30d==null?'no reading from 30 days ago yet':(o.move_30d>=0?'+':'')+o.move_30d+' in 30 days'});
+    var S=(o.series||[]).filter(function(x){return x.value!=null;});
+    if(S.length)Z.timeseries($('co-ts'),{title:'Fully met, all frameworks, daily',series:[{name:'Fully met',points:pts(S)}],unit:'%',anomaly:{k:3.5},forecast:{h:7},step:'day'});
+    else Z.empty($('co-ts'),'No daily reading yet - one is kept a day; the trend starts tomorrow.',{notRead:true});
+    var st=function(v,g,w,up){return v==null?{state:'na'}:{state:(up?v>=g:v<=g)?'ok':(up?v>=w:v<=w)?'warn':'bad'};};
+    var cell=function(s0,t){s0.text=t;return s0;};
+    if(F.length)Z.matrix($('co-mx'),{title:'Framework status',rowHeader:'Framework',checks:[{id:'cov',label:'Assessed'},{id:'full',label:'Fully met'},{id:'not',label:'Not met'},{id:'mv',label:'30 days'}],
+      rows:F.map(function(f){var sh=f.shares||{};return {label:f.name,cells:{cov:cell(st(f.coverage,90,50,true),f.coverage==null?'not measured':f.coverage+' % of the items assessed'),full:cell(st(f.pct_fully,80,50,true),f.pct_fully==null?'not assessed':f.pct_fully+' % fully met'),
+        not:cell(st(sh.not,0,10,false),sh.not==null?'not measured':sh.not+' % not met'),mv:f.move_30d==null?{state:'na',text:'no reading from 30 days ago yet'}:cell(st(f.move_30d,0,-5,true),(f.move_30d>=0?'+':'')+f.move_30d+' points in 30 days')}};})});
+    else Z.empty($('co-mx'),'No framework register installed yet.',{notRead:true});
+    if(F.length)Z.multiples($('co-pm'),{items:F.map(function(f){return {name:f.name,values:(f.series||[]).map(function(x){return x.value;}),unit:'%'};})});else Z.empty($('co-pm'),'No framework register installed yet.',{notRead:true});}
+  function rule(id,sev,score,text,ev,method,page){return {id:id,kind:'state',sev:sev,score:score,statement:text,evidence:ev,method:method,window:'the registers now',page:page,computed:true};}
+  // the AI insights strip (vendor/zyb-insights.js): the overall share and each framework against their own daily history, plus rule-based states
+  function ins(V){var X=window.zybInsights;if(!X)return;var o=V.overall,F=V.frameworks.filter(function(f){return f.available&&!offFw(f);}),n=(o.series||[]).length,win=n+' day(s), daily',L=[];
+    L=L.concat(X.insightsFor({id:'overall',name:'Fully met, all frameworks',points:pts(o.series),unit:'%',goodWhen:'up',step:'day',window:win,page:'gap-analysis.html'}).filter(function(x){return x.kind!=='steady';}));
+    F.forEach(function(f){L=L.concat(X.insightsFor({id:'fw-'+f.id,name:f.name+' fully met',points:pts(f.series),unit:'%',goodWhen:'up',step:'day',window:(f.series||[]).length+' day(s), daily',page:'gap-analysis.html'}).filter(function(x){return x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));});
+    var B=(V.backlog||[]).filter(function(b){return !offFw({id:b.id,name:b.name});});
+    if(B.length){var tot=B.reduce(function(a,b){return a+b.unknown;},0);L.push(rule('backlog',tot>=20?'medium':'low',3,tot+' item(s) nobody has assessed yet across '+B.length+' framework(s) - unknown, never counted as compliant; '+B[0].name+' first.',[['not assessed',String(tot)],[B[0].name,B[0].unknown+' of '+B[0].items]],'rule: an item not assessed is unknown','gap-analysis.html'));}
+    var X2=V.overlap||{};if(X2.shared_items)L.push(rule('shared','low',2,X2.shared_items+' of '+X2.items+' open work item(s) close requirements in two or more frameworks - one fix, both closed.',[['shared',String(X2.shared_items)],['open',String(X2.items)]],'rule: a work item mapped to 2+ frameworks','gap-analysis.html'));
+    X.strip($('co-ins'),L,{max:5,empty:'Nothing unusual in the compliance history.'});}
+  function draw(v){var V=v.visual;if(!V){$('cp').hidden=true;$('co-kit').hidden=true;return;}
+    try{kit(V);}catch(e){console.warn('kit',e);}try{ins(V);}catch(e){console.warn('insights',e);}
     $('cp-radar').innerHTML=radar(V.frameworks);var o=V.overall;$('cp-ov').textContent=o.value==null?'Nothing assessed yet - no overall figure.':'Mean fully met: '+o.value+' %'+(o.move_30d!=null?' ('+(o.move_30d>=0?'+':'')+o.move_30d+' in 30 days)':'')+'.';
     $('cp-fw').innerHTML=V.frameworks.map(function(f){if(!f.available)return '<div class="fwr"><b>'+E(f.name)+'</b><span class="cpm">'+E(f.reason)+'</span><span></span><span></span></div>';
       var sh=f.shares,mv=f.move_30d==null?'':'<span class="mv '+(f.move_30d>=0?'up':'dn')+'">'+(f.move_30d>=0?'+':'')+E(f.move_30d)+' · 30 d</span>';

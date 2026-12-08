@@ -57,6 +57,23 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     ok(ov.watch.some((t) => /RAS-01\.02/.test(t) && /outside tolerance/.test(t)) && ov.watch.some((t) => /RAS-01\.01/.test(t) && /chance/.test(t)), 'watch list: the breach and the early warning, with why');
     ok(ov.ladder >= 2 && ov.fc >= 1, 'each watched metric sits on its limit ladder, with the next forecast (' + ov.ladder + ' values, ' + ov.fc + ' forecasts)');
     ok(/RAS-01\.02/.test(ov.chg) && /within appetite/.test(ov.chg) && /outside tolerance/.test(ov.chg), 'what changed: within appetite -> outside tolerance');
+    // the kit and the insights strip: zones as a donut and per section, the solvency floor falling over five periods (Theil-Sen), rule
+    // states from the zones, one "needs more data" for the metrics with too short a history - counts and metric ids only
+    ok(await wait(p, () => !document.getElementById('ra-kit').hidden && !!document.querySelector('#ra-ins section[data-zi]')), 'the kit card and the insights strip are shown');
+    ok(!!(await p.$('#ra-dn figure.zv[data-zv="donut"]')) && /Outside tolerance/.test(await p.textContent('#ra-dn')) && /Not reported/.test(await p.textContent('#ra-dn')), 'every metric with limits by zone, not reported counted as such');
+    ok(!!(await p.$('#ra-sb figure.zv[data-zv="bars"]')) && /STRATEGIC|Strategic/i.test(await p.textContent('#ra-sb')), 'each section\'s metrics by zone');
+    { const t = await p.textContent('#ra-ins');
+      ok(/outside tolerance or past capacity/.test(t) && /not reported this period/.test(t), 'insight: rule states from the zones');
+      ok(/Needs more data/i.test(t), 'insight: the metrics with too short a history need more periods');
+      ok(!/Synthetic owner|nora\.syn|adam\.syn/.test(t), 'the strip names no person'); }
+    { // synthetic history (stubbed answer): the solvency floor reported for 12 months, falling -> a falling trend is called out
+      const q = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); q.on('pageerror', (x) => errs.push(x.message));
+      await q.route('**/api/itam/brisk/ras', async (r) => { const res = await r.fetch(), j = await res.json(), m = j.metrics.find((x) => x.id === 'RAS-01.01');
+        m.series = Array.from({ length: 12 }, (_, i) => ({ period: '2025-' + String(i + 1).padStart(2, '0'), value: 3.6 - i * 0.08 + (i % 2) * 0.01, level: 0 }));
+        await r.fulfill({ response: res, json: j }); });
+      await q.goto(base + '?standalone=1'); await ready(q);
+      ok(await wait(q, () => /RAS-01\.01/.test(document.getElementById('ra-ins').textContent) && /fall/i.test(document.getElementById('ra-ins').textContent)), 'insight: the solvency floor is falling (synthetic history)');
+      await q.close(); }
     // section x period heat map and closest to the edge
     const hv = await p.evaluate(() => { const row = [...document.querySelectorAll('#hm .hmg > *')], i = row.findIndex((x) => /STRATEGIC RISK/.test(x.textContent)), hd = [...document.querySelectorAll('#hm .hd')].map((x) => x.textContent);
       return { hd, cells: row.slice(i + 1, i + 1 + hd.length).map((x) => [x.textContent, x.style.background]), edge: [...document.querySelectorAll('#edge .eg')].map((x) => x.querySelector(':scope > b').textContent + ' ' + x.querySelector('.nm b').textContent) }; });

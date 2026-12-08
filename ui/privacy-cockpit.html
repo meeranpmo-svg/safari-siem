@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Cockpit</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Cockpit</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <style>
 :root{--bg:#0b0e14;--pn:#121722;--rs:#18202d;--ln:#232c3c;--tx:#e8ecf3;--mu:#8c95a8;--hi:#e5484d;--md:#f59f00;--lo:#2fb344;--ac:#14b8a6}
@@ -22,14 +22,18 @@ svg.ch{width:100%;height:auto;display:block}svg.ch text{font:11.5px Inter,'Segoe
 .note{font-size:12.5px;color:var(--mu);border-left:3px solid var(--ac);padding:7px 11px;background:rgba(20,184,166,.07);border-radius:0 8px 8px 0;margin:8px 0}
 .aibox{white-space:pre-wrap;background:#141a26;border:1px solid var(--ln);border-radius:10px;padding:12px;margin-top:8px;font-size:13px}.ailbl{display:inline-block;font-size:11px;font-weight:700;color:#5eead4;background:rgba(20,184,166,.12);border-radius:6px;padding:1px 6px;margin-bottom:6px}
 .why{font-size:12px;color:var(--mu)}
+/* the kit (vendor/zyb-viz.js): requests per month with the usual range, every clock by kind and urgency, activities by risk band - counts only */
+.pc-g{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.2fr) minmax(0,.8fr);gap:14px}@media (max-width:1100px){.pc-g{grid-template-columns:1fr}}.pc-l{font-size:12px;color:var(--mu);margin-bottom:4px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body><main>
 <div class="top"><div><h1><i class="ti ti-shield-lock" style="color:#14b8a6"></i> Privacy Cockpit</h1><div class="mu sm">Every PDPL clock, the data subject requests most likely to miss their deadline, and the riskiest processing activities - from the registers the platform already keeps.</div></div><span class="sp"></span>
  <a class="btn" href="pdpl-dashboard.html"><i class="ti ti-layout-dashboard"></i>PDPL dashboard</a><button type="button" class="btn pri" id="aibrief" hidden><i class="ti ti-sparkles"></i>Draft the DPO weekly briefing (AI)</button></div>
 <div id="err"></div>
 <div id="aiout"></div>
+<div id="pc-ins"></div>
 <div class="k" id="kpi" role="group" aria-label="Filter the clocks"></div>
 <div class="card"><h2><i class="ti ti-clock-exclamation"></i>Every clock <span class="mu sm" id="csub"></span></h2><div id="clockch"></div><div class="tw" id="clocks"></div></div>
+<div class="card" id="pc-kit" hidden><h2><i class="ti ti-chart-dots"></i>Volume, clocks and risk at a glance <span class="mu sm">counts only - no request reference, no data subject</span></h2><div class="pc-g"><div><div class="pc-l">Data subject requests received per month (red point = unusual against its own history)</div><div id="pc-vol"></div></div><div><div class="pc-l">Open clocks by kind and how close they are</div><div id="pc-ck"></div></div><div><div class="pc-l">Processing activities by risk band</div><div id="pc-dn"></div></div></div></div>
 <div class="g2">
  <div class="card"><h2><i class="ti ti-user-question"></i>Data subject requests at risk <span class="mu sm" id="rsub"></span></h2><div class="tw" id="risk"></div></div>
  <div class="card"><h2><i class="ti ti-chart-bar"></i>Requests per month <span class="mu sm">and the next 3 months</span></h2><div id="vol"></div></div>
@@ -85,7 +89,30 @@ svg.ch{width:100%;height:auto;display:block}svg.ch text{font:11.5px Inter,'Segoe
     $('acts').innerHTML=A.length?'<table><thead><tr><th>Activity</th><th>Score</th><th>Why</th></tr></thead><tbody>'+A.slice(0,20).map(function(a){var c=a.band==='high'?'#e5484d':a.band==='medium'?'#f59f00':'#2fb344';return '<tr><td><a href="pdpl-ropa.html" style="color:inherit">'+esc(a.name)+'</a>'+(a.owner?'<div class="mu sm">'+esc(a.owner)+'</div>':'')+'</td><td style="min-width:120px"><div style="display:flex;gap:8px;align-items:center"><div class="bar" style="flex:1"><i style="width:'+a.score+'%;background:'+c+'"></i></div><b>'+a.score+'</b></div></td><td class="why">'+a.why.map(esc).join('<br>')+'</td></tr>';}).join('')+'</tbody></table>'
       :'<div class="empty">No activity'+(HF?' in this cell':'')+'.</div>';}
   function draw(){kpis();clocks();risk();vol();heat();acts();$('src').innerHTML=V.sources.map(function(s){return '<span class="'+(s.ok?'ok':'bad')+'" title="'+esc(s.ok?'answered':s.reason)+'">'+(s.ok?'✓ ':'✕ ')+esc(s.name)+(s.ok?'':' - '+esc(s.reason))+'</span>';}).join('');}
-  function load(){req('GET','/pdpl/cockpit').then(function(j){V=j;$('err').innerHTML='';draw();}).catch(function(e){$('err').innerHTML='<div class="err">'+esc(e.status===403?'The Privacy Cockpit reads PDPL registers: operators and administrators only.':e.status===404?'The Privacy Cockpit is not installed on the server yet - run the update.':e.message)+'</div>';});}
+  // ---- the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js), from the same GET /pdpl/cockpit answer: the
+  // monthly request volume (its own history, kept by the register), every open clock by kind and urgency, activities by band; insights
+  // from the monthly series plus rule-based states - counts only: never a reference, a data subject, an activity name or an owner
+  var URG=[['late','Late or due now','bad'],['soon','Within 3 days','warn'],['later','Later','info']],urg=function(c){return c.late?'late':c.hours_left!=null&&c.hours_left<=72?'soon':'later';};
+  function kit(){var Z=window.zybViz;if(!Z)return;$('pc-kit').hidden=false;var S=(V.requests&&V.requests.volume)||[];
+    if(S.length)Z.timeseries($('pc-vol'),{title:'Data subject requests per month',series:[{name:'Requests received',points:S.map(function(x){return {t:x.month+'-01T12:00:00Z',v:x.n};})}],anomaly:{k:3.5}});
+    else Z.empty($('pc-vol'),'No data subject request recorded yet - the monthly volume starts with the first one.',{notRead:true});
+    var kinds=Object.keys(KN).filter(function(k){return V.clocks.some(function(c){return c.kind===k;});});
+    if(kinds.length)Z.bars($('pc-ck'),{title:'Open clocks by kind',categories:kinds.map(function(k){return KN[k];}),series:URG.map(function(u){return {name:u[1],tone:u[2],values:kinds.map(function(k){return V.clocks.filter(function(c){return c.kind===k&&urg(c)===u[0];}).length;})};}),stacked:true,horizontal:true});
+    else Z.empty($('pc-ck'),'No open clock.');
+    var B={high:0,medium:0,low:0};(V.activities||[]).forEach(function(a){if(B[a.band]!=null)B[a.band]++;});
+    if(B.high+B.medium+B.low)Z.donut($('pc-dn'),{items:[{label:'High',value:B.high,tone:'bad'},{label:'Medium',value:B.medium,tone:'warn'},{label:'Low',value:B.low,tone:'ok'}],centre:String(B.high+B.medium+B.low),centreLabel:'activities'});
+    else Z.empty($('pc-dn'),'No processing activity recorded yet (Records of Processing).',{notRead:true});}
+  function rule(id,sev,score,text,ev,method,page){return {id:id,kind:'state',sev:sev,score:score,statement:text,evidence:ev,method:method,window:'the registers now',page:page,computed:true};}
+  function ins(){var X=window.zybInsights;if(!X)return;var k=V.kpis||{},S=(V.requests&&V.requests.volume)||[],L=[];
+    L=L.concat(X.insightsFor({id:'vol',name:'Data subject requests per month',points:S.map(function(x){return {t:x.month+'-01T12:00:00Z',v:x.n};}),goodWhen:'down',step:'month',window:S.length+' month(s)',page:'pdpl-dsar.html'}).filter(function(x){return x.kind!=='steady'&&x.kind.indexOf('forecast')<0;}));
+    var lb=V.clocks.filter(function(c){return c.kind==='breach'&&c.late;}).length,lo=V.clocks.filter(function(c){return c.kind!=='breach'&&c.late;}).length;
+    if(lb)L.push(rule('lb','high',10,lb+' breach notification clock(s) late or due now.',[['late breach clocks',String(lb)]],'rule: a breach whose 72-hour clock to SDAIA has run out','pdpl-breach.html'));
+    if(lo)L.push(rule('lo','high',8,lo+' other PDPL clock(s) late or due now.',[['late clocks',String(lo)],['open clocks',String(k.clocks)]],'rule: an open clock past its due time','privacy-cockpit.html'));
+    if(k.requests_high_risk)L.push(rule('rk','medium',6,k.requests_high_risk+' open request(s) likely to miss the 30-day deadline.',[['likely to miss',String(k.requests_high_risk)],['open',String(k.requests_open)]],V.requests.method||'rule: chance of missing the deadline','pdpl-dsar.html'));
+    if(k.activities_high)L.push(rule('ah','medium',5,k.activities_high+' processing activit(ies) scored high risk.',[['high risk',String(k.activities_high)]],'rule: the activity\'s named risk points','pdpl-ropa.html'));
+    if(k.on_time!=null&&k.on_time<90)L.push(rule('ot','medium',4,'Only '+k.on_time+'% of requests answered on time.',[['on time',k.on_time+'%']],'rule: below 90% answered within the deadline','pdpl-dsar.html'));
+    X.strip($('pc-ins'),L,{max:5,empty:'Nothing late, no request likely to miss and nothing unusual in the monthly volume.'});}
+  function load(){req('GET','/pdpl/cockpit').then(function(j){V=j;$('err').innerHTML='';draw();try{kit();}catch(e){console.warn('kit',e);}try{ins();}catch(e){console.warn('insights',e);}}).catch(function(e){$('pc-kit').hidden=true;$('pc-ins').textContent='';$('err').innerHTML='<div class="err">'+esc(e.status===403?'The Privacy Cockpit reads PDPL registers: operators and administrators only.':e.status===404?'The Privacy Cockpit is not installed on the server yet - run the update.':e.message)+'</div>';});}
   document.addEventListener('click',function(e){var t;
     if((t=e.target.closest('[data-k]'))){var k=t.getAttribute('data-k');KF=KF===k?'':k;if(k==='acts'){HF=null;}kpis();clocks();return;}
     if((t=e.target.closest('[data-heat]'))){var p=t.getAttribute('data-heat').split('|');HF=HF&&HF[0]===p[0]&&HF[1]===p[1]?null:p;heat();acts();return;}

@@ -60,6 +60,23 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     ok(!(await p.evaluate(() => window.__px)) && /<img src=x/.test(await T(p, 'acts')), 'a hostile name stays text');
     await p.click('[data-heat="health|high"]'); ok(await wait(p, () => /Newsletter/.test(document.getElementById('acts').textContent)), 'click again: every activity');
     ok(/Records of Processing|ropa|dsar/i.test(await T(p, 'src')), 'registers read listed');
+    // the kit and the insights strip (counts only): two months of requests -> the monthly trend needs more months
+    ok(await wait(p, () => !document.getElementById('pc-kit').hidden && !!document.querySelector('#pc-ins section[data-zi]')), 'the kit card and the insights strip are shown');
+    ok(!!(await p.$('#pc-vol figure.zv[data-zv="timeseries"]')), 'requests per month as a timeseries');
+    ok(!!(await p.$('#pc-ck figure.zv[data-zv="bars"]')) && /Impact assessment/.test(await T(p, 'pc-ck')) && /Late or due now/.test(await T(p, 'pc-ck')), 'open clocks by kind and urgency, labelled');
+    ok(!!(await p.$('#pc-dn figure.zv[data-zv="donut"]')) && /High/.test(await T(p, 'pc-dn')), 'activities by risk band');
+    { const t = await T(p, 'pc-ins');
+      ok(/Needs more data/i.test(t), 'insight: the monthly trend needs more months');
+      ok(/clock\(s\) late or due now/.test(t), 'insight: the late clock (rule)');
+      ok(!/SYN-R|SYN-B|Claims handling|Newsletter|nora\.syn/.test(t + await T(p, 'pc-kit')), 'the kit and the strip: counts only - no reference, no activity name, no person'); }
+    { // synthetic history: 16 months of about 10 requests, then 60 this month (the real answer otherwise) -> an unusual month
+      const q = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); q.on('pageerror', (x) => errs.push(x.message));
+      await q.route('**/api/itam/pdpl/cockpit', async (r) => { const res = await r.fetch(), j = await res.json();
+        j.requests.volume = Array.from({ length: 17 }, (_, i) => ({ month: new Date(Date.UTC(2025, 6 + i, 1)).toISOString().slice(0, 7), n: i === 16 ? 60 : 9 + (i % 3) }));
+        await r.fulfill({ response: res, json: j }); });
+      await q.goto(base); ok(await wait(q, () => !!document.querySelector('#pc-vol [data-zv-anomaly]')), 'synthetic history: the unusual month is marked on the timeseries');
+      ok(/Data subject requests per month/.test(await T(q, 'pc-ins')) && /unusual|above|spike/i.test(await T(q, 'pc-ins')), 'insight: the unusual month is called out');
+      await q.close(); }
     // the AI briefing (no AI here: it answers it is not configured, the box is labelled)
     ok(await p.$eval('#aibrief', (b) => !b.hidden), 'operator sees the AI briefing button');
     await p.click('#aibrief'); ok(await wait(p, () => /AI draft - verify before use|did not answer/.test(document.getElementById('aiout').textContent)), 'the AI briefing answers in a labelled box');
@@ -67,6 +84,7 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     who = { user: 'vera.syn', role: 'viewer' }; await p.reload();
     ok(await wait(p, () => /operators and administrators only/.test(document.getElementById('err').textContent)), 'a viewer is told the page is for operators');
     ok(await p.$eval('#aibrief', (b) => b.hidden), 'a viewer has no AI briefing button');
+    ok(await p.$eval('#pc-kit', (b) => b.hidden), 'a viewer: no kit card (the cockpit is for operators)');
     who = OP;
     const ph = await browser.newPage({ viewport: { width: 390, height: 900 } }); ph.on('pageerror', (x) => errs.push(x.message)); await ph.goto(base); await wait(ph, () => !!document.querySelector('#clocks table'));
     ok(await ph.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'phone width: no sideways scroll'); await ph.close();

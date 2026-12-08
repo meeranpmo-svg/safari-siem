@@ -141,7 +141,17 @@ function createIntelKit(app, o) {
     audit(who, 'ai.ask', o.key, { chars: b.question.length, steps: steps.length, injection_signals: [...new Set(flags)].length });
     return { answer: G.redactSecrets(final), steps, model: mdl, injection_signals: [...new Set(flags)] };
   }
-  return { now, iso, today, audit, warn, A, person, read, history, snapshot, pts, ago, settings, saveSettings, start, stop, aiStatus, ask, TOOLS, httpErr, clip };
+  // the daily snapshots as series over the last `days` days (oldest first): one value per day per field, null when no snapshot was
+  // kept that day (never 0); `fields` maps a series name to the number it reads from a snapshot - counts and scores only
+  function series(days, fields) {
+    const end = Date.parse(today() + 'T00:00:00Z'), dates = [], by = {};
+    for (const h of history()) by[h.id] = h;
+    for (let i = days - 1; i >= 0; i--) dates.push(new Date(end - i * DAY).toISOString().slice(0, 10));
+    const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null), out = {};
+    for (const [k, fn] of Object.entries(fields)) out[k] = dates.map((d) => (by[d] ? num(fn(by[d])) : null));
+    return { at: iso(), days, step: 'day', dates, series: out, snapshots: dates.filter((d) => by[d]).length };
+  }
+  return { now, iso, today, audit, warn, A, person, read, history, series, snapshot, pts, ago, settings, saveSettings, start, stop, aiStatus, ask, TOOLS, httpErr, clip };
 }
 
 // the three routes every intelligence page has; module-specific routes are added by the module
@@ -151,4 +161,12 @@ function registerIntel(srv, X, base) {
   srv.route('POST', base + '/ask', (ctx) => { ctx.need('operator'); return X.ask(ctx.body, ctx.who); }, { maxBody: 8192 });
 }
 
-module.exports = { registerIntel, createIntelKit, trend, beta, robustZ, median, RANK, DAY, httpErr, clip };
+// GET <base>/history: the module's daily snapshots as series (X.history(q)), for the dashboards' trend and insight strips - a viewer
+// read, validated (days 1-90, 400 naming the field), counts and scores only: no person, nothing to audit on a read
+function registerHistory(srv, X, base) {
+  srv.route('GET', base + '/history', (ctx) => { ctx.need('viewer');
+    const q = body(ctx.query || {}).int('days', { min: 1, max: 90, def: 30 }).done();
+    return X.history(q); });
+}
+
+module.exports = { registerIntel, registerHistory, createIntelKit, trend, beta, robustZ, median, RANK, DAY, httpErr, clip };

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE.
 'use strict';
 const ZYB_ORG = require('./brand');
-const { createIntelKit, registerIntel, trend, beta } = require('./intel-kit');
+const { createIntelKit, registerIntel, registerHistory, trend, beta } = require('./intel-kit');
 /*
  * PDPL Studio ({P} = /api/itam; Data Privacy -> Overview). The intelligence view over the PDPL register (engine/pdpl.js - 24
  * requirements decided in Python from the records of processing, requests, breaches, impact assessments, processors, transfers,
@@ -128,7 +128,10 @@ function createPdplStudio(app, opts = {}) {
       run: async (inp) => { const C = await collect(); if (!C.v) return { error: 'PDPL register not installed' }; const a = String(inp.area || '').toLowerCase();
         const out = C.v.requirements.filter((r) => String(r.area).toLowerCase() === a).map((r) => ({ id: r.id, title: r.title, ref: r.ref, result: r.result, why: K.clip(r.why, 300), evidence_expected: K.clip(r.evidence_expected, 200) }));
         return out.length ? out : { error: 'no PDPL area named ' + K.clip(inp.area, 60) + '; areas: ' + [...new Set(C.v.requirements.map((r) => r.area))].join(', ') }; } }] });
-  return { view, snapshot, ask: K.ask, start: () => K.start(snapshot), stop: K.stop, TOOLS: K.TOOLS };
+  // PDPL compliance per day, and how many requirements were compliant / not compliant that day (counts only)
+  const cnt = (want) => (h) => (h.r ? Object.values(h.r).filter((x) => x === want).length : null);
+  function history(q) { return K.series(q.days || 30, { score: (h) => h.score, compliant: cnt('compliant'), non_compliant: cnt('non_compliant') }); }
+  return { view, snapshot, history, ask: K.ask, start: () => K.start(snapshot), stop: K.stop, TOOLS: K.TOOLS };
 }
-function registerPdplStudio(srv, app, X) { registerIntel(srv, X, '/pdpl-studio'); }
+function registerPdplStudio(srv, app, X) { registerIntel(srv, X, '/pdpl-studio'); registerHistory(srv, X, '/pdpl-studio'); }
 module.exports = { createPdplStudio, registerPdplStudio };

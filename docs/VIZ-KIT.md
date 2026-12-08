@@ -121,6 +121,8 @@ hostile labels) is `tests/ui/zyb-viz.test.js`.
 | `GET /api/itam/ciso/overview` → `.trend` | viewer | The AI CISO's daily snapshot for up to 90 days: overall posture, domains, risks, critical risks, decisions |
 | `GET /api/itam/ciso/insights` → `.alerts.series` | viewer | Alerts per day for 30 days |
 | `GET /api/soc/soc/overview` → `.series` | analyst | Raised and closed alerts (TP / FP / benign) for 14 days |
+| `GET /api/itam/pdpl-studio/history?days=1..90` | viewer | PDPL Studio's daily snapshots: PDPL compliance %, requirements compliant / not compliant per day. Counts only, `null` on a day with no snapshot. |
+| `GET /api/itam/ndmo-intel/history?days=1..90` | viewer | NDMO Studio's daily snapshots: the NDMO score and the controls not passing per day. Counts only, `null` on a day with no snapshot. |
 
 Pages with only a "now" figure and no history show the strip's "needs more data" item. They never show an invented
 trend.

@@ -36,6 +36,21 @@ async (h) => {
   const gx = await p.evaluate(() => ({ rings: document.querySelectorAll('#sec-frameworks .zi-it .rw svg').length, wide: [...document.querySelectorAll('#zi-hero .zi-kpi .n.w')].map((x) => x.textContent), rows: document.querySelectorAll('.zi-li[class*="t-"]').length,
     acc: getComputedStyle(document.querySelector('#zi-hero .zi-kpi'), '::after').height }));
   h.ok(gx.rings >= 5 && gx.wide.includes('not assessed') && gx.rows >= 1 && gx.acc === '3px', 'graphics: framework rings, a long value sized to fit, rows and tiles with their tone: ' + JSON.stringify(gx));
+  // the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js): the overall gauge, the framework status matrix, each
+  // framework's trend; with little history "needs more" is said and the rule-based states carry their rule
+  const kit = () => p.evaluate(() => ({ ins: (document.getElementById('co-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#co-ins li').length, hidden: document.getElementById('co-kit').hidden,
+    g: !!document.querySelector('#co-g figure[data-zv="gauge"]'), mx: document.querySelectorAll('#co-mx figure[data-zv="matrix"] tbody tr').length, mxNames: [...document.querySelectorAll('#co-mx tbody th')].map((x) => x.textContent).join(','),
+    pm: document.querySelectorAll('#co-pm .zv-sm > *').length, ts: !!document.querySelector('#co-ts [data-zv-band]'), tsNr: !!document.querySelector('#co-ts figure[data-state="not-read"]'), cone: !!document.querySelector('#co-ts [data-zv-cone]') }));
+  await h.wait(p, () => !!document.querySelector('#co-ins [data-zi]')); let K = await kit();
+  h.ok(!K.hidden && K.g && K.mx >= 3 && /NCA ECC/.test(K.mxNames) && K.pm >= 3, 'the kit: overall gauge, the framework status matrix and a trend per framework: ' + K.mxNames);
+  h.ok(/Needs more data/i.test(K.ins) && /needs \d+ more days? of history/.test(K.ins) && (/Method: rule/.test(K.ins) || K.n >= 1), 'little history: needs more data said: ' + K.ins.slice(0, 260));
+  // SYNTHETIC daily snapshots: the overall share falling steadily, NCA ECC unusually low on the latest day
+  { const sn = h.col('overview_intel_snaps'), t0 = Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
+    for (const x of sn.all(() => true)) sn.remove(x.id);
+    for (let i = 20; i >= 1; i--) { const d = new Date(t0 - i * 86400000).toISOString().slice(0, 10); sn.put({ id: d, at: d + 'T06:00:00Z', overall: 70 - (20 - i), fw: { ecc: i === 1 ? 10 : 60 + (i % 2) } }); } }
+  p = await h.page(); await h.wait(p, () => !!document.querySelector('#co-ts [data-zv-band]')); await h.wait(p, () => /falling/.test(document.getElementById('co-ins').textContent)); K = await kit();
+  h.ok(K.ts && K.cone && /Fully met, all frameworks is falling/.test(K.ins) && /Method: Theil-Sen/.test(K.ins) && /Window: \d+ day\(s\), daily/.test(K.ins), 'synthetic history: the falling share with its window and method, the forecast cone: ' + K.ins.slice(0, 300));
+  h.ok(/NCA ECC[^.]* fully met is 10% - unusually low/.test(K.ins) && K.n >= 2 && K.n <= 5, 'the unusual NCA ECC day is named in the strip');
   if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT, fullPage: true });
   h.ok(await p.$$eval('#sec-frameworks .zi-it', (x) => x.length >= 3) && /NCA ECC/.test(await h.text(p, '#sec-frameworks')), 'framework cards');
   h.ok(await h.openCard(p, 'frameworks', 'ecc'), 'framework detail'); h.ok(/Projection/.test(await h.text(p, '#zi-dlgb')) && /Source/.test(await h.text(p, '#zi-dlgb')), 'projection and source'); await h.closeDlg(p);

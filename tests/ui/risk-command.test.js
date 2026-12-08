@@ -67,6 +67,22 @@ const ADM = { user: 'syed', role: 'admin' }, VIEW = { user: 'vera.syn', role: 'v
     ok(gx.kic === 8 && gx.tb >= 2 && gx.ring === '0/10' && /assess the rest/.test(gx.scg) && /An assessed scenario appears here/.test(gx.scg) && gx.num === '1,2,3,4,5,6,7,8,9,10', 'graphics: KPI icons, treatment bars, the assessed ring (0/10) and numbered scenarios: ' + JSON.stringify(gx));
     ok((await p.$$('#links a')).length === 6 && await p.getAttribute('#links a', 'href') === 'risk-studio.html', 'quick links to the risk pages');
     ok(/Not available/.test(await p.textContent('#ais')), 'the advisor is off until allowed');
+    // the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js): no history yet - the charts say what starts them and
+    // the strip says how much more history it needs; the treemap of residual by category is drawn from the register
+    const kit = () => p.evaluate(() => ({ ins: (document.getElementById('rc-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#rc-ins li').length,
+      tsNr: !!document.querySelector('#rc-ts figure[data-state="not-read"]'), rsNr: !!document.querySelector('#rc-rs figure[data-state="not-read"]'), ts: !!document.querySelector('#rc-ts figure[data-zv="timeseries"] [data-zv-band]'),
+      tsNeed: (document.querySelector('#rc-ts [data-zv-need]') || {}).textContent || '', an: document.querySelectorAll('#rc-rs [data-zv-anomaly]').length, held: !!document.querySelector('#rc-rs [data-zv-held]'), cone: !!document.querySelector('#rc-ts [data-zv-cone]'),
+      tm: [...document.querySelectorAll('#rc-tm figure[data-zv="treemap"] table tr')].map((r) => r.textContent).join(' | '), old: document.querySelectorAll('#hm td').length }));
+    await wait(p, () => !!document.querySelector('#rc-ins [data-zi]')); let K = await kit();
+    ok(K.tsNr && K.rsNr && /Needs more data/i.test(K.ins) && /needs \d+ more days? of history/.test(K.ins) && /above appetite/.test(K.ins) && /Method: rule/.test(K.ins), 'no history: the charts say what starts them, the strip needs more days and states the rule-based items: ' + K.ins.slice(0, 300));
+    ok(/Residual risk by category/.test(await p.textContent('#rc-tm')) && K.tm.length > 10 && K.old === 25, 'the treemap of residual by category; the existing heat map kept: ' + K.tm);
+    // SYNTHETIC daily history: the posture falling steadily, the summed residual unusually high on the latest day
+    const snaps = e.app.store.collection('risk_command_snaps'), today = Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
+    for (const x of snaps.all(() => true)) snaps.remove(x.id);
+    for (let i = 20; i >= 1; i--) { const d = new Date(today - i * 86400000).toISOString().slice(0, 10); snaps.put({ id: d, at: d + 'T06:00:00Z', posture: 80 - (20 - i) + (i % 3 === 0 ? 0.5 : 0), residual: i === 1 ? 95 : 40 + (i % 2), open: 4 }); }
+    await p.reload(); await p.waitForSelector('#kpis .card', { timeout: 15000 }); await wait(p, () => !!document.querySelector('#rc-ts [data-zv-band]')); K = await kit();
+    ok(K.ts && K.cone && /Risk posture is falling/.test(K.ins) && /the wrong way/.test(K.ins) && /Method: Theil-Sen/.test(K.ins) && /Window: \d+ day\(s\), daily/.test(K.ins), 'synthetic history: the falling posture with its window and method, the forecast cone: ' + K.ins.slice(0, 400));
+    ok(K.an >= 1 && K.held && /Residual risk \(summed\) is 95 - unusually high/.test(K.ins) && K.n >= 3 && K.n <= 5, 'the unusual residual day is marked, no forecast while it is unusual, and named in the strip');
     if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT, fullPage: true });
     const nav = await p.evaluate(() => { const a = (window.ZYB_NAV || []).find((x) => x.id === 'grc'); return a ? { name: a.name, pages: a.pages.map((x) => x.h), groups: a.pages.map((x) => x.g) } : null; });
     ok(nav && nav.name === 'Risk & Governance' && nav.pages[0] === 'risk-command.html', 'the menu: Risk & Governance, the Command Center first');

@@ -12,14 +12,14 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=alert(1)>';
 
 (async () => {
-  const e = await H.startApp({ noAi: true });
+  const e = await H.startApp({ noAi: true, config: { audit_dashboard: { all_frameworks: true } } });
   let clock = Date.parse('2027-01-10T08:00:00Z');
   require(path.join(ITAM, 'engine/duty')).registerDuty(e.app.srv, e.app, { noTimer: true, now: () => clock, python: process.env.PYTHON || 'python3', eccFacts: async () => ({}), ndmoCatalogFiles: false });
   const ADM = { user: 'syed', role: 'admin' }, OP = { user: 'nora.syn', role: 'operator' }, HEAD = { user: 'noura.syn', role: 'operator' }, LEAD = { user: 'faris.syn', role: 'operator' }, OWNER = { user: 'majed.syn', role: 'operator' }, VIEW = { user: 'vera.syn', role: 'viewer' };
   const api = async (m, p, body, who) => { const r = await e.req(m, p, Object.assign({ body }, who)); if (r.status !== 200) throw new Error(p + ': ' + r.raw); return r.json; };
   await api('POST', '/audit-checklist/assess', { id: 'AC-01', status: 'non_compliant', note: XSS + ' no evidence of review (synthetic)' }, OP);
   await api('POST', '/iad/profile', { head_of_audit: HEAD.user, auditors: [LEAD.user] }, ADM);
-  const eng = await api('POST', '/iad/engagements', { title: 'Claims (synthetic)', area: 'claims', auditee_dept: 'Claims', auditee_owner: OWNER.user, lead: LEAD.user, objectives: ['o'], scope: 's', start: '2027-01-10', fieldwork_end: '2027-01-31', report_due: '2027-02-15' }, LEAD);
+  const eng = await api('POST', '/iad/engagements', { title: 'Claims (synthetic)', area: 'service', auditee_dept: 'Claims', auditee_owner: OWNER.user, lead: LEAD.user, objectives: ['o'], scope: 's', start: '2027-01-10', fieldwork_end: '2027-01-31', report_due: '2027-02-15' }, LEAD);
   await (await api('POST', '/iad/engagements/' + eng.id + '/prior-none', { note: 'first audit of this area (synthetic)' }, LEAD), api('POST', '/iad/engagements/' + eng.id + '/advance', { to: 'fieldwork' }, LEAD));
   const f = await api('POST', '/iad/engagements/' + eng.id + '/findings', { title: XSS + ' Claims paid above authority', condition: 'c', criteria: 'cr', cause: 'ca', effect: 'ef', recommendation: 'r', rating: 'high', owner: OWNER.user }, LEAD);
   await api('POST', '/iad/findings/' + f.id + '/issue', {}, LEAD);
@@ -58,7 +58,7 @@ const XSS = '<img src=x onerror=alert(1)>';
       ok(/1\s*open with the IT teams/.test(w) && /1\s*late with the IT teams/.test(w) && /1\s*results for you to accept/.test(w) && /100 %\s*IT teams on time \(1 of 1\)/.test(w), 'Workflow Automation: audit\'s evidence requests - open, late, to accept, on time: ' + w.replace(/\s+/g, ' ').slice(0, 240));
       ok(w.indexOf('PBC: database accounts') < w.indexOf('PBC: backup success') && /PBC: database accounts <img/.test(w) && !(await p.$('#wfcard img')) && !(await p.evaluate(() => window.__wfx)) && /late with the IT team \+35, high priority \+10/.test(w), 'Workflow: ranked by points with reasons; a hostile title stays text'); }
     const cards = await p.$$eval('#fws .fw', (x) => x.map((c) => c.textContent));
-    ok(cards.length === 6, 'six framework cards (ISO 27001 included): ' + cards.length);
+    ok(cards.length === 7, 'seven framework cards (ISO 27001 and Aramco CCC included): ' + cards.length);
     ok(/PDPL \(SDAIA\)/.test(cards[0]) && /not assessed—not assessed yet/.test(cards[0]), 'PDPL reads not assessed, with no score');
     const samaCard = cards.find((c) => /SAMA Cyber Security Framework/.test(c));
     ok(/\d+%/.test(samaCard) && /gaps/.test(samaCard), 'the assessed SAMA checklist has a score and gaps');
@@ -76,17 +76,36 @@ const XSS = '<img src=x onerror=alert(1)>';
     // the insight: index (assessed or withheld, said why), breakdown, matrix, delivery, analytics, ranked attention, advisor
     ok(/assurance index/i.test(await p.textContent('#gauge')) && (await p.textContent('#gwhy')).length > 5, 'the assurance index gauge says its state');
     ok((await p.$$('#ix > div')).length >= 1, 'the index breakdown is itemised');
-    ok((await p.$$('#mx tbody tr')).length === 6, 'the coverage matrix: one row per framework');
+    ok((await p.$$('#mx tbody tr')).length === 7, 'the coverage matrix: one row per framework');
     ok(/Internal Audit Team/.test(await p.textContent('#dlv')) && /%/.test(await p.textContent('#dlv')), 'audit-team delivery');
     ok(/runs/.test(await p.textContent('#an')) && /awaiting review/.test(await p.textContent('#an')), 'the audit analytics card');
     ok(/priority \d+/.test(await p.textContent('#att .bi')) && /days? overdue|severity/.test(await p.textContent('#att .bi')), 'attention ranked, each point itemised');
-    ok((await p.$$('#fws .stack')).length === 6 && (await p.$$('#fws .fw .spark, #fws .fw .mut')).length > 0, 'framework distribution bars and trends');
+    ok((await p.$$('#fws .stack')).length === 7 && (await p.$$('#fws .fw .spark, #fws .fw .mut')).length > 0, 'framework distribution bars and trends');
     ok(/Not available/.test(await p.textContent('#ais')), 'the advisor is off until allowed');
     if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT, fullPage: true });
     ok(/Human Resources/.test(await p.textContent('#depts')) && /Not assessed/i.test(await p.textContent('#depts')), 'the departments section');
     const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 10000 }), p.click('#csv')]);
     ok(/^audit-dashboard-\d{4}-\d{2}-\d{2}\.csv$/.test(dl.suggestedFilename()), 'CSV downloaded: ' + dl.suggestedFilename());
     ok(e.app.store.auditTail(50).some((x) => x.action === 'audit-dashboard.export' && x.by === OP.user), 'the export is recorded');
+    // the kit and the insights strip: one snapshot so far (today) - the trend says it needs more days; the rule items come from the summary
+    await p.waitForSelector('#ad-ins section[data-zi] li', { timeout: 10000 });
+    ok(!(await p.$eval('#ad-kit', (x) => x.hidden)), 'the kit card is shown');
+    ok(!!(await p.$('#ad-ts figure.zv[data-zv="timeseries"]')) || !!(await p.$('#ad-ts [data-state="not-read"]')), 'the assurance index: a timeseries, or an empty state that says why');
+    ok(!!(await p.$('#ad-pm figure.zv[data-zv="multiples"]')) && (await p.$$('#ad-pm .zv-sm > *')).length >= 1, 'each assessed framework gets a small multiple');
+    ok(!!(await p.$('#ad-tm figure.zv[data-zv="treemap"]')) && /SAMA/.test(await p.textContent('#ad-tm')), 'verified gaps by framework: a treemap with the SAMA gap');
+    { const t = await p.textContent('#ad-ins');
+      ok(/1 audit finding\(s\) overdue/.test(t), 'insight: the overdue finding (rule, counts only)');
+      ok(/not assessed - unknown, never counted as compliant/.test(t), 'insight: frameworks not assessed read unknown');
+      ok(!/Claims paid above authority|majed\.syn|noura\.syn/.test(t), 'the strip carries counts, no finding title and no person'); }
+    { // synthetic daily snapshots: the index falls steadily 21 days; SAMA's score drops sharply today -> a falling trend, a forecast, an anomaly
+      const col = e.app.store.collection('audit_dashboard_snaps'), D = 86400000, t0 = Date.parse(col.all(() => true).map((x) => x.id).sort().pop() + 'T00:00:00Z'); // the engine's own today (the test clock)
+      for (let i = 20; i >= 0; i--) { const id = new Date(t0 - i * D).toISOString().slice(0, 10), x = col.get(id) || {};
+        col.put(Object.assign({}, x, { id, at: id + 'T06:00:00Z', index: 90 - (20 - i) * 2 + (i % 2), fw: Object.assign({}, x.fw || {}, { sama: i ? 70 + (i % 3) : 10 }), s: x.s || {} })); } }
+    await p.reload(); await p.waitForSelector('#fws .fw', { timeout: 20000 }); await p.waitForSelector('#ad-ts figure.zv[data-zv="timeseries"]', { timeout: 10000 });
+    ok(!!(await p.$('#ad-ts [data-zv-forecast], #ad-ts [data-zv-cone]')), 'the index timeseries carries a forecast once 14 days are kept');
+    { const t = await p.textContent('#ad-ins');
+      ok(/Assurance index/.test(t) && /fall/i.test(t), 'insight: the assurance index is falling (from the synthetic history)');
+      ok(/SAMA/.test(t), 'insight: the SAMA score\'s drop is called out'); }
     WHO = VIEW; await p.reload();
     await p.waitForFunction(() => /operator role/.test(document.getElementById('fws').textContent), null, { timeout: 10000 }).then(() => ok(true, 'viewer refused with the reason'), () => ok(false, 'viewer refused with the reason'));
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));

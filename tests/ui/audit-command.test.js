@@ -68,6 +68,16 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     await p.click('[data-close]'); await p.click('[data-uf="all"]');
     await p.selectOption('#team', 'Internal Audit Team'); ok(await wait(p, () => [...document.querySelectorAll('#ucs tr[data-uc]')].every((r) => /Internal Audit Team/.test(r.textContent))), 'team filter');
     await p.selectOption('#team', '');
+    // the kit (vendor/zyb-viz.js) and the insights strip before any run: readiness not read (what starts it), needs more data said,
+    // exceptions by team and the framework x team matrix drawn from the use cases; no switched-off framework in the matrix
+    const kit = () => p.evaluate(() => ({ ins: (document.getElementById('ac-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#ac-ins li').length,
+      tsNr: !!document.querySelector('#ac-ts figure[data-state="not-read"]'), ts: !!document.querySelector('#ac-ts [data-zv-band]'), cone: !!document.querySelector('#ac-ts [data-zv-cone]'),
+      fn: [...document.querySelectorAll('#ac-fn .zv-fr')].map((r) => r.textContent.replace(/\s+/g, ' ')).join(' | '), fnEmpty: !!document.querySelector('#ac-fn figure[data-zv="empty"]'),
+      tm: [...document.querySelectorAll('#ac-tm figure[data-zv="treemap"] table tr')].map((r) => r.textContent).join(' | '), mx: [...document.querySelectorAll('#ac-mx tbody th')].map((x) => x.textContent).join(','),
+      mxBad: document.querySelectorAll('#ac-mx td[data-state="bad"]').length }));
+    await wait(p, () => !!document.querySelector('#ac-ins [data-zi]')); let K = await kit();
+    ok(K.tsNr && /Needs more data/i.test(K.ins) && /Control readiness: needs \d+ more days? of history/.test(K.ins) && /not testable/.test(K.ins) && /Method: rule/.test(K.ins), 'no run yet: readiness not read, needs more data, the rule-based states: ' + K.ins.slice(0, 300));
+    ok(K.fnEmpty && /Team/.test(K.tm) && /NCA ECC/.test(K.mx) && /ISO 27001/.test(K.mx) && K.mxBad >= 1, 'no finding drafted yet; exceptions by team; framework x team with the exceptions marked: ' + K.tm + ' / ' + K.mx);
     await p.click('#run'); ok(await toast(p, 'Run done'), 'Run now');
     ok(await wait(p, () => document.querySelectorAll('[data-pa]').length >= 2), 'findings proposed');
     ok(await wait(p, (f) => document.getElementById('fups').textContent.includes(f), F), 'the overdue finding is followed up');
@@ -79,6 +89,12 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
     ANS = ['covered by the finding raised just now (synthetic)']; await p.click('[data-pd]'); ok(await toast(p, 'Proposal dismissed'), 'dismissed with a reason');
     ok(/accepted by laila\.syn/.test(await p.textContent('#props')) && /dismissed by laila\.syn/.test(await p.textContent('#props')), 'decisions listed with who decided');
     ok(!(await p.$('#sform button[type=submit]')), 'an operator cannot change the rules');
+    K = await kit(); ok(/Drafted from exceptions\s*\d+/.test(K.fn) && /Decided by an auditor\s*2/.test(K.fn) && /Accepted into an engagement\s*1/.test(K.fn), 'the findings funnel: drafted, decided, accepted: ' + K.fn);
+    // SYNTHETIC run history before today's real run: readiness falling day after day
+    { const rc = col('audit_auto_runs'), t0 = Date.parse(today + 'T00:00:00Z');
+      for (let i = 20; i >= 1; i--) { const d = new Date(t0 - i * 86400000).toISOString().slice(0, 10) + 'T06:00:00.000Z'; rc.put({ id: d, at: d, by: 'synthetic', results: {}, summary: { tested: 10, of: 21, effective: 9, readiness: 95 - (20 - i) * 1.5 }, did: { proposed: 0, followed_up: 0, escalated: 0, retest_due: 0 } }); } }
+    await p.click('#refresh'); await wait(p, () => !!document.querySelector('#ac-ts [data-zv-band]')); K = await kit();
+    ok(K.ts && /Control readiness (is falling|is \d+% - unusually low)/.test(K.ins) && /Method: (Theil-Sen|robust z)/.test(K.ins) && /Window: \d+ day\(s\) of runs/.test(K.ins) && K.n >= 3 && K.n <= 5, 'synthetic run history: readiness falling (or unusually low today), with window and method: ' + K.ins.slice(0, 400));
     if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT, fullPage: true });   // optional: a picture for review
     WHO = ADM; p = await page(ctx, 'audit-command.html');
     await p.fill('#sform [name=escalate_days]', '10'); await p.click('#sform button[type=submit]'); ok(await toast(p, 'Automation rules saved'), 'administrator saves the rules');

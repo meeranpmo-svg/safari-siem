@@ -55,3 +55,19 @@ test('without the register the page says so', async (t) => {
   delete e.app.addons.ndmo;
   const v = (await e.req('GET', '/ndmo-intel', OP)).json; assert.equal(v.ring.value, null); assert.ok(v.notes.some((n) => /not installed/.test(n)));
 });
+
+// GET /ndmo-intel/history: the NDMO score and the controls not passing per day, null when no snapshot was kept; viewer; days validated
+test('history: daily NDMO score and controls not passing, null when not kept, roles and validation', async (t) => {
+  const clock = Date.parse('2026-09-10T08:00:00Z');
+  const e = await startApp({ noAi: true }); t.after(() => e.close());
+  registerDuty(e.app.srv, e.app, { noTimer: true, now: () => clock, python: process.env.PYTHON || 'python3' });
+  const col = e.app.store.collection('ndmo_intel_snaps');
+  col.put({ id: '2026-09-08', at: '2026-09-08T06:00:00Z', score: 30, r: { 'ZS-DG-01': 'met', 'ZS-DG-02': 'gap', 'ZS-DG-03': 'not_applicable' }, d: {} });
+  col.put({ id: '2026-09-10', at: '2026-09-10T06:00:00Z', score: 35, r: { 'ZS-DG-01': 'auto_pass', 'ZS-DG-02': 'partial', 'ZS-DG-03': 'pending' }, d: {} });
+  const r = await e.req('GET', '/ndmo-intel/history?days=3', VIEW); assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.dates, ['2026-09-08', '2026-09-09', '2026-09-10']);
+  assert.deepEqual(r.json.series.score, [30, null, 35]); assert.deepEqual(r.json.series.not_met, [1, null, 2]);
+  assert.ok(!/ZS-/.test(JSON.stringify(r.json)), 'counts only - no control id');
+  const b = await e.req('GET', '/ndmo-intel/history?days=500', VIEW); assert.equal(b.status, 400); assert.match(b.json.error, /days must be at most 90/);
+  assert.notEqual((await e.req('GET', '/ndmo-intel/history', { user: '', role: '' })).status, 200, 'refused without an identity');
+});

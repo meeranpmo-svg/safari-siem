@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Risk Appetite Cockpit</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Risk Appetite Cockpit</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Risk Appetite Cockpit - the RAS run by the platform: where every metric stands on its limits, which register risks a metric watches
      (machine learning suggests, a person confirms), what each department still owes for the period (one form), and corrected limits
@@ -19,6 +19,9 @@ main{max-width:1500px;margin:0 auto;padding:16px 16px 60px}
 .k.r{--t:#ff6b70}.k.a{--t:#ffb020}.k.g{--t:#3fcf5a}.k.i{--t:#818cf8}.k.o{--t:#fb923c}
 .card{background:linear-gradient(180deg,var(--pn2),var(--pn) 120px);border:1px solid var(--ln);border-radius:16px;padding:14px 16px;min-width:0;margin-bottom:14px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
 .card h2{margin:0 0 12px;font-size:15px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.card h2 .ti{font-size:18px;color:#fb923c}
+/* the kit (vendor/zyb-viz.js): every metric's zone this period, and each section's metrics by zone - counts only */
+.ra-g{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.6fr);gap:14px}@media(max-width:1000px){.ra-g{grid-template-columns:1fr}}.ra-l{font-size:12px;color:var(--mu);margin-bottom:4px}
+#ra-ins{margin-bottom:14px}
 .g2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}.g2 .card{margin-bottom:0}
 .empty{color:var(--mu);padding:16px;text-align:center;border:1px dashed var(--ln);border-radius:12px}
 .err{background:rgba(229,72,77,.12);border:1px solid rgba(229,72,77,.4);border-radius:12px;padding:10px;margin-bottom:10px;font-size:13px}
@@ -77,8 +80,10 @@ main{max-width:1500px;margin:0 auto;padding:16px 16px 60px}
 <div class="tabs" role="tablist"><button type="button" class="tab" role="tab" data-tab="ov" aria-selected="true"><i class="ti ti-layout-dashboard"></i><span>Overview</span></button><button type="button" class="tab" role="tab" data-tab="cov"><i class="ti ti-link"></i><span>Risk coverage</span><span class="n" id="n-cov"></span></button><button type="button" class="tab" role="tab" data-tab="rep"><i class="ti ti-clipboard-check"></i><span>Reporting</span><span class="n" id="n-rep"></span></button><button type="button" class="tab" role="tab" data-tab="lim"><i class="ti ti-adjustments"></i><span>Limit fixes</span><span class="n" id="n-lim"></span></button></div>
 
 <section id="p-ov" role="tabpanel">
+ <div id="ra-ins"></div>
  <div class="kpis" id="kpis"></div>
  <div class="pos" id="pos"></div>
+ <div class="card" id="ra-kit" hidden><h2><i class="ti ti-chart-donut"></i><span>Where the metrics stand</span><span class="sm mu" style="font-weight:400">latest period · counts only</span></h2><div class="ra-g"><div><div class="ra-l">All metrics by zone</div><div id="ra-dn"></div></div><div><div class="ra-l">Each section's metrics by zone</div><div id="ra-sb"></div></div></div></div>
  <div class="card"><h2><i class="ti ti-layout-grid"></i><span>Sections</span><span class="sm mu" id="tilehint"></span></h2><div id="tiles"></div></div>
  <div class="card"><h2><i class="ti ti-chart-line"></i><span>Metric trends</span><span class="sm mu" style="font-weight:400" id="trhint"></span></h2><div id="trends"></div></div>
  <div class="g2"><div class="card"><h2><i class="ti ti-calendar-stats"></i><span>Section by period</span><span class="sm mu" style="font-weight:400">worst zone · values reported</span></h2><div id="hm"></div></div>
@@ -206,7 +211,7 @@ main{max-width:1500px;margin:0 auto;padding:16px 16px 60px}
     $('trhint').textContent=T('reported values · shaded: within appetite · dashed: tolerance and capacity · dotted: forecast');
     $('trends').innerHTML=I.length?'<div class="sm-grid">'+I.map(function(m){var l=m.latest?m.latest.level:-1;return '<a class="spk" href="risk-appetite.html#'+encodeURIComponent(m.id)+'" style="--zc:'+(l>=0?ZC[l]:'#3a4458')+'"><div class="hd"><span class="nm" title="'+esc(m.component)+'"><b>'+esc(m.id)+'</b> '+esc(m.component)+'</span><span class="v" style="color:'+(l>=0?ZC[l]:'#8c95a8')+'">'+esc(m.latest?fmt(m,m.latest.value,m.latest.text):'—')+'</span></div>'+spark(m)+'</a>';}).join('')+'</div>':'<div class="empty">'+esc(T('No metric with numeric limits in this selection.'))+'</div>';}
   function overview(){var M=D.ras?D.ras.metrics:[];
-    if(!M.length){$('kpis').innerHTML='';$('tiles').innerHTML='<div class="empty">'+esc(T('No Risk Appetite Statement yet.'))+' <a href="risk-appetite.html" style="color:var(--tx)">'+esc(T('Import the RAS workbook on the Risk Appetite (RAS) page.'))+'</a></div>';$('watch').innerHTML='';$('changes').innerHTML='';$('hm').innerHTML='';$('edge').innerHTML='';return;}
+    if(!M.length){$('ra-kit').hidden=true;$('ra-ins').textContent='';$('kpis').innerHTML='';$('tiles').innerHTML='<div class="empty">'+esc(T('No Risk Appetite Statement yet.'))+' <a href="risk-appetite.html" style="color:var(--tx)">'+esc(T('Import the RAS workbook on the Risk Appetite (RAS) page.'))+'</a></div>';$('watch').innerHTML='';$('changes').innerHTML='';$('hm').innerHTML='';$('edge').innerHTML='';return;}
     var lim=M.filter(function(m){return m.reporting!=='no_limits';}),c=function(f){return M.filter(f).length;},lv=function(m){return m.latest?m.latest.level:-1;},cs=D.cov?D.cov.summary:null,L=D.lim;
     var rep=c(function(m){return m.reporting==='reported';}),o1=c(function(m){return lv(m)===1;}),o2=c(function(m){return lv(m)>=2;}),ew=c(function(m){return !!m.early_warning;}),fixes=L?L.pending.length+L.proposals.length:null;
     $('kpis').innerHTML=[[M.length,'metrics','i','ti-list-details'],[rep+' / '+lim.length,'reported this period',rep<lim.length?'a':'g','ti-clipboard-check'],[c(function(m){return lv(m)===0;}),'within appetite','g','ti-circle-check'],[o1,'outside appetite',o1?'a':'g','ti-alert-circle'],[o2,'outside tolerance',o2?'r':'g','ti-alert-octagon'],[ew,'early warnings',ew?'a':'g','ti-bell-ringing'],
@@ -219,8 +224,37 @@ main{max-width:1500px;margin:0 auto;padding:16px 16px 60px}
     $('watch').innerHTML=W.length?'<ul class="wl">'+W.slice(0,30).map(function(m){return '<li><div style="min-width:0"><b>'+esc(m.id)+'</b> '+esc(m.component)+'<div class="sm mu">'+esc(m.responsibility||'')+' · '+esc(m.latest?m.latest.period:'')+'</div>'+(m.early_warning?'<div class="sm ew" title="'+esc(m.early_warning.why)+'"><i class="ti ti-bell-ringing"></i> '+esc(m.early_warning.why)+'</div>':'')+'</div>'+ladder(m)+'<div style="text-align:end"><b><bdi dir="ltr">'+esc(m.latest?fmt(m,m.latest.value,m.latest.text):'—')+'</bdi></b><div>'+zpill(lv(m))+'</div></div></li>';}).join('')+'</ul>':'<div class="empty">'+esc(T('Nothing outside appetite and no early warning.'))+'</div>';
     var C=[];M.forEach(function(m){var s=m.series||[];if(s.length<2)return;var a=s[s.length-2],b=s[s.length-1];if(a.level!==b.level&&a.level!=null&&b.level!=null&&a.level>=0&&b.level>=0)C.push({m:m,a:a,b:b});});
     C.sort(function(x,y){return (y.b.level-y.a.level)-(x.b.level-x.a.level);});
-    heatmap(M);edge(M);position(M);trends(M);
+    heatmap(M);edge(M);position(M);trends(M);try{raKit(M);}catch(e){console.warn('kit',e);}try{raIns(M);}catch(e){console.warn('insights',e);}
     $('changes').innerHTML=C.length?'<ul class="chg">'+C.slice(0,25).map(function(x){var up=x.b.level>x.a.level;return '<li><i class="ti ti-trending-'+(up?'up':'down')+'" style="color:'+(up?'#ff7b80':'#56d364')+'"></i><b>'+esc(x.m.id)+'</b> '+esc(x.m.component)+' <span class="sp"></span>'+zpill(x.a.level)+' → '+zpill(x.b.level)+' <span class="sm mu">'+esc(x.a.period+' → '+x.b.period)+'</span></li>';}).join('')+'</ul>':'<div class="empty">'+esc(T('No zone has changed since the period before.'))+'</div>';}
+
+  // ---- the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js), from the same GET /brisk/ras answer: every
+  // metric's zone in its latest period (a donut and a stacked bar per section) and, per metric, its reported periods as a series
+  // (a ceiling is good when it falls, a floor when it rises) - with rule-based states from the zones and the early warnings
+  var RZ=[['Within appetite','ok'],['Outside appetite','warn'],['Outside tolerance','serious'],['Capacity breached','bad'],['Not reported','mute']];
+  var rzOf=function(m){var l=m.latest?m.latest.level:-1;return l>=0&&l<=3?l:4;};
+  function raKit(M){var Z=window.zybViz;if(!Z)return;$('ra-kit').hidden=false;var n=[0,0,0,0,0];M.filter(function(m){return m.reporting!=='no_limits';}).forEach(function(m){n[rzOf(m)]++;});
+    if(n[0]+n[1]+n[2]+n[3]+n[4])Z.donut($('ra-dn'),{items:RZ.map(function(z,i){return {label:T(z[0]),value:n[i],tone:z[1]};}).filter(function(x){return x.value;}),centre:String(n[0]+n[1]+n[2]+n[3]+n[4]),centreLabel:T('metrics with limits')});
+    else Z.empty($('ra-dn'),T('No metric has an appetite limit yet.'),{notRead:true});
+    var S=[],by={};M.filter(function(m){return m.reporting!=='no_limits';}).forEach(function(m){var s=by[m.section];if(!s){s=by[m.section]={t:m.section_title||String(m.section),c:[0,0,0,0,0]};S.push(s);}s.c[rzOf(m)]++;});
+    if(S.length)Z.bars($('ra-sb'),{title:T('Metrics by zone and section'),categories:S.map(function(s){return s.t;}),series:RZ.map(function(z,i){return {name:T(z[0]),tone:z[1],values:S.map(function(s){return s.c[i];})};}).filter(function(x){return x.values.some(function(v){return v;});}),stacked:true,horizontal:true});
+    else Z.empty($('ra-sb'),T('No metric has an appetite limit yet.'),{notRead:true});}
+  var ptT=function(p){var k=pkey(String(p||''));return /^\d{4}-\d{2}$/.test(k)?k+'-01T12:00:00Z':/^\d{4}-\d{2}-\d{2}/.test(k)?k.slice(0,10)+'T12:00:00Z':null;};
+  function rrule(id,sev,score,text,ev,method){return {id:id,kind:'state',sev:sev,score:score,statement:text,evidence:ev,method:method,window:'the latest reported period',page:'ras-cockpit.html',computed:true};}
+  function raIns(M){var X=window.zybInsights;if(!X)return;var L=[],lv=function(m){return m.latest?m.latest.level:-1;};
+    // per metric: unusual values, trend and shifts once its history is long enough; while it is too short, one "needs more data" item
+    // (the metric closest to enough history) rather than one per metric
+    var nd=null;
+    M.filter(function(m){return m.kind==='ceiling'||m.kind==='floor';}).forEach(function(m){var P=(m.series||[]).map(function(p){return {t:ptT(p.period),v:num(p.value)?p.value:null};}).filter(function(p){return p.t&&p.v!=null;});if(!P.length)return;
+      var I=X.insightsFor({id:'m-'+m.id,name:m.id+' '+(m.component||''),points:P,goodWhen:m.kind==='ceiling'?'down':'up',step:'period',window:P.length+' reported period(s)',page:'ras-cockpit.html'});
+      L=L.concat(I.filter(function(x){return x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));
+      I.filter(function(x){return x.kind==='need';}).forEach(function(x){if(!nd||P.length>nd.n){nd={n:P.length,it:x};}});});
+    if(nd)L.push(nd.it);
+    var o2=M.filter(function(m){return lv(m)>=2;}).length,o1=M.filter(function(m){return lv(m)===1;}).length,ew=M.filter(function(m){return !!m.early_warning;}).length,lim=M.filter(function(m){return m.reporting!=='no_limits';}),nr=lim.filter(function(m){return m.reporting!=='reported';}).length;
+    if(o2)L.push(rrule('o2','high',9,o2+' metric(s) outside tolerance or past capacity.',[['outside tolerance',String(o2)]],'rule: the latest value against the tolerance and capacity limits'));
+    if(o1)L.push(rrule('o1','medium',6,o1+' metric(s) outside appetite.',[['outside appetite',String(o1)]],'rule: the latest value against the appetite limit'));
+    if(ew)L.push(rrule('ew','medium',5,ew+' early warning(s): a metric heading for its limit.',[['early warnings',String(ew)]],'rule: the stated early-warning model per metric'));
+    if(nr)L.push(rrule('nr','low',2,nr+' of '+lim.length+' metric(s) with limits not reported this period - unknown, never counted as within appetite.',[['not reported',nr+' of '+lim.length]],'rule: a metric with no value this period reads not reported'));
+    X.strip($('ra-ins'),L,{max:6,empty:T('Every reported metric within appetite and nothing unusual in its history.')});}
 
   /* ---------- coverage */
   var SC={covered:'#2fb344',strong:'#818cf8',possible:'#f59f00',uncovered:'#e5484d'},SN={covered:'covered',strong:'strong suggestion',possible:'possible suggestion',uncovered:'nothing watches it'};

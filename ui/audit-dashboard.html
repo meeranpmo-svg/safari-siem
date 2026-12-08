@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Audit Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-assist.js"></script><link rel="stylesheet" href="vendor/tabler/tabler.min.css"><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css"><script src="vendor/zyb-pdpl.js"></script><script src="vendor/zyb-levels.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Audit Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-assist.js"></script><link rel="stylesheet" href="vendor/tabler/tabler.min.css"><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css"><script src="vendor/zyb-pdpl.js"></script><script src="vendor/zyb-levels.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <style>
 [hidden]{display:none!important}
@@ -15,6 +15,8 @@
 .pr{display:inline-flex;align-items:center;gap:6px;font-size:11px}.pr i{display:inline-block;width:60px;height:5px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;font-style:normal}.pr i b{display:block;height:100%;background:linear-gradient(90deg,#fab219,#d03b3b)}
 .mx td,.mx th{text-align:center;font-size:12px;padding:6px 8px}.mx td:first-child,.mx th:first-child{text-align:left}.mx .c{border-radius:6px;padding:4px 0;font-weight:700}
 .dl{display:grid;grid-template-columns:1fr 1fr 44px;gap:6px 10px;align-items:center;font-size:12.5px}.dl .bx{height:8px;border-radius:4px;background:rgba(255,255,255,.07);overflow:hidden}.dl .bx span{display:block;height:100%;background:#0ca30c}
+/* the kit (vendor/zyb-viz.js): the assurance index with its usual range and forecast, each framework's trend, gaps by framework */
+.ad-g{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr);gap:14px}@media(max-width:1100px){.ad-g{grid-template-columns:1fr}}
 .legend span{display:inline-flex;align-items:center;gap:5px;margin-right:12px;font-size:11.5px;color:var(--tblr-secondary)}.legend i{width:10px;height:10px;border-radius:2px;display:inline-block}
 </style></head><body data-zyb-tabler><main data-zyb-fluid><div class="container-xl">
 <div class="page-header d-print-none mb-2"><div class="row align-items-center g-2">
@@ -27,7 +29,9 @@
  <div class="col-lg-4"><div class="au-lbl mb-2">What makes up the index</div><div class="ix" id="ix"></div><div class="mut mt-2" id="proj"></div></div>
  <div class="col-lg-5"><div class="au-lbl mb-1">Assurance index · daily history</div><div style="position:relative;height:170px"><canvas id="c-ix"></canvas></div></div>
 </div></section>
+<div id="ad-ins" class="mb-3"></div>
 <div class="row row-cards mb-3" id="kpis"></div>
+<section class="card mb-3" id="ad-kit" hidden><div class="card-header"><h3 class="card-title"><i class="ti ti-chart-dots me-1"></i>Assurance over time and where the gaps are</h3><div class="card-actions mut">daily snapshots · red point = unusual against its own history · cone = 80% range once 14 days are kept · counts only</div></div><div class="card-body"><div class="ad-g"><div><div class="au-lbl mb-1">Assurance index, daily</div><div id="ad-ts"></div></div><div><div class="au-lbl mb-1">Each framework's score, daily (same scale)</div><div id="ad-pm"></div></div><div><div class="au-lbl mb-1">Verified gaps by framework</div><div id="ad-tm"></div></div></div></div></section>
 <div class="d-flex align-items-center justify-content-between mb-2"><h3 class="mb-0">Frameworks</h3><div class="legend"><span><i style="background:#0ca30c"></i>compliant / verified</span><span><i style="background:#fab219"></i>partial</span><span><i style="background:#d03b3b"></i>gap</span><span><i style="background:#6b7280"></i>not assessed / to confirm</span></div></div>
 <div class="row g-3 mb-3" id="fws"><div class="col-12 text-secondary">Loading…</div></div>
 <div class="row g-3 mb-3">
@@ -47,6 +51,40 @@
 <section class="card mb-3"><div class="card-header"><h3 class="card-title"><i class="ti ti-users-group me-1"></i>Audit teams</h3></div><div class="table-responsive" id="teams"><div class="card-body text-secondary">Loading…</div></div><div class="card-footer small text-secondary" id="note"></div></section>
 </div></main>
 <script src="vendor/zyb-auditdash.js"></script>
+<script>
+// the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js), from the same GET /api/itam/audit-dashboard answer that
+// vendor/zyb-auditdash.js draws (it announces it with the "zyb-auditdash" event): the assurance index's daily snapshots with the usual
+// range and a forecast, each framework's score as a small multiple, verified gaps per framework; insights from that history and rule-based
+// states from the summary - counts only, no finding title and no person
+(function(){'use strict';
+  var $=function(i){return document.getElementById(i);},OFFM=(window.ZYB_ORG&&window.ZYB_ORG.modules_off)||[];
+  var offFw=function(f){return OFFM.indexOf('fw-'+f.id)>=0||(typeof window.zybOffTest==='function'&&window.zybOffTest(String(f.name||'')));};
+  var dt=function(d){return String(d)+'T12:00:00Z';},pts=function(S){return (S||[]).filter(function(x){return x.value!=null;}).map(function(x){return {t:dt(x.date),v:x.value};});};
+  function kit(v){var Z=window.zybViz;if(!Z)return;var I=v.insight;$('ad-kit').hidden=false;
+    var S=I?(I.series||[]).filter(function(x){return x.value!=null;}):[];
+    if(S.length)Z.timeseries($('ad-ts'),{title:'Assurance index, daily',series:[{name:'Assurance index',points:pts(S)}],anomaly:{k:3.5},forecast:{h:7},step:'day'});
+    else Z.empty($('ad-ts'),I&&I.index&&I.index.value==null?'The index is withheld until two frameworks are assessed, so it has no history yet.':'No daily snapshot yet - one is kept a day; the trend starts tomorrow.',{notRead:true});
+    var F=(I?I.frameworks:[]).filter(function(f){return !offFw(f)&&f.score!=null;});
+    if(F.length)Z.multiples($('ad-pm'),{items:F.map(function(f){return {name:f.name,values:(f.series||[]).map(function(x){return x.value;})};})});
+    else Z.empty($('ad-pm'),'No framework assessed yet - each assessed framework gets its trend here.',{notRead:true});
+    var G=(v.frameworks||[]).filter(function(f){return f.available&&!offFw(f)&&f.counts&&f.counts.gaps;}).map(function(f){return {label:f.name,value:f.counts.gaps};});
+    if(G.length)Z.treemap($('ad-tm'),{title:'Verified gaps by framework',items:G});
+    else Z.empty($('ad-tm'),(v.frameworks||[]).some(function(f){return f.score!=null;})?'No verified gap in the assessed frameworks.':'No framework assessed yet - gaps appear once one is.',{notRead:!(v.frameworks||[]).some(function(f){return f.score!=null;})});}
+  function rule(id,sev,score,text,ev,method,page){return {id:id,kind:'state',sev:sev,score:score,statement:text,evidence:ev,method:method,window:'the registers now',page:page,computed:true};}
+  function ins(v){var X=window.zybInsights;if(!X)return;var I=v.insight||{},s=v.summary||{},S=I.series||[],L=[];
+    L=L.concat(X.insightsFor({id:'index',name:'Assurance index',points:pts(S),goodWhen:'up',step:'day',window:S.length+' day(s), daily',page:'audit-dashboard.html'}).filter(function(x){return x.kind!=='steady';}));
+    (I.frameworks||[]).filter(function(f){return !offFw(f)&&f.score!=null;}).forEach(function(f){L=L.concat(X.insightsFor({id:'fw-'+f.id,name:f.name,points:pts(f.series),goodWhen:'up',step:'day',window:(f.series||[]).length+' day(s), daily',page:'audit-dashboard.html'}).filter(function(x){return x.kind==='anomaly'||x.kind==='trend'||x.kind==='change';}));});
+    if(s.overdue_findings)L.push(rule('of','high',8,s.overdue_findings+' audit finding(s) overdue.',[['overdue findings',String(s.overdue_findings)]],'rule: an issued finding past its due date','audit-dashboard.html'));
+    if(s.pdpl_deadlines_at_risk)L.push(rule('pd','high',7,s.pdpl_deadlines_at_risk+' PDPL deadline(s) at risk - legal clocks are running.',[['deadlines at risk',String(s.pdpl_deadlines_at_risk)]],'rule: a PDPL clock late or within its warning window','privacy-cockpit.html'));
+    if(s.overdue_requests)L.push(rule('or','medium',5,s.overdue_requests+' evidence request(s) overdue.',[['overdue requests',String(s.overdue_requests)]],'rule: an evidence request past its date','audit-dashboard.html'));
+    if(s.control_exceptions_open)L.push(rule('cx','medium',4,s.control_exceptions_open+' control-monitoring exception(s) not yet disposed.',[['open exceptions',String(s.control_exceptions_open)]],'rule: an exception without a disposition','audit-ccm.html'));
+    (I.regressions||[]).filter(function(r){return !offFw(r);}).forEach(function(r){L.push(rule('rg-'+r.id,'medium',5,r.name+' fell '+Math.abs(r.move_30d)+' points in 30 days.',[['30-day move',String(r.move_30d)]],'rule: a drop of 5 points or more against the snapshot 30 days ago','audit-dashboard.html'));});
+    if(s.of&&s.assessed<s.of)L.push(rule('na','low',2,(s.of-s.assessed)+' of '+s.of+' framework(s) not assessed - unknown, never counted as compliant.',[['assessed',s.assessed+' of '+s.of]],'rule: a framework nobody assessed reads not assessed','audit-dashboard.html'));
+    X.strip($('ad-ins'),L,{max:5,empty:'Nothing unusual in the assurance history and nothing overdue.'});}
+  document.addEventListener('zyb-auditdash',function(ev){var v=ev.detail;if(!v){$('ad-kit').hidden=true;$('ad-ins').textContent='';return;}
+    try{kit(v);}catch(e){console.warn('kit',e);}try{ins(v);}catch(e){console.warn('insights',e);}});
+})();
+</script>
 <script>
 // Workflow Automation (GET /api/itam/workflow/attention): the evidence and reports audit asked the IT teams for, as this person sees them
 (function(){'use strict';

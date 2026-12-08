@@ -42,6 +42,10 @@ async function server(e, who) {
     await p.waitForFunction(() => /Updated/.test(document.getElementById('upd').textContent), null, { timeout: 20000 });
     ok(/No open request/.test(await p.textContent('#p-dsar')) && /No processors recorded/.test(await p.textContent('#p-vendor')) && /No transfer/.test(await p.textContent('#p-transfer')), 'empty register: each panel says what is missing, no invented figures');
     ok(/no approved self-assessment yet/.test(await p.textContent('#h-assess')), 'no self-assessment: said');
+    // the kit with nothing kept yet: the trend says why it is empty, the clocks say there is nothing open, the strip asks for more days
+    ok(!(await p.$eval('#pd-kit', (x) => x.hidden)) && !!(await p.$('#pd-ts [data-state="not-read"]')), 'empty register: the compliance trend is not read, and says why');
+    ok(/No open data subject request/.test(await p.textContent('#pd-dl')) && /No open breach/.test(await p.textContent('#pd-br')), 'empty register: the deadline buckets say nothing is open');
+    ok(!!(await p.$('#pd-ins section[data-zi]')) && /Needs more data|not assessed/i.test(await p.textContent('#pd-ins')), 'empty register: the strip asks for more days or says what is not assessed');
     await p.close(); srv.close(); e.close();
   }
   // 2) a synthetic register
@@ -81,12 +85,25 @@ async function server(e, who) {
     ok((await p.$$eval('.stack span', (x) => x.every((s) => s.getAttribute('title')))), 'every bar segment has a tooltip');
     ok(await p.evaluate(() => (window.ZYB_NAV || []).some((a) => a.id === 'pdpl' && a.pages[0].h === 'pdpl-dashboard.html')), 'first page of the PDPL menu');
     await p.screenshot({ path: path.join(__dirname, 'pdpl-dashboard.png'), fullPage: true });
+    // the kit: the open requests and breaches bucketed by their legal clock (counts only), the strip's rule items - no reference, no subject
+    ok(!!(await p.$('#pd-dl figure.zv[data-zv="bars"]')) && /Overdue/.test(await p.textContent('#pd-dl')), 'DSAR deadline buckets: a bar chart with the overdue bucket');
+    ok(!!(await p.$('#pd-br figure.zv[data-zv="bars"]')) && /24 to 72 hours/.test(await p.textContent('#pd-br')), 'breach 72-hour buckets: the open breach falls in 24 to 72 hours');
+    { const t = await p.textContent('#pd-kit') + await p.textContent('#pd-ins');
+      ok(!/DSR-SYN|BR-SYN|Germany|Reinsurer|access|correction/.test(t), 'the kit and the strip carry counts only - no reference, no request type, no subject'); }
+    ok(/1 data subject request\(s\) past the 30-day deadline/.test(await p.textContent('#pd-ins')), 'insight: the overdue request (rule, counts only)');
+    { // synthetic daily PDPL snapshots: 21 days of compliance falling 70 -> 30 -> a falling trend with a forecast; NDMO has none yet
+      const col = e.app.store.collection('pdpl_studio_snaps'), D = 86400000, t0 = Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
+      for (let i = 20; i >= 0; i--) { const id = new Date(t0 - i * D).toISOString().slice(0, 10); col.put({ id, at: id + 'T06:00:00Z', score: 30 + i * 2 + (i % 2), r: {}, a: {} }); } }
+    await p.reload(); await p.waitForFunction(() => /Updated/.test(document.getElementById('upd').textContent), null, { timeout: 20000 });
+    ok(!!(await p.$('#pd-ts figure.zv[data-zv="timeseries"]')) && !!(await p.$('#pd-ts [data-zv-forecast], #pd-ts [data-zv-cone]')), 'the PDPL trend from the daily history, with a forecast');
+    ok(/PDPL compliance/.test(await p.textContent('#pd-ins')) && /fall/i.test(await p.textContent('#pd-ins')), 'insight: PDPL compliance is falling (synthetic history)');
     // a viewer
     WHO = { user: 'v.syn', role: 'viewer' }; await p.reload();
     await p.waitForFunction(() => /Updated/.test(document.getElementById('upd').textContent), null, { timeout: 20000 });
     ok(/\d+%/.test(await p.textContent('#h-pdpl')) && (await p.$$eval('#p-ndmo .hbar', (x) => x.length)) === 15, 'a viewer sees the PDPL and NDMO overview');
     ok(/operator role/.test(await p.textContent('#p-dsar')) && /operator role/.test(await p.textContent('#p-vendor')), 'operator panels say which role they need');
     ok(/My PDPL tasks/.test(await p.textContent('#h-work')), 'a viewer sees their own tasks');
+    ok(!!(await p.$('#pd-dl [data-state="not-read"]')) && !!(await p.$('#pd-ts figure.zv[data-zv="timeseries"]')), 'a viewer: the request buckets are not read (operator role), the trend still draws');
   } finally { await browser.close(); srv.close(); e.close(); }
   ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks');

@@ -57,3 +57,23 @@ test('without the register the page says so', async (t) => {
   delete e.app.addons.pdpl;
   const v = (await e.req('GET', '/pdpl-studio', OP)).json; assert.equal(v.ring.value, null); assert.ok(v.notes.some((n) => /not installed/.test(n)));
 });
+
+// GET /pdpl-studio/history: the daily snapshots as series for the dashboards (PDPL & NDMO Dashboard) - score and counts per day, null on
+// a day with no snapshot (never 0), no requirement title and no person; viewer reads, nobody unauthenticated; days validated by name
+test('history: daily PDPL score and counts from the snapshots, null when not kept, roles and validation', async (t) => {
+  const clock = Date.parse('2026-09-10T08:00:00Z');
+  const e = await startApp({ noAi: true }); t.after(() => e.close());
+  registerDuty(e.app.srv, e.app, { noTimer: true, now: () => clock, python: process.env.PYTHON || 'python3' });
+  const col = e.app.store.collection('pdpl_studio_snaps');
+  for (const [id, score, r] of [['2026-09-06', 40, { 'P-01': 'compliant', 'P-02': 'non_compliant' }], ['2026-09-07', 45, { 'P-01': 'compliant', 'P-02': 'partial' }], ['2026-09-09', 50, { 'P-01': 'compliant', 'P-02': 'compliant' }]])
+    col.put({ id, at: id + 'T06:00:00Z', score, r, a: { Governance: score } });
+  const r = await e.req('GET', '/pdpl-studio/history?days=5', VIEW); assert.equal(r.status, 200, r.text);
+  const h = r.json; assert.equal(h.step, 'day'); assert.deepEqual(h.dates, ['2026-09-06', '2026-09-07', '2026-09-08', '2026-09-09', '2026-09-10']);
+  assert.deepEqual(h.series.score, [40, 45, null, 50, null], 'a day with no snapshot is null, never 0');
+  assert.deepEqual(h.series.compliant, [1, 1, null, 2, null]); assert.deepEqual(h.series.non_compliant, [1, 0, null, 0, null]);
+  assert.equal(h.snapshots, 3); assert.ok(!/P-0\d|Governance/.test(JSON.stringify(h)), 'counts only - no requirement and no area name');
+  assert.equal((await e.req('GET', '/pdpl-studio/history', VIEW)).json.dates.length, 30, 'defaults to 30 days');
+  for (const [q, field] of [['days=91', /days must be at most 90/], ['days=0', /days must be at least 1/], ['days=x', /days must be a whole number/]]) {
+    const b = await e.req('GET', '/pdpl-studio/history?' + q, VIEW); assert.equal(b.status, 400); assert.match(b.json.error, field); }
+  assert.notEqual((await e.req('GET', '/pdpl-studio/history', { user: '', role: '' })).status, 200, 'refused without an identity');
+});

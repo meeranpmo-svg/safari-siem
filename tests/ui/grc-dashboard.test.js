@@ -76,6 +76,23 @@ const FACTS = () => ({
     const g1 = Number(await p.textContent('#pls [data-pl="governance"] .big'));
     e.app.store.collection('ecc_profile').put(Object.assign(e.app.store.collection('ecc_profile').get('profile') || { id: 'profile' }, { ciso_user: 'khalid.syn' }));
     await p.click('#refresh'); ok(await wait(p, (g) => Number(document.querySelector('#pls [data-pl="governance"] .big').textContent) > g, g1), 'naming the CISO raises governance');
+    // the kit (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js): little history - "needs more" said, the rule-based
+    // states (actions overdue, gaps without an owner, roles not named) with their rule; open gaps by framework as a treemap (counts only)
+    const kit = () => p.evaluate(() => ({ ins: (document.getElementById('gd-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#gd-ins li').length,
+      ts: !!document.querySelector('#gd-ts figure[data-zv="timeseries"] [data-zv-band]'), tsNr: !!document.querySelector('#gd-ts figure[data-state="not-read"]'), cone: !!document.querySelector('#gd-ts [data-zv-cone]'),
+      pm: document.querySelectorAll('#gd-pm .zv-sm > *').length, tm: [...document.querySelectorAll('#gd-tm figure[data-zv="treemap"] table tr')].map((r) => r.textContent).join(' | '), tmText: document.getElementById('gd-tm').textContent,
+      an: document.querySelectorAll('#gd-ts [data-zv-anomaly]').length, old: document.querySelectorAll('#trend svg, #trend .empty').length }));
+    await wait(p, () => !!document.querySelector('#gd-ins [data-zi]')); let K = await kit();
+    ok(/Needs more data/i.test(K.ins) && /GRC posture index: needs \d+ more days? of history/.test(K.ins) && /not named yet/.test(K.ins) && /Method: rule/.test(K.ins) && K.old === 1, 'little history: needs more data said, rule-based states with their rule, the existing trend card kept: ' + K.ins.slice(0, 300));
+    ok(K.tm.length > 5 || /No open gap|not assessed|No framework/.test(K.tmText), 'open gaps by framework (treemap) or what to assess: ' + (K.tm || K.tmText).slice(0, 160));
+    ok(!/SAMA|Insurance Authority/.test(K.ins), 'no switched-off framework in the insights');
+    // SYNTHETIC daily snapshots: the index falling steadily; remediation unusually low on the latest day
+    const sn = e.app.store.collection('grcd_snapshots'), t0 = Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z');
+    for (const x of sn.all(() => true)) sn.remove(x.id);
+    for (let i = 20; i >= 1; i--) { const d = new Date(t0 - i * 86400000).toISOString().slice(0, 10); sn.put({ id: d, at: d + 'T06:00:00Z', index: 85 - (20 - i), pillars: { governance: 70 + (i % 2), compliance: 60, remediation: i === 1 ? 20 : 60 + (i % 3) } }); }
+    await p.click('#refresh'); await wait(p, () => !!document.querySelector('#gd-ts [data-zv-band]')); await wait(p, () => /falling/.test(document.getElementById('gd-ins').textContent)); K = await kit();
+    ok(K.ts && K.cone && K.pm >= 3 && /GRC posture index is falling/.test(K.ins) && /Method: Theil-Sen/.test(K.ins) && /Window: \d+ day\(s\), daily/.test(K.ins), 'synthetic history: the falling index with window and method, the forecast cone, the pillars as small multiples: ' + K.ins.slice(0, 300));
+    ok(/Remediation pillar is 20 - unusually low/.test(K.ins) && K.n >= 3 && K.n <= 5, 'the unusual remediation day is named in the strip');
     if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT, fullPage: true });   // optional: a picture for review
     WHO = { user: 'vera.syn', role: 'viewer' }; const v = await page(ctx, 'grc-dashboard.html');
     ok(/shown to operators and administrators/.test(await v.textContent('#ai')), 'viewer: no advisor');

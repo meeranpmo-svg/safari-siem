@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Risk Command Center</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler.min.css"><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css"><script src="vendor/zyb-pdpl.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Risk Command Center</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/tabler/tabler.min.css"><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css"><script src="vendor/zyb-pdpl.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <style>
 [hidden]{display:none!important}
@@ -18,6 +18,8 @@
 .links{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}.links a{display:block;border:1px solid var(--tblr-border-color);border-radius:10px;padding:10px 12px;color:inherit;text-decoration:none}.links a:hover{border-color:#3987e5}.links b{display:block}
 .sc{border:1px solid var(--tblr-border-color);border-radius:10px;padding:8px 10px;font-size:12.5px}
 a.kta{display:block;text-decoration:none;color:inherit;cursor:pointer;height:100%}a.kta:hover,a.kta:focus-visible{border-color:#4a5672;transform:translateY(-1px)}
+/* the kit (vendor/zyb-viz.js): posture and residual with their usual range and forecast, residual by category; the insights strip */
+.rc-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.rc-g h4{margin:0 0 6px}
 </style></head><body data-zyb-tabler><main data-zyb-fluid><div class="container-xl">
 <div class="page-header d-print-none mb-2"><div class="row align-items-center g-2">
  <div class="col"><div class="page-pretitle">Risk management · Overview</div><h2 class="page-title">Risk Command Center</h2></div>
@@ -38,10 +40,15 @@ a.kta{display:block;text-decoration:none;color:inherit;cursor:pointer;height:100
  <div class="col-lg-4"><div class="au-lbl mb-2">What lowers the posture</div><div class="ix" id="ix"></div><div class="mut mt-2" id="proj"></div></div>
  <div class="col-lg-5"><div class="au-lbl mb-1">Risk posture · daily history</div><div style="position:relative;height:170px"><canvas id="c-p"></canvas></div></div>
 </div></section>
+<div id="rc-ins" class="mb-3"></div>
 <div class="row row-cards mb-3" id="kpis"></div>
 <div class="row g-3 mb-3">
  <div class="col-lg-6"><section class="card h-100"><div class="card-header"><h3 class="card-title"><i class="ti ti-grid-4x4 me-1"></i>Heat map</h3><div class="card-actions btn-group" role="group"><button type="button" class="btn btn-sm active" data-hm="residual">Residual</button><button type="button" class="btn btn-sm" data-hm="inherent">Inherent</button></div></div><div class="card-body" id="hm"></div></section></div>
  <div class="col-lg-6"><section class="card h-100"><div class="card-header"><h3 class="card-title"><i class="ti ti-chart-histogram me-1"></i>Risks expected to occur in a year</h3><div class="card-actions mut">Monte Carlo</div></div><div class="card-body"><div class="row g-2 mb-2" id="simk"></div><div style="position:relative;height:150px"><canvas id="c-sim"></canvas></div><div class="mut mt-2" id="simwhy"></div></div></section></div>
+</div>
+<div class="row g-3 mb-3" id="rc-kit">
+ <div class="col-lg-7"><section class="card h-100"><div class="card-header"><h3 class="card-title"><i class="ti ti-chart-dots me-1"></i>Posture &amp; residual risk - usual range and forecast</h3><div class="card-actions mut">red point = unusual against its own history · cone = 80% range, once 14 days are kept</div></div><div class="card-body"><div class="rc-g"><div><h4 class="au-lbl">Risk posture, daily</h4><div id="rc-ts"></div></div><div><h4 class="au-lbl">Residual risk (summed score), daily</h4><div id="rc-rs"></div></div></div></div></section></div>
+ <div class="col-lg-5"><section class="card h-100"><div class="card-header"><h3 class="card-title"><i class="ti ti-layout-grid me-1"></i>Residual risk by category</h3><div class="card-actions mut">area = summed residual score of the open risks</div></div><div class="card-body" id="rc-tm"></div></section></div>
 </div>
 <div class="row g-3 mb-3">
  <div class="col-lg-7"><section class="card h-100"><div class="card-header"><h3 class="card-title"><i class="ti ti-alert-triangle me-1"></i>Above appetite or rated high</h3><div class="card-actions"><a class="btn btn-sm btn-ghost-secondary" href="risk-studio.html">Open the register</a></div></div><div class="card-body" id="urg"></div></section></div>
@@ -69,7 +76,29 @@ a.kta{display:block;text-decoration:none;color:inherit;cursor:pointer;height:100
   function gauge(v){var r=78,c=2*Math.PI*r,arc=c*0.75,val=v==null?0:Math.max(0,Math.min(100,v));
     return '<svg viewBox="0 0 190 190" role="img" aria-label="Risk posture '+(v==null?'withheld':v)+'"><circle cx="95" cy="95" r="'+r+'" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="14" stroke-dasharray="'+arc+' '+c+'" transform="rotate(135 95 95)" stroke-linecap="round"/>'
       +'<circle cx="95" cy="95" r="'+r+'" fill="none" stroke="'+(v==null?'#6b7280':col(v))+'" stroke-width="14" stroke-dasharray="'+(arc*val/100)+' '+c+'" transform="rotate(135 95 95)" stroke-linecap="round"/></svg><div class="gv"><b>'+(v==null?'—':esc(v))+'</b><span class="au-lbl">risk posture</span></div>';}
-  function load(){return P.req('GET','/risk-command').then(function(v){V=v;$('err').innerHTML='';draw();}).catch(function(e){$('err').innerHTML='<div class="alert alert-warning">'+esc(why(e))+'</div>';$('hero').hidden=true;});}
+  function load(){return P.req('GET','/risk-command').then(function(v){V=v;$('err').innerHTML='';$('rc-kit').hidden=false;draw();}).catch(function(e){$('err').innerHTML='<div class="alert alert-warning">'+esc(why(e))+'</div>';$('hero').hidden=true;$('rc-kit').hidden=true;$('rc-ins').textContent='';});}
+  // the kit (vendor/zyb-viz.js): the daily snapshots of the posture and the summed residual with their usual range (median ± 3.5 robust SD),
+  // unusual days, a damped Holt forecast once 14 days are kept; residual score per category. Counts and scores only - no risk title, no owner.
+  var day=function(d){return String(d)+'T12:00:00Z';};
+  function drawKit(){var Z=window.zybViz;if(!Z)return;var H=(V.posture&&V.posture.history)||[];
+    var pp=H.filter(function(x){return x.posture!=null;}),rr=H.filter(function(x){return x.residual!=null;});
+    if(pp.length)Z.timeseries($('rc-ts'),{title:'Risk posture, daily',series:[{name:'Risk posture',points:pp.map(function(x){return {t:day(x.date),v:x.posture};})}],anomaly:{k:3.5},forecast:{h:7},step:'day'});
+    else Z.empty($('rc-ts'),'No posture history yet - one reading is kept a day once the register has an open risk.',{notRead:true});
+    if(rr.length)Z.timeseries($('rc-rs'),{title:'Residual risk, daily',series:[{name:'Residual risk',slot:1,points:rr.map(function(x){return {t:day(x.date),v:x.residual};})}],anomaly:{k:3.5},forecast:{h:7},step:'day'});
+    else Z.empty($('rc-rs'),'No residual history yet - it starts with the first daily snapshot.',{notRead:true});
+    var C=(V.categories||[]).filter(function(c){return c.residual>0;});
+    if(C.length)Z.treemap($('rc-tm'),{title:'Residual risk by category',items:C.map(function(c){return {label:c.category,value:c.residual};})});
+    else Z.empty($('rc-tm'),(V.categories||[]).length?'The open risks have no residual score yet - rate them in Risk Studio.':'No open risk in the register yet - add risks in Risk Studio.',{notRead:true});}
+  // the AI insights strip (vendor/zyb-insights.js): deterministic and explainable, from this page's own data and its daily history only
+  function rule(id,sev,score,text,ev,method,page){return {id:id,kind:'state',sev:sev,score:score,statement:text,evidence:ev,method:method,window:'the register now',page:page,computed:true};}
+  function drawIns(){var X=window.zybInsights;if(!X)return;var H=(V.posture&&V.posture.history)||[],k=V.kpis,win=H.length+' day(s), daily',L=[];
+    L=L.concat(X.insightsFor({id:'posture',name:'Risk posture',points:H.map(function(x){return {t:day(x.date),v:x.posture};}),goodWhen:'up',step:'day',window:win,page:'risk-command.html'}).filter(function(x){return x.kind!=='steady';}));
+    L=L.concat(X.insightsFor({id:'residual',name:'Residual risk (summed)',points:H.map(function(x){return {t:day(x.date),v:x.residual};}),goodWhen:'down',step:'day',window:win,page:'risk-studio.html'}).filter(function(x){return ['anomaly','spikes','trend','change'].indexOf(x.kind)>=0;}));
+    if(k.over_appetite)L.push(rule('over','high',9,k.over_appetite+' open risk(s) above appetite - the risk committee decides treatment or acceptance.',[['above appetite',String(k.over_appetite)],['rated high',String(k.high)],['open',String(k.open)]],'rule: a residual score above its category appetite','risk-studio.html#reg=over'));
+    if(k.under_rated)L.push(rule('under','medium',6,k.under_rated+' risk(s) rated lower than their evidence suggests - the owner reviews the rating.',[['under-rated',String(k.under_rated)]],'rule: Risk Studio calibration against live signals','risk-studio.html#reg=under'));
+    if(k.deteriorating)L.push(rule('worse','medium',5,k.deteriorating+' risk(s) deteriorating since their last rating.',[['deteriorating',String(k.deteriorating)]],'rule: residual score up against the previous rating','risk-studio.html#reg=worse'));
+    var ns=(V.scenarios||[]).length;if(ns&&k.scenarios_assessed!=null&&k.scenarios_assessed<ns)L.push(rule('scen','low',2,(ns-k.scenarios_assessed)+' of the '+ns+' risk scenarios not assessed yet - their exposure is unknown, not low.',[['assessed',k.scenarios_assessed+' of '+ns]],'rule: a scenario nobody assessed is not counted','risk-assess.html'));
+    X.strip($('rc-ins'),L,{max:5,empty:'Nothing unusual in the posture and residual history, and nothing above appetite.'});}
   function heat(){var m=(V.heat&&V.heat[HM])||{},mx=1;Object.keys(m).forEach(function(k){if(m[k]>mx)mx=m[k];});var h='<table class="hm"><tbody>';
     for(var l=5;l>=1;l--){h+='<tr><th>'+(l===5?'likelihood ↑ ':'')+l+'</th>';for(var i=1;i<=5;i++){var n=m[l+'x'+i]||0,s=l*i,base=s>=15?'229,72,77':s>=10?'245,159,0':s>=5?'230,194,41':'47,179,68';h+='<td style="background:rgba('+base+','+(n?(0.45+0.55*n/mx).toFixed(2):'0.10')+')" title="'+esc('likelihood '+l+' x impact '+i+' = '+s+': '+n+' risk(s)')+'">'+(n||'')+'</td>';}h+='</tr>';}
     h+='<tr><th></th>'+[1,2,3,4,5].map(function(i){return '<th>'+i+'</th>';}).join('')+'</tr><tr><th></th><th colspan="5" style="text-align:center">impact →</th>'+'</tr></tbody></table><div class="mut text-center mt-2">'+esc(HM==='residual'?'after the controls in place (residual; inherent where no residual is rated)':'before any control (inherent)')+'</div>';$('hm').innerHTML=h;}
@@ -109,7 +138,8 @@ a.kta{display:block;text-decoration:none;color:inherit;cursor:pointer;height:100
     $('scn').innerHTML=v.scenarios.map(function(x,j){return '<div class="col-md-6"><div class="sc" style="--c:'+(x.assessed?(BCL[x.band]||'#3a4458'):'#3a4458')+'"><div class="d-flex justify-content-between"><b><span class="n">'+(j+1)+'</span>'+esc(x.name)+'</b>'+P.badge(x.assessed?(x.residual+' · '+x.band):'not assessed',x.assessed?(BC[x.band]||'secondary'):'secondary')+'</div><div class="mut">'+esc(x.category)+(x.assessed?' · inherent '+esc(x.inherent)+' → residual '+esc(x.residual):'')+'</div></div></div>';}).join('');
     $('cand').innerHTML=v.candidates.length?v.candidates.map(function(c){return '<div class="rk b-'+esc(c.band||'low')+'"><b>'+esc(c.title)+'</b><div class="mut">'+esc(c.signals)+' signal(s) · suggested '+esc(c.score)+' ('+esc(c.band)+')</div></div>';}).join('')+'<a class="btn btn-sm mt-1" href="risk-studio.html">Review in the register</a>':'<span class="text-secondary">No unlinked signal - every platform signal is covered by a risk.</span>';
     $('ais').textContent=v.ai.enabled?'available ('+v.ai.model+')':'Not available: '+v.ai.reason;
-    $('note').textContent=v.note+(v.notes.length?' · '+v.notes.join(' · '):'');}
+    $('note').textContent=v.note+(v.notes.length?' · '+v.notes.join(' · '):'');
+    try{drawKit();}catch(e){console.warn('kit',e);}try{drawIns();}catch(e){console.warn('insights',e);}}
   document.addEventListener('click',function(ev){var b=ev.target.closest('[data-hm]');if(b){HM=b.getAttribute('data-hm');[].slice.call(document.querySelectorAll('[data-hm]')).forEach(function(x){x.classList.toggle('active',x===b);});heat();}});
   $('refresh').addEventListener('click',load);
   $('af').addEventListener('submit',function(ev){ev.preventDefault();$('aa').innerHTML='<span class="mut">Thinking…</span>';P.req('POST','/risk-command/ask',{question:$('af-q').value}).then(function(r){$('aa').innerHTML='<div style="white-space:pre-wrap">'+esc(r.answer)+'</div>';}).catch(function(e){$('aa').innerHTML='<div class="alert alert-warning mb-0">'+esc(why(e))+'</div>';});});
