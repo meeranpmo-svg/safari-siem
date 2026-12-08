@@ -100,6 +100,9 @@ const { m365View, offOrgJs } = require('./m365bk-stub'); let MBV = null, M365OFF
 // AI Security Swarm summary (GET /api/soc/soc/swarm/summary, the engine's shape) - SYNTHETIC counts; null = 404 (not part of this installation)
 let SWV = null; const swQ = [];
 const swView = (o) => Object.assign({ on: true, status: { enabled: true }, today: { runs: 3, tokens: 9000, auto_runs: 1, auto_cap: 10, hunts: 0 }, running: 0, drafts_waiting: 0, approvals_waiting: 0, auto: false, hunt: false, page: 'ai-security-swarm.html' }, o || {});
+// SD-WAN steering summary (GET /api/soc/netops/fortigate-admin/sdwan/summary, the engine's shape) - SYNTHETIC counts; null = 404, 'fail' = 500
+let SDV = null; const sdQ = [];
+const sdView = (o) => ({ configured: true, at: NOW, note: '', page: 'sdwan-steering.html', kpis: Object.assign({ fortigates: 2, read: 2, rules: 7, links: 5, links_down: 0, links_out_of_sla: 0, rules_links_bad: 0, shadowed: 0, unused: 0, implicit_apps: 0, recommendations: 0, plans_waiting: 0, computed: 2 }, o || {}) });
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -116,6 +119,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/itam/email-signatures/summary') return SIGV ? json(200, SIGV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
+    if (u === '/api/soc/netops/fortigate-admin/sdwan/summary') { sdQ.push(u); return SDV === 'fail' ? json(500, { error: 'internal error' }) : SDV ? json(200, SDV) : json(404, { error: 'not found' }); }
     if (u === '/api/soc/soc/swarm/summary') { swQ.push(u); return SWV ? json(200, SWV) : json(404, { error: 'The AI Security Swarm is not part of this installation' }); }
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? json(200, MBV) : json(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(offOrgJs()); }
@@ -400,6 +404,30 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   M365OFF = true; const sq0 = swQ.length; await back();
   ok(!/AI Swarm/.test(await p.$eval('#kp', (e) => e.innerText)) && swQ.length === sq0, 'module off (brand): no swarm tile, no request');
   M365OFF = false; SWV = null;
+  // SD-WAN steering (counts only): healthy → a green tile opening SD-WAN steering and its panel; a link down / rules with no working
+  // link → red tile and attention items; not connected → the panel says what to connect, no tile; the summary failing → no SD-WAN
+  // tile or panel, every other module still draws (the request is quiet: no generic error message)
+  const sdText = async () => (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+  ok(!/SD-WAN rules/.test(await sdText()) && !(await p.$('#p-sdwan')), 'no SD-WAN tile or panel while the module answers 404');
+  SDV = sdView(); await back();
+  ok(sdQ.length > 0, 'the SD-WAN summary is asked');
+  ok(/SD-WAN rules 7 rules on 2 FortiGate\(s\) · 0 link\(s\) down, 0 out of SLA · 0 plan\(s\) waiting/.test(await sdText()) && await p.$eval('#kp .t[data-go="sdwan-steering.html"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'healthy: the SD-WAN tile is green and opens SD-WAN steering');
+  ok(/2 FortiGate\(s\) read · 7 rule\(s\) · 0 link\(s\) down/.test(await p.$eval('#p-sdwan', (e) => e.textContent)) && await p.$eval('#p-sdwan', (e) => e.getAttribute('data-go')) === 'sdwan-steering.html', 'healthy: the SD-WAN panel with its counts');
+  ok(!(await p.$$eval('#att .act', (L) => L.filter((a) => /SD-WAN · /.test(a.textContent)).length)), 'healthy: no SD-WAN attention item');
+  SDV = sdView({ links_out_of_sla: 1, shadowed: 1, recommendations: 2 }); await back();
+  ok(await p.$eval('#kp .t[data-go="sdwan-steering.html"]', (t) => /warn/.test(t.className)).catch(() => false), 'a link out of SLA: amber');
+  SDV = sdView({ links_down: 1, rules_links_bad: 2, links_out_of_sla: 1, plans_waiting: 1, implicit_apps: 4 }); await back();
+  ok(await p.$eval('#kp .t[data-go="sdwan-steering.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'a link down / rules with no working link: red');
+  { const sa = await p.$$eval('#att .act', (L) => L.filter((a) => /SD-WAN · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go'), a.className]));
+    ok(sa.length === 3 && /2 SD-WAN rule\(s\) whose links are all down or out of SLA/.test(sa[0][0]) && sa.some((x) => /1 SD-WAN link\(s\) down/.test(x[0])) && sa.every((x) => x[1] === 'sdwan-steering.html'), 'degraded: attention items, worst first, opening SD-WAN steering: ' + JSON.stringify(sa)); }
+  ok(/4 app\(s\) on the implicit rule · 0 recommendation\(s\) · 1 plan\(s\) waiting/.test(await p.$eval('#p-sdwan', (e) => e.textContent)), 'the panel counts implicit apps and plans waiting');
+  SDV = { configured: false, at: NOW, page: 'sdwan-steering.html', note: 'No FortiGate\'s SD-WAN configuration read yet - SD-WAN steering → pick a FortiGate → Read now (operator).', kpis: { fortigates: 1, read: 0 } }; await back();
+  ok(/SD-WAN configuration read yet - SD-WAN steering → pick a FortiGate → Read now/.test(await p.$eval('#p-sdwan', (e) => e.textContent).catch(() => '')) && !/SD-WAN rules/.test(await sdText()), 'not connected: the panel says what to connect, no tile');
+  SDV = 'fail'; await back();
+  ok(!(await p.$('#p-sdwan')) && !/SD-WAN rules/.test(await sdText()), 'the summary failing: no SD-WAN tile or panel');
+  ok(await p.$('#p-fw canvas') && await p.$('#p-nac') && (await p.$$eval('#kp .t', (L) => L.length)) >= 9, 'the summary failing: the rest of the page still draws');
+  ok(!(await p.$$eval('#zyb-err', (L) => L.length).catch(() => 0)), 'the SD-WAN request is quiet: no generic error message');
+  SDV = null;
   ok(!errs.length, 'page errors: ' + errs.join(' | '));
   await browser.close(); srv.close();
   console.log((bad ? 'FAILED ' : 'OK ') + (n - bad) + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

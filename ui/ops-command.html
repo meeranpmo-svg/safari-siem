@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-netonboard.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-swarm.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Operations Command</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-netonboard.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-swarm.js"></script><script src="vendor/zyb-sdwan.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Operations Command: one colourful view of the whole estate, read from the modules themselves - FortiGate fleet health
      (/api/soc/fortimanager/fleet), Network Access Control risk (/api/soc/nac/endpoints), NDR detections (/api/soc/ndr), Hyper-V
@@ -83,6 +83,9 @@
     // AI Security Swarm (vendor/zyb-swarm.js, counts only): runs today, case drafts waiting for a person, proposals waiting for a different
     // approver; a module the brand does not switch on is off (pages_off): no request, no tile
     { id: 'swarm', name: 'AI Swarm', page: 'ai-security-swarm.html', get: function () { return window.zybSwarm ? window.zybSwarm.load().then(function (v) { if (v == null) throw Object.assign(new Error('not available'), { status: -1 }); return v; }) : Promise.reject(Object.assign(new Error('off'), { status: -1 })); } },
+    // SD-WAN steering (vendor/zyb-sdwan.js, counts only): FortiGates read, SD-WAN rules, links down / out of SLA, rules with no working
+    // link, shadowed / unused rules, apps on the implicit rule, recommendations, plans waiting - no user name; a quiet request
+    { id: 'sdwan', name: 'SD-WAN steering', page: PGF('sdwan-steering.html'), get: function () { return window.zybSdwan ? window.zybSdwan.load().then(function (v) { if (v == null) throw Object.assign(new Error('not available'), { status: -1 }); return v; }) : Promise.reject(Object.assign(new Error('off'), { status: -1 })); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   // performance (from the field: slow pages, "the server took too long"): the heavy aggregates (servers in the SIEM, browsing,
@@ -417,6 +420,21 @@
     if (SWS && on(SWS) && rsw && rsw.ok && window.zybSwarm) { var SWM = window.zybSwarm.summary(rsw.v);
       if (SWM) { k.swarm = SWM.tile.v; k.swarmc = SWM.tile.tone; k.swarms = SWM.tile.sub; SWM.attention.forEach(function (a) { att.push({ sev: a.sev, src: 'AI Swarm', t: a.t, fix: a.todo, page: a.page }); }); } }
 
+    // SD-WAN steering (SRC id 'sdwan'): a tile (rules; red when a rule has no working link or a link is down, amber when out of SLA,
+    // shadowed / unused rules, recommendations or plans waiting), a panel of the counts, and the high / medium items as attention
+    var SDS = SRC.filter(function (x) { return x.id === 'sdwan'; })[0], rsd = R.sdwan;
+    if (SDS && on(SDS) && rsd && window.zybSdwan) {
+      if (!rsd.ok) { if (rsd.e && rsd.e.status !== -1) g.push(note('sdwan', 'SD-WAN steering', why(rsd.e), SDS.page)); }
+      else { var SDM = window.zybSdwan.summary(rsd.v);
+        if (SDM && !SDM.configured) g.push(note('sdwan', 'SD-WAN steering', SDM.note, SDS.page));
+        else if (SDM) { var SK = SDM.kpis; k.sdwan = SDM.tile.v; k.sdwanc = SDM.tile.tone; k.sdwans = SDM.tile.sub;
+          g.push(panel('sdwan', 'SD-WAN steering', k.sdwanc, SK.read + ' FortiGate(s) read · ' + SK.rules + ' rule(s) · ' + SK.links_down + ' link(s) down · ' + SK.links_out_of_sla + ' out of SLA · ' + SK.rules_links_bad + ' rule(s) with no working link · '
+            + SK.shadowed + ' shadowed / ' + SK.unused + ' unused · ' + SK.implicit_apps + ' app(s) on the implicit rule · ' + SK.recommendations + ' recommendation(s) · ' + SK.plans_waiting + ' plan(s) waiting', SDS.page));
+          later.push(function () { var LB = ['Links down', 'Out of SLA', 'No working link', 'Shadowed', 'Unused', 'Implicit apps', 'Recommendations', 'Plans waiting'], DV = [SK.links_down, SK.links_out_of_sla, SK.rules_links_bad, SK.shadowed, SK.unused, SK.implicit_apps, SK.recommendations, SK.plans_waiting];
+            C.bars($('c-sdwan'), LB, [{ label: 'Count', data: DV, color: C.color(SDM.tone === 'bad' ? 'crit' : SDM.tone === 'warn' ? 'warn' : 'acc') }], { horizontal: true, onClick: function () { go(SDS.page); } }); });
+          SDM.attention.slice(0, 3).forEach(function (a) { att.push({ sev: a.sev, src: 'SD-WAN', t: a.t, fix: a.todo, page: SDS.page }); }); } }
+    }
+
     // the AI engineers' open work, both engines
     var work = {}; [R.dsoc, R.ditam].forEach(function (x) { if (x.ok) (x.v.items || []).forEach(function (i) { var e = i.engineer_name || i.engineer || '?'; work[e] = work[e] || { high: 0, other: 0 }; work[e][SEVR[i.severity] >= 3 ? 'high' : 'other']++; k.work++; }); });
     var wk = Object.keys(work).sort(function (a, b) { return (work[b].high + work[b].other) - (work[a].high + work[a].other); }).slice(0, 10);
@@ -432,6 +450,7 @@
     // Microsoft 365 backup: its tile last (after the tiles above and their links), opening its page
     if (k.m365bk) { $('kp').insertAdjacentHTML('beforeend', S.tile('M365 backup', k.m365bk, k.m365bks, k.m365bkc)); var tmb = $('kp').lastElementChild; if (tmb) { tmb.setAttribute('data-go', 'm365-backup.html'); tmb.title = 'Open m365-backup'; } }
     if (k.swarm) { $('kp').insertAdjacentHTML('beforeend', S.tile('AI Swarm', k.swarm, k.swarms, k.swarmc)); var tsw = $('kp').lastElementChild; if (tsw) { tsw.setAttribute('data-go', 'ai-security-swarm.html'); tsw.title = 'Open ai-security-swarm'; } }
+    if (k.sdwan) { $('kp').insertAdjacentHTML('beforeend', S.tile('SD-WAN rules', k.sdwan, k.sdwans, k.sdwanc)); var tsd = $('kp').lastElementChild; if (tsd) { tsd.setAttribute('data-go', PGF('sdwan-steering.html')); tsd.title = 'Open SD-WAN steering'; } }
     if (window.Chart && window.Chart.getChart) [].forEach.call(document.querySelectorAll('#grid canvas'), function (c) { var ch = window.Chart.getChart(c); if (ch) ch.destroy(); });
     $('grid').innerHTML = g.join('');
     later.forEach(function (fn) { try { fn(); } catch (e) { /* a chart that cannot draw leaves its panel's text - logged for support */ if (window.console) console.warn('chart', e); } });

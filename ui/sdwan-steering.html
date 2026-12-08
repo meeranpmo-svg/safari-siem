@@ -1,0 +1,244 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SD-WAN steering</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script>
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- SD-WAN steering over /api/soc/netops/fortigate-admin/sdwan (engine/netops/fgt-sdwan.js) and the Policy & Objects plans
+     (/api/soc/netops/fortigate-admin/manage/plans, engine/netops/fgt-manage.js): per FortiGate, its SD-WAN links (state, SLA, latency /
+     jitter / loss, utilisation), each SD-WAN rule in FortiOS order with what it matches, its links and strategy, the link it uses now
+     and why, and the traffic it carried (24 h, user COUNTS); the implicit rule; "which way does X go?"; explainable recommendations
+     with their evidence ("Draft this change" fills the form - nothing is applied); the guided "Steer an application" form with presets
+     (presets only fill the form); every change a four-eyes plan with its preview, rollback and impact - a different person approves
+     and only the approver runs it. Nothing is invented: what was not read says what to connect. -->
+<style>
+.mut{color:#8b93a4}.sm{font-size:12px}.sp{flex:1}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;background:rgba(127,140,160,.18);margin:1px 2px 1px 0}
+.pill.down,.pill.failed,.pill.rejected,.pill.high,.pill.links-down{background:rgba(255,123,114,.18);color:#ff7b72}.pill.medium,.pill.proposed,.pill.shadowed,.pill.warn,.pill.running{background:rgba(227,179,65,.18);color:#e3b341}
+.pill.up,.pill.done,.pill.approved,.pill.ok{background:rgba(47,212,122,.16);color:#2fd47a}.pill.low,.pill.disabled,.pill.no-traffic-7d,.pill.unknown{background:rgba(139,147,164,.18);color:#aab2c2}
+.links{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.lk{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:10px 12px;background:rgba(127,140,160,.04)}.lk.down{border-color:rgba(255,123,114,.6)}.lk.sla{border-color:rgba(227,179,65,.6)}
+.lk h3{margin:0 0 4px;font-size:15px;display:flex;justify-content:space-between;gap:6px}.lk .m{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:11px;color:#8b93a4}.lk .m b{display:block;color:inherit;font-size:13px}
+.tw{max-height:620px;overflow:auto}td.w{min-width:180px}td .ch{display:inline-block;font:11px ui-monospace,Consolas,monospace;padding:0 5px;border-radius:6px;margin:1px 2px;border:1px solid rgba(127,140,160,.3)}
+td .ch.up{border-color:rgba(47,212,122,.5)}td .ch.down{border-color:rgba(255,123,114,.7);text-decoration:line-through}td .ch.sla{border-color:rgba(227,179,65,.7)}td .ch.now{background:rgba(88,166,255,.2)}
+.acts button{font-size:11px;padding:2px 7px;margin:1px 2px 1px 0}
+.g2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}.g2 .card{margin:0}@media(max-width:1000px){.g2{grid-template-columns:1fr}}
+.rec{border-left:3px solid #58a6ff;padding:7px 10px;margin:6px 0;border-radius:4px;background:rgba(127,140,160,.05)}.rec.high{border-color:#ff7b72}.rec.medium{border-color:#e3b341}.rec .ev{font:11.5px ui-monospace,Consolas,monospace;color:#8b93a4;margin-top:3px;white-space:pre-wrap}
+.fm{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;align-items:end}.fm label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}.fm label[hidden]{display:none}
+textarea{width:100%;min-height:56px;box-sizing:border-box}pre.pv{white-space:pre-wrap;background:rgba(127,140,160,.1);border-radius:8px;padding:8px;font:12px ui-monospace,Consolas,monospace;margin:6px 0;max-height:260px;overflow:auto}
+.steps li{margin:2px 0}.steps .match{color:#2fd47a;font-weight:600}.steps .conditional{color:#e3b341}.steps .skipped{color:#ff7b72}
+.ni{background:rgba(127,140,160,.06);border:1px dashed rgba(127,140,160,.35);border-radius:9px;padding:10px 12px;font-size:12.5px;line-height:1.5;margin:6px 0}
+.chipset button{font-size:11.5px;padding:2px 8px;border-radius:12px;margin:2px}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Network · SD-WAN · FortiGate</div><h1>SD-WAN steering</h1></div><span class="sp"></span>
+  <label class="sm mut">FortiGate <select id="dev"><option value="">loading…</option></select></label>
+  <button type="button" class="btn" id="rd" hidden>Read now</button><button type="button" class="btn" id="rf">Refresh</button>
+  <a class="sm" href="sdwan.html" id="perf">SD-WAN Performance →</a> <a class="sm" href="fortigate-admin.html">FortiGate Administration →</a></div>
+<div id="msg"></div>
+<div class="k" id="kp"></div>
+<section class="card" id="lkc" hidden><h2>Links <span class="sm mut" id="lkn"></span></h2><div class="links" id="links"></div>
+  <div class="sm mut" style="margin-top:6px">State and latency / jitter / loss from the FortiGate's SD-WAN health checks (the poll); SLA met per target; utilisation from the interface poll; bytes from the traffic logs (24 h).</div></section>
+<section class="card" id="rlc" hidden><h2>Rules - which traffic goes which way <span class="sm mut">in FortiOS order: the first rule that matches wins</span></h2>
+  <div class="tw"><table><thead><tr><th>#</th><th>Rule</th><th>Matches</th><th>Strategy</th><th>Links (in order)</th><th>Uses now</th><th>Traffic 24 h</th><th>Flags</th><th class="opx">Change</th></tr></thead><tbody id="rules"></tbody></table></div>
+  <div id="impl"></div></section>
+<div class="g2" id="mid" hidden>
+  <section class="card"><h2>Which way does it go?</h2><div class="sm mut">An application (as in the traffic logs, e.g. Microsoft.Teams), an internet service (e.g. Microsoft-Office365), a host name or an IP.</div>
+    <div class="row" style="margin-top:6px"><input id="wq" type="search" maxlength="120" placeholder="Microsoft.Teams · Microsoft-Office365 · 203.0.113.10" style="flex:1;min-width:200px"><button type="button" class="btn" id="wb">Find</button></div><div id="wr"></div></section>
+  <section class="card"><h2>Recommendations <span class="sm mut">advisory - computed from the traffic logs and the health checks; nothing is applied</span></h2><div id="recs"></div></section>
+</div>
+<section class="card" id="frm" hidden><h2>Steer an application · plan a change <span class="sm mut">a plan: previewed, approved by a different person, run by the approver</span></h2>
+  <div class="row chipset" id="presets"></div>
+  <div class="fm" style="margin-top:8px">
+    <label>Change <select id="f-type"></select></label>
+    <label data-f="rule_id">Rule <select id="f-rule_id"></select></label>
+    <label data-f="name">Name <input id="f-name" maxlength="35" placeholder="RT-best-quality"></label>
+    <label data-f="mode">Strategy <select id="f-mode"><option value="">(unchanged)</option><option value="priority">Best quality</option><option value="sla">Lowest cost (SLA)</option><option value="load-balance">Maximize bandwidth (SLA)</option><option value="manual">Manual - a fixed link</option></select></label>
+    <label data-f="links">Links, in order <input id="f-links" maxlength="200" placeholder="wan2, wan1"></label>
+    <label data-f="apps">Applications <span class="row"><input id="f-appq" maxlength="80" placeholder="find: Teams" style="flex:1"><button type="button" class="btn" id="f-appb">Add</button></span><span id="f-apps" class="sm"></span></label>
+    <label data-f="isdb">Internet services (ISDB) <input id="f-isdb" maxlength="600" placeholder="Microsoft-Office365"></label>
+    <label data-f="dst">Destinations (addresses) <input id="f-dst" maxlength="600" placeholder="BRANCH-NET"></label>
+    <label data-f="src">Sources (addresses) <input id="f-src" maxlength="600" placeholder="all"></label>
+    <label data-f="health_check">Health check <select id="f-health_check"></select></label>
+    <label data-f="sla_id">SLA target <select id="f-sla_id"></select></label>
+    <label data-f="lcf">Quality measure <select id="f-lcf"><option value="">(unchanged)</option><option value="latency">latency</option><option value="jitter">jitter</option><option value="packet-loss">packet loss</option></select></label>
+    <label data-f="status">Status <select id="f-status"><option value="enable">enable</option><option value="disable">disable</option></select></label>
+    <label data-f="where">Move <select id="f-where"><option value="before">before</option><option value="after">after</option></select></label>
+    <label data-f="target">Rule <select id="f-target"></select></label>
+    <label data-f="before">Place before rule <select id="f-before"></select></label>
+    <label data-f="latency">Latency ms <input id="f-latency" type="number" min="1" max="10000"></label>
+    <label data-f="jitter">Jitter ms <input id="f-jitter" type="number" min="1" max="10000"></label>
+    <label data-f="loss">Loss % <input id="f-loss" type="number" min="0" max="100"></label>
+    <label data-f="interface">Member <select id="f-interface"></select></label>
+    <label data-f="cost">Cost <input id="f-cost" type="number" min="0" max="1000000"></label>
+    <label data-f="priority">Priority <input id="f-priority" type="number" min="0" max="65535"></label>
+  </div>
+  <label class="sm mut" style="display:block;margin-top:8px">Why (10 - 600 characters, with the evidence) <textarea id="f-reason" maxlength="600"></textarea></label>
+  <div class="row"><button type="button" class="btn" id="f-go">Propose the plan</button><span class="sm mut" id="f-note"></span></div><div id="f-res"></div></section>
+<section class="card" id="plc" hidden><h2>SD-WAN plans <span class="sm mut" id="wrs"></span></h2><div class="tw" id="plans"></div></section>
+</main>
+<script>
+(function () {
+  'use strict';
+  var S = window.zybSoc, esc = S.esc, $ = function (i) { return document.getElementById(i); }, V = null, DEV = '', APPS = [];
+  var B = '/netops/fortigate-admin/sdwan', PM = '/netops/fortigate-admin/manage';
+  // SD-WAN Performance switched off for this organisation (brand pages_off): no link to it
+  if (((window.ZYB_ORG || {}).pages_off || []).indexOf('sdwan') >= 0 && !(window.ZYB_ORG || {}).frameworks_all) $('perf').hidden = true;
+  var FIELDS = { 'sdwan-rule-create': ['name', 'mode', 'links', 'apps', 'isdb', 'dst', 'src', 'health_check', 'sla_id', 'lcf', 'before'], 'sdwan-rule-edit': ['rule_id', 'name', 'mode', 'links', 'apps', 'isdb', 'health_check', 'sla_id', 'lcf'],
+    'sdwan-rule-status': ['rule_id', 'status'], 'sdwan-rule-move': ['rule_id', 'where', 'target'], 'sdwan-rule-delete': ['rule_id'], 'sdwan-sla-edit': ['health_check', 'sla_id', 'latency', 'jitter', 'loss'], 'sdwan-member-edit': ['interface', 'cost', 'priority'] };
+  function mb(b) { return b == null ? '–' : b >= 1073741824 ? (Math.round(b / 107374182.4) / 10) + ' GB' : Math.round(b / 1048576) + ' MB'; }
+  function v(x, u) { return x == null ? '–' : esc(String(x)) + (u || ''); }
+  function list(s) { return String(s || '').split(/[,\s]+/).map(function (x) { return x.trim(); }).filter(Boolean); }
+  function opts(sel, L, cur, blank) { $(sel).innerHTML = (blank ? '<option value="">' + esc(blank) + '</option>' : '') + L.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(cur) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join(''); }
+  function show(id, on) { $(id).hidden = !on; }
+  // ---- devices
+  function devices() {
+    return S.req('GET', B + '/devices').then(function (r) {
+      var D = r.devices || []; if (!D.length) { $('dev').innerHTML = '<option value="">none</option>'; $('msg').innerHTML = '<div class="ni">No FortiGate in FortiGate Administration yet - add one (Integration Hub → Fortinet FortiGate, or by its management IP). ' + esc((r.connect || {}).read || '') + '</div>'; return null; }
+      var h = (location.hash.match(/device=([^&]+)/) || [])[1]; DEV = h ? decodeURIComponent(h) : DEV || (D.filter(function (d) { return d.read; })[0] || D[0]).id;
+      opts('dev', D.map(function (d) { return [d.id, d.name + (d.read ? '' : ' (not read)')]; }), DEV); return DEV;
+    }, function (e) { $('msg').innerHTML = S.errHtml(e, 'SD-WAN steering'); return null; });
+  }
+  // ---- the view
+  function load() {
+    if (!DEV) return Promise.resolve();
+    return S.req('GET', B + '/devices/' + encodeURIComponent(DEV)).then(function (r) { V = r; draw(); }, function (e) { V = null; ['lkc', 'rlc', 'mid', 'frm', 'plc'].forEach(function (i) { show(i, false); }); $('kp').innerHTML = ''; $('msg').innerHTML = S.errHtml(e, 'SD-WAN steering'); });
+  }
+  function draw() {
+    $('rd').hidden = !S.can('operator');
+    if (!V.read) { ['lkc', 'rlc', 'mid', 'frm', 'plc'].forEach(function (i) { show(i, false); }); $('kp').innerHTML = '';
+      $('msg').innerHTML = '<div class="ni"><b>' + esc(V.device) + '</b>: its SD-WAN configuration is not read yet. ' + esc(V.note || '') + (S.can('operator') ? ' Press <b>Read now</b>.' : ' An operator reads it (Read now).') + (V.last_errors && V.last_errors.length ? '<br>Last try: ' + esc(V.last_errors.slice(0, 3).join(' · ')) : '') + '</div>'; return; }
+    var K = V.kpis, T = V.traffic || {};
+    $('msg').innerHTML = (V.errors && V.errors.length ? '<div class="ni">Partly read: ' + esc(V.errors.slice(0, 4).join(' · ')) + '</div>' : '') + (V.stale ? '<div class="ni">Changed since the last read - Read now to see the configuration as it is.</div>' : '')
+      + (!T.configured ? '<div class="ni">Traffic per rule: ' + esc(T.note || 'not available') + '</div>' : T.note ? '<div class="ni">' + esc(T.note) + '</div>' : '')
+      + (V.write && !V.write.ready ? '<div class="ni">Changes: ' + esc(V.connect.write) + ' (now: write ' + (V.write.on ? 'on' : 'off') + ', key ' + (V.write.key ? 'set' : 'not set') + ')</div>' : '')
+      + '<div class="sm mut">Read ' + esc(S.ago(V.at)) + ' by ' + esc(V.by || '') + ' · FortiOS ' + esc(V.version || 'not reported') + ' · ' + esc(V.via) + (V.vdom ? ' · VDOM ' + esc(V.vdom) : '') + '</div>';
+    $('kp').innerHTML = S.tile('Rules', K.rules, K.enabled + ' enabled', '') + S.tile('Links down', K.links_down, 'of ' + K.links, K.links_down ? 'bad' : 'ok') + S.tile('Out of SLA', K.links_out_of_sla, 'links up but missing a target', K.links_out_of_sla ? 'warn' : 'ok')
+      + S.tile('Rules with no working link', K.rules_links_bad, 'down / out of SLA', K.rules_links_bad ? 'bad' : 'ok') + S.tile('Shadowed / unused', K.shadowed + ' / ' + K.unused, 'never match / no traffic 7 d', K.shadowed || K.unused ? 'warn' : 'ok')
+      + S.tile('Apps on the implicit rule', T.configured ? K.implicit_apps : 'not read', '24 h', '') + S.tile('Recommendations', K.recommendations, 'advisory', K.recommendations ? 'warn' : 'ok') + S.tile('Plans waiting', K.plans_waiting, K.plans_approved + ' approved, not run', K.plans_waiting ? 'warn' : '');
+    drawLinks(); drawRules(); drawRecs(); drawForm(); drawPlans(); ['lkc', 'rlc', 'mid', 'plc'].forEach(function (i) { show(i, true); }); show('frm', S.can('operator'));
+    [].forEach.call(document.querySelectorAll('.opx'), function (x) { x.hidden = !S.can('operator'); });
+  }
+  function drawLinks() {
+    var L = V.links || []; $('lkn').textContent = L.length + ' member(s)';
+    $('links').innerHTML = L.length ? L.map(function (l) { var miss = l.health.some(function (h) { return h.sla.some(function (s) { return s.met === false; }); });
+      return '<div class="lk ' + (l.state === 'down' ? 'down' : miss ? 'sla' : '') + '" data-link="' + esc(l.interface) + '"><h3><span>' + esc(l.interface) + '</span>' + S.pill(l.state, l.state) + '</h3><div class="sm mut">zone ' + esc(l.zone) + ' · cost ' + esc(l.cost) + (l.priority != null ? ' · priority ' + esc(l.priority) : '') + (l.status === 'disable' ? ' · disabled' : '') + '</div>'
+        + '<div class="m"><span>latency<b>' + v(l.latency, ' ms') + '</b></span><span>jitter<b>' + v(l.jitter, ' ms') + '</b></span><span>loss<b>' + v(l.loss, ' %') + '</b></span><span>util<b>' + v(l.util_pct, ' %') + '</b></span></div>'
+        + '<div class="sm">' + l.health.map(function (h) { return esc(h.health_check) + ': ' + h.sla.map(function (s) { return 'SLA ' + esc(s.id) + ' ' + (s.met === true ? '<span class="pill ok">met</span>' : s.met === false ? '<span class="pill high">missed</span>' : '<span class="pill unknown">not measured</span>'); }).join(' '); }).join('<br>') + '</div>'
+        + (l.day ? '<div class="sm mut">24 h: jitter ' + v(l.day.jitter, ' ms') + ', loss ' + v(l.day.loss, ' %') + ', util ' + v(l.day.util_pct, ' %') + '</div>' : '') + '<div class="sm mut">' + (l.bytes_24h == null ? 'traffic not read' : mb(l.bytes_24h) + ' in 24 h') + '</div></div>'; }).join('')
+      : '<div class="ni">No SD-WAN member on this FortiGate.</div>';
+  }
+  function chips(r) { return r.links.map(function (l) { return '<span class="ch ' + (l.alive === false ? 'down' : l.sla_met === false ? 'sla' : l.alive ? 'up' : '') + (l.interface === r.uses_now ? ' now' : '') + '" title="' + esc((l.alive === false ? 'down' : l.alive ? 'alive' : 'not measured') + (l.sla_met === false ? ', SLA missed' : l.sla_met ? ', SLA met' : '') + (l.jitter != null ? ', jitter ' + l.jitter + ' ms' : '')) + '">' + esc(l.interface) + '</span>'; }).join(''); }
+  function drawRules() {
+    var R = V.rules || [], n = R.length, op = S.can('operator');
+    $('rules').innerHTML = n ? R.map(function (r, i) { var t = r.traffic;
+      return '<tr data-rule="' + esc(r.id) + '"><td>' + esc(r.id) + '</td><td class="w"><b>' + esc(r.name) + '</b>' + (r.status === 'disable' ? ' ' + S.pill('disabled', 'disabled') : '') + '</td><td class="w">' + esc(r.match_text) + (r.conditions.length ? '<div class="sm mut">only for ' + esc(r.conditions.join(', ')) + '</div>' : '') + '</td>'
+        + '<td>' + esc(r.mode_label) + (r.mode === 'priority' ? '<div class="sm mut">by ' + esc(r.link_cost_factor) + '</div>' : '') + (r.sla.length ? '<div class="sm mut">SLA ' + esc(r.sla.map(function (s) { return s.hc + '#' + s.id; }).join(', ')) + '</div>' : '') + '</td>'
+        + '<td>' + chips(r) + '</td><td>' + (r.uses_now ? '<b>' + esc(r.uses_now) + '</b>' : '–') + '<div class="sm mut">' + esc(r.why) + '</div></td>'
+        + '<td>' + (t ? mb(t.bytes) + '<div class="sm mut">' + S.n(t.sessions) + ' sessions · ' + S.n(t.users) + ' user(s)</div><div class="sm mut">' + esc(t.apps.slice(0, 3).map(function (a) { return a.app; }).join(', ')) + '</div>' : '<span class="mut">–</span>') + '</td>'
+        + '<td>' + r.flags.map(function (f) { return S.pill(f === 'no-traffic-7d' ? 'no traffic 7 d' : f === 'links-down' ? 'no working link' : f, f); }).join('') + (r.shadowed_by ? '<div class="sm mut">by rule ' + esc(r.shadowed_by.by) + '</div>' : '') + '</td>'
+        + (op ? '<td class="acts"><button type="button" data-act="up" data-id="' + esc(r.id) + '"' + (i === 0 ? ' disabled' : '') + ' title="Move up">↑</button><button type="button" data-act="down" data-id="' + esc(r.id) + '"' + (i === n - 1 ? ' disabled' : '') + ' title="Move down">↓</button>'
+          + '<button type="button" data-act="edit" data-id="' + esc(r.id) + '">Edit</button><button type="button" data-act="toggle" data-id="' + esc(r.id) + '">' + (r.status === 'enable' ? 'Disable' : 'Enable') + '</button><button type="button" data-act="del" data-id="' + esc(r.id) + '">Delete</button></td>' : '') + '</tr>'; }).join('')
+      : '<tr><td colspan="9"><div class="ni">No SD-WAN rule on this FortiGate - every session goes by the implicit rule. Steer an application below.</div></td></tr>';
+    var I = V.implicit || {}, it = I.traffic;
+    $('impl').innerHTML = '<div class="ni"><b>Implicit rule</b> (everything else) - ' + esc(I.note || '') + (it ? '<br>' + mb(it.bytes) + ', ' + S.n(it.sessions) + ' sessions, ' + S.n(it.users) + ' user(s) in 24 h · by link: ' + esc(it.by_link.map(function (l) { return l.link + ' ' + mb(l.bytes); }).join(', ')) + (I.apps.length ? '<br>Applications on it: ' + esc(I.apps.slice(0, 8).map(function (a) { return a.app + ' (' + mb(a.bytes) + ')'; }).join(', ')) : '') : '<br>Traffic not read.') + '</div>';
+  }
+  function evid(e) { return Object.keys(e || {}).map(function (k) { var x = e[k]; return k + ': ' + (x && typeof x === 'object' ? JSON.stringify(x) : x); }).join('\n'); }
+  function drawRecs() {
+    var R = V.recommendations || [];
+    $('recs').innerHTML = R.length ? R.map(function (r, i) { return '<div class="rec ' + esc(r.severity) + '">' + S.sev(r.severity) + ' <b>' + esc(r.title) + '</b><div class="sm">' + esc(r.why) + '</div><div class="ev">' + esc(evid(r.evidence)) + '</div>'
+        + (r.draft && S.can('operator') ? '<button type="button" class="btn" data-act="draft" data-i="' + i + '">Draft this change</button>' : r.draft ? '<div class="sm mut">An operator can draft this change.</div>' : '') + '</div>'; }).join('')
+      : '<div class="ni">Nothing to recommend from ' + ((V.traffic || {}).configured ? 'the traffic logs and health checks of the last 24 h' : 'the health checks - the traffic logs are not read (' + esc((V.traffic || {}).note || '') + ')') + '.</div>';
+  }
+  // ---- the form
+  function drawForm() {
+    var R = V.rules || [], HC = V.health_checks || [];
+    opts('f-type', Object.keys(V.types || {}).map(function (k) { return [k, V.types[k]]; }), $('f-type').value || 'sdwan-rule-create');
+    var ro = R.map(function (r) { return [r.id, r.id + ' · ' + r.name]; }); opts('f-rule_id', ro, $('f-rule_id').value); opts('f-target', ro, $('f-target').value); opts('f-before', ro, $('f-before').value, '(at the end)');
+    opts('f-health_check', HC.map(function (h) { return [h.name, h.name]; }), $('f-health_check').value, '(none)'); slaOpts();
+    opts('f-interface', (V.links || []).map(function (l) { return [l.interface, l.interface + ' (cost ' + l.cost + ')']; }), $('f-interface').value);
+    $('presets').innerHTML = '<span class="sm mut">Presets (fill the form - you review):</span>' + (V.presets || []).map(function (p) { return '<button type="button" data-act="preset" data-p="' + esc(p.preset) + '">' + esc(p.label) + '</button>'; }).join('');
+    fields();
+  }
+  function slaOpts() { var h = (V.health_checks || []).filter(function (x) { return x.name === $('f-health_check').value; })[0];
+    opts('f-sla_id', h ? h.sla.map(function (s) { return [s.id, '#' + s.id + ' · latency ' + (s.latency == null ? '–' : s.latency) + ' ms, jitter ' + (s.jitter == null ? '–' : s.jitter) + ' ms, loss ' + (s.loss == null ? '–' : s.loss) + ' %']; }) : [], $('f-sla_id').value, '(none)'); }
+  function fields() { var t = $('f-type').value, F = FIELDS[t] || []; [].forEach.call(document.querySelectorAll('#frm [data-f]'), function (l) { l.hidden = F.indexOf(l.getAttribute('data-f')) < 0; }); }
+  function appsDraw() { $('f-apps').innerHTML = APPS.length ? APPS.map(function (a, i) { return '<span class="pill">' + esc(a.name || a.id) + ' <a href="#" data-act="rmapp" data-i="' + i + '" aria-label="remove">×</a></span>'; }).join('') : '<span class="mut">none</span>'; }
+  function fill(d) {
+    reset(); $('f-type').value = d.type; fields();
+    ['rule_id', 'name', 'mode', 'health_check', 'lcf', 'status', 'where', 'target', 'before', 'latency', 'jitter', 'loss', 'interface', 'cost', 'priority'].forEach(function (k) { if (d[k] != null && $('f-' + k)) $('f-' + k).value = d[k]; });
+    slaOpts(); if (d.sla_id != null) $('f-sla_id').value = d.sla_id;
+    if (d.links) $('f-links').value = d.links.join(', '); if (d.isdb) $('f-isdb').value = d.isdb.join(', '); if (d.dst) $('f-dst').value = d.dst.join(', '); if (d.src) $('f-src').value = d.src.join(', ');
+    var names = {}; (V.rules || []).forEach(function (r) { r.match.apps.forEach(function (a) { names[a.id] = a.name; }); }); (V.presets || []).forEach(function (p) { (p.apps_found || []).forEach(function (a) { names[a.id] = a.name; }); });
+    APPS = (d.apps || []).map(function (id) { return { id: id, name: names[id] || ('application ' + id) }; }); appsDraw();
+    $('frm').scrollIntoView({ behavior: 'smooth', block: 'start' }); $('f-reason').focus();
+  }
+  function reset() { ['name', 'links', 'isdb', 'dst', 'src', 'latency', 'jitter', 'loss', 'cost', 'priority', 'reason', 'appq'].forEach(function (k) { $('f-' + k).value = ''; }); $('f-mode').value = ''; $('f-lcf').value = ''; $('f-before').value = ''; APPS = []; appsDraw(); $('f-res').innerHTML = ''; }
+  function collect() {
+    var t = $('f-type').value, F = FIELDS[t] || [], b = { device: DEV, type: t, reason: $('f-reason').value.trim() }, num = function (k) { var x = $('f-' + k).value; return x === '' ? undefined : Number(x); };
+    F.forEach(function (k) {
+      if (k === 'links') { var L = list($('f-links').value); if (L.length) b.links = L; }
+      else if (k === 'apps') { if (APPS.length) b.apps = APPS.map(function (a) { return a.id; }); }
+      else if (k === 'isdb' || k === 'dst' || k === 'src') { var X = list($('f-' + k).value); if (k === 'isdb') X = String($('f-isdb').value).split(',').map(function (s) { return s.trim(); }).filter(Boolean); if (X.length) b[k] = X; }
+      else if (['rule_id', 'target', 'before', 'sla_id', 'latency', 'jitter', 'loss', 'cost', 'priority'].indexOf(k) >= 0) { var n = num(k); if (n != null && !isNaN(n)) b[k] = n; }
+      else { var s = $('f-' + k).value; if (s) b[k] = s; } });
+    return b;
+  }
+  function propose() {
+    var b = collect(); if (b.reason.length < 10) { $('f-note').textContent = 'Say why (at least 10 characters).'; return; }
+    $('f-go').disabled = true; $('f-note').textContent = 'Checking against the FortiGate\'s SD-WAN read…';
+    S.req('POST', PM + '/plans', b).then(function (x) { $('f-note').textContent = ''; $('f-res').innerHTML = planBox(x, true); S.toast(x.id + ' recorded - a different person approves it'); return load(); },
+      function (e) { $('f-note').textContent = ''; $('f-res').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; }).then(function () { $('f-go').disabled = false; });
+  }
+  function calls(L) { return (L || []).map(function (c) { return c.method + ' ' + (c.path || c.url) + (c.body || c.data ? '\n  ' + JSON.stringify(c.body || c.data) : '') + (c.option ? ' (' + c.option + ' ' + c.target + ')' : ''); }).join('\n'); }
+  function impact(i) { return i ? (i.sessions != null ? '<div class="sm"><b>Impact (' + esc(i.window) + ')</b>: ' + S.n(i.sessions) + ' sessions, ' + mb(i.bytes) + ', ' + S.n(i.users) + ' user(s) - ' + esc(i.scope || '') + '</div>' : '<div class="sm mut">Impact: ' + esc(i.note || '') + '</div>') : ''; }
+  function planBox(x, open) { return '<div class="rec"><b>' + esc(x.id) + '</b> ' + S.pill(x.status, x.status) + ' ' + esc(x.title) + impact(x.impact) + (x.warnings && x.warnings.length ? '<div class="sm mut">' + esc(x.warnings.join(' ')) + '</div>' : '')
+    + '<details' + (open ? ' open' : '') + '><summary class="sm">Preview and rollback</summary><div class="sm">Calls:</div><pre class="pv">' + esc(calls((x.calls || {})[x.shown])) + '</pre><div class="sm">Rollback:</div><pre class="pv">' + esc(calls((x.rollback || {})[x.shown])) + '</pre></details></div>'; }
+  function drawPlans() {
+    var P = V.plans || [], me = String(S.user() || '').toLowerCase(), W = V.write || {};
+    $('wrs').textContent = W.ready ? 'writing on, write key set' : 'writing ' + (W.on ? 'on' : 'off') + ', write key ' + (W.key ? 'set' : 'not set');
+    $('plans').innerHTML = P.length ? '<table><thead><tr><th>Plan</th><th>Change</th><th>Status</th><th>Proposed</th><th>Impact 24 h</th><th></th></tr></thead><tbody>' + P.map(function (x) {
+      var mine = String(x.proposed_by || '').toLowerCase() === me || String(x.requested_by || '').toLowerCase() === me, act = '';
+      if (x.status === 'proposed' && S.can('operator') && !mine) act = '<button type="button" data-act="approve" data-id="' + esc(x.id) + '">Approve</button><button type="button" data-act="reject" data-id="' + esc(x.id) + '">Reject</button>';
+      else if (x.status === 'proposed' && mine) act = '<span class="sm mut">a different person approves</span>';
+      if (x.status === 'approved' && String(x.decided_by || '').toLowerCase() === me) act = '<button type="button" data-act="run" data-id="' + esc(x.id) + '"' + (W.ready ? '' : ' disabled title="writing is off or no write key"') + '>Run</button>';
+      else if (x.status === 'approved') act = '<span class="sm mut">the approver (' + esc(x.decided_by) + ') runs it</span>';
+      return '<tr><td>' + esc(x.id) + '</td><td class="w">' + esc(x.title) + '<details><summary class="sm">preview</summary><pre class="pv">' + esc(calls((x.calls || {})[x.shown])) + '</pre><div class="sm">rollback</div><pre class="pv">' + esc(calls((x.rollback || {})[x.shown])) + '</pre></details></td>'
+        + '<td>' + S.pill(x.status, x.status) + (x.rolled_back ? ' ' + S.pill('rolled back', 'high') : '') + (x.error ? '<div class="sm mut">' + esc(x.error) + '</div>' : '') + '</td><td class="sm">' + esc(x.proposed_by) + (x.requested_by ? ' for ' + esc(x.requested_by) : '') + '<br>' + esc(S.dt(x.proposed_at)) + '</td>'
+        + '<td class="sm">' + (x.impact && x.impact.sessions != null ? S.n(x.impact.sessions) + ' sessions · ' + mb(x.impact.bytes) + ' · ' + S.n(x.impact.users) + ' user(s)' : esc((x.impact || {}).note || '–')) + '</td><td class="acts">' + act + '</td></tr>'; }).join('') + '</tbody></table>'
+      : '<div class="ni">No SD-WAN plan yet. ' + esc((V.connect || {}).write || '') + '</div>';
+  }
+  function decide(id, d) { var c = d === 'rejected' ? window.prompt('Why is it rejected?') : 'approved in SD-WAN steering'; if (d === 'rejected' && !(c && c.trim().length >= 5)) { S.toast('Say why (at least 5 characters)'); return; }
+    S.req('POST', PM + '/plans/' + encodeURIComponent(id) + '/decide', { decision: d, comment: c }).then(function () { S.toast(id + ' ' + d); return load(); }, function (e) { S.toast(e.message); }); }
+  function run(id) { S.req('POST', PM + '/plans/' + encodeURIComponent(id) + '/run', {}).then(function (x) { S.toast(x.id + ': ' + x.status + (x.rolled_back ? ' (rolled back)' : '')); return load(); }, function (e) { S.toast(e.message); }); }
+  function ruleAct(a, id) {
+    var R = V.rules, i = R.map(function (r) { return String(r.id); }).indexOf(String(id)), r = R[i]; if (!r) return;
+    if (a === 'up') fill({ type: 'sdwan-rule-move', rule_id: r.id, where: 'before', target: R[i - 1].id });
+    else if (a === 'down') fill({ type: 'sdwan-rule-move', rule_id: r.id, where: 'after', target: R[i + 1].id });
+    else if (a === 'toggle') fill({ type: 'sdwan-rule-status', rule_id: r.id, status: r.status === 'enable' ? 'disable' : 'enable' });
+    else if (a === 'del') fill({ type: 'sdwan-rule-delete', rule_id: r.id });
+    else if (a === 'edit') fill({ type: 'sdwan-rule-edit', rule_id: r.id, links: r.links.map(function (l) { return l.interface; }), health_check: r.health_check[0], sla_id: (r.sla[0] || {}).id });
+  }
+  function which() {
+    var q = $('wq').value.trim(); if (!q) return; $('wr').innerHTML = '<div class="sm mut">Looking…</div>';
+    S.req('GET', B + '/devices/' + encodeURIComponent(DEV) + '/lookup?q=' + encodeURIComponent(q)).then(function (r) {
+      $('wr').innerHTML = '<div class="rec ' + (r.rule ? '' : 'medium') + '"><b>' + (r.rule ? 'Rule ' + esc(r.rule.id) + ' "' + esc(r.rule.name) + '" → ' + esc(r.link_now || 'no link') : r.found ? 'Implicit rule' : 'Not found') + '</b><div class="sm">' + esc(r.why) + '</div>'
+        + ((r.resolved.apps || []).length || (r.resolved.isdb || []).length ? '<div class="sm mut">Read as: ' + esc((r.resolved.apps || []).map(function (a) { return a.name; }).concat(r.resolved.isdb || []).slice(0, 8).join(', ')) + '</div>' : '') + (r.note ? '<div class="sm mut">' + esc(r.note) + '</div>' : '')
+        + (r.steps.length ? '<ol class="steps sm">' + r.steps.map(function (s) { return '<li><span class="' + esc(s.result) + '">' + esc(s.result) + '</span> rule ' + esc(s.id) + ' "' + esc(s.name) + '"' + (s.why && s.result !== 'no' ? ' - ' + esc(s.why) : '') + '</li>'; }).join('') + '</ol>' : '') + '</div>';
+    }, function (e) { $('wr').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+  function addApp() { var q = $('f-appq').value.trim(); if (!q) return;
+    S.req('GET', B + '/devices/' + encodeURIComponent(DEV) + '/lookup?q=' + encodeURIComponent(q)).then(function (r) { var A = (r.resolved || {}).apps || []; if (!A.length) { S.toast('No application called "' + q + '" on this FortiGate'); return; }
+      A.slice(0, 10).forEach(function (a) { if (!APPS.some(function (x) { return x.id === a.id; })) APPS.push(a); }); appsDraw(); $('f-appq').value = ''; }, function (e) { S.toast(e.message); }); }
+  // ---- wiring (no inline handlers: CSP)
+  document.addEventListener('click', function (ev) {
+    var t = ev.target.closest && ev.target.closest('[data-act]'); if (!t) return; var a = t.getAttribute('data-act');
+    if (a === 'rmapp') { ev.preventDefault(); APPS.splice(Number(t.getAttribute('data-i')), 1); appsDraw(); return; }
+    if (a === 'draft') { var r = V.recommendations[Number(t.getAttribute('data-i'))]; if (r && r.draft) { fill(r.draft); $('f-reason').value = (r.title + ' - ' + evid(r.evidence).replace(/\n/g, '; ')).slice(0, 600); } return; }
+    if (a === 'preset') { var p = (V.presets || []).filter(function (x) { return x.preset === t.getAttribute('data-p'); })[0]; if (p) { fill(Object.assign({ type: 'sdwan-rule-create' }, p.fields)); $('f-note').textContent = p.note + (p.apps_found.length ? '' : ' No application of this kind found on this FortiGate - add them below.'); } return; }
+    if (a === 'approve') return decide(t.getAttribute('data-id'), 'approved'); if (a === 'reject') return decide(t.getAttribute('data-id'), 'rejected'); if (a === 'run') return run(t.getAttribute('data-id'));
+    ruleAct(a, t.getAttribute('data-id'));
+  });
+  $('f-type').addEventListener('change', fields); $('f-health_check').addEventListener('change', slaOpts); $('f-go').addEventListener('click', propose); $('f-appb').addEventListener('click', addApp);
+  $('wb').addEventListener('click', which); $('wq').addEventListener('keydown', function (e) { if (e.key === 'Enter') which(); });
+  $('dev').addEventListener('change', function () { DEV = $('dev').value; location.hash = 'device=' + encodeURIComponent(DEV); load(); });
+  $('rf').addEventListener('click', load);
+  $('rd').addEventListener('click', function () { $('rd').disabled = true; S.req('POST', B + '/devices/' + encodeURIComponent(DEV) + '/read', {}).then(function (r) { V = r; draw(); S.toast('Read ' + r.device); return devices(); }, function (e) { $('msg').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; }).then(function () { $('rd').disabled = false; }); });
+  S.ready(function () { devices().then(function (d) { if (d) return load(); }); });
+})();
+</script></body></html>

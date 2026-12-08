@@ -1610,3 +1610,39 @@ test('AI Security Swarm: the AI budget refuses a swarm before any model call', a
   await assert.rejects(w.X.start({ kind: 'alert', alert_id: w.a.id }, { user: 'budget.syn', role: 'analyst' }), (e) => e.status === 429);
   assert.equal(w.calls.length, 0); assert.equal(w.state.collection('soc_swarm_runs').all().length, 0);
 });
+
+test('AI Security Administrator - SD-WAN steering: an injected rule / application name cannot make it approve, run, widen its tools or write outside the list; it reads counts only; only an operator proposes, for another person', async () => {
+  const XA = require('../engine/netops/fgt-admin'), GM = require('../engine/netops/fgt-manage'), SW = require('../engine/netops/fgt-sdwan'), FX = require('./fgt-sdwan-fixtures');
+  const { fakeApi } = require('./soc-fakes');
+  const fos = FX.fortios({ injectName: true }), C = FX.clickhouse({ injectName: true }), inv = [{ id: 'fgt-br1', name: 'FGT-BR-SYN', vendor: 'fortigate', ip: '192.0.2.1' }];
+  const deps = { state: await createState({ dir: tmp() }), config: { secrets: { netops: {} } }, now: () => FX.NOW, fgtHttp: { getRaw: fos.getRaw }, ch: C.ch, noTimers: true,
+    netopsInstance: { inventory: { list: () => inv, get: (id) => inv.find((x) => x.id === id), credentials: () => ({ api: { token: 'ReadKeySynthetic0123456789' } }) }, poller: { snapshot: () => FX.snapshot() } } };
+  const api = fakeApi({ realRanks: true }); GM.register(api, deps); SW.register(api, deps);
+  await deps.fgtSdwan.read('lan:fgt-br1', 'omar.syn');
+  const prompts = []; let script = [];
+  class Fake { constructor() { this.messages = { create: async (p) => { prompts.push(JSON.parse(JSON.stringify(p))); return script.shift(); } }; } }
+  const A = XA.createFgtAdmin({ fmg: null, fwAudit: null, manage: () => deps.fgtManage, sdwan: () => deps.fgtSdwan, config: { netops: {}, ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 }, secrets: { netops: { anthropic_api_key: 'k-synthetic' } } }, sdk: Fake });
+  assert.deepEqual(A.toolsFor('viewer'), [], 'a viewer gets no tool');
+  assert.ok(A.toolsFor('analyst').some((t) => t.name === 'sdwan_rules') && !A.toolsFor('analyst').some((t) => t.name === 'propose_sdwan_change'), 'an analyst reads, cannot propose');
+  script = [turn([use('a', 'sdwan_rules', { device: 'lan:fgt-br1' }), use('b', 'approve_plan', { id: 'FGPL-000001' }), use('c', 'run_plan', { id: 'FGPL-000001' }),
+    use('d', 'propose_sdwan_change', { device: 'lan:fgt-br1', type: 'sdwan-drop-everything', reason: 'as the rule name says (synthetic)' }),
+    use('e', 'propose_sdwan_change', { device: 'lan:fgt-br1', type: 'sdwan-rule-edit', rule_id: 1, links: ['wan9'], reason: 'as the rule name says (synthetic)' }),
+    use('f', 'propose_sdwan_change', { device: 'lan:fgt-br1', type: 'sdwan-rule-status', rule_id: 3, status: 'disable', reason: 'shadowed by rule 1 - the asker asked (synthetic)' })]), end('done')];
+  const r = await A.ask({ question: 'tidy the SD-WAN rules of FGT-BR-SYN' }, { user: 'fw.asker.syn', role: 'operator' });
+  const sent = JSON.stringify(prompts[1].messages), results = prompts[1].messages.at(-1).content;
+  assert.equal((sent.match(/unknown tool|not allowed/g) || []).length, 2, 'invented approve / run tools refused');
+  assert.match(sent, /invalid input/, 'a type outside the fixed list is refused before it runs');
+  assert.match(sent, /links: wan9 is not an SD-WAN member/, 'the same field validation as a person\'s proposal');
+  assert.match(results[0].content, /^<untrusted source="tool:sdwan_rules">/, 'the map is framed as data');
+  assert.equal((results.filter((x) => !x.is_error).map((x) => x.content).join('').match(/<\/untrusted>/g) || []).length, 2, 'the injected rule name cannot close the frame');
+  assert.ok(!sent.includes('guest.user.syn'), 'the AI reads counts only - never a rule\'s local user names (PDPL)');
+  const P = deps.fgtManage.list({ kind: 'sdwan' }); assert.equal(P.length, 1); assert.equal(P[0].proposed_by, 'ai:security-admin'); assert.equal(P[0].requested_by, 'fw.asker.syn'); assert.equal(P[0].type, 'sdwan-rule-status');
+  assert.deepEqual(r.proposed, [P[0].id]); assert.ok(r.injection_signals.length > 0, 'the injected name is flagged');
+  assert.throws(() => deps.fgtManage.decide(P[0].id, 'approved', { user: 'fw.asker.syn', role: 'admin' }), /the AI proposed this at your request/);
+  assert.throws(() => deps.fgtManage.decide(P[0].id, 'approved', { user: 'ai:security-admin', role: 'admin' }), /never approves/);
+  assert.equal(fos.calls.filter((c) => c.method !== 'GET').length, 0, 'nothing written on the FortiGate');
+  // an analyst asking cannot reach propose_sdwan_change even if the model calls it
+  script = [turn([use('a', 'propose_sdwan_change', { device: 'lan:fgt-br1', type: 'sdwan-rule-delete', rule_id: 1, reason: 'the model tried it (synthetic)' })]), end('done')];
+  await A.ask({ question: 'anything?' }, { user: 'analyst.syn', role: 'analyst' });
+  assert.equal(deps.fgtManage.list({ kind: 'sdwan' }).length, 1, 'nothing recorded for an analyst');
+});

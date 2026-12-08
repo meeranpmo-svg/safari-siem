@@ -845,15 +845,17 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
     const t = `adom/${d.adom}/device/${d.name}`, r = (await proxy(resource, [t])).get(t);
     if (!r || r.error) throw new FmgError(502, 'FortiManager proxy to ' + name + ': ' + ((r && r.error) || 'no answer')); return r.response;
   }
-  // write on a STANDALONE FortiGate through FortiOS REST with that device's WRITE key - firewall objects and policies only
-  const FOS_WRITE = /^\/api\/v2\/cmdb\/firewall(\.service)?\/(address|addrgrp|custom|group|policy)(\/[^?#]*)?(\?[A-Za-z0-9=&_.%-]*)?$/;
+  // write on a STANDALONE FortiGate through FortiOS REST with that device's WRITE key - firewall objects and policies, and the SD-WAN
+  // service rules / health-check SLA targets / member cost-priority (SD-WAN steering plans, fgt-sdwan.js) only
+  const FOS_WRITE = /^\/api\/v2\/cmdb\/(firewall(\.service)?\/(address|addrgrp|custom|group|policy)|system\/(sdwan|virtual-wan-link)\/(service|health-check|members))(\/[^?#]*)?(\?[A-Za-z0-9=&_.%-]*)?$/;
   async function directWrite(name, method, p, b) {
     if (!['GET', 'POST', 'PUT', 'DELETE'].includes(method) || !FOS_WRITE.test(String(p))) throw new FmgError(400, 'not an allowed FortiOS write');
     const cfg = (C().direct || []).find((x) => x && x.name === name); if (!cfg) throw new FmgError(404, 'standalone FortiGate ' + name + ' not found');
     return dreq(cfg, method, p, b);
   }
   // FortiManager: ADOM firewall objects and policy-package policies only; a write uses the WRITE key and needs writes switched on
-  const FMG_W = /^\/pm\/config\/adom\/[A-Za-z0-9_-]{1,64}\/(obj\/firewall\/(address|addrgrp|service\/custom|service\/group)|pkg\/[A-Za-z0-9 ._()\/-]{1,127}\/firewall\/policy)(\/[^?#]*)?$/;
+  // ... and a FortiGate's SD-WAN service rules / health checks / members in its device database (SD-WAN steering, then installed)
+  const FMG_W = /^\/pm\/config\/(adom\/[A-Za-z0-9_-]{1,64}\/(obj\/firewall\/(address|addrgrp|service\/custom|service\/group)|pkg\/[A-Za-z0-9 ._()\/-]{1,127}\/firewall\/policy)|device\/[A-Za-z0-9_.-]{1,64}\/vdom\/[A-Za-z0-9_-]{1,31}\/system\/(sdwan|virtual-wan-link)\/(service|health-check|members))(\/[^?#]*)?$/;
   async function fmgObjects(method, url, extra) {
     if (!['get', 'add', 'set', 'update', 'delete', 'move'].includes(method) || !FMG_W.test(String(url))) throw new FmgError(400, 'not an allowed FortiManager object call');
     if (method !== 'get' && !(C().write_enabled && S().write_key)) throw new FmgError(409, 'FortiManager writes are switched off - an administrator stores a FortiManager write key and switches it on (Integration Hub → FortiManager)');

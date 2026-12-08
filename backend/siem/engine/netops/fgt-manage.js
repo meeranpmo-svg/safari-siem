@@ -23,6 +23,9 @@
  *   POST {P}/netops/fortigate-admin/manage/plans/:id/run        operator, the approver only                               audited
  *   GET  {P}/netops/fortigate-admin/manage/write                viewer    per FortiGate: write on / key set (never the key)
  *   PUT  {P}/netops/fortigate-admin/manage/devices/:id/write    admin     {enabled, key?, fingerprint256?} (key: LAN only)  audited
+ * SD-WAN steering (netops/fgt-sdwan.js) adds its operation types (sdwan-rule-create / -edit / -status / -move / -delete, sdwan-sla-edit,
+ * sdwan-member-edit) to the same fixed list: validated against the FortiGate's SD-WAN read, the same preview / rollback / four-eyes /
+ * re-read / read-back path, plus an impact estimate from the traffic logs (counts only).
  */
 const SF = require('../secretfile');
 const { writeJsonAtomic } = require('../onboard/store');
@@ -30,6 +33,7 @@ const { body, param } = require('../util/check');
 const { HttpError, wrap, audit, prefixOf } = require('../soc/routeutil');
 const FA = require('./fw-audit');
 const XA = require('./fgt-admin');
+const SDW = require('./fgt-sdwan');
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,62}$/;          // FortiOS object names: no quote, slash, control character
 const PNAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]{0,34}$/;         // a policy name is at most 35 characters
@@ -52,6 +56,8 @@ const TYPES = {
   'service-create': 'Add a service', 'service-edit': 'Change a service', 'service-delete': 'Delete a service',
   'svcgrp-create': 'Add a service group', 'svcgrp-edit': 'Change a service group', 'svcgrp-delete': 'Delete a service group',
 };
+Object.assign(TYPES, SDW.TYPES);   // SD-WAN steering: the same plans, their own validation (fgt-sdwan.js plan)
+const isSd = (x) => String((x && x.type) || '').startsWith('sdwan-');
 const POLICY_FIELDS = ['name', 'srcintf', 'dstintf', 'srcaddr', 'dstaddr', 'service', 'action', 'schedule', 'logtraffic', 'nat', 'status', 'comments'];
 const bad = (m) => new HttpError(400, m);
 const arr = (x) => (Array.isArray(x) ? x : []);
@@ -183,7 +189,7 @@ function calls(op, kind, key, data, ctx) {
 /* plan(O, p, ctx) - validates p against what the FortiGate has (O) and returns { type, kind, op, key, data, before, title, calls,
    rollback, verify }. ctx: { via: 'fmg' | 'direct' | 'lan', adom?, package?, vdom? }. Nothing here touches a device. */
 function plan(O, p, ctx) {
-  if (!TYPES[p.type]) throw bad('type: one of ' + Object.keys(TYPES).join(', '));
+  if (!TYPES[p.type] || isSd(p)) throw bad('type: one of ' + Object.keys(TYPES).filter((t) => !isSd({ type: t })).join(', '));
   const [kind, verb] = p.type.split('-'), K = KINDS[kind];
   if (ctx.via === 'fmg' && kind === 'policy' && !ctx.package) throw bad('package: this FortiGate\'s policy package is not known yet (FortiManager poll) - the policy is changed in its package');
   const W = whereUsed(O), out = { type: p.type, kind, title: TYPES[p.type] };
@@ -233,7 +239,7 @@ const READS = { policies: '/api/v2/cmdb/firewall/policy', hits: '/api/v2/monitor
 
 function createFgtManage(deps) {
   const state = deps.state, L = deps.log || { info() {}, warn() {}, error() {} }, now = deps.now || Date.now, config = deps.config || {};
-  const cache = state.collection('fgt_objects'), plans = state.collection('fgt_plans'), setc = state.collection('fgt_manage');
+  const cache = state.collection('fgt_objects'), plans = state.collection('fgt_plans'), setc = state.collection('fgt_manage'), sdc = state.collection('fgt_sdwan');
   const F = () => deps.fmgApi || null, N = () => deps.netopsInstance || null, H = deps.fgtHttp || require('./http');
   const secPath = (config._paths && config._paths.secrets) || null;
   const writeKeys = () => (config.secrets && config.secrets.netops && config.secrets.netops.fgt_write) || {};
@@ -307,10 +313,10 @@ function createFgtManage(deps) {
   // ---- plans
   function nextId() { let m = 0; for (const x of plans.all()) { const k = Number(String(x.id).slice(5)); if (k > m) m = k; } return 'FGPL-' + String(m + 1).padStart(6, '0'); }
   function propose(p, by) {
-    const d = dev(String(p.device || '')), c = cache.get(d.id);
-    if (!c) throw new HttpError(409, d.name + ': read its policies and objects first (Read now)');
+    const d = dev(String(p.device || '')), sd = isSd(p), c = sd ? sdc.get(d.id) : cache.get(d.id);
+    if (!c || (sd && !c.config)) throw new HttpError(409, d.name + (sd ? ': read its SD-WAN configuration first (SD-WAN steering → Read now)' : ': read its policies and objects first (Read now)'));
     const reason = String(p.reason || '').trim(); if (reason.length < 10 || reason.length > 600) throw bad('reason: say why, 10 - 600 characters');
-    const pl = plan(c, p, { via: d.via, adom: d.adom, package: d.package, vdom: c.vdom });
+    const pl = sd ? SDW.plan(c, p, { via: d.via, device: d.name, vdom: c.vdom }) : plan(c, p, { via: d.via, adom: d.adom, package: d.package, vdom: c.vdom });
     const doc = Object.assign(pl, { id: nextId(), device: d.name, device_id: d.id, via: d.via, adom: d.adom || null, package: d.package || null, vdom: c.vdom || null, read_at: c.at, reason,
       status: 'proposed', proposed_by: by, requested_by: p.requested_by ? String(p.requested_by).slice(0, 120) : null, proposed_at: iso(), history: [{ at: iso(), by, what: 'proposed' }],
       shown: d.via === 'fmg' ? 'fmg' : 'fortios', needs_install: d.via === 'fmg' });
@@ -333,6 +339,7 @@ function createFgtManage(deps) {
     return lanCall(d, cl.method, cl.path, cl.body, true);
   }
   async function liveObject(x, d) {
+    if (isSd(x)) return SDW.live(x, (p) => readPath(d, p));
     const v = x.vdom ? '?vdom=' + encodeURIComponent(x.vdom) : '', K = KINDS[x.kind];
     if (x.kind === 'policy' && x.op === 'move') { const j = await readPath(d, READS.policies + v); return arr(j && j.results).map((p) => Number(p.policyid)); }
     if (x.key == null) return null;
@@ -353,26 +360,33 @@ function createFgtManage(deps) {
     // 1) read it again: a plan made on an object that changed since is not applied
     let live;
     try { live = await liveObject(x, d); } catch (e) { return end('failed', 'not read before the change: ' + e.message, { error: e.message }); }
-    if (x.op === 'move') { if (!live.includes(Number(x.key)) || !live.includes(Number(x.data.target))) return end('failed', 'the policies changed since the plan - propose it again', { error: 'changed since proposed' }); }
-    else if (x.op === 'create') { if (live) return end('failed', 'an object with this name now exists - propose it again', { error: 'changed since proposed' }); }
-    else if (!live || !sameAs(strip(live), strip(x.before))) return end('failed', (live ? x.key + ' changed since the plan' : x.key + ' is no longer there') + ' - propose it again', { error: 'changed since proposed' });
+    if (x.op === 'move') { if (!live.includes(Number(x.key)) || !live.includes(Number(x.data.target))) return end('failed', (isSd(x) ? 'the SD-WAN rules' : 'the policies') + ' changed since the plan - propose it again', { error: 'changed since proposed' }); }
+    else if (x.op === 'create') { if (live) return end('failed', isSd(x) ? 'an SD-WAN rule with id ' + x.key + ' now exists - propose it again' : 'an object with this name now exists - propose it again', { error: 'changed since proposed' }); }
+    else if (!live || !(isSd(x) ? SDW.unchanged(live, x.before) : sameAs(strip(live), strip(x.before)))) return end('failed', (live ? x.key + ' changed since the plan' : x.key + ' is no longer there') + ' - propose it again', { error: 'changed since proposed' });
     // 2) write, 3) read back - the rollback when it does not show
     const C2 = x.calls[x.shown] || [];
     try { for (const cl of C2) await exec(x, d, cl); }
     catch (e) { return end('failed', 'the FortiGate / FortiManager refused: ' + String(e.message).slice(0, 300), { error: e.message }); }
-    if (x.shown === 'fmg') return end('done', 'written in FortiManager (ADOM ' + x.adom + (x.kind === 'policy' ? ', package ' + x.package : '') + ') - propose the package install to send it to the FortiGate', { needs_install: true });
-    let after = null; try { after = await liveObject(Object.assign({}, x, x.op === 'create' && x.kind !== 'policy' ? { key: x.data.name } : {}), d); } catch (e) { after = undefined; }
-    const ok = after === undefined ? null : x.op === 'delete' ? after === null : x.op === 'move' ? (() => { const i = after.indexOf(Number(x.key)), t = after.indexOf(Number(x.data.target)); return x.data.where === 'before' ? i === t - 1 : i === t + 1; })()
+    if (x.shown === 'fmg') { if (isSd(x)) markSd(d.id); return end('done', isSd(x) ? 'written in FortiManager (the FortiGate\'s device database) - propose the install to send it to the FortiGate' : 'written in FortiManager (ADOM ' + x.adom + (x.kind === 'policy' ? ', package ' + x.package : '') + ') - propose the package install to send it to the FortiGate', { needs_install: true }); }
+    let after = null; try { after = await liveObject(Object.assign({}, x, x.op === 'create' && x.kind !== 'policy' && !isSd(x) ? { key: x.data.name } : {}), d); } catch (e) { after = undefined; /* the read-back failed: said below, not rolled back blindly */ }
+    const ok = after === undefined ? null : isSd(x) ? SDW.verify(x, after) : x.op === 'delete' ? after === null : x.op === 'move' ? (() => { const i = after.indexOf(Number(x.key)), t = after.indexOf(Number(x.data.target)); return x.data.where === 'before' ? i === t - 1 : i === t + 1; })()
       : x.op === 'create' ? (x.kind === 'policy' ? true : !!after) : Object.keys(x.data).every((k) => { const a = toCmdb(x.kind, Object.assign({ name: after.name }, after))[k]; return a === undefined || sameAs(a, x.data[k]); });
     if (ok === false) {
       for (const cl of (x.rollback && x.rollback.fortios) || []) await exec(Object.assign({}, x, { shown: 'fortios' }), d, cl).catch((e) => { L.error('fortigate manage: rollback failed', { id, err: String(e.message).slice(0, 200) }); });
       return end('failed', 'the read-back did not show the change - rolled back', { error: 'verification failed', rolled_back: true });
     }
-    cache.patch(d.id, (c) => Object.assign(c, { stale: true }));
+    if (isSd(x)) markSd(d.id); else cache.patch(d.id, (c) => Object.assign(c, { stale: true }));
     return end('done', ok === null ? 'written - not read back (the read failed); read the FortiGate again to check' : 'written and read back', {});
   }
+  function markSd(id) { const S = deps.fgtSdwan; if (S && S.markStale) S.markStale(id); else if (sdc.get(id)) sdc.patch(id, (c) => Object.assign(c, { stale: true })); }
+  // a plan with its impact estimate (SD-WAN: sessions / bytes / user count of the traffic it would move - counts only)
+  async function proposeWithImpact(p, by) {
+    const x = propose(p, by), S = deps.fgtSdwan; if (!isSd(x) || !S || !S.impact) return x;
+    let imp; try { imp = await S.impact(x); } catch (e) { imp = { note: 'not estimated: ' + String(e.message).slice(0, 160) }; L.warn('fortigate manage: impact not estimated', { id: x.id, err: String(e.message).slice(0, 160) }); }
+    return plans.patch(x.id, (y) => Object.assign(y, { impact: imp }));
+  }
   function list(q) {
-    return plans.all((x) => (!q.device || x.device === q.device || x.device_id === q.device) && (!q.status || x.status === q.status)).sort((a, b) => String(b.proposed_at).localeCompare(String(a.proposed_at))).slice(0, 200);
+    return plans.all((x) => (!q.device || x.device === q.device || x.device_id === q.device) && (!q.status || x.status === q.status) && (!q.kind || (q.kind === 'sdwan') === isSd(x))).sort((a, b) => String(b.proposed_at).localeCompare(String(a.proposed_at))).slice(0, 200);
   }
   // ---- write access per FortiGate (administrator): on / off; a LAN FortiGate's write key sealed in secrets.json, never returned
   function setWrite(id, b, by) {
@@ -393,7 +407,7 @@ function createFgtManage(deps) {
     return Object.assign({ device: d.name }, writeState(d));
   }
   function writeView() { return devices().map((d) => Object.assign({ device: d.name, id: d.id, via: d.via }, writeState(d))); }
-  return { devices, dev, read, readText, objects, propose, decide, run, list, setWrite, writeView, get: (id) => plans.get(id), plansOf: (id) => plans.all((x) => x.device_id === id), TYPES };
+  return { devices, dev, read, readText, objects, propose, proposeWithImpact, decide, run, list, readPath: (id, p) => readPath(dev(id), p), vdomOf: (id) => vdomOf(dev(id)), setWrite, writeView, get: (id) => plans.get(id), plansOf: (id) => plans.all((x) => x.device_id === id), TYPES };
 }
 
 function register(api, deps) {
@@ -403,15 +417,21 @@ function register(api, deps) {
   api.route('GET', `${B}/devices/:id/objects`, wrap(deps, 'analyst', (ctx) => M.objects(dId(ctx))));
   api.route('POST', `${B}/devices/:id/read`, wrap(deps, 'operator', async (ctx) => { body(ctx.body).done(); const r = await M.read(dId(ctx), ctx.user);
     audit(ctx, 'netops.fortigate.objects.read', r.id, { policies: r.policies.length, errors: r.errors.length }); return M.objects(r.id); }));
-  api.route('GET', `${B}/plans`, wrap(deps, 'analyst', (ctx) => { const q = ctx.query || {}; return { plans: M.list({ device: q.device ? param(String(q.device), 'device') : '', status: q.status && ['proposed', 'approved', 'rejected', 'running', 'done', 'failed'].includes(q.status) ? q.status : '' }), types: M.TYPES }; }));
-  api.route('POST', `${B}/plans`, wrap(deps, 'operator', (ctx) => {
+  api.route('GET', `${B}/plans`, wrap(deps, 'analyst', (ctx) => { const q = ctx.query || {}; return { plans: M.list({ device: q.device ? param(String(q.device), 'device') : '', status: q.status && ['proposed', 'approved', 'rejected', 'running', 'done', 'failed'].includes(q.status) ? q.status : '', kind: q.kind === 'sdwan' || q.kind === 'objects' ? q.kind : '' }), types: M.TYPES }; }));
+  api.route('POST', `${B}/plans`, wrap(deps, 'operator', async (ctx) => {
     const src = ctx.body || {};
     const b = body(src).str('device', { required: true, max: 80, re: /^[A-Za-z0-9_.:-]{1,80}$/, msg: 'device: a FortiGate id' }).oneOf('type', Object.keys(TYPES), { required: true }).str('reason', { required: true, min: 10, max: 600 })
       .str('name', { max: 63 }).int('policyid', { min: 0, max: 1000000 }).int('target', { min: 0, max: 1000000 }).oneOf('where', ['before', 'after']).list('srcintf', { item: 'str', max: 16, itemMax: 35 }).list('dstintf', { item: 'str', max: 16, itemMax: 35 })
       .list('srcaddr', { item: 'str', max: 50, itemMax: 63 }).list('dstaddr', { item: 'str', max: 50, itemMax: 63 }).list('service', { item: 'str', max: 50, itemMax: 63 }).list('member', { item: 'str', max: 300, itemMax: 63 })
       .oneOf('action', ['accept', 'deny']).str('schedule', { max: 63 }).oneOf('logtraffic', ['all', 'utm', 'disable']).oneOf('nat', ['enable', 'disable']).oneOf('status', ['enable', 'disable']).str('comments', { max: 255 }).str('comment', { max: 255 })
-      .oneOf('addr_type', ['ipmask', 'iprange', 'fqdn']).str('subnet', { max: 40 }).str('start_ip', { max: 15 }).str('end_ip', { max: 15 }).str('fqdn', { max: 253 }).str('tcp', { max: 120 }).str('udp', { max: 120 }).str('sctp', { max: 120 }).done();
-    const x = M.propose(b, ctx.user);
+      .oneOf('addr_type', ['ipmask', 'iprange', 'fqdn']).str('subnet', { max: 40 }).str('start_ip', { max: 15 }).str('end_ip', { max: 15 }).str('fqdn', { max: 253 }).str('tcp', { max: 120 }).str('udp', { max: 120 }).str('sctp', { max: 120 })
+      // SD-WAN steering (fgt-sdwan.js validates each against the FortiGate's SD-WAN read: members, application / ISDB ids, health checks)
+      .int('rule_id', { min: 1, max: 1000000 }).int('before', { min: 1, max: 1000000 }).oneOf('mode', ['manual', 'priority', 'sla', 'load-balance']).list('links', { item: 'str', max: 16, itemMax: 35 })
+      .list('apps', { max: 200 }).list('app_groups', { item: 'str', max: 50, itemMax: 63 }).list('isdb', { item: 'str', max: 100, itemMax: 80 }).list('dst', { item: 'str', max: 50, itemMax: 63 }).list('src', { item: 'str', max: 50, itemMax: 63 })
+      .list('groups', { item: 'str', max: 50, itemMax: 63 }).str('dst_port', { max: 11 }).oneOf('protocol', ['tcp', 'udp', 'any']).str('health_check', { max: 35 }).int('sla_id', { min: 1, max: 255 }).oneOf('lcf', ['latency', 'jitter', 'packet-loss'])
+      .int('hold_down', { min: 0, max: 10000000 }).int('latency', { min: 1, max: 10000 }).int('jitter', { min: 1, max: 10000 }).int('loss', { min: 0, max: 100 }).str('interface', { max: 35 }).int('cost', { min: 0, max: 1000000 }).int('priority', { min: 0, max: 65535 }).done();
+    if (b.apps && b.apps.some((a) => !Number.isInteger(a))) throw new HttpError(400, 'apps: a list of application ids (whole numbers)');
+    const x = await M.proposeWithImpact(b, ctx.user);
     audit(ctx, 'netops.fortigate.plan.propose', x.id, { device: x.device, type: x.type, title: x.title }); return x;
   }));
   api.route('POST', `${B}/plans/:id/decide`, wrap(deps, 'approve:eng:security', (ctx) => {
