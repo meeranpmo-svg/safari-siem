@@ -125,6 +125,9 @@
 0 backend/itam/engine/exchange-evidence.js sentra-itam/engine/
 0 backend/itam/engine/errors.js sentra-itam/engine/
 0 backend/itam/engine/certs.js sentra-itam/engine/
+0 backend/itam/engine/tls-probe.js sentra-itam/engine/
+0 backend/itam/engine/cert-tls.js sentra-itam/engine/
+0 backend/itam/engine/pqc.js sentra-itam/engine/
 0 backend/itam/engine/cert-issue.js sentra-itam/engine/
 0 backend/itam/engine/cert-estate.js sentra-itam/engine/
 0 backend/itam/engine/cert-install.js sentra-itam/engine/

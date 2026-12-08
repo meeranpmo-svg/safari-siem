@@ -13,6 +13,8 @@ The engine starts:  python3 -I pyengine/run.py   and writes ONE JSON request on 
   {"op": "roles.list" | "roles.me" | "roles.approvers", "dir", "catalogue", "user"?}  -> the Roles routes, from the store
   {"op": "pdpl.assess" | "pdpl.sign" | "pdpl.statement", records, confirms, tests, now, ...}  -> the PDPL consultant (pdpl_rules.py)
   {"op": "certs.assess", endpoints, scans, renewals, policy, now}  -> certificate lifecycle (cert_rules.py)
+  {"op": "tls.grade", endpoints, scans, policy, fleet, now}  -> TLS protocol / cipher grade per endpoint (tls_rules.py)
+  {"op": "pqc.assess", assets, lifetimes, vendors, milestones, sources, now}  -> post-quantum readiness (pqc_rules.py)
   {"op": "consent.apply" | "consent.get" | "consent.stats" | "consent.last", db, ...}  -> consent state in SQLite (consent_db.py)
   {"op": "infra_audit.<test>", evidence | devices | report, now}  -> the AI auditors' AD / network / database / application tests (infra_audit_rules.py)
   {"op": "ping"}                                                                 -> {ok, python, modules}
@@ -87,6 +89,8 @@ import discovery_studio_rules  # noqa: E402
 import ciso_insights_rules  # noqa: E402
 import nhi_rules  # noqa: E402
 import cert_estate  # noqa: E402
+import tls_rules  # noqa: E402
+import pqc_rules  # noqa: E402
 from asset_rules import _clean as js_clean  # noqa: E402
 import store  # noqa: E402
 import storage_sources  # noqa: E402
@@ -182,6 +186,8 @@ OPS.update(iso27001_rules.OPS)   # ISO/IEC 27001:2022 ISMS register, audit progr
 OPS.update(sama_ia_rules.OPS)   # SAMA CSF + Insurance Authority automated assessment (engine/sama-ia.js)
 OPS.update(nhi_rules.OPS)   # Non-Human Identities register (engine/nhi.js)
 OPS.update(cert_estate.OPS)   # certificate lifecycle across the estate: keystores, CA, network (engine/certs.js)
+OPS.update(tls_rules.OPS)   # TLS checks: protocol / cipher grade of every certificate endpoint (engine/cert-tls.js)
+OPS.update(pqc_rules.OPS)   # post-quantum readiness: CBOM classification, priority, roadmap (engine/pqc.js)
 OPS.update(infra_audit_rules.OPS)   # the AI auditors' infrastructure tests (CY-16..CY-20, IT-15, IT-16)
 OPS.update(roles_write.OPS)
 OPS.update(grc_write.OPS)   # the GRC draft / drill writes (step 9c): decided here, committed by Node.js   # the Roles writes (step 9b): decided here, committed by Node.js

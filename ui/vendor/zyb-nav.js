@@ -1998,6 +1998,19 @@ window.ZYB_NAV = [
     "g": "Names & certificates"
    },
    {
+    "h": "pqc-readiness.html",
+    "s": "Post-Quantum Readiness",
+    "k": ["pqc", "post-quantum", "cbom", "crypto", "ml-kem", "tls", "quantum"],
+    "t": "Post-Quantum Readiness",
+    "d": "The cryptographic inventory (CBOM) of what the platform reads - TLS endpoints, certificates and CAs, SSH, FortiGate IPsec, Azure data stores - each algorithm classified quantum-vulnerable / hybrid / post-quantum, prioritised by data lifetime and exposure, with the NIST / NCA migration roadmap",
+    "fw": {
+     "nca": [
+      "2-8"
+     ]
+    },
+    "g": "Names & certificates"
+   },
+   {
     "h": "brand-protection.html",
     "s": "Brand Protection",
     "t": "Brand Protection",

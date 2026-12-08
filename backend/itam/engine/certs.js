@@ -31,7 +31,7 @@ const fs = require('node:fs');
 const { guardOf } = require('./errors');
 const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
 const KINDS = ['acme', 'adcs', 'manual', 'self', 'unknown'];
-const TARGETS = ['linux-nginx', 'linux-apache', 'iis', 'exchange', 'f5', 'fortigate', 'paloalto', 'other', 'none'];
+const TARGETS = ['linux-nginx', 'linux-apache', 'iis', 'exchange', 'f5', 'fortigate', 'paloalto', 'h3c', 'h3c-wx', 'other', 'none'];
 const FLOW = { open: ['requested', 'cancelled'], requested: ['issued', 'cancelled'], issued: ['installed', 'cancelled'], installed: ['cancelled'] };
 const DISCOVER_PORTS = [443, 8443, 636, 5986];
 const HOST_RE = /^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*$/;

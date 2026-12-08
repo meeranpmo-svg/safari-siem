@@ -846,6 +846,13 @@ function registerDuty(srv, app, opts = {}) {
   // certificates found automatically from Asset Discovery's open TLS ports (engine/cert-autodiscover.js)
   const CADM = CE && optional('./cert-autodiscover');
   if (CADM) { CE.autodiscover = CADM.createCertAutodiscover(app, CE, { now: opts.now, noTimer: opts.noTimer }); CADM.registerCertAutodiscoverRoutes(srv, app, CE.autodiscover); }
+  // TLS checks (engine/cert-tls.js; probe engine/tls-probe.js; rules in pyengine/tls_rules.py): protocols, ciphers, groups, HSTS of every
+  // certificate endpoint, graded A-F with named reasons; fixes are MANUAL four-eyes plans verified by the next scan
+  const CTLM = CE && optional('./cert-tls');
+  if (CTLM) { const CT = CTLM.createCertTls(app, CE, { now: opts.now, noTimer: opts.noTimer, probe: opts.tlsProbe, siem: opts.tlsSiem }); app.addons.certTls = CT; CTLM.registerCertTlsRoutes(srv, app, CT); CT.start(); }
+  // Post-Quantum Readiness (engine/pqc.js; rules in pyengine/pqc_rules.py): the CBOM of what the platform reads, priority, roadmap
+  const PQM = CE && optional('./pqc');
+  if (PQM) { const PQ = PQM.createPqc(app, { now: opts.now, sdk: opts.pqcSdk, getKey: opts.pqcKey }); app.addons.pqc = PQ; PQM.registerPqcRoutes(srv, app, PQ); }
   if (MR) { MRM.registerMailReputationRoutes(srv, app, MR); if (!opts.noTimer) MR.start(); }
   // DNS fixes for mail (engine/dns-fix.js): SPF changes the route map finds, proposed by an operator, approved by another person,
   // written through the Cloudflare API (sealed token) and read back

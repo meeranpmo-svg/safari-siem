@@ -328,6 +328,7 @@ async function main({ configPath, installSignals = true } = {}) {
   if (state) routeModules.push('soc/ndr.js');
   if (state) routeModules.push('netops/geomap.js');
   if (state) routeModules.push('netops/fw-audit.js');   // Firewall & Security Device Audit: FortiGate (through FortiManager) and H3C / Cisco switch configuration against a fixed audit programme (read; after fmg-routes and netops)
+  if (state) routeModules.push('netops/crypto-facts.js');   // crypto facts for ITAM's TLS checks / Post-Quantum Readiness: FortiGate admin TLS, SSL-VPN, IPsec proposals; SSH host keys (read; after fmg-routes and netops)
   if (state) routeModules.push('netops/fgt-admin.js');   // FortiGate Administration + the AI Security Administrator (after fmg-routes and fw-audit)
   if (state) routeModules.push('netops/fgt-manage.js');   // FortiGate Administration - Policy & Objects: policies, objects, where used, lint; four-eyes plans with preview and rollback (after fgt-admin)
   if (state) routeModules.push('netops/fgt-sdwan.js');   // FortiGate Administration - SD-WAN steering: which app / service goes which link, which-way lookup, recommendations; changes as four-eyes plans (after fgt-manage)

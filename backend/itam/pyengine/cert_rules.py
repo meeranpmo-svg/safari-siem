@@ -17,7 +17,7 @@ LEAD_DEFAULT = {'acme': 30, 'adcs': 45, 'manual': 60, 'self': 30, 'unknown': 45}
 ISSUER_NAMES = {'acme': 'ACME (automatic public CA)', 'adcs': 'Microsoft AD CS (internal CA)', 'manual': 'Public CA, ordered by hand',
                 'self': 'Self-signed', 'unknown': 'Unknown issuer'}
 TARGET_NAMES = {'linux-nginx': 'nginx (Linux)', 'linux-apache': 'Apache (Linux)', 'iis': 'IIS (Windows)', 'exchange': 'Exchange',
-                'f5': 'F5 BIG-IP', 'fortigate': 'FortiGate', 'paloalto': 'Palo Alto', 'other': 'Other / by hand', 'none': 'Not set'}
+                'f5': 'F5 BIG-IP', 'fortigate': 'FortiGate', 'paloalto': 'Palo Alto', 'h3c': 'H3C Comware', 'h3c-wx': 'H3C WX wireless controller', 'other': 'Other / by hand', 'none': 'Not set'}
 SEVN = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
 ACME_ISSUERS = ("let's encrypt", 'zerossl', 'buypass', 'google trust services')
 

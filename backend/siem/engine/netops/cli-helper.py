@@ -4,7 +4,8 @@
 cli-helper.py - read-only SSH sessions to network devices for the AI Network Engineer (engine/netops/cli.js).
 One JSON request on stdin, one JSON answer on stdout. The password never appears on the command line or in a log.
   {"op": "version"}                                   -> {"ok": true, "netmiko": "4.8.0", "paramiko": "...", "python": "..."}
-  {"op": "hostkey", "host", "port", "timeout"}        -> {"ok": true, "type": "ssh-rsa", "key": "<base64>", "fingerprint": "SHA256:..."}
+  {"op": "hostkey", "host", "port", "timeout"}        -> {"ok": true, "type": "ssh-rsa", "key": "<base64>", "fingerprint": "SHA256:...",
+                                                          "kex": "curve25519-sha256" | null, "cipher": "aes256-ctr" | null}
        reads the device's SSH host key WITHOUT logging in (no username or password is sent), so an administrator can
        compare the fingerprint before trusting it
   {"op": "run", "host", "port", "device_type", "username", "password", "secret", "known_host": {"type", "key"},
@@ -134,9 +135,14 @@ def main():
             t = paramiko.Transport(sock)
             t.start_client(timeout=timeout)
             k = t.get_remote_server_key()
+            # what the handshake agreed with this client (paramiko's offer): the key exchange and the cipher - public facts of the
+            # SSH hello, for the post-quantum inventory; absent attributes are reported as not read (None), never guessed
+            kex = getattr(getattr(t, "kex_engine", None), "name", None)
+            cipher = getattr(t, "remote_cipher", None)
             t.close()
             b = k.get_base64()
-            out({"ok": True, "type": k.get_name(), "key": b, "fingerprint": fp(b)})
+            out({"ok": True, "type": k.get_name(), "key": b, "fingerprint": fp(b),
+                 "kex": kex if isinstance(kex, str) else None, "cipher": cipher if isinstance(cipher, str) else None})
         except socket.timeout:
             return fail("timeout", "no answer from %s:%d" % (host, port))
         except ConnectionRefusedError:

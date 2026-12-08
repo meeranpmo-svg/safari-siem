@@ -30,6 +30,7 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}.refs{
  <li class="nav-item"><a class="nav-link" href="#install" data-tab="install"><i class="ti ti-plug-connected me-1"></i>Publishing</a></li>
  <li class="nav-item"><a class="nav-link" href="#issuers" data-tab="issuers"><i class="ti ti-building-bank me-1"></i>Issuers (public / private CA)</a></li>
  <li class="nav-item pgrp"><span class="nav-link disabled">Compliance &amp; Audit</span></li>
+ <li class="nav-item"><a class="nav-link" href="#tls" data-tab="tls"><i class="ti ti-lock-check me-1"></i>TLS checks</a></li>
  <li class="nav-item"><a class="nav-link" href="#report" data-tab="report"><i class="ti ti-report-analytics me-1"></i>Report</a></li>
 </ul>
 <section id="v-autopilot" class="mb-3" hidden><div id="ap"><div class="card"><div class="card-body text-secondary">Loading the renewal autopilot…</div></div></div></section>
@@ -49,6 +50,7 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}.refs{
  <div class="col-lg-5"><div class="card h-100"><div class="card-header"><h3 class="card-title">Expiry alerts</h3><div class="card-actions"><button type="button" class="btn btn-sm" id="alrun">Send due alerts now</button></div></div><div class="card-body" id="alerts"><span class="text-secondary">Loading…</span></div></div></div></div>
  <div class="card mt-3"><div class="card-header"><h3 class="card-title">Expiring in the next 90 days</h3></div><div class="table-responsive" id="soon"></div></div></section>
 <section id="v-report" class="mb-3" hidden><div class="card"><div class="card-header"><h3 class="card-title">Certificate compliance &amp; audit report</h3><div class="card-actions d-flex gap-2"><button type="button" class="btn btn-sm" id="rcsv"><i class="ti ti-download me-1"></i>Export inventory (CSV)</button><button type="button" class="btn btn-sm" id="rprint"><i class="ti ti-printer me-1"></i>Print</button></div></div><div class="card-body" id="report"><span class="text-secondary">Loading…</span></div></div></section>
+<section id="v-tls" class="mb-3" hidden><div id="tlsv"><div class="card"><div class="card-body text-secondary">Loading the TLS checks…</div></div></div></section>
 <section id="v-policy" class="card mb-3" hidden><div class="card-header"><h3 class="card-title">Renewal lead time and key policy</h3></div><div class="card-body" id="pol"></div></section>
 <h3 class="mb-2">AI PKI Engineer - work on the duty desk</h3>
 <section data-zyb-duty="pki" data-api="/api/itam" id="duty"></section>
@@ -57,7 +59,7 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}.refs{
 (function(){
   'use strict';
   var Z=window.zybDetail, esc=Z.esc, $=function(id){return document.getElementById(id);};
-  var V=null, H=(location.hash||'').replace('#',''), TABS=['autopilot','inventory','estate','discover','expiry','policy','renewals','requests','install','issuers','report'], TAB=TABS.indexOf(H)>=0?H:'autopilot', FOUND=[], E=null, AL=null;
+  var V=null, H=(location.hash||'').replace('#',''), TABS=['autopilot','inventory','estate','discover','expiry','policy','tls','renewals','requests','install','issuers','report'], TAB=TABS.indexOf(H)>=0?H:'autopilot', FOUND=[], E=null, AL=null;
   var ST={valid:['Valid','green'],'renew-due':['Renewal due','yellow'],expiring:['Expiring','orange'],expired:['Expired','red'],unreachable:['Unreachable','secondary'],'not-scanned':['Not scanned','secondary'],unknown:['Unknown','secondary']};
   var RS={open:'Open',requested:'Requested',issued:'Issued',installed:'Installed - waiting for the scan',verified:'Verified by scan',cancelled:'Cancelled'}, NEXT={open:'requested',requested:'issued',issued:'installed'};
   var badge=function(s){var x=ST[s]||[s,'secondary'];return '<span class="badge bg-'+x[1]+'-lt">'+esc(x[0])+'</span>';};
@@ -67,7 +69,7 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}.refs{
     x.onerror=x.ontimeout=function(){bad(new Error('IT Asset Management is not reachable'));};x.send(b?JSON.stringify(b):null);});}
   function tile(v,l,cls,go){return '<div class="col-6 col-md-2"><div class="card card-sm"'+(go?' data-goto="'+esc(go)+'" role="button" tabindex="0" title="Show these"':'')+'><div class="card-body"><div class="au-num'+(cls?' '+cls:'')+'">'+esc(v)+'</div><div class="au-lbl">'+esc(l)+'</div></div></div></div>';}
   var deny=function(e,what){return e.status===403?what+' needs the operator role.':e.message;};
-  function show(){[].forEach.call(document.querySelectorAll('#tabs [data-tab]'),function(a){a.classList.toggle('active',a.getAttribute('data-tab')===TAB);});TABS.forEach(function(t){$('v-'+t).hidden=TAB!==t;});draw();drawEstate();if(TAB==='autopilot'&&window.zybCertPilot)window.zybCertPilot.load();if(TAB==='install')loadIns();if(TAB==='expiry')loadAlerts();if(TAB==='discover'){loadAuto();if(!$('dres').innerHTML)req('GET','/certs/discover').then(discShow).catch(function(){/* the last probe is optional to show; the button still works */});}}
+  function show(){[].forEach.call(document.querySelectorAll('#tabs [data-tab]'),function(a){a.classList.toggle('active',a.getAttribute('data-tab')===TAB);});TABS.forEach(function(t){$('v-'+t).hidden=TAB!==t;});draw();drawEstate();if(TAB==='autopilot'&&window.zybCertPilot)window.zybCertPilot.load();if(TAB==='install')loadIns();if(TAB==='tls'&&window.zybCertTls)window.zybCertTls.load();if(TAB==='expiry')loadAlerts();if(TAB==='discover'){loadAuto();if(!$('dres').innerHTML)req('GET','/certs/discover').then(discShow).catch(function(){/* the last probe is optional to show; the button still works */});}}
   var APOLL=null;
   function autoPoll(){clearTimeout(APOLL);APOLL=setTimeout(function(){req('GET','/certs/autodiscovery').then(function(v){if(v.running)return autoPoll();loadAuto();load();}).catch(function(){/* stop polling quietly; the panel shows its own error on the next load */});},5000);}
   function loadAuto(){req('GET','/certs/autodiscovery').then(function(v){var s=v.settings,c=v.coverage,l=v.last_run;
@@ -174,7 +176,7 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}.refs{
       +'<div class="col-6 col-md-2"><label class="form-label small">Minimum RSA bits</label><input class="form-control" type="number" min="2048" max="8192" step="1024" name="min_rsa" value="'+esc(V.min_rsa)+'"></div><div class="col-12"><button type="submit" class="btn btn-primary">Save policy</button> <span class="small text-secondary" id="polmsg">'+(p.updated_by?'last changed by '+esc(p.updated_by)+' on '+esc(String(p.updated_at).slice(0,10)):'')+'</span></div></form>';
   }
   var KN={acme:'ACME (Let’s Encrypt / DigiCert / Sectigo ACME)',adcs:'Microsoft AD CS (internal CA)',manual:'Public CA, ordered by hand',self:'Self-signed',unknown:'Unknown'};
-  var TN={'linux-nginx':'nginx (Linux)','linux-apache':'Apache (Linux)',iis:'IIS (Windows)',exchange:'Exchange',f5:'F5 BIG-IP',fortigate:'FortiGate',paloalto:'Palo Alto',other:'Other / by hand',none:'Not set'};
+  var TN={'linux-nginx':'nginx (Linux)','linux-apache':'Apache (Linux)',iis:'IIS (Windows)',exchange:'Exchange',f5:'F5 BIG-IP',fortigate:'FortiGate',paloalto:'Palo Alto',h3c:'H3C Comware','h3c-wx':'H3C WX wireless controller',other:'Other / by hand',none:'Not set'};
   function epForm(e){e=e||{};var sel=function(n,map,cur){return '<select class="form-select mb-2" name="'+n+'"><option value="">'+(n==='issuer_kind'?'Guess from the certificate':'Not set')+'</option>'+Object.keys(map).filter(function(k){return k!=='none'&&k!=='unknown';}).map(function(k){return '<option value="'+k+'"'+(cur===k?' selected':'')+'>'+esc(map[k])+'</option>';}).join('')+'</select>';};
     Z.open('Certificates',e.id?'Edit '+e.id:'Add endpoint','<form id="epf" data-id="'+esc(e.id||'')+'"><div class="row g-2"><div class="col-8"><label class="form-label">Host name or IP *</label><input class="form-control mb-2" name="host" value="'+esc(e.host||'')+'"></div><div class="col-4"><label class="form-label">Port *</label><input class="form-control mb-2" type="number" name="port" value="'+esc(e.port||443)+'"></div></div>'
       +'<label class="form-label">Name to request (SNI) <span class="small text-secondary">- when the host is an IP</span></label><input class="form-control mb-2" name="sni" value="'+esc(e.sni||'')+'">'
@@ -311,5 +313,5 @@ tr.rowc{cursor:pointer}tr.rowc:hover td{background:rgba(255,255,255,.025)}.refs{
   show();load();setInterval(function(){if(!document.hidden)load();},120000);
 })();
 </script>
-<script src="vendor/zyb-certpilot.js"></script>
+<script src="vendor/zyb-certpilot.js"></script><script src="vendor/zyb-certtls.js"></script>
 <script src="vendor/zyb-duty.js" defer></script></body></html>

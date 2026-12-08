@@ -98,7 +98,7 @@ const AUDIT_PATHS = {
   interfaces: '/api/v2/cmdb/system/interface', policies: '/api/v2/cmdb/firewall/policy', hits: '/api/v2/monitor/firewall/policy',
   ntp: '/api/v2/cmdb/system/ntp', log_setting: '/api/v2/cmdb/log/setting', syslog: '/api/v2/cmdb/log.syslogd/setting', faz: '/api/v2/cmdb/log.fortianalyzer/setting',
   snmp_community: '/api/v2/cmdb/system.snmp/community', snmp_user: '/api/v2/cmdb/system.snmp/user', ha: '/api/v2/cmdb/system/ha',
-  autoupdate: '/api/v2/cmdb/system.autoupdate/schedule', phase1: '/api/v2/cmdb/vpn.ipsec/phase1-interface', sslvpn: '/api/v2/cmdb/vpn.ssl/settings',
+  autoupdate: '/api/v2/cmdb/system.autoupdate/schedule', phase1: '/api/v2/cmdb/vpn.ipsec/phase1-interface', phase2: '/api/v2/cmdb/vpn.ipsec/phase2-interface', sslvpn: '/api/v2/cmdb/vpn.ssl/settings',
   // address and service objects: which rules carry traffic to given hosts and ports (FortiGate Traffic Logging)
   // SSL / SSH inspection profiles: which outbound rules deep-inspect HTTPS and what they exempt (Dynamics 365 slowness diagnosis)
   ssl_profiles: '/api/v2/cmdb/firewall/ssl-ssh-profile',
@@ -484,16 +484,18 @@ function createFmg({ config, secrets, state, log, transport, directTransport, no
   // AUDIT (read-only): each FortiGate's configuration for the Firewall & Security Device Audit (netops/fw-audit.js), a FIXED list of
   // FortiOS GET paths through FortiManager's proxy (or directly for a standalone FortiGate). Secrets are removed here, before
   // anything is kept: passwords, pre-shared keys, private keys, tokens and SNMP community strings never leave this function.
-  async function readAudit() {
+  // only: a list of section names to read (the crypto facts read global / sslvpn / phase1 / phase2 only); default every section
+  async function readAudit(only) {
+    const AP = Array.isArray(only) && only.length ? Object.fromEntries(Object.entries(AUDIT_PATHS).filter(([k]) => only.includes(k))) : AUDIT_PATHS;
     const up = devs.all().filter((d) => d.conn === 'up'), out = [];
     const fmgOn = !!(C().base_url && S().api_key), tgt = (d) => `adom/${d.adom}/device/${d.name}`;
     const viaFmg = fmgOn ? up.filter((d) => d.via !== 'direct' && NAME.test(String(d.adom || '')) && NAME.test(String(d.name || ''))) : [];
     const got = {};
-    for (const [k, p] of Object.entries(AUDIT_PATHS)) got[k] = viaFmg.length ? await proxy(p, viaFmg.map(tgt)) : new Map();
-    for (const d of viaFmg) { const r = { dev: d, sections: {}, unread: {} }; for (const k of Object.keys(AUDIT_PATHS)) { const x = got[k].get(tgt(d)); if (x && x.response && x.response.results !== undefined) r.sections[k] = scrubAudit(k, x.response.results); else r.unread[k] = (x && x.error) || 'no answer'; } out.push(r); }
+    for (const [k, p] of Object.entries(AP)) got[k] = viaFmg.length ? await proxy(p, viaFmg.map(tgt)) : new Map();
+    for (const d of viaFmg) { const r = { dev: d, sections: {}, unread: {} }; for (const k of Object.keys(AP)) { const x = got[k].get(tgt(d)); if (x && x.response && x.response.results !== undefined) r.sections[k] = scrubAudit(k, x.response.results); else r.unread[k] = (x && x.error) || 'no answer'; } out.push(r); }
     for (const d of up.filter((x) => x.via === 'direct')) {
       const cfg = (C().direct || []).find((x) => x && x.name === d.name), r = { dev: d, sections: {}, unread: {} };
-      for (const [k, p] of Object.entries(AUDIT_PATHS)) { if (!cfg) { r.unread[k] = 'not configured'; continue; } try { const j = await dget(cfg, p); r.sections[k] = scrubAudit(k, j.results); } catch (e) { r.unread[k] = e.message; } }
+      for (const [k, p] of Object.entries(AP)) { if (!cfg) { r.unread[k] = 'not configured'; continue; } try { const j = await dget(cfg, p); r.sections[k] = scrubAudit(k, j.results); } catch (e) { r.unread[k] = e.message; } }
       out.push(r);
     }
     return out;

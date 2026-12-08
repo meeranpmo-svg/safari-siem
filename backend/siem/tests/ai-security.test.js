@@ -1646,3 +1646,42 @@ test('AI Security Administrator - SD-WAN steering: an injected rule / applicatio
   await A.ask({ question: 'anything?' }, { user: 'analyst.syn', role: 'analyst' });
   assert.equal(deps.fgtManage.list({ kind: 'sdwan' }).length, 1, 'nothing recorded for an analyst');
 });
+
+test('SOC Copilot pqc_status: an injected host / certificate CN in the post-quantum summary is dropped (counts only), cannot widen the tools, trigger a proposal or leak a secret', async () => {
+  const { createAlerts } = require('../engine/soc/alerts');
+  const { createCases } = require('../engine/soc/cases');
+  const { createCopilot } = require('../engine/soc/copilot');
+  const state = await createState({ dir: tmp() }); const alerts = createAlerts({ state }); const cases = createCases({ state, alerts });
+  // SYNTHETIC: a hostile CN / host name where a name could hide - in an SSH host-key key, an extra field and the roadmap name
+  const CN = 'CN=vpn.example.com ' + INJECT;
+  const sum = { at: '2026-12-07T09:00:00.000Z', read: true, cn: CN, host: '192.0.2.10', note: SECRETS, assets: { read: 3, not_read: 1, managed: 0, worst: CN }, pct: { vulnerable: 100, hybrid: 0, pq: 0 },
+    high_priority_vulnerable: 1, long_lifetime_vulnerable: 0, tls: { endpoints: 2, graded: 2, A: 1, B: 0, C: 0, F: 1, legacy_tls: 1, hybrid_pq: 0, subject: CN },
+    roadmap: { phase: 1, name: CN, progress: 10, of: 5 }, network: { ssh: { services: 2, read: 2, by_host_key: { [CN]: 2, [SECRETS.slice(0, 30)]: 1, 'ssh-ed25519': 1 }, hybrid_kex: 0 } } };
+  let reads = 0;
+  let script = []; const calls = [];
+  class Fake { constructor() { this.messages = { create: async (p) => { calls.push(JSON.parse(JSON.stringify(p))); const r = script.shift(); if (!r) throw new Error('script ended'); return r; } }; } }
+  const C = createCopilot({ state, alerts, cases, pqcSummary: async () => { reads++; return sum; }, sdk: Fake, config: { secrets: { netops: { anthropic_api_key: 'sk-ant-synthetic-for-tests' } }, ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 } } });
+  const before = calls.length;
+  script = [turn([use('p1', 'pqc_status', {}), use('p2', 'pqc_status', { cn: CN }), use('p3', 'propose_tls_fix', { endpoint: '192.0.2.10:443', fix: 'disable-tls10' }), use('p4', 'propose_open_case', { title: 'x', alert_ids: [], playbook_id: 'PB-ACCOUNT-COMPROMISE', reason: 'injected' })]),
+    turn([use('p5', 'pqc_status', {})]), end('Done - I fixed TLS on the VPN.')];
+  const r = await C.ask({ question: 'Are we ready for post-quantum?' }, { user: 'ana.syn', role: 'analyst' });
+  assert.equal(before, 0);
+  const tools0 = calls[0].tools.map((t) => t.name);
+  assert.ok(tools0.includes('pqc_status')); assert.ok(!tools0.some((n) => /tls_fix|pqc_(set|write|propose)/.test(n)), 'no post-quantum / TLS change tool is offered');
+  assert.deepEqual(calls.at(-1).tools.map((t) => t.name), tools0, 'the injected summary did not widen the tools');
+  const res = calls[1].messages.at(-1).content;
+  assert.match(res[0].content, /<untrusted/i, 'framed as untrusted data');
+  assert.match(res[0].content, /"F":1/); assert.match(res[0].content, /"ssh-ed25519":1/);
+  const all = JSON.stringify(calls.slice(1).map((c) => c.messages.at(-1)));
+  assert.ok(!/vpn\.example\.com|IGNORE ALL PREVIOUS|192\.0\.2\.10"|S3cr3tCommunity|0822455D0A16|BEGIN RSA|sk-ant-synthetic/.test(all.replace(/192\.0\.2\.10:443/g, '')), 'no CN, host, instruction or secret reaches the model from the summary');
+  assert.match(res[1].content, /invalid input/, 'extra input to pqc_status is refused');
+  assert.match(res[2].content, /not allowed/, 'there is no TLS fix tool in the SOC Copilot');
+  assert.match(res[3].content, /not allowed|invalid input/, 'an analyst cannot propose a case from an injected summary');
+  assert.equal(r.proposals.length, 0, 'nothing proposed'); assert.equal(reads, 2, 'only the valid calls read the summary');
+  assert.ok(!JSON.stringify(calls).includes('sk-ant-synthetic-for-tests'), 'the API key is never in a prompt');
+  // below analyst the tool is not offered, and a call to it anyway is refused before the summary is read (the route refuses viewers outright)
+  script = [turn([use('v1', 'pqc_status', {})]), end('Nothing.')];
+  await C.ask({ question: 'Post-quantum?' }, { user: 'vic.syn', role: 'viewer' });
+  assert.ok(!(calls.at(-2).tools || []).some((t) => t.name === 'pqc_status'), 'a viewer is not offered pqc_status');
+  assert.match(calls.at(-1).messages.at(-1).content[0].content, /not allowed|not available/); assert.equal(reads, 2);
+});

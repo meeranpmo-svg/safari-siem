@@ -38,6 +38,7 @@ const sigView = (o) => Object.assign({ set_up: true, templates: { total: 1, acti
 // DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404)
 let DLPV = null;
 // Azure Cloud Servers' summary (GET /api/itam/azure-cloud/summary) - SYNTHETIC (fixtures/azure-summary.js); null = not installed (404)
+let PQV = null; const PQF = require('./fixtures/pqc-summary');
 let AZV = null, AZFAIL = false; const AZF = require('./fixtures/azure-summary');
 const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 24, role: 'operator', named: true,
   kpis: { open: 4, high: 1, medium: 2, people: 3, exposed_files: 1, proposals_waiting: 1 },
@@ -74,6 +75,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/itam/email-signatures/summary') return SIGV ? j(200, SIGV) : j(404, { error: 'not here' });
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? j(200, MBV) : j(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { r.writeHead(200, { 'Content-Type': 'application/javascript' }); return r.end(offOrgJs()); }
+    if (u === '/api/itam/certs/pqc/summary') return PQV === 'fail' ? j(500, { error: 'internal error' }) : PQV ? j(200, PQV) : j(404, { error: 'not here' });
     if (u === '/api/itam/azure-cloud/summary') return AZFAIL ? j(500, { error: 'internal error' }) : AZV ? j(200, AZV) : j(404, { error: 'not here' });
     if (u === '/api/soc/dlp') return DLPV ? j(200, DLPV) : j(404, { error: 'not here' });
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHO.role).then((r) => j(r.status, r.body)) : j(404, { error: 'not here' });
@@ -274,6 +276,24 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     ok(/not set up yet - connect the backup app and a storage target/.test(await p.textContent('#mb')) && !/Microsoft 365 backup/.test(await p.$eval('#kp', (e) => e.innerText)), 'not set up: what to connect, no tile'); await p.close();
     MBV = m365View(); M365OFF = true; const q0 = mbQ.length; p = await open(); await p.waitForTimeout(900);
     ok(await p.$eval('#mbc', (x) => x.hidden) && !/Microsoft 365 backup/.test(await p.$eval('#kp', (e) => e.innerText)) && mbQ.length === q0, 'module off (brand): no card, no tile, no request'); await p.close(); M365OFF = false; MBV = null;
+    // Post-quantum & TLS (zyb-pqc.js): no engine → no card; healthy → counts only, green (PQ not deployed is not red), the network counts
+    // (IPsec classical-only DH, SSH host-key types), the roadmap phase; F grade → red, high-priority vulnerable listed; not read → guidance; failing → hidden
+    p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#pqcc', (x) => x.hidden), 'no post-quantum summary: no card'); await p.close();
+    PQV = PQF.pqView(); p = await open(); await p.waitForSelector('#pqcc:not([hidden])');
+    { const t = (await p.textContent('#pqcn')).replace(/\s+/g, ' ');
+      ok(await p.$eval('#pqcn [data-pq]', (x) => x.getAttribute('data-pq')) === 'ok', 'healthy: green - post-quantum not deployed yet is not red');
+      ok(/34 crypto asset\(s\) read, 5 not read · 70.5% quantum-vulnerable \/ 15.4% hybrid \/ 0% PQ · high priority 0/.test(t) && /grade F 0 · grade C 0 · still accepting TLS 1.0 \/ 1.1: 0/.test(t), 'healthy: counts: ' + t.slice(0, 300));
+      ok(/4 tunnel\(s\) · classical-only DH 3 · hybrid ML-KEM 1/.test(t) && /6 service\(s\) · host keys 3 rsa, 2 ed25519 · hybrid key exchange 1/.test(t) && /phase 1 of 5 - Inventory \(66.7%\)/.test(t), 'network counts and roadmap phase');
+      ok(await p.$eval('#pqcn a[href="pqc-readiness.html"]', () => true).catch(() => false), 'links to Post-Quantum Readiness'); }
+    await p.close();
+    PQV = PQF.pqBad(); p = await open(); await p.waitForSelector('#pqcc:not([hidden])');
+    ok(await p.$eval('#pqcn [data-pq]', (x) => x.getAttribute('data-pq')) === 'bad' && /2 TLS endpoint\(s\) graded F/.test(await p.textContent('#pqcn')) && /4 high-priority asset\(s\)/.test(await p.textContent('#pqcn')), 'F grade: red, with the F and high-priority items'); await p.close();
+    PQV = PQF.pqView({ high_priority_vulnerable: 2 }); p = await open(); await p.waitForSelector('#pqcc:not([hidden])');
+    ok(await p.$eval('#pqcn [data-pq]', (x) => x.getAttribute('data-pq')) === 'warn', 'high-priority vulnerable: amber'); await p.close();
+    PQV = PQF.pqNone(); p = await open(); await p.waitForSelector('#pqcc:not([hidden])');
+    ok(/Nothing read yet - run a TLS scan/.test(await p.textContent('#pqcn')) && !/ 0 not read/.test(await p.textContent('#pqcn')), 'not read: guidance, no zeros'); await p.close();
+    PQV = 'fail'; p = await open(); await p.waitForTimeout(800);
+    ok(await p.$eval('#pqcc', (x) => x.hidden) && !(await p.$eval('#main', (x) => x.hidden)), 'the summary failing: the card is hidden, the page renders'); await p.close(); PQV = null;
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' network-estate checks'); process.exit(bad ? 1 : 0);

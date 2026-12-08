@@ -51,6 +51,8 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   let MBV = m365View({ anomalies: { open: 1, worst: 'critical', latest: [{ workload: 'sharepoint', at: new Date(NOW).toISOString(), severity: 'critical', pinned: true }] }, approvals_waiting: 1 }), M365OFF = false;
   // Azure Cloud Servers' summary - SYNTHETIC (fixtures/azure-summary.js), for the card and the copilot's azure_status tool
   const AZF = require('./fixtures/azure-summary'); let AZV = AZF.azView();
+  // Post-quantum readiness summary (GET /api/itam/certs/pqc/summary, counts only) - SYNTHETIC (fixtures/pqc-summary.js), for the card and pqc_status
+  const PQF = require('./fixtures/pqc-summary'); let PQV = PQF.pqView(), PQFAIL = false;
   const DLPV = { at: new Date(NOW).toISOString(), window_h: 24, role: 'viewer', named: false, kpis: { open: 4, high: 1, medium: 2, people: 2, proposals_waiting: 1 }, proposals: 1, connected: { actions_enabled: false },
     channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1], ['usb', 'USB / removable media', 'no data', 0, 0],
       ['print', 'Printing ' + XSS, 'not connected', 0, 0], ['at_rest', 'Files at rest', 'ok', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
@@ -66,7 +68,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     exo: { ready: true, runner: { state: 'ok' } }, logo: { set: true, reachable: true } };
   let SIGV = SIG0;
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, azureSummary: async () => AZV, m365Backup: async () => MBV, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, azureSummary: async () => AZV, pqcSummary: async () => PQV, m365Backup: async () => MBV, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -77,6 +79,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
     if (u.pathname === '/api/itam/azure-cloud/summary') return json(200, AZV);
+    if (u.pathname === '/api/itam/certs/pqc/summary') return PQFAIL ? json(500, { error: 'internal error' }) : json(200, PQV);
     if (u.pathname === '/api/soc/dlp') return json(200, DLPV);
     if (u.pathname === '/api/itam/m365-backup/summary') return json(200, MBV);
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u.pathname)) { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(offOrgJs()); }
@@ -183,6 +186,29 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
       await p.click('[data-azq="' + k + '"]');
       ok(await wait(p, (x) => document.getElementById('chat').textContent.includes(x) && /read: azure_status/.test(document.getElementById('chat').textContent), said), k + ': answered from azure_status');
     }
+    // Post-quantum & TLS: the card (counts only, tone: on track when nothing is F or high priority - PQ not deployed yet is not red),
+    // links to Post-Quantum Readiness, three questions answered from the copilot's read-only pqc_status tool
+    ok(await wait(p, () => !document.getElementById('pqcc').hidden && /Algorithms/.test(document.getElementById('pqcb').textContent)), 'the post-quantum card');
+    let pqb = (await p.textContent('#pqcb')).replace(/\s+/g, ' ');
+    ok(/on track/.test(pqb) && (await p.getAttribute('#pqcb [data-pq]', 'data-pq')) === 'ok' && /34 crypto asset\(s\) read, 5 not read/.test(pqb) && /70.5% quantum-vulnerable · 15.4% hybrid · 0% post-quantum/.test(pqb)
+      && /F 0 · C 0 · TLS 1.0 \/ 1.1 0 of 12 endpoint\(s\)/.test(pqb) && /3 of 4 IPsec tunnel\(s\) on classical-only DH/.test(pqb) && /phase 1 of 5 \(Inventory, 66.7%\)/.test(pqb) && !(await p.$('[data-pq-att]')), 'healthy: counts, green, no attention: ' + pqb.slice(0, 300));
+    ok((await p.$$('[data-pqq]')).length === 3 && await p.$eval('#pqcb a[href="pqc-readiness.html"]', () => true).catch(() => false), 'three questions; links to Post-Quantum Readiness');
+    script = [turn([use('pq1', 'pqc_status', {})]), say('70.5% of the crypto read is quantum-vulnerable; no TLS endpoint is graded F (synthetic).')];
+    await p.click('[data-pqq="ready"]');
+    ok(await wait(p, () => /no TLS endpoint is graded F/.test(document.getElementById('chat').textContent) && /read: pqc_status/.test(document.getElementById('chat').textContent)), 'Ready for post-quantum? answered from pqc_status');
+    PQV = PQF.pqBad(); await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('pqcc').hidden && !!document.querySelector('#pqcb [data-pq="bad"]')), 'an F grade: red');
+    pqb = (await p.textContent('#pqcb')).replace(/\s+/g, ' ');
+    ok(/2 TLS endpoint\(s\) graded F/.test(pqb) && /4 high-priority asset\(s\) on quantum-vulnerable cryptography/.test(pqb) && (await p.$$('[data-pq-att]')).length === 2 && await p.$eval('#pqcb a[href="certificates.html#tls"]', () => true).catch(() => false), 'attention: the F grades and the high-priority assets, each with where to fix it');
+    PQV = PQF.pqView({ high_priority_vulnerable: 2 }); await p.goto(url);
+    ok(await wait(p, () => !!document.querySelector('#pqcb [data-pq="warn"]')) && (await p.$$('[data-pq-att]')).length === 1, 'high-priority vulnerable only: amber');
+    PQV = PQF.pqNone(); await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('pqcc').hidden && !!document.querySelector('#pqcb [data-pq-guide]')), 'nothing read: guidance');
+    pqb = (await p.textContent('#pqcb')).replace(/\s+/g, ' ');
+    ok(/run a TLS scan on Certificates/.test(pqb) && !/\b0%|F 0/.test(pqb) && !(await p.$('[data-pqq]')), 'nothing read: what to connect, never zeros, no questions');
+    PQFAIL = true; await p.goto(url); await wait(p, () => !document.getElementById('azc').hidden); await p.waitForTimeout(600);
+    ok(await p.$eval('#pqcc', (x) => x.hidden) && !(await p.$eval('#azc', (x) => x.hidden)), 'the summary failing: the card is hidden, the rest of the page renders');
+    PQFAIL = false; PQV = PQF.pqView(); await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
     // Email signatures: the card (coverage, rules in sync / drifted / missing, last read-back, approvals - counts only, no markup), links to
     // Email Signatures and M365 & AD Audit, and three one-click questions answered from the copilot's read-only email_signature_status tool
     ok(await wait(p, () => !document.getElementById('sgc').hidden && /coverage/.test(document.getElementById('sgb').textContent)), 'the email signatures card');

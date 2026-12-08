@@ -74,6 +74,8 @@ function createDiscoveryClient({ config, log } = {}) {
     async logCoverage(who) { return call('GET', '/log-coverage', who); },
     async contracts(who) { return call('GET', '/support-contracts', who, null, prefix.replace(/\/discovery$/, '')); },
     /* Azure Cloud Servers: the summary (counts and states; VM / NSG names only in network.open_ports) for the SOC copilot - read only */
+    /* Post-Quantum Readiness: the counts-only summary (no host, subject or owner) for the SOC copilot - read only */
+    async pqcSummary(who) { return call('GET', '/certs/pqc/summary', who, null, prefix.replace(/\/discovery$/, '')); },
     async azureSummary(who) { return call('GET', '/azure-cloud/summary', who, null, prefix.replace(/\/discovery$/, '')); },
     /* Azure Cloud Servers: the data stores it reads (control plane, Reader) - for Cloud Data Stores' "seen in Azure Cloud Servers" rows.
      * READ ONLY, as the viewer role unless the caller is an admin (no tags); the ITAM credential never leaves IT Asset Management */

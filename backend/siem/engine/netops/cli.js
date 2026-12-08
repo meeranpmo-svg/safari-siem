@@ -268,7 +268,7 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     const d = device(id), port = ((inventory.credentials(d.id) || {}).ssh || {}).port || 22;
     const r = await exec({ op: 'hostkey', host: d.ip, port, timeout: 15 }, 30000);
     if (!r.ok) throw new CliError(r.kind === 'missing' ? 503 : 502, r.error, r.kind);
-    pending.set(d.id, { type: r.type, key: r.key, fingerprint: r.fingerprint, at: Date.now() });
+    pending.set(d.id, { type: r.type, key: r.key, fingerprint: r.fingerprint, kex: typeof r.kex === 'string' ? r.kex.slice(0, 80) : null, cipher: typeof r.cipher === 'string' ? r.cipher.slice(0, 60) : null, at: Date.now() });
     const k = keys.get(d.id);
     return { device: d.id, type: r.type, fingerprint: r.fingerprint, pinned: k ? k.fingerprint : null, matches: k ? k.key === r.key && k.type === r.type : null };
   }
@@ -276,7 +276,7 @@ function createCli({ inventory, state, config, log, runner } = {}) {
     const d = device(id), p = pending.get(d.id);
     if (!p || Date.now() - p.at > HOSTKEY_TTL) throw new CliError(409, 'read the host key first (it is shown for 10 minutes), compare it with the device, then trust it');
     if (String(fingerprint || '') !== p.fingerprint) throw new CliError(409, 'the fingerprint does not match the key that was read - read it again');
-    keys.put({ id: d.id, type: p.type, key: p.key, fingerprint: p.fingerprint, by: by || '', at: Date.now() });
+    keys.put({ id: d.id, type: p.type, key: p.key, fingerprint: p.fingerprint, kex: p.kex || null, cipher: p.cipher || null, by: by || '', at: Date.now() });
     pending.delete(d.id); L.info('netops ssh host key trusted', { id: d.id, by, fingerprint: p.fingerprint });
     return hostKey(d.id);
   }
