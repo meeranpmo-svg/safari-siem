@@ -86,6 +86,9 @@
     // SD-WAN steering (vendor/zyb-sdwan.js, counts only): FortiGates read, SD-WAN rules, links down / out of SLA, rules with no working
     // link, shadowed / unused rules, apps on the implicit rule, recommendations, plans waiting - no user name; a quiet request
     { id: 'sdwan', name: 'SD-WAN steering', page: PGF('sdwan-steering.html'), get: function () { return window.zybSdwan ? window.zybSdwan.load().then(function (v) { if (v == null) throw Object.assign(new Error('not available'), { status: -1 }); return v; }) : Promise.reject(Object.assign(new Error('off'), { status: -1 })); } },
+    // Cloud Data Stores (the SIEM's content scan, engine/collect/cloud-data.js): only the Azure scan STATE for the Azure data stores panel -
+    // connected / not connected / data plane refused, as counts; no own card; a local read, kept 5 minutes; failing it hides nothing else
+    { id: 'clouddata', name: 'Cloud Data Stores', page: 'cloud-stores.html', heavy: true, get: function () { return S.req('GET', '/cloud-data/stores'); } },
   ];
   var OFF = (window.ZYB_ORG && window.ZYB_ORG.pages_off) || [];
   // performance (from the field: slow pages, "the server took too long"): the heavy aggregates (servers in the SIEM, browsing,
@@ -415,7 +418,19 @@
               C.bars($('c-azperf'), L, [{ label: 'Running VMs', data: D, color: C.color('acc') }], { horizontal: true, onClick: function () { go(PFM.page); } }); }); }
           later.push(function () { var A = AS.areas;
             C.bars($('c-azure'), A.map(function (a) { return a.area; }), [{ label: 'OK', data: A.map(function (a) { return a.ok; }), color: C.color('ok') }, { label: 'Needs attention', data: A.map(function (a) { return a.attention; }), color: C.color('crit') }, { label: 'Not read', data: A.map(function (a) { return a.not_read; }), color: C.color('mute') }], { stacked: true, horizontal: true, onClick: function () { go(AS.page); } }); });
-          AS.attention.filter(function (a, i) { return i < 3 || /#performance$/.test(a.page); }).forEach(function (a) { att.push({ sev: a.sev, src: 'Azure', t: a.t, fix: a.todo, page: a.page }); }); } }
+          // the data stores (counts only - no store, subscription or tag name here): by kind, not read, public, open, outside the Kingdom,
+          // high findings, and the content scan state from Cloud Data Stores when the SIEM answers; not read yet says what to do, never zeros
+          var DSV = AS.data; if (DSV) { k.azd = DSV.page;
+            if (!DSV.read) g.push(note('azds', 'Azure data stores', DSV.note + ' - the same Reader credential reads storage, SQL, Cosmos DB, PostgreSQL, MySQL, Key Vaults and backup vaults (Resource Graph, no data read)', DSV.page));
+            else { var DK = { storage: 'storage', sql: 'SQL', sql_mi: 'SQL MI', cosmos: 'Cosmos DB', postgres: 'PostgreSQL', mysql: 'MySQL', keyvault: 'Key Vault', backup_vault: 'backup vault' }, BK = DSV.by_kind || {};
+              var cd = R.clouddata, cds = '';
+              if (cd && cd.ok && cd.v) { var pa = (cd.v.providers || []).filter(function (x) { return x.provider === 'azure'; })[0], az = (cd.v.stores || []).filter(function (x) { return x.provider === 'azure'; }), refd = az.filter(function (x) { return x.state && x.state !== 'scanned'; }).length;
+                cds = ' · content scan: ' + (!pa || !pa.configured ? 'not connected' : refd ? 'data plane refused on ' + refd + ' store(s)' : pa.last_scan ? 'connected' : 'connected, not scanned yet'); }
+              g.push(panel('azds', 'Azure data stores', DSV.findings_high ? 'bad' : DSV.public || DSV.outside_kingdom || DSV.open ? 'warn' : 'ok', DSV.total + ' read (' + Object.keys(DK).filter(function (x) { return BK[x]; }).map(function (x) { return BK[x] + ' ' + DK[x]; }).join(', ') + ')'
+                + ' · ' + DSV.not_read + ' kind(s) not read · public ' + DSV.public + ' · open to all networks / the internet ' + (DSV.open == null ? 'not read' : DSV.open) + ' · outside the Kingdom ' + DSV.outside_kingdom + ' · high findings ' + DSV.findings_high + cds, DSV.page));
+              later.push(function () { var L = ['Public', 'Open', 'Outside the Kingdom', 'High findings', 'Not read (kinds)'], D = [DSV.public, DSV.open || 0, DSV.outside_kingdom, DSV.findings_high, DSV.not_read];
+                C.bars($('c-azds'), L, [{ label: 'Data stores', data: D, color: C.color('acc') }], { horizontal: true, onClick: function () { go(DSV.page); } }); }); } }
+          AS.attention.filter(function (a, i) { return i < 3 || /#(performance|datastores)$/.test(a.page); }).forEach(function (a) { att.push({ sev: a.sev, src: 'Azure', t: a.t, fix: a.todo, page: a.page }); }); } }
     }
 
     // AI Security Swarm (SRC id 'swarm'): a tile (runs today, red when proposals wait for an approver, amber when drafts wait for a person)

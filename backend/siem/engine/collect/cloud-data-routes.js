@@ -10,6 +10,11 @@
  *   DELETE {P}/cloud-data/credentials/:provider admin                                                             audited
  *   POST   {P}/cloud-data/scan                 operator: start a scan now (one at a time, 409 while running)      audited
  *   POST   {P}/cloud-data/test                 admin {provider}: one read-only list call proves the credentials   audited
+ *   GET    {P}/cloud-data/azure-diagnosis      any signed-in role (audited read): "I added Azure but see nothing" step by step - switched
+ *                                               on, credentials (own / Microsoft 365 app / none), last scan, accounts listed (Reader) vs read
+ *                                               (Storage Blob Data Reader), each refused account with its cause and fix (fixFor), and the
+ *                                               storage accounts Azure Cloud Servers (IT Asset Management) already sees, read through
+ *                                               onboard/discovery-client.js as a viewer - its credential is never copied here
  * Background: a scheduled scan every schedule_hours (0 = manual only) through guard('cloud-data.scan'), rescheduled in
  * finally; no timer when deps.noTimers. deps.cloudHttp replaces the HTTPS transport (tests stub the providers).
  */
@@ -19,6 +24,7 @@ const { guard } = require('../util/errors');
 const { createCloudData, PROVIDERS } = require('./cloud-data');
 
 const RANK = { viewer: 1, readonly: 1, analyst: 2, operator: 3, admin: 4 };
+const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const REGION = /^[a-z0-9]+(-[a-z0-9]+){0,4}$/;
 const PATTERN = /^[A-Za-z0-9._*\/-]{1,255}$/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -47,6 +53,8 @@ function settingsBody(b) {
     lists(v);
     return v.bool('use_m365_app').bool('discover').list('subscription_ids', { max: 50, item: 'str', itemMax: 36, unique: true })
       .rule((o) => ((o.subscription_ids || []).find((x) => !GUID.test(x)) !== undefined ? 'subscription_ids: subscription GUIDs' : null))
+      // the platform server's public egress IP, so a firewall fix names it (not a secret; optional)
+      .str('egress_ip', { max: 15, re: IPV4, msg: 'egress_ip: the platform server\'s public IPv4 address, e.g. 192.0.2.10' })
       .list('accounts', { max: 100 });
   });
   if (azure && azure.accounts) azure.accounts = azure.accounts.map((a, i) => nested(`azure.accounts[${i}]`, a, (v) => v.str('name', { required: true, re: /^[a-z0-9]{3,24}$/, msg: 'name: the storage account name (3-24 lowercase letters and digits)' }).str('location', { max: 40, re: REGION, msg: 'location: an Azure region name (e.g. uaenorth)' })));
@@ -115,6 +123,11 @@ function register(api, deps) {
     const b = body(ctx.body).oneOf('provider', PROVIDERS, { required: true }).done(), r = await X.testProvider(b.provider);
     audit(ctx, 'cloud-data.test', b.provider, { ok: r.ok, count: r.count === undefined ? null : r.count }); return r;
   }));
+  // Azure Cloud Servers' storage accounts (IT Asset Management), read-only through the discovery client - as a viewer, so no tag reaches here
+  let dcl = deps.discoveryClient && typeof deps.discoveryClient.azureDataStores === 'function' ? deps.discoveryClient : null;
+  const dc = deps.config && deps.config.onboard && deps.config.onboard.discovery;
+  if (!dcl && dc && dc.secret_file) { try { dcl = require('../onboard/discovery-client').createDiscoveryClient({ config: deps.config, log: deps.log }); } catch (e) { dcl = null; if (deps.log) deps.log.warn('cloud data: the discovery client is not wired', { err: e.message }); } }
+  api.route('GET', `${B}/azure-diagnosis`, wrap(deps, null, (ctx) => X.diagnoseAzure({ itam: dcl ? () => dcl.azureDataStores({ kind: 'storage' }, { user: ctx.user, role: 'viewer' }) : null })), { auditRead: true });
   if (!deps.noTimers) X.schedule(guard);
   return X;
 }

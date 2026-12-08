@@ -7,6 +7,9 @@ const VM = (n) => '/subscriptions/' + SUB + '/resourcegroups/rg-syn/providers/mi
 const NSG = '/subscriptions/' + SUB + '/resourcegroups/rg-syn/providers/microsoft.network/networksecuritygroups/nsg-syn';
 const PIP = '/subscriptions/' + SUB + '/resourcegroups/rg-syn/providers/microsoft.network/publicipaddresses/pip-web';
 
+const DSQ = [['ds_dpbackup', /backupvaults\/backupinstances/], ['ds_vaults', /'microsoft\.recoveryservices\/vaults', 'microsoft\.dataprotection\/backupvaults'/], ['ds_blobsvc', /storageaccounts\/blobservices/],
+  ['ds_storage', /microsoft\.storage\/storageaccounts'/], ['ds_sqltde', /transparentdataencryption/], ['ds_sqlfw', /servers\/firewallrules/], ['ds_sqldb', /microsoft\.sql\/servers\/databases'/],
+  ['ds_sql', /microsoft\.sql\/servers'/], ['ds_sqlmi', /managedinstances/], ['ds_cosmos', /documentdb/], ['ds_pg', /dbforpostgresql/], ['ds_mysql', /dbformysql/], ['ds_kv', /keyvault\/vaults/]];
 function fakeAzure(calls, o = {}) {
   return async (url, req) => {
     calls.push({ url, method: req.method, body: req.body, auth: req.headers && req.headers.Authorization });
@@ -18,6 +21,10 @@ function fakeAzure(calls, o = {}) {
       return /Synthetic-(Read|Act)/.test(f.get('client_secret')) ? { status: 200, json: { access_token: 'bearer-' + f.get('client_id').slice(0, 4) } } : { status: 401, json: {} }; }
     if (/ResourceGraph/.test(url)) {
       const q = JSON.parse(req.body).query, R = (data) => ({ status: 200, json: { data } });
+      // the data stores (engine/azure-datastores.js): o.dataStores[section] rows (none unless a test gives them), o.dsStatus[section] an
+      // HTTP status that refuses that section only
+      const ds = DSQ.find(([, re]) => re.test(q));
+      if (ds) { const st = (o.dsStatus || {})[ds[0]]; return st ? { status: st, json: {} } : R((o.dataStores || {})[ds[0]] || []); }
       if (/securescores/.test(q) && o.noDefender) return { status: 403, json: {} };
       if (/resources\/subscriptions/.test(q)) { const subs = JSON.parse(req.body).subscriptions, can = o.readerSubs || [SUB];
         if (subs && /limit 1/.test(q)) return subs.every((x) => can.includes(x)) ? R(subs.map((x) => ({ subscriptionId: x }))) : (o.readerStatus ? { status: o.readerStatus, json: {} } : R([]));
@@ -70,4 +77,34 @@ function metricsAnswer(params, fn) {
     M('Network In Total', (x) => (x.netIn == null ? {} : { total: x.netIn })), M('Network Out Total', (x) => (x.netOut == null ? {} : { total: x.netOut }))] } };
 }
 
-module.exports = { fakeAzure, metricsAnswer, SUB, SUB2, SUB3, SUB4, TEN, APP, APP2, VM, NSG };
+// SYNTHETIC data stores (engine/azure-datastores.js), one or more of every kind, as Resource Graph returns them (properties whole; one
+// account with lower-case keys - another API version's shape). o.<section> replaces a section's rows, o.tags the first account's tags.
+const DSRG = '/subscriptions/' + SUB + '/resourceGroups/rg-data/providers/';
+const ST = (n) => DSRG + 'Microsoft.Storage/storageAccounts/' + n, SQL = DSRG + 'Microsoft.Sql/servers/sql-syn';
+const DSID = { pub: ST('stpublicsyn'), ksa: ST('stksasyn'), noregion: ST('stnoregion'), sql: SQL, mi: DSRG + 'Microsoft.Sql/managedInstances/mi-syn', cosmos: DSRG + 'Microsoft.DocumentDB/databaseAccounts/cosmos-syn',
+  pg: DSRG + 'Microsoft.DBforPostgreSQL/flexibleServers/pg-syn', mysql: DSRG + 'Microsoft.DBforMySQL/flexibleServers/mysql-syn', kv: DSRG + 'Microsoft.KeyVault/vaults/kv-syn', rsv: DSRG + 'Microsoft.RecoveryServices/vaults/rsv-syn' };
+function dataStoresFixture(o = {}) {
+  const base = (id, name, location, extra) => Object.assign({ id, name, location, resourceGroup: 'rg-data', subscriptionId: SUB, tags: {} }, extra);
+  return Object.assign({
+    ds_storage: [base(DSID.pub, 'stpublicsyn', 'westeurope', { tags: o.tags || { owner: 'a.syn' }, kind: 'StorageV2', sku: 'Standard_LRS', properties: { allowBlobPublicAccess: true, minimumTlsVersion: 'TLS1_0', allowSharedKeyAccess: true,
+        supportsHttpsTrafficOnly: true, publicNetworkAccess: 'Enabled', networkAcls: { defaultAction: 'Allow' }, encryption: { keySource: 'Microsoft.Storage' }, creationTime: '2025-01-01T00:00:00Z' } }),
+      base(DSID.ksa, 'stksasyn', 'saudiarabiacentral', { kind: 'StorageV2', sku: 'Standard_ZRS', properties: { allowBlobPublicAccess: false, minimumTlsVersion: 'TLS1_2', allowSharedKeyAccess: false, publicNetworkAccess: 'Enabled',
+        networkAcls: { defaultAction: 'Deny' }, privateEndpointConnections: [{ id: 'pe-syn' }], encryption: { keySource: 'Microsoft.Keyvault' } } }),
+      base(DSID.noregion, 'stnoregion', '', { kind: 'StorageV2', sku: 'Standard_LRS', properties: { allowblobpublicaccess: false, minimumtlsversion: 'TLS1_2', allowsharedkeyaccess: false, networkacls: { defaultaction: 'Deny' } } })],
+    ds_blobsvc: [{ id: DSID.pub + '/blobServices/default', properties: { deleteRetentionPolicy: { enabled: false }, isVersioningEnabled: false } }, { id: DSID.ksa + '/blobServices/default', properties: { deleteRetentionPolicy: { enabled: true, days: 14 }, isVersioningEnabled: true } }],
+    ds_sql: [base(SQL, 'sql-syn', 'uaenorth', { kind: 'v12.0', properties: { publicNetworkAccess: 'Enabled', minimalTlsVersion: '1.0', administrators: { azureADOnlyAuthentication: false }, version: '12.0' } })],
+    ds_sqldb: [{ id: SQL + '/databases/claims-db', name: 'claims-db', location: 'uaenorth', sku: 'GP_Gen5_2', tier: 'GeneralPurpose', properties: { status: 'Online', currentBackupStorageRedundancy: 'Geo' } }],
+    ds_sqlfw: [{ id: SQL + '/firewallRules/AllowAll', name: 'AllowAll', start: '0.0.0.0', end: '255.255.255.255' }, { id: SQL + '/firewallRules/AllowAllWindowsAzureIps', name: 'AllowAllWindowsAzureIps', start: '0.0.0.0', end: '0.0.0.0' }],
+    ds_sqltde: [{ id: SQL + '/databases/claims-db/transparentDataEncryption/current', state: 'Disabled' }],
+    ds_sqlmi: [base(DSID.mi, 'mi-syn', 'saudiarabiacentral', { sku: 'GP_Gen5', tier: 'GeneralPurpose', properties: { publicDataEndpointEnabled: false, minimalTlsVersion: '1.2', administrators: { azureADOnlyAuthentication: true } } })],
+    ds_cosmos: [base(DSID.cosmos, 'cosmos-syn', 'saudiarabiacentral', { kind: 'GlobalDocumentDB', properties: { publicNetworkAccess: 'Enabled', isVirtualNetworkFilterEnabled: false, ipRules: [], disableKeyBasedMetadataWriteAccess: false,
+      backupPolicy: { type: 'Continuous' }, locations: [{ locationName: 'Saudi Arabia Central' }, { locationName: 'UAE North' }], minimalTlsVersion: 'Tls12' } })],
+    ds_pg: [base(DSID.pg, 'pg-syn', 'uaenorth', { sku: 'Standard_D2s_v3', tier: 'GeneralPurpose', properties: { network: { publicNetworkAccess: 'Enabled' }, backup: { backupRetentionDays: 7, geoRedundantBackup: 'Disabled' }, highAvailability: { mode: 'Disabled' }, version: '16', dataEncryption: { type: 'SystemManaged' } } })],
+    ds_mysql: [base(DSID.mysql, 'mysql-syn', 'saudiarabiacentral', { sku: 'Standard_B1ms', tier: 'Burstable', properties: { network: { publicNetworkAccess: 'Disabled', delegatedSubnetResourceId: DSRG + 'Microsoft.Network/virtualNetworks/vnet-syn/subnets/db' }, backup: { backupRetentionDays: 35 }, version: '8.0.21' } })],
+    ds_kv: [base(DSID.kv, 'kv-syn', 'uaenorth', { properties: { enableSoftDelete: true, softDeleteRetentionInDays: 90, enableRbacAuthorization: true, publicNetworkAccess: 'Enabled' } })],
+    ds_vaults: [base(DSID.rsv, 'rsv-syn', 'uaenorth', { type: 'microsoft.recoveryservices/vaults', sku: 'RS0', properties: { securitySettings: { softDeleteSettings: { softDeleteState: 'Disabled' } }, redundancySettings: { standardTierStorageRedundancy: 'GeoRedundant' } } })],
+    ds_dpbackup: [{ res: DSID.ksa.toLowerCase(), ds: 'Microsoft.Storage/storageAccounts/blobServices', status: 'ProtectionConfigured' }],
+  }, o.sections || {});
+}
+
+module.exports = { fakeAzure, metricsAnswer, dataStoresFixture, DSID, SUB, SUB2, SUB3, SUB4, TEN, APP, APP2, VM, NSG };

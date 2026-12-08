@@ -58,6 +58,9 @@ const { wlan } = require('./wlan-stub'); let WLX = null;
 let DLPV = null;
 // Azure Cloud Servers' summary (GET /api/itam/azure-cloud/summary, the engine's shape) - SYNTHETIC counts; null = not installed (404)
 let AZV = null, AZFAIL = false;
+// Cloud Data Stores (GET /api/soc/cloud-data/stores) - only the Azure content-scan state is used, SYNTHETIC; null = not installed (404)
+let CDV = null;
+const dsSum = (o) => Object.assign({ total: 9, by_kind: { storage: 4, sql: 1, sql_mi: 0, cosmos: 1, postgres: 1, mysql: 0, keyvault: 1, backup_vault: 1 }, public: 0, open_network: 0, outside_kingdom: 0, findings_high: 0, stores_high: 0, not_read: 0 }, o || {});
 const HOSTAZ = 'vm-<img src=x onerror="window.__xss=1">';
 const azView = (o) => Object.assign({ connected: true, read: true, page: 'azure-cloud.html', at: NOW, connect: { done: true, current: null, current_label: null, failing: [] }, errors: [{ section: 'defender', error: 'authz' }],
   approvals_waiting: { plans: 1, power: 1 }, plans: { waiting: 1, done_month: 2, verified_month: 1 }, history: null,
@@ -115,6 +118,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/itam/cucm') return json(500, { error: 'internal error' });
     if (u === '/api/soc/netops/dynamics/perf') return DPX.get(WHOROLE).then((r) => json(r.status, r.body));
     if (u === '/api/itam/azure-cloud/summary') return AZFAIL ? json(500, { error: 'internal error' }) : AZV ? json(200, AZV) : json(404, { error: 'not found' });
+    if (u === '/api/soc/cloud-data/stores') return CDV ? json(200, CDV) : json(404, { error: 'not found' });
     if (u === '/api/soc/dlp') return DLPV ? json(200, DLPV) : json(404, { error: 'not found' });
     if (u === '/api/itam/email-signatures/summary') return SIGV ? json(200, SIGV) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/onboarding/summary') return NOBV ? json(200, NOBV) : json(404, { error: 'not found' });
@@ -417,7 +421,32 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   ok(/no metrics came back for the 4 running VM\(s\) - Azure refused the metrics \(HTTP 403\): give the app the Reader role/.test((await p.textContent('#p-azperf')).replace(/\s+/g, ' ')), 'refused: the Reader role, not zeros');
   AZV = azView(Object.assign({}, AZOK, { performance: perfV({ running_read: 0, running_not_read: 4, read: 0, errors: { network: 4 }, overloaded: null }) })); await back();
   ok(/allow egress to management\.azure\.com:443/.test(await p.textContent('#p-azperf')), 'not reachable: the egress host');
+  // Azure data stores (the same summary, counts only): healthy - a green panel with the counts by kind and the content-scan state from
+  // Cloud Data Stores, opening Azure Cloud Servers → Data stores; public / open / outside the Kingdom / a high finding - red or amber and
+  // in the attention list (high findings and outside the Kingdom, PDPL); not read yet - guidance, never zeros; no store name on this page
+  AZV = azView(Object.assign({}, AZOK, { data_stores: dsSum() })); CDV = { providers: [{ provider: 'azure', configured: true, last_scan: NOW }], stores: [{ provider: 'azure', name: 'zz-synstore', state: 'scanned' }] }; await back();
+  { const ds = (await p.textContent('#p-azds')).replace(/\s+/g, ' '), kp = (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+    ok(/9 read \(4 storage, 1 SQL, 1 Cosmos DB, 1 PostgreSQL, 1 Key Vault, 1 backup vault\) · 0 kind\(s\) not read · public 0 · open to all networks \/ the internet 0 · outside the Kingdom 0 · high findings 0 · content scan: connected/.test(ds), 'data stores healthy: the counts by kind and the content scan: ' + ds);
+    ok(await p.$eval('#p-azds .oc-st', (e) => /\bok\b/.test(e.className)) && await p.$eval('#p-azds', (e) => e.getAttribute('data-go')) === 'azure-cloud.html#datastores', 'healthy: green, the panel opens Azure Cloud Servers → Data stores');
+    ok(/· 9 data store\(s\)/.test(kp), 'the Azure tile mentions the data stores: ' + kp.slice(-90));
+    ok(!(await azAtt()).some((x) => /#datastores$/.test(x[1])), 'healthy: no data-store item in the attention list');
+    ok(await p.$eval('#c-azds', (c) => { const ch = window.Chart && window.Chart.getChart(c); return !!ch && ch.data.labels.join(',') === 'Public,Open,Outside the Kingdom,High findings,Not read (kinds)'; }), 'the data stores chart'); }
+  AZV = azView(Object.assign({}, AZOK, { data_stores: dsSum({ public: 2, open_network: 3, outside_kingdom: 2, findings_high: 2, stores_high: 1, not_read: 1, by_kind: { storage: 4, sql: null, sql_mi: 0, cosmos: 1, postgres: 1, mysql: 0, keyvault: 1, backup_vault: 1 } }) }));
+  CDV = { providers: [{ provider: 'azure', configured: true, last_scan: NOW }], stores: [{ provider: 'azure', name: 'a', state: 'scanned' }, { provider: 'azure', name: 'b', state: 'not scanned: data plane refused - the app has no Storage Blob Data Reader role' }] }; await back();
+  { const aa = await azAtt(), ds = (await p.textContent('#p-azds')).replace(/\s+/g, ' ');
+    ok(aa.some((x) => /2 high finding\(s\) on 1 Azure data store\(s\)/.test(x[0]) && x[1] === 'azure-cloud.html#datastores') && aa.some((x) => /2 Azure data store\(s\) outside the Kingdom \(PDPL/.test(x[0]) && x[1] === 'azure-cloud.html#datastores'), 'high findings and outside the Kingdom in the attention list, opening Data stores: ' + JSON.stringify(aa));
+    ok(/1 kind\(s\) not read · public 2 · open to all networks \/ the internet 3 · outside the Kingdom 2 · high findings 2 · content scan: data plane refused on 1 store\(s\)/.test(ds) && await p.$eval('#p-azds .oc-st', (e) => /bad/.test(e.className)), 'the panel red, the refused content scan said: ' + ds);
+    ok(await p.$eval('#kp .t[data-go^="azure-cloud.html"]', (t) => /bad/.test(t.className)).catch(() => false), 'a high data-store finding makes the Azure tile red');
+    ok(!/zz-synstore|not scanned: data plane/.test(await p.textContent('main')), 'counts only: no store name or row text on Operations Command'); }
+  CDV = null; AZV = azView(Object.assign({}, AZOK, { data_stores: null })); await back();
+  { const ds = (await p.textContent('#p-azds')).replace(/\s+/g, ' ');
+    ok(/Azure data stores not read yet - press Refresh on Azure Cloud Servers - the same Reader credential reads/.test(ds) && !(await p.$('#c-azds')) && !/public 0/.test(ds) && await p.$eval('#p-azds', (e) => e.getAttribute('data-go')) === 'azure-cloud.html#datastores', 'not read: guidance, never zeros: ' + ds); }
+  AZV = azView(Object.assign({}, AZOK, { data_stores: dsSum() })); await back();
+  ok(/content scan/.test(await p.textContent('#p-azds')) === false && /9 read/.test(await p.textContent('#p-azds')), 'Cloud Data Stores not answering: the data stores panel without the scan state');
+  AZV = azView(AZOK); await back();
+  ok(!(await p.$('#p-azds')), 'an engine without data stores: no data stores panel');
   AZFAIL = true; await back();
+  ok(!(await p.$('#p-azds')) && /Azure VMs/.test(await p.textContent('#p-azure')), 'the summary failing: no data stores panel, the Azure card says so');
   ok(!(await p.$('#p-azperf')) && /Azure VMs/.test(await p.textContent('#p-azure')) && (await p.$$('#kp .t')).length > 3 && (await p.$$('.oc-p')).length > 5, 'the summary failing: the Azure card says so, the rest of the page renders');
   AZFAIL = false;
   AZV = null;

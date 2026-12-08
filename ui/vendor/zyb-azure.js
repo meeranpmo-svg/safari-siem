@@ -9,6 +9,11 @@
  *     perf     → null for an engine without metrics; { read:false, note, guidance, page } before the Azure Monitor metrics were read for a running VM - what to do, never
  *                 zeros; or { read:true, at, running, running_read, running_not_read, cpu_high, mem_low, overloaded, downsize, idle,
  *                 anomalies, throttled, tone, line, page } (a figure no VM returned stays null). page → Azure Cloud Servers → Performance
+ *     data     → null for an engine without data stores; { read:false, note, page } before they were read; or { read:true, total, by_kind,
+ *                 public, open (open to all networks / the internet), outside_kingdom, findings_high, not_read, line, page } - storage accounts, Azure SQL, Managed Instances, Cosmos DB,
+ *                 PostgreSQL / MySQL, Key Vaults, backup vaults (a kind not read is null in by_kind). A high finding (anonymous blob access,
+ *                 SQL firewall open to the internet, encryption off) is an attention item, and so is a store outside the Kingdom (PDPL)
+ *                 → Azure Cloud Servers → Data stores
  * COUNTS ONLY for the status: no tag, owner or person. A section Azure did not let the platform read is "not read", never 0. */
 (function () {
   'use strict';
@@ -43,6 +48,13 @@
       downsize: PF.downsize, idle: PF.idle, anomalies: PF.anomalies, throttled: !!PF.throttled, tone: o || a ? 'warn' : 'ok', page: page,
       line: PF.running_read + ' of ' + PF.running + ' running VM(s) measured · overloaded ' + cnt(PF.overloaded) + ' (p95 CPU > 85 %: ' + cnt(PF.cpu_high) + ', memory < 10 % free: ' + cnt(PF.mem_low) + ') · downsize ' + cnt(PF.downsize) + ' · idle ' + cnt(PF.idle) + ' · anomalies ' + cnt(PF.anomalies) };
   }
+  function dataOf(DS) {
+    if (DS === undefined) return null; // an engine from before the data stores
+    var page = pg(PAGE) + '#datastores';
+    if (!DS) return { read: false, note: 'Azure data stores not read yet - press Refresh on Azure Cloud Servers', page: page };
+    return { read: true, total: DS.total, by_kind: DS.by_kind || {}, public: DS.public, open: DS.open_network == null ? null : DS.open_network, outside_kingdom: DS.outside_kingdom, findings_high: DS.findings_high, stores_high: DS.stores_high, not_read: DS.not_read || 0, page: page,
+      line: DS.total + ' data store(s) · ' + DS.public + ' public · ' + (DS.open_network != null ? DS.open_network + ' open to all networks / the internet · ' : '') + DS.outside_kingdom + ' outside the Kingdom · ' + DS.findings_high + ' high finding(s)' + (DS.not_read ? ' · ' + DS.not_read + ' kind(s) not read' : '') };
+  }
   function coverageOf(CV) {
     if (!CV || CV.servers_seen == null) return null;
     var s = CV.servers_seen, e = CV.servers_expected, u = CV.unread_subscriptions || 0;
@@ -58,7 +70,8 @@
     var V = v.vms, R = v.risk || {}, B = v.backup, P = v.patches, D = v.defender, PO = v.ports, CO = v.cost || {}, SB = v.subscriptions || {}, AW = v.approvals_waiting || {}, err = v.errors || [];
     var cost = (CO.orphan_disks || 0) + (CO.orphan_ips || 0) + (CO.stopped_billed || 0) + (CO.rightsize || 0), waiting = (AW.plans || 0) + (AW.power || 0);
     var red = (PO && PO.internet) || (P && P.critical) || (B && B.failed) || R.high, amber = (B && B.none) || SB.reader_missing || waiting || cost || err.length;
-    var CVG = coverageOf(v.coverage), PFM = perfOf(v.performance), AR = v.arc, RS = v.rightsizing;
+    var CVG = coverageOf(v.coverage), PFM = perfOf(v.performance), AR = v.arc, RS = v.rightsizing, DSV = dataOf(v.data_stores);
+    red = red || (DSV && DSV.read && DSV.findings_high);
     var arcOff = AR ? (AR.disconnected || 0) + (AR.expired || 0) : 0, unread = CVG ? CVG.unread_subscriptions + (CVG.expected != null && CVG.expected > CVG.seen ? 1 : 0) : 0;
     amber = amber || (PFM && PFM.read && PFM.tone === 'warn') || arcOff || unread;
     var tone = red ? 'bad' : amber ? 'warn' : 'ok';
@@ -75,6 +88,8 @@
     if (PO && PO.internet) att.push({ sev: 'high', w: 90, t: PO.internet + ' Azure VM(s) with a management port (RDP / SSH / WinRM) open to the internet', todo: 'Close the NSG rule (a four-eyes plan on Azure Cloud Servers → Maintain → Open management ports); use Azure Bastion or the VPN', page: tab('ports') });
     if (P && P.critical) att.push({ sev: 'high', w: 80, t: P.critical + ' Azure VM(s) with critical patches waiting', todo: 'Plan the install in Update Manager (Maintain → Patches)', page: tab('patches') });
     if (B && B.failed) att.push({ sev: 'high', w: 70, t: B.failed + ' Azure VM(s) whose backup failed', todo: 'Fix the backup in the Recovery Services vault (Maintain → Backup)', page: tab('backup') });
+    if (DSV && DSV.read && DSV.findings_high) att.push({ sev: 'high', w: 65, t: DSV.findings_high + ' high finding(s) on ' + DSV.stores_high + ' Azure data store(s) (anonymous blob access, SQL firewall open to the internet, encryption off)', todo: 'Azure Cloud Servers → Data stores: each store shows the reason; the fix is a four-eyes plan a person carries out', page: DSV.page });
+    if (DSV && DSV.read && DSV.outside_kingdom) att.push({ sev: 'medium', w: 47, t: DSV.outside_kingdom + ' Azure data store(s) outside the Kingdom (PDPL: personal data needs a transfer basis; NCA expects it hosted in the Kingdom)', todo: 'Azure Cloud Servers → Data stores, filter "In the Kingdom: no": move the data or record the transfer basis', page: DSV.page });
     if (R.high) att.push({ sev: 'high', w: 60, t: R.high + ' Azure VM(s) at high risk', todo: 'Open the overview: each VM shows its reasons', page: pg(PAGE) });
     if (B && B.none) att.push({ sev: 'medium', w: 50, t: B.none + ' Azure VM(s) without Azure Backup', todo: 'Enable backup (Maintain → Backup, a four-eyes plan)', page: tab('backup') });
     if (SB.reader_missing) att.push({ sev: 'medium', w: 45, t: SB.reader_missing + ' subscription(s) without the Reader role', todo: 'Give zyb-azure-read Reader on them (Connect Azure, step 5)', page: tab('connection') });
@@ -89,9 +104,9 @@
     if (v.not_in_register) att.push({ sev: 'low', w: 10, t: v.not_in_register + ' Azure VM(s) not in the asset register', todo: 'Maintain → Register missing VMs', page: tab('register') });
     att.sort(function (a, b) { return b.w - a.w; });
     return { connected: true, read: true, at: v.at, tone: tone, note: '', page: pg(PAGE),
-      tile: { v: V.running + ' / ' + V.total, sub: (R.high ? R.high + ' high risk' : 'running / total') + (CVG ? ' · ' + CVG.short : ''), tone: tone },
-      coverage: CVG, perf: PFM,
-      kpis: { coverage: CVG, perf: PFM, arc: AR || null, rightsizing: RS || null, vms: V, risk: R, backup: B, patches: P, defender: D, ports: PO, cost: CO, cost_items: cost, not_in_register: v.not_in_register || 0, waiting: waiting, reader_missing: SB.reader_missing || 0, errors: err, not_read: function (x) { return nr(x); } },
+      tile: { v: V.running + ' / ' + V.total, sub: (R.high ? R.high + ' high risk' : 'running / total') + (CVG ? ' · ' + CVG.short : '') + (DSV && DSV.read ? ' · ' + DSV.total + ' data store(s)' : ''), tone: tone },
+      coverage: CVG, perf: PFM, data: DSV,
+      kpis: { coverage: CVG, perf: PFM, data: DSV, arc: AR || null, rightsizing: RS || null, vms: V, risk: R, backup: B, patches: P, defender: D, ports: PO, cost: CO, cost_items: cost, not_in_register: v.not_in_register || 0, waiting: waiting, reader_missing: SB.reader_missing || 0, errors: err, not_read: function (x) { return nr(x); } },
       areas: areas, attention: att };
   }
   // a count, or "not read" when Azure did not let the platform read that section - never 0 in its place

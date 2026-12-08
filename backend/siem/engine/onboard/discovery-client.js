@@ -75,6 +75,9 @@ function createDiscoveryClient({ config, log } = {}) {
     async contracts(who) { return call('GET', '/support-contracts', who, null, prefix.replace(/\/discovery$/, '')); },
     /* Azure Cloud Servers: the summary (counts and states; VM / NSG names only in network.open_ports) for the SOC copilot - read only */
     async azureSummary(who) { return call('GET', '/azure-cloud/summary', who, null, prefix.replace(/\/discovery$/, '')); },
+    /* Azure Cloud Servers: the data stores it reads (control plane, Reader) - for Cloud Data Stores' "seen in Azure Cloud Servers" rows.
+     * READ ONLY, as the viewer role unless the caller is an admin (no tags); the ITAM credential never leaves IT Asset Management */
+    async azureDataStores(query, who) { return call('GET', '/azure-cloud/data-stores', who, query || {}, prefix.replace(/\/discovery$/, '')); },
     /* Microsoft 365 Backup: the counts-only summary (no names) for the SOC copilot - read only */
     async m365BackupSummary(who) { return call('GET', '/m365-backup/summary', who, null, prefix.replace(/\/discovery$/, '')); },
     /* for the AI Security Swarm's specialists (engine/soc/swarm/tools.js) - every one READ ONLY, as the viewer role unless the caller is an admin:

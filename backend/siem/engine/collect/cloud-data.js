@@ -47,6 +47,13 @@
  * Results: state collections cloud_data_stores (latest snapshot per store), cloud_data_runs (last 60 runs, for the trend),
  *   cloud_data_meta (settings + per-provider last scan). Credentials: secrets.json → cloud_data.<provider>, sealed at rest
  *   (secretfile.js); never returned, never logged, never in an audit record; errors are scrubbed of them.
+ * Diagnosis ("added Azure but see nothing"): fixFor(err) maps what Azure answered to a cause and its fix - 403
+ *   AuthorizationPermissionMismatch → no Storage Blob Data Reader (the az CLI with the account's resource id), 403
+ *   AuthorizationFailure / IP mismatch → the storage firewall (allow the platform egress IP or a private endpoint), ARM
+ *   AuthorizationFailed → Reader, DNS / timeout → egress, sign-in, shared key disabled. An account Azure refused stays a row
+ *   "not scanned: <cause>". diagnoseAzure() walks the steps (switched on, credentials own / M365 / none, last scan, control
+ *   plane listed vs data plane read) and, with a discovery client, lists the storage accounts IT Asset Management's Azure
+ *   Cloud Servers sees but this scanner did not read (asked as a viewer, read-only; its credential is never copied here).
  */
 const crypto = require('node:crypto');
 const https = require('node:https');
@@ -323,7 +330,7 @@ function azureClient({ auth, settings, request, now }) {
         for (const a of await arm(`/subscriptions/${encodeURIComponent(sid)}/providers/Microsoft.Storage/storageAccounts?api-version=2023-05-01`)) {
           const p = a.properties || {}, e = p.encryption || {}, blobEnc = ((e.services || {}).blob || {});
           if (!/^[a-z0-9]{3,24}$/.test(String(a.name || ''))) continue;
-          out.set(a.name, { name: a.name, subscription: sid, location: a.location ? String(a.location).toLowerCase() : null, source: 'arm',
+          out.set(a.name, { name: a.name, subscription: sid, location: a.location ? String(a.location).toLowerCase() : null, source: 'arm', resource_id: typeof a.id === 'string' && a.id.length <= 400 ? a.id : null,
             allow_public: typeof p.allowBlobPublicAccess === 'boolean' ? p.allowBlobPublicAccess : null, min_tls: p.minimumTlsVersion || null,
             network_default: (p.networkAcls && p.networkAcls.defaultAction) || null,
             encrypted: typeof blobEnc.enabled === 'boolean' ? blobEnc.enabled : null, cmk: e.keySource ? e.keySource === 'Microsoft.Keyvault' : null });
@@ -368,7 +375,7 @@ function azureClient({ auth, settings, request, now }) {
       else { pub = null; why = `container public access: ${c.access}; the account-level setting was not read`; }
     }
     return Object.assign({ provider: 'azure', account: a.name, name: c ? c.name : '(account)', region: a.location, public: pub, public_why: why, encrypted: a.encrypted, cmk: a.cmk,
-      details: { subscription: a.subscription || null, location_source: a.location ? a.source : 'not read', min_tls: a.min_tls, network_default_action: a.network_default, allow_blob_public_access: a.allow_public },
+      details: { subscription: a.subscription || null, resource_id: a.resource_id || null, location_source: a.location ? a.source : 'not read', min_tls: a.min_tls, network_default_action: a.network_default, allow_blob_public_access: a.allow_public },
       _account: a.name, _container: c ? c.name : null }, extra || {});
   }
   async function listObjects(st, max) {
@@ -453,6 +460,44 @@ function ociClient({ creds, settings, request }) {
   return { stores, listObjects, getObject, test };
 }
 
+/* ------------------------------------------------------------------ why a store could not be read: the cause and its fix */
+/* fixFor(err, ctx) maps what Azure (or the network) answered into a cause a person can act on, with the exact fix - in the engine, so
+ * the page, the diagnosis and the tests share one mapping. ctx: { account, resource_id, subscription, client_id, egress_ip } (no secret).
+ *   permission  403 AuthorizationPermissionMismatch - the app has no data-plane role: Storage Blob Data Reader (Reader alone sees the
+ *               account, not its containers)
+ *   firewall    403 AuthorizationFailure / "not authorized to perform this operation." - the storage firewall (networkAcls Deny) does not
+ *               allow the platform server's public egress IP: add it, or reach the account through a private endpoint
+ *   reader      ARM 403 AuthorizationFailed - no Reader on the subscription: the accounts are not even listed
+ *   dns         ENOTFOUND / EAI_AGAIN - <account>.blob.core.windows.net does not resolve on the server (a private endpoint's
+ *               privatelink zone not forwarded)
+ *   egress      timeout / refused / reset - HTTPS 443 to <account>.blob.core.windows.net is blocked on the way out
+ *   signin, shared_key_disabled, no_key, disabled, not_found, forbidden (a 403 Azure did not explain), unknown */
+const PH = { app: '<client-id of the app>', ip: '<platform public egress IP>' };
+function fixFor(err, c = {}) {
+  const m = String((err && err.message) || err || ''), acct = c.account || '<account>', app = c.client_id || PH.app, ip = c.egress_ip || PH.ip;
+  const scope = c.resource_id || '/subscriptions/' + (c.subscription || '<subscription-id>') + '/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/' + acct;
+  const host = acct + '.blob.core.windows.net';
+  const R = (cause, title, fix, cli) => Object.assign({ cause, title, fix }, cli ? { cli } : {});
+  const perm = R('permission', 'data plane refused - the app has no Storage Blob Data Reader role', 'Assign the "Storage Blob Data Reader" role to the app on ' + acct + ' (or on the subscription for every account). Reader alone lists the account but not its containers. A new role takes up to 10 minutes to apply; then Scan now.',
+    'az role assignment create --assignee ' + app + ' --role "Storage Blob Data Reader" --scope ' + scope);
+  const fw = R('firewall', 'blocked by the storage account firewall', 'The account allows selected networks only (networkAcls defaultAction Deny) and the platform server is not one of them. Add the platform server\'s public egress IP (' + ip + ') under Networking → Firewall and virtual networks → Selected networks, or reach it through a private endpoint whose privatelink.blob.core.windows.net name resolves to the private IP on the platform server. Then Scan now.',
+    'az storage account network-rule add --account-name ' + acct + ' --ip-address ' + (c.egress_ip || '<platform-public-egress-ip>'));
+  if (/AuthorizationPermissionMismatch|using this permission/i.test(m)) return perm;
+  if (/AuthorizationFailed\b/.test(m) || (/management\.azure\.com/.test(m) && /HTTP 403/.test(m))) return R('reader', 'the app has no Reader role - storage accounts are not listed', 'Give the app the Reader role on the subscription (or the management group) so Azure Resource Manager lists the storage accounts; then Scan now.',
+    'az role assignment create --assignee ' + app + ' --role Reader --scope /subscriptions/' + (c.subscription || '<subscription-id>'));
+  if (/AuthorizationFailure|AuthorizationSourceIPMismatch|not authorized to perform this operation/i.test(m)) return fw;
+  if (/KeyBasedAuthenticationNotPermitted/i.test(m)) return R('shared_key_disabled', 'account keys are disabled on the account', 'The account allows Entra ID only (good): connect Azure with an Entra app (or the Microsoft 365 app) holding Storage Blob Data Reader instead of an account key.');
+  if (/no account key stored/i.test(m)) return R('no_key', 'no account key stored for this account', 'Connect Azure with an Entra app (preferred: Reader + Storage Blob Data Reader), or store this account\'s key on the Connect tab.');
+  if (/AccountIsDisabled/i.test(m)) return R('disabled', 'the storage account is disabled in Azure', 'Nothing to scan until the account is enabled again in Azure.');
+  if (/sign-in to Microsoft Entra ID failed|AADSTS|invalid_client|login\.microsoftonline\.com/i.test(m)) return R('signin', 'the sign-in to Microsoft Entra ID failed', 'Check the tenant ID, client ID and the client secret (not expired) of the app on the Connect tab - or the Microsoft 365 app\'s settings when it is reused; then Test.');
+  if (/InvalidAuthenticationInfo|AuthenticationFailed|HTTP 401/i.test(m)) return R('signin', 'Azure Storage did not accept the sign-in', 'The token or key was refused: check the app (Connect tab → Test); an account key may have been rotated.');
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(m)) return R('dns', 'the platform server cannot resolve ' + host, 'Check DNS on the platform server. With a private endpoint, ' + acct + '.privatelink.blob.core.windows.net must resolve to the private IP there (a conditional forwarder for privatelink.blob.core.windows.net to Azure DNS 168.63.129.16 through the VNet).', 'nslookup ' + host);
+  if (/timed out|ETIMEDOUT|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|socket hang up/i.test(m)) return R('egress', 'no connection from the platform server to ' + host, 'Allow HTTPS (443) from the platform server to ' + host + ' (or *.blob.core.windows.net) through the firewall / proxy - or, with a private endpoint, the route to its private IP.', 'curl -sS -o /dev/null -w "%{http_code}\\n" https://' + host + '/');
+  if (/ResourceNotFound|ContainerNotFound|HTTP 404/i.test(m)) return R('not_found', 'not found in Azure', 'The account or container was deleted or renamed since it was listed; the next scan drops it.');
+  if (/HTTP 403/i.test(m)) return Object.assign(R('forbidden', 'refused by Azure (403) without a reason', 'Either the role or the firewall: assign Storage Blob Data Reader to the app (below) and check the account\'s firewall allows the platform server\'s egress IP (' + ip + ').', perm.cli), { also: fw.cli });
+  return R('unknown', 'not read', 'See the message; Scan now again, and if it repeats check the app on the Connect tab.');
+}
+
 /* ------------------------------------------------------------------ the engine */
 function exposureOf(store, kinds, cats) {
   let s = 0; const why = [];
@@ -481,7 +526,7 @@ function createCloudData({ config = {}, state, log, now = Date.now, httpRequest,
   /* ---- settings (non-secret; state) */
   function settings() {
     const s = Object.assign({}, (meta.get('settings') || {}).s || {});
-    for (const p of PROVIDERS) s[p] = Object.assign({ enabled: false, regions: [], include: [], exclude: [], max_objects_per_store: DEF.max_objects_per_store, max_bytes_per_scan: DEF.max_bytes_per_scan }, p === 'azure' ? { use_m365_app: false, discover: true, subscription_ids: [], accounts: [] } : {}, s[p] || {});
+    for (const p of PROVIDERS) s[p] = Object.assign({ enabled: false, regions: [], include: [], exclude: [], max_objects_per_store: DEF.max_objects_per_store, max_bytes_per_scan: DEF.max_bytes_per_scan }, p === 'azure' ? { use_m365_app: false, discover: true, subscription_ids: [], accounts: [], egress_ip: null } : {}, s[p] || {});
     s.in_kingdom_regions = s.in_kingdom_regions || [];
     s.schedule_hours = s.schedule_hours === undefined ? 0 : s.schedule_hours;
     return s;
@@ -655,14 +700,22 @@ function createCloudData({ config = {}, state, log, now = Date.now, httpRequest,
     return t;
   }
   const NOTE = 'No cloud storage is connected. Connect Azure Blob Storage (reuse the Microsoft 365 app registration with the "Reader" and "Storage Blob Data Reader" roles, or an Entra app of its own), AWS S3 (a read-only IAM access key) or OCI Object Storage (an API key with read buckets / read objects) under Data Security Posture → Settings, then run a scan.';
+  // the non-secret context a fix names: the app's client id (with use_m365_app, the Microsoft 365 app's), the egress IP an administrator set
+  function fixCtx(s, x) {
+    const a = azureAuth(s), d = (x && x.details) || {};
+    return { account: x ? x.account : null, resource_id: d.resource_id || null, subscription: d.subscription || null, client_id: a && a.kind === 'entra' ? a.clientId : null, egress_ip: s.azure.egress_ip || null };
+  }
   function view({ keys }) {
     const s = settings(), pm = meta.get('providers') || {}, list = stores.all().sort((a, b) => a.id.localeCompare(b.id));
-    const providers = PROVIDERS.map((p) => ({ provider: p, configured: !!(s[p].enabled && hasCreds(p, s)), last_scan: (pm[p] || {}).last_scan || null, last_ok: (pm[p] || {}).last_ok || null, error: (pm[p] || {}).error || null, stores: list.filter((x) => x.provider === p).length }));
+    const providers = PROVIDERS.map((p) => ({ provider: p, configured: !!(s[p].enabled && hasCreds(p, s)), last_scan: (pm[p] || {}).last_scan || null, last_ok: (pm[p] || {}).last_ok || null, error: (pm[p] || {}).error || null, stores: list.filter((x) => x.provider === p).length,
+      diagnosis: (pm[p] || {}).error && p === 'azure' ? fixFor((pm[p] || {}).error, fixCtx(s, null)) : null }));
     const configured = providers.some((x) => x.configured);
     const out = {
       configured, note: configured ? null : NOTE, providers,
       stores: list.map((x) => ({ id: x.id, provider: x.provider, account: x.account, name: x.name, region: x.region, in_kingdom: x.in_kingdom, public: x.public, public_why: x.public_why, encrypted: x.encrypted, cmk: x.cmk,
-        objects_seen: x.objects_seen, objects_scanned: x.objects_scanned, objects_with_findings: x.objects_with_findings, kinds: x.kinds, categories: x.categories, truncated: x.truncated, error: x.error || null, details: x.details || null, last_scan: x.last_scan })),
+        objects_seen: x.objects_seen, objects_scanned: x.objects_scanned, objects_with_findings: x.objects_with_findings, kinds: x.kinds, categories: x.categories, truncated: x.truncated, error: x.error || null, details: x.details || null, last_scan: x.last_scan,
+        // a store whose content could not be read stays a row, with the cause and the fix - it never vanishes
+        state: x.error ? 'not scanned: ' + (x.provider === 'azure' ? fixFor(x.error, fixCtx(s, x)).title : 'error') : 'scanned', diagnosis: x.error && x.provider === 'azure' ? fixFor(x.error, fixCtx(s, x)) : null })),
       totals: totals(list),
       top_objects: keys ? list.flatMap((x) => x.top || []).sort((a, b) => b.exposure.score - a.exposure.score).slice(0, TOP_TOTAL) : { hidden: true, reason: 'object names are shown to analysts and above' },
       trend: runs.all().sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-30).map((r) => ({ at: r.at, stores: r.totals.stores, public: r.totals.public, outside_kingdom: r.totals.outside_kingdom, objects_with_findings: r.totals.objects_with_findings })),
@@ -673,6 +726,49 @@ function createCloudData({ config = {}, state, log, now = Date.now, httpRequest,
   function settingsView() {
     const s = settings(), m = m365App();
     return { settings: s, in_kingdom_effective: inKingdomList(s), in_kingdom_defaults: DEFAULT_IN_KINGDOM, m365_app_available: !!m, credentials: credentialsView(), providers: PROVIDERS };
+  }
+
+  /* ---- "I added Azure but see nothing": the answer step by step, from what the engine knows. itam: an async function returning the
+   * storage accounts Azure Cloud Servers (IT Asset Management, Connect Azure - its OWN credential, never shared here) already reads, or
+   * null when not wired. Returns { headline, steps[], refused[], itam } - each step { key, state ok|fail|warn|todo, title, detail, fix, cli } */
+  async function diagnoseAzure({ itam } = {}) {
+    const s = settings(), a = azureAuth(s), pm = (meta.get('providers') || {}).azure || {}, rows = stores.all((x) => x.provider === 'azure');
+    const cred = s.azure.use_m365_app ? (a ? 'm365' : 'm365 missing') : !a ? 'none' : a.kind === 'sharedkey' ? 'account keys' : 'own';
+    const accts = new Map(); for (const x of rows) { const k = x.account, e = accts.get(k) || { account: k, region: x.region, subscription: (x.details || {}).subscription || null, containers: 0, error: null, x }; if (x.error && x.name === '(account)') e.error = x.error; else if (!x.error) e.containers++; accts.set(k, e); }
+    const listed = [...accts.values()], refused = listed.filter((x) => x.error), readN = listed.length - refused.length;
+    let IT = null;
+    if (itam) {
+      try { const j = await itam(); IT = j ? { connected: !!j.connected, read: !!j.read, at: j.at || null, note: j.note || null, accounts: (j.rows || []).filter((r) => r.kind === 'storage').slice(0, 500).map((r) => ({ name: String(r.name || '').slice(0, 64), subscription: r.subscription_name || r.subscription || null,
+        region: r.location || null, in_kingdom: r.in_kingdom === undefined ? null : r.in_kingdom, public: r.public === undefined ? null : r.public, public_why: r.public_why || null, default_action: r.network ? r.network.default_action || null : null, private_endpoints: r.network ? r.network.private_endpoints || 0 : 0,
+        findings: (r.findings || []).map((f) => f.code).slice(0, 20) })) } : null; }
+      catch (e) { IT = { connected: null, error: 'Azure Cloud Servers could not be asked (' + String((e && e.message) || 'error').slice(0, 120) + ')', accounts: [] }; L.every('cloud-data-itam', 3600000, 'warn', 'cloud data: the ITAM Azure inventory was not readable', { err: e && e.message }); }
+    }
+    const itDeny = new Map(((IT && IT.accounts) || []).map((x) => [x.name, x]));
+    const per = refused.map((x) => { let d = fixFor(x.error, fixCtx(s, x.x)); const it = itDeny.get(x.account);
+      if (d.cause === 'forbidden' && it && /^deny$/i.test(it.default_action || '')) d = fixFor('AuthorizationFailure', fixCtx(s, x.x));   // Azure Cloud Servers saw its firewall set to selected networks
+      return { account: x.account, region: x.region, subscription: x.subscription, state: 'not scanned: ' + d.title, cause: d.cause, title: d.title, fix: d.fix, cli: d.cli || null }; });
+    const by = (c) => per.filter((x) => x.cause === c).map((x) => x.account);
+    const steps = [], S = (key, state, title, detail, fix, cli) => steps.push(Object.assign({ key, state, title, detail: detail || '' }, fix ? { fix } : {}, cli ? { cli } : {}));
+    S('enabled', s.azure.enabled ? 'ok' : 'fail', 'Azure scanning switched on', s.azure.enabled ? 'on' : 'off - Azure is not scanned here', s.azure.enabled ? null : 'Connect tab → Microsoft Azure → tick "Scan Azure" → Save (an administrator).');
+    S('credentials', a ? 'ok' : 'fail', 'Credentials for Azure', { own: 'an Entra app of its own (sealed on the SIEM)', m365: 'the Microsoft 365 app registration (no second secret)', 'account keys': 'account keys (full access - prefer an Entra app)', none: 'none stored', 'm365 missing': '"Use the Microsoft 365 app" is ticked but the Microsoft 365 app is not configured' }[cred],
+      a ? null : 'Either tick "Use the Microsoft 365 app" (give that app Reader + Storage Blob Data Reader), or enter a dedicated app registration (tenant, client ID, secret) with the same two roles. The Connect Azure credential of Azure Cloud Servers stays in IT Asset Management - it is never copied here.');
+    S('scan', !pm.last_scan ? 'todo' : pm.error ? 'fail' : 'ok', 'Last scan', !pm.last_scan ? 'never scanned' : (pm.error ? 'failed: ' + pm.error : 'finished') + ' at ' + pm.last_scan + (pm.last_ok && pm.error ? ' (last good ' + pm.last_ok + ')' : ''),
+      !pm.last_scan ? (s.azure.enabled && a ? 'Press Scan now (an operator) - or set "Scan every" hours.' : 'Switch Azure on and store the credentials first, then Scan now.') : pm.error ? fixFor(pm.error, fixCtx(s, null)).fix : null, pm.error ? fixFor(pm.error, fixCtx(s, null)).cli : null);
+    S('control', !pm.last_scan ? 'todo' : listed.length ? 'ok' : pm.error ? 'fail' : 'warn', 'Storage accounts listed (control plane: Reader)', !pm.last_scan ? 'not scanned yet' : listed.length + ' storage account(s) listed' + (s.azure.discover === false ? ' (typed in, discovery off)' : ' through Azure Resource Manager'),
+      pm.last_scan && !listed.length ? 'Give the app the Reader role on the subscriptions (or leave Subscription IDs empty to read every one it can see).' : null, pm.last_scan && !listed.length ? fixFor('AuthorizationFailed', fixCtx(s, null)).cli : null);
+    S('data', !listed.length ? 'todo' : refused.length ? (readN ? 'warn' : 'fail') : 'ok', 'Containers read (data plane: Storage Blob Data Reader)', !listed.length ? 'nothing listed yet' : readN + ' of ' + listed.length + ' account(s) read' + (refused.length ? '; refused: ' + [['permission', 'no data role'], ['firewall', 'storage firewall'], ['dns', 'DNS'], ['egress', 'no connection']].filter(([c]) => by(c).length).map(([c, l]) => l + ' (' + by(c).join(', ') + ')').concat(per.filter((x) => !['permission', 'firewall', 'dns', 'egress'].includes(x.cause)).map((x) => x.account + ': ' + x.title)).join('; ') : ''),
+      refused.length ? 'Each account below says its cause and the exact fix.' : null);
+    if (IT) {
+      const seen = new Set(listed.map((x) => x.account)), only = IT.accounts.filter((x) => !seen.has(x.name));
+      S('itam', IT.error ? 'warn' : !IT.connected ? 'todo' : only.length ? 'warn' : 'ok', 'Azure Cloud Servers (Connect Azure, IT Asset Management)', IT.error || (!IT.connected ? 'not connected there either' : !IT.read ? 'connected there, not read yet' : IT.accounts.length + ' storage account(s) seen there' + (only.length ? ', ' + only.length + ' not scanned here' : ', all of them scanned here')),
+        only.length ? 'They are listed below as "seen in Azure Cloud Servers - content not scanned yet". Connect Azure here (the Microsoft 365 app or a dedicated app with Reader + Storage Blob Data Reader) to scan them for personal data - the credential of Azure Cloud Servers is not shared.' : null);
+      IT.not_scanned_here = only.map((x) => Object.assign({ state: 'seen in Azure Cloud Servers - content not scanned yet' }, x));
+    }
+    const first = steps.find((x) => x.state === 'fail') || steps.find((x) => x.state === 'todo') || steps.find((x) => x.state === 'warn');
+    const headline = !first ? 'Azure is connected and every storage account listed was read.' : first.key === 'itam' && IT && IT.not_scanned_here && IT.not_scanned_here.length ? IT.not_scanned_here.length + ' storage account(s) are seen in Azure Cloud Servers but not scanned here: connect Azure here to scan them.'
+      : first.title + ': ' + first.detail + (first.key === 'enabled' || first.key === 'credentials' ? (IT && IT.connected ? ' - Azure Cloud Servers (Connect Azure) is connected, but its credential is not shared with this scanner: connect Azure here.' : '') : '');
+    return { provider: 'azure', configured: !!(s.azure.enabled && a), credentials: cred, m365_app_available: !!m365App(), scanned_ever: !!pm.last_scan, last_scan: pm.last_scan || null, last_ok: pm.last_ok || null, error: pm.error || null,
+      accounts: { listed: listed.length, read: readN, refused: refused.length }, headline, steps, refused: per, itam: IT, egress_ip: s.azure.egress_ip || null };
   }
 
   /* ---- schedule: guard('cloud-data.scan'), rescheduled in finally */
@@ -692,7 +788,7 @@ function createCloudData({ config = {}, state, log, now = Date.now, httpRequest,
   }
   const stop = () => { if (timer) clearTimeout(timer); timer = null; };
 
-  return { settings, saveSettings, setCredentials, deleteCredentials, credentialsView, startScan, testProvider, view, settingsView, schedule, stop, idle: () => current || Promise.resolve(), isRunning: () => scan.running };
+  return { settings, saveSettings, setCredentials, deleteCredentials, credentialsView, startScan, testProvider, view, settingsView, diagnoseAzure, schedule, stop, idle: () => current || Promise.resolve(), isRunning: () => scan.running };
 }
 
-module.exports = { createCloudData, sigv4, azureStringToSign, azureSharedKey, ociSign, defaultHttp, exposureOf, PROVIDERS, DEFAULT_IN_KINGDOM, HOSTS };
+module.exports = { createCloudData, sigv4, azureStringToSign, azureSharedKey, ociSign, defaultHttp, exposureOf, fixFor, PROVIDERS, DEFAULT_IN_KINGDOM, HOSTS };

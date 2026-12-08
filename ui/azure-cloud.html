@@ -8,7 +8,10 @@
      noticed (rules over the data); Maintain - lists to act on and MANUAL four-eyes plans (a person changes it in the Azure portal, the next
      read verifies it); start / stop / deallocate / restart proposed by an operator and approved by a different administrator, sent with a
      separate action credential; "Ask about Azure" (read-only tools, proposals on the asker's behalf only). Tags and people for operators and
-     above; a viewer sees the Maintain lists as counts. Nothing is shown before Azure is read - no sample servers. -->
+     above; a viewer sees the Maintain lists as counts. Data stores (engine/azure-datastores.js, the same Reader credential): storage accounts,
+     Azure SQL, Managed Instances, Cosmos DB, PostgreSQL / MySQL, Key Vaults and backup vaults - region and the Kingdom, public / network,
+     TLS, backup and each finding with its reason; filters, a per-store drawer and the manual four-eyes plan its finding names (#datastores).
+     Nothing is shown before Azure is read - no sample servers, no sample stores. -->
 <style>
 .g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:0 0 12px}.g3 .card{margin:0}.cv{position:relative;height:230px}
 .mut{color:#8b93a4}.sm{font-size:12px}.ins{list-style:none;margin:0;padding:0}.ins li{display:flex;gap:10px;padding:8px 2px;border-bottom:1px solid rgba(127,140,160,.18)}.ins li:last-child{border-bottom:0}
@@ -32,6 +35,8 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
 .covh{font-size:16px;font-weight:600;margin:0 0 6px}.gap{border-left:3px solid #8b93a4;padding:5px 10px;margin:4px 0;border-radius:4px;background:rgba(127,140,160,.07);font-size:12.5px}.gap.high{border-color:#ff7b72}.gap.medium{border-color:#e3b341}.gap.low{border-color:#58a6ff}
 #pdrw{position:fixed;top:0;right:0;bottom:0;width:min(720px,96vw);background:var(--v-card,#161b22);border-left:1px solid rgba(127,140,160,.35);box-shadow:-6px 0 18px rgba(0,0,0,.35);z-index:50;overflow:auto;padding:14px 16px}
 #pdrw .cv{height:190px}
+.kb.ds{border-color:#58a6ff;color:#58a6ff;margin-left:0;margin-right:4px}.kb.ds.keyvault{border-color:#e3b341;color:#e3b341}.kb.ds.backup_vault{border-color:#3fb950;color:#3fb950}.kb.ds.sql,.kb.ds.sql_mi{border-color:#a371f7;color:#a371f7}
+.dsf{border-left:3px solid #8b93a4;padding:5px 10px;margin:6px 0;border-radius:4px;background:rgba(127,140,160,.07);font-size:12.5px}.dsf.high{border-color:#ff7b72}.dsf.medium{border-color:#e3b341}.dsf.low{border-color:#58a6ff}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Azure · cloud servers · four-eyes</div><h1>Azure Cloud Servers</h1><div class="mut sm">Every Azure virtual machine in one place: exposure, backup, patches, Defender and cost - read-only through Resource Graph; changes approved by a second person</div></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="cxb" hidden>+ Connect Azure</button><button type="button" id="rf" hidden>⟳ Refresh</button></div>
 <div id="err"></div>
@@ -49,6 +54,7 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
  <section class="card"><h2>What the AI noticed <span class="c">rules over the data</span></h2><ul class="ins" id="ins"></ul></section>
  <section class="card" id="fleet"><h2>Servers - worst first <span class="c" id="vc"></span></h2><div class="flt" id="flt"></div><div class="chips" id="chips"></div><div class="tw" id="vms"></div><div id="regb"></div></section>
  <section class="card" id="performance"><h2>Performance <span class="c">Azure Monitor, 7 days hourly - measured use, not estimates; a metric not read is "not read", never 0</span></h2><div id="perf"></div></section>
+ <section class="card" id="datastores"><h2>Data stores <span class="c">storage, SQL, Cosmos DB, PostgreSQL, MySQL, Key Vaults, backup vaults - their configuration from Resource Graph; no data, key or content is read</span></h2><div id="ds"></div></section>
  <section class="card" id="maintain"><h2>Maintain <span class="c">what to act on - each change a four-eyes plan or the existing power proposal; the next read verifies it</span></h2><div class="tabs" id="mtabs" role="tablist"></div><div id="mbody"></div></section>
  <section class="card" id="plansc"><h2>Manual plans <span class="c">a person proposes, another administrator approves, a person changes it in the Azure portal, the next read verifies it</span></h2><div class="tw" id="plans"></div></section>
  <section class="card"><h2>Changes &amp; approvals <span class="c">four-eyes: an operator proposes, another administrator approves</span></h2><div id="actn"></div><div class="tw" id="acts"></div></section>
@@ -57,7 +63,7 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
  <section class="card" id="askc" hidden><h2>Ask about Azure <span class="c">read-only - it can only propose, on your behalf, for another administrator to approve</span></h2><textarea id="aq" maxlength="2000" placeholder="Which VMs are most at risk and why? What should we fix first?" aria-label="Question about Azure"></textarea><p><button type="button" id="ab">Ask</button> <span class="mut sm" id="as"></span></p><div id="aa"></div></section>
  <p class="mut sm" id="foot"></p>
 </div>
-<aside id="pdrw" hidden role="dialog" aria-label="Server performance"><div id="pdb"></div></aside>
+<aside id="pdrw" hidden role="dialog" aria-label="Details"><div id="pdb"></div></aside>
 <section class="card" id="setc" hidden><h2>Settings <span class="c">administrators</span></h2><div id="set"></div></section>
 </main>
 <script>
@@ -100,7 +106,8 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
       + '<label>Action credential (Virtual Machine Contributor, optional)<select name="action_credential_id">' + opts(s.action_credential_id, '- none: changes cannot be sent -') + '</select></label>'
       + '<label>Read every (hours)<input name="refresh_hours" type="number" min="1" max="24" value="' + esc(s.refresh_hours || 6) + '"></label>'
       + '<label>Read the metrics every (hours, 0 = off)<input name="perf_refresh_hours" type="number" min="0" max="168" value="' + esc(s.perf_refresh_hours == null ? 6 : s.perf_refresh_hours) + '"></label>'
-      + '<label>At most VMs per metrics read<input name="perf_max_vms" type="number" min="10" max="2000" value="' + esc(s.perf_max_vms || 300) + '"></label><button type="submit">Save</button></form>'
+      + '<label>At most VMs per metrics read<input name="perf_max_vms" type="number" min="10" max="2000" value="' + esc(s.perf_max_vms || 300) + '"></label>'
+      + '<label>Regions counted as in the Kingdom (data stores; saudiarabia* always)<input name="kingdom_regions" value="' + esc((v.kingdom_regions || []).join(', ')) + '" placeholder="saudiarabiacentral, saudiarabiaeast"></label><button type="submit">Save</button></form>'
       + '<p class="mut sm">Two separate app registrations: the read one stays Reader-only; the action one is used only after a second administrator approves a change.</p>';
   }
 
@@ -256,6 +263,7 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
       + '<details><summary class="sm">Per subscription (' + C.subscriptions.length + ')</summary>' + tbl(['Subscription', 'State', 'Servers (VM / VMSS / Arc / classic)', 'Why · fix'], C.subscriptions.map(function (x) { var st = CST[x.state] || [x.state, ''];
         return [esc(x.name || x.id) + '<div class="mut sm">' + esc(x.id) + '</div>', pill(st[0], st[1]), esc([x.servers.vm, x.servers.vmss, x.servers.arc, x.servers.classic].join(' / ')), esc(x.why) + (x.fix ? '<div class="mut sm">' + esc(x.fix.text) + '</div>' + (x.fix.cli ? cli([x.fix.cli]) : '') : '')]; })) + '</details>'
       + '<details><summary class="sm">Per section (' + C.sections.length + ')</summary>' + tbl(['Section', 'State', 'Rows', 'Fix'], C.sections.map(function (x) { return [esc(x.label), pill(x.state, SST[x.state] || ''), esc(x.rows == null ? '–' : x.rows), esc(x.fix || '')]; })) + '</details>'
+      + (C.data_stores ? '<p class="sm" id="covds">' + esc(C.data_stores.line) + ' <a href="#datastores">Data stores ↓</a></p>' : '')
       + '<p class="mut sm">' + esc(C.tenant.why) + '</p>';
   }
   /* ---------- Performance (GET /azure-cloud → performance; engine/azure-perf.js) */
@@ -304,6 +312,47 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
       C.area($('pd-cpu'), lab, [{ label: 'CPU %', data: sr.cpu_avg, color: 'acc' }].concat(free ? [{ label: 'Free memory %', data: free, color: 'teal', fill: false }] : []), { title: 'CPU and free memory' }); }
   }
 
+  /* ---------- Data stores (GET /azure-cloud → data_stores; engine/azure-datastores.js): configuration only, every finding with its reason */
+  var DSF = {}, DSK = { storage: 'Storage', sql: 'SQL', sql_mi: 'SQL MI', cosmos: 'Cosmos DB', postgres: 'PostgreSQL', mysql: 'MySQL', keyvault: 'Key Vault', backup_vault: 'Backup vault' }, SEVC = { high: 'bad', medium: 'warn', low: '', info: '' };
+  function tri(x) { return x === true ? 'yes' : x === false ? 'no' : 'unknown'; }
+  function dsBadge(k) { return '<span class="kb ds ' + esc(k) + '" title="' + esc((V.data_stores.kind_labels || {})[k] || k) + '">' + esc(DSK[k] || k) + '</span>'; }
+  function dsMatch(s, f) { return (!f.kind || s.kind === f.kind) && (!f.subscription || s.subscription === f.subscription) && (!f.region || s.location === f.region) && (!f.in_kingdom || tri(s.in_kingdom) === f.in_kingdom)
+    && (!f.public || tri(s.public) === f.public) && (!f.finding || s.findings.some(function (x) { return x.code === f.finding; })); }
+  function dsPlanBtn(s, f) { var K = (V.plan_kinds || {})[f.plan]; if (!f.plan || !K || (K.kinds && K.kinds.indexOf(s.kind) < 0)) return ''; return planBtn(f.plan, s.id, null, 'Plan: ' + K.label).replace('<button ', '<button data-finding="' + esc(f.code) + '" '); }
+  function drawDs() {
+    var D = V.data_stores, el = $('ds');
+    if (!D || !D.read) { el.innerHTML = '<div class="note" id="dsnone">' + esc(D && D.note ? D.note : 'The data stores have not been read yet - press Refresh.') + '</div>' + (D && D.kinds_not_read && D.kinds_not_read.length ? '<p class="mut sm">Not read: ' + esc(D.kinds_not_read.map(function (k) { return k.label + ' (' + k.error + ')'; }).join('; ')) + '</p>' : ''); return; }
+    var C = D.counts, O = D.filters || {}, L = D.stores.filter(function (s) { return dsMatch(s, DSF); }), RU = D.rules || {};
+    var sel = function (k, label, list) { return '<select data-dsf="' + k + '" aria-label="' + esc(label) + '"><option value="">' + esc(label) + ': all</option>' + list.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (DSF[k] === x[0] ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('') + '</select>'; };
+    var yn = [['yes', 'yes'], ['no', 'no'], ['unknown', 'not reported']];
+    el.innerHTML = '<div class="k" id="dsk">' + tile('Data stores', C.total, C.subscriptions + ' subscription(s)') + tile('Public', C.public, 'reachable from the internet', C.public ? 'warn' : 'ok')
+        + tile('Outside the Kingdom', C.outside_kingdom, C.in_kingdom + ' in the Kingdom', C.outside_kingdom ? 'warn' : 'ok') + tile('High findings', C.findings_high, C.stores_high + ' store(s)', C.findings_high ? 'crit' : 'ok') + '</div>'
+      + '<p class="sm">' + Object.keys(C.by_kind).filter(function (k) { return C.by_kind[k]; }).map(function (k) { return dsBadge(k) + esc(C.by_kind[k]); }).join(' &nbsp; ') + '</p>'
+      + (D.kinds_not_read.length ? '<div class="note" id="dsnr">Not read with this credential: ' + esc(D.kinds_not_read.map(function (k) { return k.label + ' (' + k.error + ')'; }).join('; ')) + ' - the Reader role on the subscriptions covers them; Coverage → Per section says which.</div>' : '')
+      + (D.empty ? '<div class="empty" id="dsempty">' + esc(D.empty) + '</div>' : '<div class="flt" id="dsflt">' + sel('kind', 'Kind', (O.kinds || []).map(function (k) { return [k, DSK[k] || k]; })) + sel('subscription', 'Subscription', (O.subscriptions || []).map(function (x) { return [x.id, x.name]; }))
+        + sel('region', 'Region', (O.regions || []).map(function (r) { return [r, r]; })) + sel('in_kingdom', 'In the Kingdom', yn) + sel('public', 'Public', yn) + sel('finding', 'Finding', (O.findings || []).map(function (k) { return [k, (RU[k] || {}).title || k]; })) + '</div>'
+        + (L.length ? tbl(['Store', 'Subscription', 'Region', 'Public', 'Backup', 'Findings', ''], L.map(function (s) {
+          return [dsBadge(s.kind) + '<b>' + esc(s.name) + '</b><div class="mut sm">' + esc(s.resource_group || '') + '</div>', esc(s.subscription_name || s.subscription), esc((s.locations || [s.location]).join(', ') || 'not reported') + ' ' + pill(s.in_kingdom === true ? 'in the Kingdom' : s.in_kingdom === false ? 'outside' : 'not reported', s.in_kingdom === true ? 'ok' : s.in_kingdom === false ? 'warn' : ''),
+            pill(s.public === true ? 'public' : s.public === false ? 'not public' : 'not reported', s.public === true ? 'bad' : s.public === false ? 'ok' : '') + '<div class="why">' + esc(s.public_why || '') + '</div>', esc(s.backup ? s.backup.state : ''),
+            s.findings.length ? s.findings.map(function (f) { return pill(f.title, SEVC[f.sev]); }).join(' ') : '<span class="mut">none</span>', '<button type="button" class="sm" data-ds="' + esc(s.id) + '">Details</button>']; })) : '<div class="empty" id="dsnomatch">No data store matches these filters.</div>'))
+      + '<p class="mut sm">In the Kingdom: saudiarabia* regions' + (D.kingdom && D.kingdom.length ? ' and ' + esc(D.kingdom.join(', ')) : '') + ' (Settings). Public, network, TLS and backup come from the Azure configuration (control plane); what the data holds is scanned by the SIEM\'s Cloud Data Stores. A change is a MANUAL four-eyes plan - nothing here writes to Azure.</p>';
+  }
+  function dsVal(x) { return x === null || x === undefined ? 'not reported' : typeof x === 'object' ? JSON.stringify(x) : String(x); }
+  function openDs(id) {
+    var s = ((V.data_stores || {}).stores || []).filter(function (x) { return x.id === id; })[0]; if (!s) return;
+    var net = s.network || {}, rows = [['Kind', esc(s.kind_label)], ['Subscription', esc(s.subscription_name || s.subscription)], ['Resource group', esc(s.resource_group || '')], ['Region', esc((s.locations || []).join(', ') || 'not reported') + ' - ' + esc(s.in_kingdom === true ? 'in the Kingdom' : s.in_kingdom === false ? 'outside the Kingdom' : 'not reported')],
+      ['Public', esc(tri(s.public) + ' - ' + (s.public_why || ''))], ['TLS minimum', esc(dsVal(s.tls_min))], ['Encryption', esc(dsVal(s.encryption))], ['Backup', esc((s.backup ? s.backup.state + (s.backup.why ? ' - ' + s.backup.why : '') : ''))], ['SKU', esc(dsVal(s.sku))]]
+      .concat(Object.keys(net).filter(function (k) { return k !== 'firewall'; }).map(function (k) { return ['Network: ' + esc(k.replace(/_/g, ' ')), esc(dsVal(net[k]))]; }))
+      .concat(Object.keys(s.details || {}).map(function (k) { return [esc(k.replace(/_/g, ' ')), esc(dsVal(s.details[k]))]; }));
+    $('pdrw').hidden = false;
+    $('pdb').innerHTML = '<p><button type="button" data-pdx="1">Close</button></p><h2 id="dst">' + dsBadge(s.kind) + esc(s.name) + '</h2><div class="mut sm">' + esc(s.id) + '</div>'
+      + (s.findings.length ? s.findings.map(function (f) { return '<div class="dsf ' + esc(f.sev) + '">' + pill(f.sev, SEVC[f.sev]) + ' <b>' + esc(f.title) + '</b><div class="mut">' + esc(f.reason) + '</div>' + dsPlanBtn(s, f) + '</div>'; }).join('') : '<div class="empty">No finding on this store.</div>')
+      + tbl(['Setting', 'Value'], rows)
+      + (net.firewall ? '<h3 class="sm">Firewall rules</h3>' + (tbl(['Rule', 'From', 'To'], net.firewall.map(function (r) { return [esc(r.name), esc(r.start), esc(r.end)]; })) || '<div class="empty">No firewall rule.</div>') : '')
+      + ((s.databases || []).length ? '<h3 class="sm">Databases</h3>' + tbl(['Database', 'SKU', 'Status', 'TDE', 'Backup redundancy'], s.databases.map(function (d) { return [esc(d.name), esc(d.sku || ''), esc(d.status || ''), pill(d.tde || 'not read', /^enabled$/i.test(d.tde || '') ? 'ok' : /^disabled$/i.test(d.tde || '') ? 'bad' : ''), esc(d.backup_redundancy || '')]; })) : '')
+      + (s.tags && Object.keys(s.tags).length ? '<h3 class="sm">Tags</h3>' + tbl(['Tag', 'Value'], Object.keys(s.tags).map(function (k) { return [esc(k), esc(s.tags[k])]; })) : s.tags_hidden ? '<p class="mut sm">Tags: operators see them.</p>' : '');
+  }
+
   function drawPlans() {
     var L = V.plans || [], op = can('operator');
     $('plans').innerHTML = L.length ? tbl(['Plan', 'Change', 'Target', 'State', 'Check from the last read', 'People', ''], L.map(function (p) {
@@ -333,7 +382,7 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
       C.bars($('cv-region'), v.by_region.map(function (x) { return x.name; }), [{ label: 'Servers', data: v.by_region.map(function (x) { return x.n; }), color: 'teal' }], { title: 'Servers per region' });
     }
     $('ins').innerHTML = v.insights.length ? v.insights.map(function (i) { return '<li><span class="dot ' + esc(i.level) + '"></span><div><b>' + esc(i.title) + '</b><div class="mut sm">' + esc(i.detail) + '</div>' + (i.servers.length ? '<div class="sm">' + i.servers.map(function (s) { return pill(s); }).join(' ') + '</div>' : '') + '</div></li>'; }).join('') : '<li><span class="dot info"></span><div>Nothing stands out.</div></li>';
-    drawCoverage(); drawPerf(); drawFilters(); drawVms(); drawMaintain(); drawPlans();
+    drawCoverage(); drawPerf(); drawDs(); drawFilters(); drawVms(); drawMaintain(); drawPlans();
     $('actn').innerHTML = v.actions_enabled ? '' : '<div class="note">Changes can be proposed and decided, but an administrator must choose an action credential (Connect Azure, step 7) before an approved change can be sent to Azure.</div>';
     $('acts').innerHTML = v.actions.length ? '<table><thead><tr><th>When</th><th>Server</th><th>Change</th><th>Reason</th><th>Proposed by</th><th>State</th><th></th></tr></thead><tbody>' + v.actions.map(function (a) {
       var mine = a.proposed_by === ME.user, dec = a.state === 'pending' && can('admin') && !mine;
@@ -358,6 +407,7 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
       if (k === 'app-done' || k === 'data-skip' || k === 'action-skip') { var st = k === 'app-done' ? { step: 'app', state: 'done' } : { step: k === 'data-skip' ? 'data' : 'action', state: 'skipped' };
         req('POST', '/azure-cloud/connect/step', st).then(function (j) { CX = j; CXOPEN = null; drawCx(); toast('Saved'); }, function (x) { toast(x.message); }); return; }
       cxRun(k, cx); return; }
+    var dsb = e.target.closest('[data-ds]'); if (dsb) { openDs(dsb.getAttribute('data-ds')); return; }
     var pf = e.target.closest('[data-perf]'); if (pf) { openPerf(pf.getAttribute('data-perf'), '7d'); return; }
     var p24 = e.target.closest('[data-p24]'); if (p24) { openPerf(p24.getAttribute('data-p24'), '24h'); return; }
     var p7 = e.target.closest('[data-p7]'); if (p7) { openPerf(p7.getAttribute('data-p7'), '7d'); return; }
@@ -370,6 +420,7 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
       req('POST', '/azure-cloud/register', { ids: ids }).then(function (j) { toast(j.created.length + ' added to the asset register'); return load(); }, function (x) { toast(x.message); }); return; }
     var pl = e.target.closest('[data-plan]'); if (pl) { var reason = window.prompt('Why this change? (at least 10 characters - another administrator approves, a person makes it in the Azure portal)'); if (!reason) return;
       var b = { kind: pl.getAttribute('data-plan'), target: pl.getAttribute('data-t'), reason: reason }; if (pl.getAttribute('data-port')) b.port = Number(pl.getAttribute('data-port'));
+      if (pl.getAttribute('data-finding')) b.finding = pl.getAttribute('data-finding');
       if (pl.getAttribute('data-to')) b.to = pl.getAttribute('data-to');
       if (pl.getAttribute('data-stop')) { b.stop_at = pl.getAttribute('data-stop'); b.start_at = pl.getAttribute('data-start'); b.days = pl.getAttribute('data-days').split(','); }
       req('POST', '/azure-cloud/plans', b).then(function (p) { toast('Plan ' + p.id + ' proposed - another administrator approves'); return load(); }, function (x) { toast(x.message); }); return; }
@@ -383,12 +434,15 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
       req('POST', '/azure-cloud/actions/' + encodeURIComponent(d.getAttribute('data-id')) + '/decide', { decision: dec, note: note }).then(function (j) { toast('Change ' + j.state); return load(); }, function (x) { d.disabled = false; toast(x.message); }); }
   });
   document.addEventListener('change', function (e) {
+    var dsf = e.target.closest('[data-dsf]'); if (dsf) { DSF[dsf.getAttribute('data-dsf')] = dsf.value; drawDs(); return; }
     var fl = e.target.closest('[data-fl]'); if (fl) { FL2[fl.getAttribute('data-fl')] = fl.value; drawVms(); return; }
     var s = e.target.closest('[data-act]'); if (!s || !s.value) return; var act = s.value, reason = window.prompt('Why ' + act + ' this server? (a second administrator approves)'); s.value = ''; if (!reason) return;
     req('POST', '/azure-cloud/actions', { vm_id: s.getAttribute('data-act'), action: act, reason: reason }).then(function () { toast('Proposed - waiting for another administrator'); return load(); }, function (x) { toast(x.message); }); });
   document.addEventListener('input', function (e) { var fl = e.target.closest('input[data-fl]'); if (fl) { FL2[fl.getAttribute('data-fl')] = fl.value; drawVms(); var el = document.querySelector('input[data-fl="' + fl.getAttribute('data-fl') + '"]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } });
   document.addEventListener('submit', function (e) { var f = e.target;
-    if (f.id === 'sf') { e.preventDefault(); req('PUT', '/azure-cloud/settings', { credential_id: f.credential_id.value, action_credential_id: f.action_credential_id.value, refresh_hours: Number(f.refresh_hours.value), perf_refresh_hours: Number(f.perf_refresh_hours.value), perf_max_vms: Number(f.perf_max_vms.value) }).then(function (j) { V = j; draw(); toast('Saved'); }, function (x) { toast(x.message); }); return; }
+    if (f.id === 'sf') { e.preventDefault(); var sb = { credential_id: f.credential_id.value, action_credential_id: f.action_credential_id.value, refresh_hours: Number(f.refresh_hours.value), perf_refresh_hours: Number(f.perf_refresh_hours.value), perf_max_vms: Number(f.perf_max_vms.value) };
+      if (f.kingdom_regions && f.kingdom_regions.value !== f.kingdom_regions.defaultValue) sb.kingdom_regions = f.kingdom_regions.value.toLowerCase().split(/[\s,]+/).filter(Boolean);   /* sent only when changed */
+      req('PUT', '/azure-cloud/settings', sb).then(function (j) { V = j; draw(); toast('Saved'); }, function (x) { toast(x.message); }); return; }
     if (f.id === 'cxf') { e.preventDefault(); var b = { tenant_id: f.tenant_id.value.trim(), client_id: f.client_id.value.trim(), subscriptions: f.subscriptions.value.split(/[\s,]+/).filter(Boolean) }; if (f.client_secret.value) b.client_secret = f.client_secret.value;
       req('POST', '/azure-cloud/connect/credentials', b).then(function (j) { f.client_secret.value = ''; CX = j; CXOPEN = null; drawCx(); toast('Saved sealed - next: check the egress'); return load(); }, function (x) { f.client_secret.value = ''; toast(x.message); }); return; }
     if (f.id === 'cxa') { e.preventDefault(); var a = { client_id: f.client_id.value.trim(), client_secret: f.client_secret.value }; if (f.tenant_id.value.trim()) a.tenant_id = f.tenant_id.value.trim();
@@ -398,7 +452,7 @@ textarea#aq{width:100%;min-height:64px;box-sizing:border-box}
     req('POST', '/azure-cloud/ask', { question: q }).then(function (r) { $('aa').innerHTML = '<div class="ans">' + esc(r.answer) + '</div>' + ((r.proposed || []).length ? '<div class="note">Recorded on your behalf for another administrator to approve: ' + esc(r.proposed.join(', ')) + '</div>' : '') + ((r.injection_signals || []).length ? '<div class="note">Some Azure text looked like an instruction to the AI - it was treated as data.</div>' : ''); $('as').textContent = ''; return (r.proposed || []).length ? load() : null; },
       function (x) { $('as').textContent = ''; $('aa').innerHTML = '<div class="err">' + esc(x.message) + '</div>'; }).then(function () { b.disabled = false; }); });
   var w = new XMLHttpRequest(); w.open('GET', '/dashboards/whoami.json'); w.onload = function () { try { var j = JSON.parse(w.responseText); ME = { user: String(j.user || ''), role: String(j.role || 'viewer').toLowerCase() }; } catch (e) { /* not JSON: viewer */ }
-    load().then(function () { if (/[?&]connect=1/.test(location.search) && can('operator')) return loadCx().then(function () { $('cx').scrollIntoView({ block: 'start' }); }); if (/#maintain/.test(location.hash)) $('maintain').scrollIntoView(); if (/#performance/.test(location.hash) && !$('main').hidden) $('performance').scrollIntoView(); }); };
+    load().then(function () { if (/[?&]connect=1/.test(location.search) && can('operator')) return loadCx().then(function () { $('cx').scrollIntoView({ block: 'start' }); }); if (/#maintain/.test(location.hash)) $('maintain').scrollIntoView(); if (/#performance/.test(location.hash) && !$('main').hidden) $('performance').scrollIntoView(); if (/#datastores/.test(location.hash) && !$('main').hidden) $('datastores').scrollIntoView(); }); };
   w.onerror = function () { load(); }; w.send();
   setInterval(function () { if (!document.hidden) load(); }, 300000);
 })();
