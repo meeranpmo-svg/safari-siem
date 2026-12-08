@@ -1195,6 +1195,7 @@ siem,engine/netops/nac.js,live,used by siem:engine/netops/routes.js,25673
 siem,engine/netops/ncm.js,live,used by siem:engine/netops/routes.js,10660
 siem,engine/netops/netmap.js,live,used by siem:engine/netops/routes.js,22446
 siem,engine/netops/noc-intel.js,live,used by siem:engine/netops/routes.js,19884
+siem,engine/netops/npm-history.js,live,used by siem:engine/netops/routes.js,4739
 siem,engine/netops/onboard.js,live,used by siem:engine/netops/routes.js,31595
 siem,engine/netops/pam.js,live,used by siem:install/netops-pam-setup.sh,6006
 siem,engine/netops/poller.js,live,used by siem:docs/AI-NETWORK-ENGINEER-BUILD.md,10554

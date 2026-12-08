@@ -12,12 +12,15 @@ let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FA
 const XSS = '<img src=x onerror=window.PWN=1>';
 const win = {}; new Function('window', fs.readFileSync(path.join(DASH, 'vendor/zyb-poc-infra.js'), 'utf8'))(win);
 const BASE = win.ZYB_POC[0].data();
+// the Operations Wall history (GET /api/itam/ops-wall/history) - SYNTHETIC (fixtures/ops-wall-history.js); OWH null = not installed (404)
+const OW = require('./fixtures/ops-wall-history'); let OWH = null;
 let WHO = { user: 'nora.poc', role: 'operator' }, posted = [], NOAZ = false, SIEMUP = true; const siemAsked = [], falconAsked = [];
 function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].title += ' ' + XSS; v.stack[0].host.vms[0].name += ' ' + XSS; if (NOAZ) { v.sources.azure = false; v.cloud = []; } return v; }
 (async () => {
   const srv = http.createServer((req, res) => { const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/itam/infra/unified') return json(200, view());
+    if (u.pathname === '/api/itam/ops-wall/history') return OWH ? json(200, OWH) : json(404, { error: 'not found' });
     if (u.pathname === '/api/itam/infra/unified/ask') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { posted.push(JSON.parse(b)); json(200, { answer: 'HQ-ENC-01 bay 5 is at risk: ' + XSS, proposed: ['HPA-00042'] }); }); return; }
     // connected to the SIEM or not: hosts whose name ends in an odd digit send logs, VMs never, Azure VMs are set up but silent (synthetic)
     if (u.pathname === '/api/soc/netops/siem-presence' && req.method === 'POST') { if (!SIEMUP) return json(502, { error: 'down' }); let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { const q = JSON.parse(b); siemAsked.push(q);
@@ -77,6 +80,25 @@ function view() { const v = JSON.parse(JSON.stringify(BASE)); v.attention[0].tit
     p = await open();
     WHO = { user: 'vera.poc', role: 'viewer' }; await p.close(); p = await open(); ok(await p.$eval('#askc', (e) => e.hidden), 'a viewer reads, no AI'); await p.close();
     WHO = { user: 'nora.poc', role: 'operator' }; NOAZ = true; p = await open(); ok(/Azure is not connected/.test(await txt(p, '#az')) && /Azure - not connected/.test(await p.textContent('#src')), 'a source not connected is said'); await p.close(); NOAZ = false;
+    // the kit: the gauge, the risk ranking, the Hyper-V trend and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js)
+    { const KI = async () => p.evaluate(() => ({ ins: (document.getElementById('ic-ins').innerText || '').replace(/\s+/g, ' '), ts: document.getElementById('ic-ts').innerText.replace(/\s+/g, ' '),
+        st: document.querySelector('#ic-ts figure') ? document.querySelector('#ic-ts figure').getAttribute('data-state') : null, band: !!document.querySelector('#ic-ts [data-zv-band]'), anom: !!document.querySelector('#ic-ts [data-zv-anomaly]'),
+        sm: document.querySelectorAll('#ic-sm .zv-sm > [role=listitem]').length, gauge: !!document.querySelector('#gauge figure[data-zv=gauge] [data-zv-value]'), rk: document.querySelectorAll('#ic-rk figure[data-zv=bars] svg path').length }));
+      const go = async (re) => { p = await open(); await p.waitForFunction((r) => new RegExp(r, 'i').test(document.getElementById('ic-ins').innerText), re, { timeout: 10000 }).catch(() => null); };
+      OWH = null; await go('not on the server'); let X = await KI();
+      ok(X.gauge && X.rk > 0, 'the kit gauge and the risk ranking are drawn');
+      ok(/history is not available \(the history is not on the server yet - run the update\)/.test(X.ins) && X.st === 'not-read' && /No history to chart/.test(X.ts), 'no history endpoint: the strip and the chart say so: ' + X.ins.slice(0, 200));
+      ok(new RegExp(K.at_risk + ' physical server\\(s\\) at risk').test(X.ins) || !K.at_risk, 'rule item: servers at risk from the composed view');
+      ok(/Needs more data/i.test(X.ins), 'the need item keeps its place in the strip');
+      await p.close();
+      OWH = OW.owHist({ empty: true }); await go('no sample'); X = await KI();
+      ok(/no sample in the last 7 days yet/.test(X.ins) && X.st === 'not-read', 'history answered with no sample: said, not drawn as 0'); await p.close();
+      OWH = OW.owHist({ spike: 'hv_high' }); await go('unusually high'); X = await KI();
+      ok(/Hyper-V high findings is 10 - unusually high/.test(X.ins), 'synthetic spike: an unusual-value insight: ' + X.ins.slice(0, 240));
+      ok(X.band && X.anom && X.sm === 3, 'trend chart with its band, the anomaly point and 3 small multiples'); await p.close();
+      OWH = OW.owHist({ hours: 5 }); await go('needs'); X = await KI();
+      ok(/needs 4 more hours of history \(5 of 9\)/.test(X.ins), 'short history: needs more data: ' + X.ins.slice(0, 240)); await p.close();
+      OWH = null; }
     p = await open('?poc=1&standalone=1'); ok((await p.$$('.zyb-poc-r.br')).length === 1, 'POC mode, one ribbon'); await p.close();
     ok(fs.readFileSync(path.join(DASH, 'vendor/zyb-nav.js'), 'utf8').includes('"h": "infra-command.html"') && / infra-command\.html( |$)/m.test(fs.readFileSync(path.join(DASH, 'install-dashboards.sh'), 'utf8')), 'menu entry and installer');
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));

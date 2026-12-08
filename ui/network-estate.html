@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Network Estate &amp; Licensing</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-pqc.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Network Estate &amp; Licensing</title><script src="vendor/zyb-org.js"></script><script>window.PGF=window.PGF||function(h){return typeof window.zybPageFor==='function'?window.zybPageFor(h):h;};</script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-sso-status.js"></script><script src="vendor/zyb-dyn-status.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-dlp.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-m365backup.js"></script><script src="vendor/zyb-emailsig.js"></script><script src="vendor/zyb-pqc.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Network Estate & Licensing over /api/soc/netops/estate (engine/netops/estate.js), read-only: FortiGates (FortiManager and
      standalone), switches, every FortiCare / FortiGuard licence with its end date, an explainable risk score per device, the
@@ -12,12 +12,15 @@
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}.chips button{border-radius:999px;padding:4px 11px;font-size:12px}.chips button[aria-pressed="true"]{background:var(--v-acc,#1f6feb);border-color:var(--v-acc,#1f6feb);color:#fff}
 .actf{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;align-items:end}.actf label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#8b93a4}.actf .wide{grid-column:1/-1}
 .sug{border:1px solid rgba(127,140,160,.25);border-radius:12px;padding:10px 12px;margin:0 0 8px}.sug b{display:block}
+/* the fleet trend card and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js) */
+#ne-ins{margin:0 0 12px}#ne-trc{margin:0 0 12px}.ntg{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px}@media(max-width:820px){.ntg{grid-template-columns:1fr}}.ntg h3{font-size:12px;margin:0 0 6px;color:#8b93a4;font-weight:600}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network · firewalls · switches · licensing</div><h1>Network Estate &amp; Licensing</h1><div class="mut sm">Every FortiGate and switch, every FortiCare / FortiGuard licence and when it ends, an explainable risk score per device, and what to do next - learned from the polls, read-only</div></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="rf">⟳ Refresh</button></div>
 <div id="err"></div>
 <div id="none" class="card" hidden></div>
 <div id="main" hidden>
  <div class="k" id="kp"></div>
+ <div id="ne-ins"></div>
  <div class="g3">
   <section class="card"><h2>Firewall health <span class="c">AI · ML · FortiGate fleet</span></h2><div class="cv"><canvas id="cv-fw"></canvas></div></section>
   <section class="card"><h2>Renewal calendar <span class="c">licences ending, next 12 months</span></h2><div class="cv"><canvas id="cv-cal"></canvas></div></section>
@@ -28,6 +31,8 @@
   <section class="card"><h2>Switches by site <span class="c">answering / not</span></h2><div class="cv"><canvas id="cv-sw"></canvas></div></section>
   <section class="card"><h2>Licence status <span class="c">FortiCare and FortiGuard</span></h2><div class="cv"><canvas id="cv-lic"></canvas></div></section>
  </div>
+ <section class="card" id="ne-trc"><h2>The fleet over the last 7 days <span class="c">hourly, from the Operations Wall · band = the usual range · red point = unusual · cone = forecast once 14 hours are kept</span></h2>
+  <div class="ntg"><div><h3>FortiGates needing attention</h3><div id="ne-ts"></div></div><div><h3>FortiGates down, WAN links down, NDR high detections, endpoints at risk</h3><div id="ne-sm"></div></div></div></section>
  <section class="card" id="fwst"><h2>Firmware status <span class="c">FortiGates and H3C switches against the target per model · upgrade plans (four-eyes, a window, verified after the upgrade)</span></h2><div id="fwsum"></div><div class="tw" id="fwm"></div><div id="fwp"></div></section>
  <section class="card" id="webc" hidden><h2>Web filtering per FortiGate <span class="c">browsing in the last 24 hours from the web-filter logs - requests, blocked, risky categories let through (a policy gap); counts only</span></h2><div id="web"></div></section>
  <section class="card" id="ucc" hidden><h2>Network detection coverage <span class="c">the Use Case Library's detections that read firewall, VPN, DNS, web and WAN logs - whether each has its data</span></h2><div id="uc"></div></section>
@@ -87,7 +92,7 @@
       var ok = L.items.filter(function (l) { return l.days != null && l.days > 90; }).length;
       if (L.items.length) C.ring($('cv-lic'), ['Expired', '≤ 30 days', '31-90 days', 'Over 90 days', 'No date'], [L.expired, L.due30, L.due90, ok, L.items.filter(function (l) { return l.days == null; }).length], ['crit', 'warn', 'pink', 'ok', 'mute'], { v: L.items.length, l: 'licences' }, { title: 'Licence status' }); else C.empty($('cv-lic'), 'No licence read yet.');
     }
-    drawFw(v.firmware); loadSso(); loadDyn(); loadDp(); loadUc(); loadWeb(); loadWl(); loadDl(); loadAz(); loadMb(); loadSg(); loadPq();
+    drawFw(v.firmware); neKit(); loadSso(); loadDyn(); loadDp(); loadUc(); loadWeb(); loadWl(); loadDl(); loadAz(); loadMb(); loadSg(); loadPq();
     $('ins').innerHTML = v.noticed.length ? v.noticed.map(function (n) { return '<li><span class="dot ' + esc(n.tone) + '"></span><span>' + esc(n.text) + '</span></li>'; }).join('') : '<li class="mut">Nothing stands out: every device answers and every licence is current.</li>';
     $('sug').innerHTML = v.suggestions.length ? v.suggestions.map(function (s, i) { return '<div class="sug"><b>' + esc(s.title) + '</b><span class="mut sm">' + esc(s.note) + '</span> <a class="sm" href="' + esc(s.where) + '">Open →</a>' + (s.action && s.action.devices && s.action.devices.length && can('operator') ? ' <button type="button" class="sm" data-sugp="' + i + '">Propose this</button>' : '') + '</div>'; }).join('') : '<div class="empty">Nothing to plan now.</div>';
     $('risk').innerHTML = v.risk.length ? '<table><thead><tr><th>Device</th><th>Kind</th><th>Site</th><th>Risk</th><th>Why</th></tr></thead><tbody>' + v.risk.map(function (r) { return '<tr><td><b>' + esc(r.name) + '</b><div class="mut sm">' + esc(r.model) + '</div></td><td>' + esc(r.kind) + '</td><td>' + esc(r.site) + '</td><td>' + rk(r.risk) + '</td><td class="sm">' + r.why.map(function (w) { return esc('+' + w.points + ' ' + w.reason); }).join('<br>') + '</td></tr>'; }).join('') + '</tbody></table>' : '<div class="empty">No device carries risk now.</div>';
@@ -360,7 +365,47 @@
       + '<p class="sm mut">' + (none ? esc(none + ' FortiGate(s) send no web-filter log. ') : '') + 'Top applications: ' + esc((WEB.apps || []).slice(0, 5).map(function (a) { return a.app; }).join(', ') || 'none seen') + ' · <a href="browsing-monitor.html">Browsing Traffic →</a></p>';
   }
   function v_models() { return (V && V.models) || []; }
-  function load() { return new Promise(function (done) { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/estate'); x.withCredentials = true; x.timeout = 45000; x.zybQuiet = true;
+  // ---- history for the trends and the AI insights (vendor/zyb-viz.js, vendor/zyb-insights.js): a history endpoint's counts per
+  // hour / day ({buckets, series, labels, bad_when, total_samples}; null = not sampled). Deterministic and explainable, computed in
+  // the browser from this page's own data - no AI model, nothing invented; what is missing is said, never drawn as 0.
+  function hget(u){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',u);x.withCredentials=true;x.timeout=45000;x.zybQuiet=true;/* the page says what is missing */
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: no history */}ok({status:x.status,j:x.status>=200&&x.status<300&&j&&Array.isArray(j.buckets)?j:null});};
+    x.onerror=x.ontimeout=function(){ok({status:0,j:null});/* not reachable: said in the strip */};x.send();});}
+  function hpts(W,id){return W.buckets.map(function(b,i){return {t:Date.parse(b),v:W.series[id]?W.series[id][i]:null};});}
+  function hwhy(r,what){return !r?'not read yet':r.status===404?what+' is not on the server yet - run the update':r.status===403?'not part of your role':r.status?what+' answered HTTP '+r.status:what+' is not reachable';}
+  // insights per series (unusual, spikes, trend, shift); one "needs more data" item at most - the first series that is short
+  function hins(r,ids,o){var I=window.zybInsights,W=r&&r.j,L=[],nd=null;if(!I)return L;
+    if(!W||!W.total_samples){L.push({id:o.pre+'need',kind:'need',sev:'info',needMore:true,statement:o.what+': '+(W?'no sample in the last '+W.days+' days yet - '+o.fill:'the history is not available ('+hwhy(r,'the history')+').'),evidence:[['samples',String(W?W.total_samples:0)]],method:'no method run - no history',window:(W?W.days:7)+' days',page:o.page,computed:true});return L;}
+    var win=W.days+' days, '+(W.step==='hour'?'hourly':'daily');
+    ids.forEach(function(id){var p=hpts(W,id);if(!p.some(function(x){return x.v!=null;}))return;var bw=W.bad_when[id];
+      I.insightsFor({id:o.pre+id,name:W.labels[id]||id,points:p,goodWhen:bw==='down'?'up':bw==='up'?'down':'none',step:W.step,window:win,page:o.page}).forEach(function(x){
+        if(x.kind==='need'){if(!nd)nd=x;}else if(x.kind==='anomaly'||x.kind==='spikes'||x.kind==='trend'||x.kind==='change')L.push(x);});});
+    if(nd)L.push(nd);return L;}
+  function htrend(r,ts,sm,o){var Z=window.zybViz,W=r&&r.j;if(!Z)return;
+    if(!W||!W.total_samples){var t=W?'No sample in the last '+W.days+' days yet - '+o.fill:'No history to chart: '+hwhy(r,o.what)+'.';Z.empty($(ts),t,{notRead:true});Z.empty($(sm),t,{notRead:true});return;}
+    Z.timeseries($(ts),{title:W.labels[o.main]||o.main,series:[{name:W.labels[o.main]||o.main,points:hpts(W,o.main)}],anomaly:{k:3.5},forecast:{h:W.step==='hour'?24:7},step:W.step,empty:'Not sampled in this window.'});
+    Z.multiples($(sm),{items:o.more.filter(function(id){return W.series[id];}).map(function(id){return {name:W.labels[id]||id,points:hpts(W,id),href:o.page};}),shared:false});}
+  // the estate's own insights: the Operations Wall history (GET /api/itam/ops-wall/history, hourly, 7 days - FortiGates down / needing
+  // attention, WAN links down, NDR high detections, endpoints at risk) and rule-based items from the estate read; counts only
+  var HR = null, NEIDS = ['fw_attention', 'fw_down', 'links_down', 'ndr_high', 'nac_risky'];
+  function neKit() {
+    try { htrend(HR, 'ne-ts', 'ne-sm', { what: 'The Operations Wall history', fill: 'the Operations Wall samples every few minutes once it runs.', main: 'fw_attention', more: ['fw_down', 'links_down', 'ndr_high', 'nac_risky'], page: 'ops-command.html' }); } catch (e) { console.warn('trends', e); }
+    try { var I = window.zybInsights; if (!I || !V) return;
+      var L = hins(HR, NEIDS, { pre: 'ne-', what: 'Fleet trends', fill: 'the Operations Wall samples every few minutes once it runs.', page: 'ops-command.html' });
+      var K = V.kpis || {}, LI = V.licences || {}, it = function (id, sev, score, st, ev, m, pg) { L.push({ id: id, kind: 'state', sev: sev, score: score, statement: st, evidence: ev, method: m, window: 'latest read', page: pg, computed: true }); };
+      if (K.fw_down) it('ne-fwd', 'high', 8, K.fw_down + ' of ' + K.firewalls + ' FortiGate(s) not connected - their health and licences are not current.', [['not connected', String(K.fw_down)], ['FortiGates', String(K.firewalls)]], 'rule: FortiManager reports the device down, or a standalone read failed', 'network-estate.html');
+      if (K.expired) it('ne-exp', 'high', 7, K.expired + ' licence(s) expired - FortiGuard protection or FortiCare support has lapsed on them.', [['expired', String(K.expired)], ['licences', String(K.licences)]], 'rule: the licence end date is in the past', 'network-estate.html');
+      if ((LI.devices_without_support || []).length) it('ne-nosup', 'medium', 5, LI.devices_without_support.length + ' FortiGate(s) with no active FortiCare support.', [['without support', String(LI.devices_without_support.length)]], 'rule: no FortiCare contract current on the device', 'network-estate.html');
+      if (K.due30) it('ne-due', 'medium', 5, K.due30 + ' licence(s) end within 30 days' + (LI.due90 ? ', ' + LI.due90 + ' more within 90' : '') + ' - plan the renewal.', [['≤ 30 days', String(K.due30)], ['31-90 days', String(LI.due90 || 0)]], 'rule: days to the licence end date', 'network-estate.html');
+      if (K.sw_down) it('ne-swd', 'medium', 4, K.sw_down + ' of ' + K.switches + ' switch(es) not answering.', [['not answering', String(K.sw_down)], ['switches', String(K.switches)]], 'rule: the switch did not answer the last poll', 'network-estate.html');
+      if (K.fw_behind) it('ne-fwv', 'low', 3, K.fw_behind + ' device(s) behind the firmware target for their model' + (K.fw_plans_open ? ' - ' + K.fw_plans_open + ' upgrade plan(s) open' : '') + '.', [['behind', String(K.fw_behind)], ['known', String(K.fw_known || 0)]], 'rule: firmware older than the target set per model', 'network-estate.html');
+      if (K.out_of_sync) it('ne-sync', 'low', 2, K.out_of_sync + ' FortiGate(s) out of sync with FortiManager.', [['out of sync', String(K.out_of_sync)]], 'rule: FortiManager reports the device configuration differs from its database', 'network-estate.html');
+      // local workaround (kit: rank() puts "needs more data" last, so five findings would hide it): keep one place for the first need item
+      var nd = L.filter(function (x) { return x.needMore; }), fd = L.filter(function (x) { return !x.needMore; });
+      I.strip($('ne-ins'), I.rank(fd, nd.length ? 4 : 5).concat(nd.slice(0, 1)), { max: 5, empty: 'Nothing unusual in the fleet history or the estate read.' });
+    } catch (e) { console.warn('insights', e); } }
+  function load() { hget('/api/itam/ops-wall/history?days=7&step=hour').then(function (r) { HR = r; if (V) neKit(); });
+    return new Promise(function (done) { var x = new XMLHttpRequest(); x.open('GET', '/api/soc/netops/estate'); x.withCredentials = true; x.timeout = 45000; x.zybQuiet = true;
     x.onloadend = function () { done(); };
     x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* the status says it */ } if (x.status === 200 && j) { V = j; $('err').innerHTML = ''; draw(); } else $('err').innerHTML = '<div class="card"><div class="err">' + esc(x.status === 404 ? 'Network Estate is not installed in the SIEM yet - run the update.' : (j && j.error) || ('HTTP ' + x.status)) + '</div></div>'; };
     x.onerror = x.ontimeout = function () { $('err').innerHTML = '<div class="card"><div class="err">The SIEM is not reachable.</div></div>'; }; x.send(); }); }

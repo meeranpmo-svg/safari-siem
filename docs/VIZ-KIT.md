@@ -118,6 +118,8 @@ hostile labels) is `tests/ui/zyb-viz.test.js`.
 | Endpoint | Role | What it gives |
 |---|---|---|
 | `GET /api/itam/ops-wall/history?days=1..8&step=day\|hour&metric=<id>` | viewer | The Operations Wall's 10-minute samples as means per Riyadh day or hour, for 26 measures. Counts only, `null` when there is no sample. |
+| `GET /api/soc/netops/npm/history?days=1..8&step=day\|hour&metric=<id>` | viewer | The network node counts (up, warning, down or critical, not polled, interfaces at 70 % or more, managed) sampled every 10 minutes and kept 8 days, as means per Riyadh day or hour. Counts only, no node name, `null` when not sampled. |
+| `GET /api/itam/servers-dashboard` → `.tiers[].trend` | viewer | Each platform tier's daily health for 30 days |
 | `GET /api/itam/ciso/overview` → `.trend` | viewer | The AI CISO's daily snapshot for up to 90 days: overall posture, domains, risks, critical risks, decisions |
 | `GET /api/itam/ciso/insights` → `.alerts.series` | viewer | Alerts per day for 30 days |
 | `GET /api/soc/soc/overview` → `.series` | analyst | Raised and closed alerts (TP / FP / benign) for 14 days |

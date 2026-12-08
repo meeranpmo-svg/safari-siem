@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Network Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Network Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><link rel="stylesheet" href="vendor/zyb-soc.css"><script src="vendor/zyb-soc.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <!-- Network Dashboard: one read-only landing page over the network data the AI Network Engineer already holds (devices, route
      map, branch connectivity, SD-WAN, NAC). Each card loads its own endpoint and degrades on its own - a dead feed says
@@ -15,10 +15,15 @@
 .big{font-size:30px;font-weight:800;line-height:1}
 .mut{color:#8b93a4}.sm{font-size:12px}
 a.card{display:block;color:inherit;text-decoration:none}a.card:hover{border-color:#3a4258}
+/* the trend card and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js) */
+#nd-ins{margin:12px 0}#nd-trc{margin-top:12px}.ntg{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px}@media(max-width:820px){.ntg{grid-template-columns:1fr}}.ntg h3{font-size:12px;margin:0 0 6px;color:#8b93a4;font-weight:600}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network · live from the AI Network Engineer</div><h1>Network Dashboard</h1></div><span class="sp"></span><span class="mut sm" id="up"></span><button type="button" id="rf">⟳ Refresh</button></div>
 <div class="k" id="kp"><div class="empty">Loading…</div></div>
+<div id="nd-ins"></div>
 <div class="grid" id="cards"></div>
+<div class="card" id="nd-trc"><h2>Network nodes over the last 7 days <span class="mut sm">hourly means of the poller's counts · band = the usual range · red point = unusual · cone = forecast once 14 hours are kept</span> <a class="lk sm" href="npm-summary.html" style="margin-left:auto">NPM summary →</a></h2>
+  <div class="ntg"><div><h3>Nodes down or critical</h3><div id="nd-ts"></div></div><div><h3>Warning, not polled, hot interfaces, up</h3><div id="nd-sm"></div></div></div></div>
 <div class="card" id="wfcard" hidden style="margin-top:12px"><h2>Business requests to the network team <span class="mut sm">Workflow Automation - firewall rule reviews, configuration backups and changes the CISO office, audit, GRC and administration asked for</span> <a class="lk sm" href="workflow-automation.html#tab=queue" style="margin-left:auto">team queue →</a></h2><div class="k" id="wfk"></div><div id="wfl"></div></div>
 </main>
 <script>
@@ -45,10 +50,52 @@ a.card{display:block;color:inherit;text-decoration:none}a.card:hover{border-colo
     w.onerror = w.ontimeout = function () { $('wfcard').hidden = false; $('wfk').innerHTML = ''; $('wfl').innerHTML = '<div class="empty">Workflow Automation did not answer.</div>'; }; w.send();
   }
   function load() {
-    loadWf();
+    loadWf(); hget('/api/soc/netops/npm/history?days=7&step=hour').then(function (r) { HR = r; ndKit(); });
     ERR = {};
     return Promise.all([get('ov', '/netops/overview'), get('npm', '/netops/npm'), get('rm', '/netops/routemap'),
-      get('br', '/netops/branches'), get('sd', '/netops/sdwan'), get('nac', '/netops/nac')]).then(draw);
+      get('br', '/netops/branches'), get('sd', '/netops/sdwan'), get('nac', '/netops/nac')]).then(function () { draw(); ndKit(); });
+  }
+  // ---- history for the trends and the AI insights (vendor/zyb-viz.js, vendor/zyb-insights.js): a history endpoint's counts per
+  // hour / day ({buckets, series, labels, bad_when, total_samples}; null = not sampled). Deterministic and explainable, computed in
+  // the browser from this page's own data - no AI model, nothing invented; what is missing is said, never drawn as 0.
+  function hget(u){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',u);x.withCredentials=true;x.timeout=45000;x.zybQuiet=true;/* the page says what is missing */
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: no history */}ok({status:x.status,j:x.status>=200&&x.status<300&&j&&Array.isArray(j.buckets)?j:null});};
+    x.onerror=x.ontimeout=function(){ok({status:0,j:null});/* not reachable: said in the strip */};x.send();});}
+  function hpts(W,id){return W.buckets.map(function(b,i){return {t:Date.parse(b),v:W.series[id]?W.series[id][i]:null};});}
+  function hwhy(r,what){return !r?'not read yet':r.status===404?what+' is not on the server yet - run the update':r.status===403?'not part of your role':r.status?what+' answered HTTP '+r.status:what+' is not reachable';}
+  // insights per series (unusual, spikes, trend, shift); one "needs more data" item at most - the first series that is short
+  function hins(r,ids,o){var I=window.zybInsights,W=r&&r.j,L=[],nd=null;if(!I)return L;
+    if(!W||!W.total_samples){L.push({id:o.pre+'need',kind:'need',sev:'info',needMore:true,statement:o.what+': '+(W?'no sample in the last '+W.days+' days yet - '+o.fill:'the history is not available ('+hwhy(r,'the history')+').'),evidence:[['samples',String(W?W.total_samples:0)]],method:'no method run - no history',window:(W?W.days:7)+' days',page:o.page,computed:true});return L;}
+    var win=W.days+' days, '+(W.step==='hour'?'hourly':'daily');
+    ids.forEach(function(id){var p=hpts(W,id);if(!p.some(function(x){return x.v!=null;}))return;var bw=W.bad_when[id];
+      I.insightsFor({id:o.pre+id,name:W.labels[id]||id,points:p,goodWhen:bw==='down'?'up':bw==='up'?'down':'none',step:W.step,window:win,page:o.page}).forEach(function(x){
+        if(x.kind==='need'){if(!nd)nd=x;}else if(x.kind==='anomaly'||x.kind==='spikes'||x.kind==='trend'||x.kind==='change')L.push(x);});});
+    if(nd)L.push(nd);return L;}
+  function htrend(r,ts,sm,o){var Z=window.zybViz,W=r&&r.j;if(!Z)return;
+    if(!W||!W.total_samples){var t=W?'No sample in the last '+W.days+' days yet - '+o.fill:'No history to chart: '+hwhy(r,o.what)+'.';Z.empty($(ts),t,{notRead:true});Z.empty($(sm),t,{notRead:true});return;}
+    Z.timeseries($(ts),{title:W.labels[o.main]||o.main,series:[{name:W.labels[o.main]||o.main,points:hpts(W,o.main)}],anomaly:{k:3.5},forecast:{h:W.step==='hour'?24:7},step:W.step,empty:'Not sampled in this window.'});
+    Z.multiples($(sm),{items:o.more.filter(function(id){return W.series[id];}).map(function(id){return {name:W.labels[id]||id,points:hpts(W,id),href:o.page};}),shared:false});}
+  // the dashboard's own insights: the node history (GET /api/soc/netops/npm/history, hourly, 7 days) and rule-based items from
+  // the feeds this page already reads (route map, branches, sites, NAC) - counts only, every item links to the page that owns it
+  var HR = null;
+  function ndKit() {
+    try { htrend(HR, 'nd-ts', 'nd-sm', { what: 'The node history', fill: 'the SIEM samples the node counts every 10 minutes.', main: 'critical', more: ['warning', 'unknown', 'hot_interfaces', 'up'], page: 'npm-summary.html' }); } catch (e) { console.warn('trends', e); }
+    try {
+      var I = window.zybInsights; if (!I) return;
+      var L = hins(HR, ['critical', 'warning', 'hot_interfaces', 'up'], { pre: 'nd-', what: 'Node trends', fill: 'the SIEM samples the node counts every 10 minutes.', page: 'npm-summary.html' });
+      var it = function (id, sev, score, st, ev, m, pg) { L.push({ id: id, kind: 'state', sev: sev, score: score, statement: st, evidence: ev, method: m, window: 'latest poll', page: pg, computed: true }); };
+      var rm = D.rm && D.rm.summary, br = D.br && D.br.configured ? D.br.kpis : null, sites = D.ov && D.ov.sites || [], nac = D.nac && D.nac.connected ? D.nac : null, c = D.npm && D.npm.counts || {};
+      if (rm && rm.critical) it('nd-inc', 'high', 8, rm.critical + ' critical network incident(s) open - ' + rm.nodes_down + ' node(s) and ' + rm.links_down + ' link(s) down at the root cause.', [['incidents', String(rm.incidents)], ['critical', String(rm.critical)]], 'rule: root cause only - what is cut off behind a failure is folded into its incident', 'network-route-map.html');
+      if (br && br.down) it('nd-br', 'high', 7, br.down + ' of ' + br.sites + ' branch site(s) cannot reach the data centre.', [['cannot reach DC', String(br.down)], ['sites', String(br.sites)]], 'rule: no working path from the branch to the data centre', 'branch-connectivity.html');
+      var sd = sites.filter(function (x) { return x.status === 'down'; }).length;
+      if (sd) it('nd-site', 'high', 6, sd + ' site(s) with every polled device down.', [['sites down', String(sd)], ['sites', String(sites.length)]], 'rule: no polled device at the site answers', 'network-route-map.html');
+      if (br && br.isp_below_sla) it('nd-isp', 'medium', 4, br.isp_below_sla + ' ISP link(s) below their availability target.', [['below target', String(br.isp_below_sla)]], 'rule: measured availability under the ISP\'s agreed target', 'branch-connectivity.html');
+      if (nac && nac.counts && nac.counts.unauthorized) it('nd-nac', 'medium', 4, nac.counts.unauthorized + ' unauthorised endpoint(s) on the network' + (nac.counts.quarantined ? ', ' + nac.counts.quarantined + ' quarantined' : '') + '.', [['unauthorised', String(nac.counts.unauthorized)], ['endpoints', String(nac.counts.total != null ? nac.counts.total : nac.endpoints || 0)]], 'rule: the NAC reports the endpoint as not authorised', 'network-access.html');
+      if (D.npm && D.npm.polled === false) L.push({ id: 'nd-unpolled', kind: 'need', sev: 'info', needMore: true, statement: 'Nothing is polled yet - add SNMP / API credentials to the network devices in the AI Network Engineer; until then no node is judged.', evidence: [['unknown', String((c.unknown || 0) + (c.unpolled || 0))]], method: 'rule: a node never polled is unknown, never up', window: 'latest poll', page: 'network-engineer.html', computed: true });
+      // local workaround (kit: rank() puts "needs more data" last, so five findings would hide it): keep one place for the first need item
+      var nd = L.filter(function (x) { return x.needMore; }), fd = L.filter(function (x) { return !x.needMore; });
+      I.strip($('nd-ins'), I.rank(fd, nd.length ? 4 : 5).concat(nd.slice(0, 1)), { max: 5, empty: 'Nothing unusual in the node counts or the network feeds.' });
+    } catch (e) { console.warn('insights', e); }
   }
   function card(id, title, href, body, foot) {
     var h = href ? '<a class="card" href="' + esc(href) + '">' : '<div class="card">';

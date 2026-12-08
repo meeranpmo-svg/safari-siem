@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NOC Summary</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NOC Summary</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/chart.umd.js"></script><script src="vendor/zyb-charts.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#0B0C10;--panel:#13151B;--raise:#1A1D25;--border:#2E3440;--edge:#252933;--text:#ECEEF2;--title:#fff;--mute:#8C93A1;--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--info:#79b8ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -34,9 +34,12 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
 @media print{.top button{display:none}body{background:#fff;color:#000}.card,.t{border-color:#ccc;background:#fff}}
 .ng{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px;margin:0 0 12px}.ng .card{margin:0}.ncv{position:relative;height:250px}#ifs{max-height:520px;overflow:auto}
 .nins{list-style:none;margin:0;padding:0}.nins li{display:flex;gap:10px;padding:7px 2px;border-bottom:1px solid rgba(127,140,160,.18);font-size:13px}.nins li:last-child{border-bottom:0}.nins i{width:9px;height:9px;border-radius:50%;margin-top:5px;flex:none;background:#58a6ff}
+/* the trend card and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js) */
+.ntg{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px}@media(max-width:900px){.ntg{grid-template-columns:1fr}}.ntg h3{font-size:12px;margin:0 0 6px;color:var(--mute);font-weight:600}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Network · NOC summary · performance (NPM)</div><h1>NOC Summary</h1></div><span class="sp"></span><span class="muted" id="up"></span><button type="button" id="print">🖨 Report</button><button type="button" id="refresh" title="Re-read the latest poll results">⟳ Refresh</button><button type="button" id="pollnow" title="Ping / poll every device now from the engine server (operator)">📡 Poll all now</button></div>
 <div id="why"></div>
+<div id="npm-ins"></div>
 <!-- NOC intelligence (SIEM /api/soc/netops/noc): health score, probable causes, anomalies, flapping, capacity forecast, AI shift brief -->
 <section id="nocsec">
   <div class="noc">
@@ -51,6 +54,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
     <p class="note" id="nmodel"></p></div>
 </section>
 <div class="k" id="kk"></div>
+<div class="card" id="npm-trc"><h2>Nodes over the last 7 days <span class="c">hourly means of the poller's counts · band = the usual range · red point = unusual · cone = forecast once 14 hours are kept</span></h2>
+  <div class="ntg"><div><h3>Nodes down or critical</h3><div id="npm-ts"></div></div><div><h3>Warning, not polled, hot interfaces, up</h3><div id="npm-sm"></div></div></div></div>
 <div class="ng">
   <div class="card"><h2>Site health <span class="c">score per site · a site with a node down drops first</span></h2><div class="ncv"><canvas id="cv-site"></canvas></div></div>
   <div class="card"><h2>Nodes by site and state</h2><div class="ncv"><canvas id="cv-state"></canvas></div></div>
@@ -151,7 +156,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
   // ---- NOC intelligence: read from the SIEM, drawn here; nothing is computed on the page but colours and words
   var NOC=null,NT='attn',BRIEF=null;
   function scls(v){return v==null?'':v<50?'bad':v<80?'warn':'ok';}
-  function loadNoc(){return req('GET','/noc').then(function(r){NOC=r;drawNoc();drawGraphs();}).catch(function(e){NOC=null;
+  function loadNoc(){return req('GET','/noc').then(function(r){NOC=r;drawNoc();drawGraphs();npmKit();}).catch(function(e){NOC=null;npmKit();
     $('gauge').innerHTML='<div class="empty">'+esc(e.status===404?'The engine on the server does not have the NOC intelligence yet - run the update.':e.status===403?'Not part of your job role.':e.message)+'</div>';
     $('causes').innerHTML='<div class="empty">Nothing to show until the SIEM answers.</div>';$('npanel').innerHTML='';$('nmodel').textContent='';});}
   // the graphics, from both answers (NPM: interfaces, vendors; NOC: sites, nodes with their readings, anomalies, flapping)
@@ -226,7 +231,40 @@ table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font
       $('wfl').innerHTML=P.length?'<div class="tw"><table><thead><tr><th>Points</th><th>Request</th><th>Why</th></tr></thead><tbody>'+P.slice(0,8).map(function(x){return '<tr><td><span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;background:'+(x.pts>=45?'rgba(255,123,114,.15);color:var(--bad)':'rgba(227,179,65,.15);color:var(--warn)')+'">'+esc(x.pts)+'</span></td><td><a href="'+esc(x.p.page)+'" style="color:var(--info)">'+esc(x.p.ref)+'</a> '+esc(x.p.text)+'</td><td class="muted">'+esc(x.p.kind)+' · '+esc(x.p.why.map(function(q){return q[0]+' +'+q[1];}).join(', '))+'</td></tr>';}).join('')+'</tbody></table></div>'
         :'<div class="empty">Nothing waiting for you in Workflow Automation'+(s.queue_open||s.approvals?'':' - list the network engineers under the Network team in its Settings to see the team queue')+'.</div>';};
     w.onerror=w.ontimeout=function(){$('wfcard').hidden=false;$('wfk').innerHTML='';$('wfl').innerHTML='<div class="empty">Workflow Automation did not answer.</div>';};w.send();}
-  function load(){loadWf();return req('GET','/npm').then(function(r){V=r;draw();}).catch(function(e){$('tree').innerHTML='<p class="err">'+esc(e.status===404?'The AI Network Engineer on the server does not have the NPM summary yet — run the update (update-all.ps1).':e.message)+'</p>';$('ifs').innerHTML='';});}
+  // ---- history for the trends and the AI insights (vendor/zyb-viz.js, vendor/zyb-insights.js): a history endpoint's counts per
+  // hour / day ({buckets, series, labels, bad_when, total_samples}; null = not sampled). Deterministic and explainable, computed in
+  // the browser from this page's own data - no AI model, nothing invented; what is missing is said, never drawn as 0.
+  function hget(u){return new Promise(function(ok){var x=new XMLHttpRequest();x.open('GET',u);x.withCredentials=true;x.timeout=45000;x.zybQuiet=true;/* the page says what is missing */
+    x.onload=function(){var j=null;try{j=JSON.parse(x.responseText);}catch(e){j=null;/* not JSON: no history */}ok({status:x.status,j:x.status>=200&&x.status<300&&j&&Array.isArray(j.buckets)?j:null});};
+    x.onerror=x.ontimeout=function(){ok({status:0,j:null});/* not reachable: said in the strip */};x.send();});}
+  function hpts(W,id){return W.buckets.map(function(b,i){return {t:Date.parse(b),v:W.series[id]?W.series[id][i]:null};});}
+  function hwhy(r,what){return !r?'not read yet':r.status===404?what+' is not on the server yet - run the update':r.status===403?'not part of your role':r.status?what+' answered HTTP '+r.status:what+' is not reachable';}
+  // insights per series (unusual, spikes, trend, shift); one "needs more data" item at most - the first series that is short
+  function hins(r,ids,o){var I=window.zybInsights,W=r&&r.j,L=[],nd=null;if(!I)return L;
+    if(!W||!W.total_samples){L.push({id:o.pre+'need',kind:'need',sev:'info',needMore:true,statement:o.what+': '+(W?'no sample in the last '+W.days+' days yet - '+o.fill:'the history is not available ('+hwhy(r,'the history')+').'),evidence:[['samples',String(W?W.total_samples:0)]],method:'no method run - no history',window:(W?W.days:7)+' days',page:o.page,computed:true});return L;}
+    var win=W.days+' days, '+(W.step==='hour'?'hourly':'daily');
+    ids.forEach(function(id){var p=hpts(W,id);if(!p.some(function(x){return x.v!=null;}))return;var bw=W.bad_when[id];
+      I.insightsFor({id:o.pre+id,name:W.labels[id]||id,points:p,goodWhen:bw==='down'?'up':bw==='up'?'down':'none',step:W.step,window:win,page:o.page}).forEach(function(x){
+        if(x.kind==='need'){if(!nd)nd=x;}else if(x.kind==='anomaly'||x.kind==='spikes'||x.kind==='trend'||x.kind==='change')L.push(x);});});
+    if(nd)L.push(nd);return L;}
+  function htrend(r,ts,sm,o){var Z=window.zybViz,W=r&&r.j;if(!Z)return;
+    if(!W||!W.total_samples){var t=W?'No sample in the last '+W.days+' days yet - '+o.fill:'No history to chart: '+hwhy(r,o.what)+'.';Z.empty($(ts),t,{notRead:true});Z.empty($(sm),t,{notRead:true});return;}
+    Z.timeseries($(ts),{title:W.labels[o.main]||o.main,series:[{name:W.labels[o.main]||o.main,points:hpts(W,o.main)}],anomaly:{k:3.5},forecast:{h:W.step==='hour'?24:7},step:W.step,empty:'Not sampled in this window.'});
+    Z.multiples($(sm),{items:o.more.filter(function(id){return W.series[id];}).map(function(id){return {name:W.labels[id]||id,points:hpts(W,id),href:o.page};}),shared:false});}
+  // the NOC Summary's insights: the node history (GET /api/soc/netops/npm/history, hourly, 7 days) and rule-based items from the latest
+  // poll and the NOC intelligence (probable causes, anomalies against each node's own baseline, flapping, nodes still learning)
+  var HR=null;
+  function npmKit(){
+    try{htrend(HR,'npm-ts','npm-sm',{what:'The node history',fill:'the SIEM samples the node counts every 10 minutes.',main:'critical',more:['warning','unknown','hot_interfaces','up'],page:'npm-summary.html'});}catch(e){console.warn('trends',e);}
+    try{var I=window.zybInsights;if(!I)return;var L=hins(HR,['critical','warning','hot_interfaces','up'],{pre:'npm-',what:'Node trends',fill:'the SIEM samples the node counts every 10 minutes.',page:'npm-summary.html'}),c=(V&&V.counts)||{},o=NOC;
+      if(V&&!V.polled)L.push({id:'npm-unpolled',kind:'need',sev:'info',needMore:true,statement:'Nothing is polled yet - add SNMP / API credentials to the network devices in the AI Network Engineer; until then no node is judged.',evidence:[['nodes',String(V.total||0)]],method:'rule: a node never polled is unknown, never up',window:'latest poll',page:'network-engineer.html',computed:true});
+      if(o&&(o.causes||[]).length)L.push({id:'npm-causes',kind:'state',sev:'high',score:8,statement:o.causes.length+' probable cause(s) behind the nodes down - '+o.causes[0].title+'. A lead to check, not a verdict.',evidence:[['causes',String(o.causes.length)],['nodes covered',String(o.causes.reduce(function(a,k){return a+(k.nodes||[]).length;},0))]],method:'rule: one cause, one incident (a down gateway / firewall / router covers the nodes behind it)',window:'latest poll',page:'npm-summary.html',computed:true});
+      else if(c.critical)L.push({id:'npm-crit',kind:'state',sev:'high',score:7,statement:c.critical+' node(s) not answering in the latest poll - the reason is under each red node.',evidence:[['critical',String(c.critical)],['of',String(V.total||0)]],method:'rule: a node that does not answer, or has a critical finding, is critical',window:'latest poll',page:'npm-summary.html',computed:true});
+      if(o&&(o.anomalies||[]).length)L.push({id:'npm-anom',kind:'state',sev:'medium',score:4,statement:o.anomalies.length+' node reading(s) far from their own baseline - see Anomalies (ML).',evidence:[['readings',String(o.anomalies.length)],['z at least',String((o.model||{}).z_alert||4)]],method:'robust z-score against each node\'s own last 24 h (median / MAD), 30 samples first',window:'24 hours',page:'npm-summary.html',computed:true});
+      if(o&&(o.flapping||[]).length)L.push({id:'npm-flap',kind:'state',sev:'medium',score:3,statement:o.flapping.length+' node(s) flapping in the last hour - usually a cable, an optic or a duplex mismatch.',evidence:[['nodes',String(o.flapping.length)]],method:'rule: 3 or more state changes in an hour',window:'1 hour',page:'npm-summary.html',computed:true});
+      if(o&&o.model&&o.model.learning_nodes)L.push({id:'npm-learn',kind:'need',sev:'info',needMore:true,statement:o.model.learning_nodes+' node(s) still learning their own normal - no anomaly is judged for them until '+(o.model.min_samples||30)+' samples are kept.',evidence:[['learning',String(o.model.learning_nodes)]],method:'no method run - too few samples',window:(o.model.window_h||24)+' hours',page:'npm-summary.html',computed:true});
+      I.strip($('npm-ins'),L,{max:5,empty:'Nothing unusual in the node counts, the probable causes or the baselines.'});}catch(e){console.warn('insights',e);}}
+  function load(){loadWf();hget('/api/soc/netops/npm/history?days=7&step=hour').then(function(r){HR=r;npmKit();});return req('GET','/npm').then(function(r){V=r;draw();npmKit();}).catch(function(e){$('tree').innerHTML='<p class="err">'+esc(e.status===404?'The AI Network Engineer on the server does not have the NPM summary yet — run the update (update-all.ps1).':e.message)+'</p>';$('ifs').innerHTML='';});}
   $('q').addEventListener('input',drawTree);
   document.addEventListener('click',function(e){var n=e.target.closest('.node');if(n){location.href='node-details.html?id='+encodeURIComponent(n.getAttribute('data-id'));return;}});
   document.addEventListener('toggle',function(e){var d=e.target.closest('.vgroup');if(d)OPEN[d.getAttribute('data-v')]=d.open;},true);

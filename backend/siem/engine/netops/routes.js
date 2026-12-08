@@ -7,6 +7,7 @@ const { body: check } = require('../util/check');
  * AI Network Engineer API (prefix {P} = /api/soc). Identity/role from the portal login (nginx auth_request).
  *   GET  {P}/netops/overview                 viewer   sites, findings, poller + AI status
  *   GET  {P}/netops/devices                  viewer   inventory + last poll summary + which credentials are set (never values)
+ *   GET  {P}/netops/npm/history?days&step&metric viewer the NPM counts as daily / hourly series, 8 days (npm-history.js; counts only)
  *   GET  {P}/netops/noc                      viewer   NOC Summary intelligence (noc-intel.js): health scores, probable causes, anomalies,
  *                                                     flapping, capacity forecast, AI status
  *   POST {P}/netops/noc/brief                operator a person: AI shift brief (read-only, budgeted)                          audited
@@ -77,6 +78,7 @@ const { createNetMap } = require('./netmap');
 const { createOnboarding } = require('./onboard');
 const { createNac } = require('./nac');
 const { createBranches } = require('./branchnet');
+const { createNpmHistory, IDS: NPM_HIST_IDS } = require('./npm-history');
 const { createWanopt } = require('./wanopt');
 const { createUps } = require('./ups');
 
@@ -170,7 +172,7 @@ function register(api, deps) {
 
   // NPM summary (SolarWinds-style): nodes grouped by vendor + status, node health counts, and the interfaces running hot.
   // Built from the device inventory and the poller snapshots already held — nothing new is polled here.
-  api.route('GET', `${P}/netops/npm`, wrap(deps, null, () => {
+  const npmView = () => {
     const VLAB = { 'cisco-ios': 'Cisco IOS', 'cisco-asa': 'Cisco ASA', fortigate: 'Fortinet', paloalto: 'Palo Alto', genian: 'Genian NAC', edgeconnect: 'Silver Peak', other: 'Other' };
     const devs = inventory.list();
     const nodeOf = (d) => { const s = poller.snapshot(d.id); const polled = d.poll && (d.poll.ping || d.poll.snmp || d.poll.api);
@@ -205,6 +207,15 @@ function register(api, deps) {
     ifaces.sort((a, b) => b.util - a.util);
     const polledAny = nodes.some((n) => n.state !== 'unpolled' && n.state !== 'unknown');
     return { counts, total: nodes.length, vendors, interfaces: ifaces.slice(0, 200), high_interfaces: ifaces.filter((i) => i.util >= 70).length, polled: polledAny, poller: poller.stats() };
+  };
+  api.route('GET', `${P}/netops/npm`, wrap(deps, null, () => npmView()));
+  // the NPM counts kept as 10-minute samples for 8 days (npm-history.js): COUNTS ONLY, null when not sampled - for the trend charts
+  // and the deterministic insights of the NOC Overview, NOC Summary and Network Dashboard. A read: nothing to audit.
+  const NH = N.npmHistory || (N.npmHistory = createNpmHistory({ state: deps.state, view: npmView, now: deps.now }));
+  if (deps.config.netops && deps.config.netops.enabled !== false && !deps.netops && !deps.noTimer && !deps.noTimers) NH.start();
+  api.route('GET', `${P}/netops/npm/history`, wrap(deps, 'viewer', (ctx) => {
+    const q = check(ctx.query || {}).int('days', { min: 1, max: 8, def: 7 }).oneOf('step', ['day', 'hour'], { def: 'day' }).oneOf('metric', NPM_HIST_IDS).done();
+    return NH.history(q);
   }));
   // ---------------- NOC Summary intelligence (noc-intel.js): health, probable causes, anomalies, flapping, forecast, AI brief
   const NOC = N.noc || (N.noc = createNocIntel({ inventory, poller, config: deps.config, log: deps.log, ch: deps.ch, now: deps.now, sdk: deps.sdk }));

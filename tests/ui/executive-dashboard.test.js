@@ -147,6 +147,37 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
     PQFAIL = true; { const g0 = await ctx.newPage(); g0.on('pageerror', (x) => errs.push(x.message)); await g0.goto(url); await wait(g0, () => document.querySelectorAll('.pl').length === 5); await g0.waitForTimeout(800);
       ok(!(await g0.isVisible('#pqcard')) && (await g0.$$('.pl')).length === 5, 'the summary failing: the card is hidden, the rest of the page renders'); await g0.close(); }
     PQFAIL = false; PQV = null;
+    // the one-glance verdict, the trend at a glance (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) from the
+    // dashboard's own SYNTHETIC daily history: the verdict in business words; the index with its usual range and the pillars as small
+    // multiples; a rising index found with its method and window; a pillar not measured said, never scored; cryptography's
+    // internet-facing count from the summary; an unusual day flagged and the forecast held; a short history says "needs more days"
+    const kit = async (g) => g.evaluate(() => ({ tone: document.getElementById('ex-verdict').getAttribute('data-tone'), v: document.getElementById('ex-verdict').textContent.replace(/\s+/g, ' '),
+      ts: !!document.querySelector('#ex-ts figure[data-zv="timeseries"]'), band: !!document.querySelector('#ex-ts [data-zv-band]'), anom: document.querySelectorAll('#ex-ts [data-zv-anomaly]').length, held: !!document.querySelector('#ex-ts [data-zv-held]'),
+      need: (document.querySelector('#ex-ts [data-zv-need]') || {}).textContent || '', sm: document.querySelectorAll('#ex-sm .zv-sm > [role=listitem]').length, nr: !!document.querySelector('#ex-ts figure[data-state="not-read"]'),
+      ins: (document.getElementById('ex-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#ex-ins li').length, pq: (document.getElementById('pq').innerText || '').replace(/\s+/g, ' ') }));
+    const exPage = async (re) => { const g = await ctx.newPage(); g.on('pageerror', (x) => errs.push(x.message)); await g.goto(url); await wait(g, (x) => new RegExp(x).test((document.getElementById('ex-ins') || {}).textContent || ''), re || 'computed from your data'); return g; };
+    { const g = await exPage('Executive health index'); const X = await kit(g);
+      ok(X.tone === 'ok' && /✓ On track/.test(X.v) && /Adequate - \d+(\.\d+)? of 100, improving/.test(X.v) && /1 decision\(s\) waiting for you/.test(X.v) && /1 area\(s\) not measured: Enterprise IT risk/.test(X.v), 'the one-glance verdict in business words: ' + X.v);
+      ok(X.ts && X.band && X.sm === 5 && !X.nr, 'the index with its usual range, the five pillars as small multiples');
+      ok(/Executive health index is rising/.test(X.ins) && /Method: Theil-Sen/.test(X.ins) && /Window: 11 day\(s\), daily/.test(X.ins) && /computed from your data/.test(X.ins) && X.n >= 1 && X.n <= 5, 'insights: the rising index with its method and window: ' + X.ins.slice(0, 300));
+      ok(/Enterprise IT risk is not measured/.test(X.ins) && /never scored as good or bad/.test(X.ins), 'insights: a pillar not measured is said, never scored');
+      ok(/needs 3 more days of history \(11 of 14\)/.test(X.need), 'the forecast says how many more days it needs: ' + X.need);
+      ok(!(await g.evaluate(() => window.__xss)) && !(await g.$('#ex-ins img')), 'the strip writes text only'); await g.close(); }
+    PQV = PQF.pqView(); { const g = await exPage('Cryptography'); await wait(g, () => /internet-facing/.test(document.getElementById('pq').textContent)); const X = await kit(g);
+      ok(/; 2 internet-facing system\(s\) quantum-vulnerable\./.test(X.pq) && /\b2\s*internet-facing systems quantum-vulnerable/.test(X.pq), 'cryptography: the internet-facing count from the summary, in the verdict and as a tile: ' + X.pq.slice(0, 260));
+      ok(/Cryptography: no history is kept yet/.test(X.ins), 'insights: cryptography has no history yet - needs more data: ' + X.ins); await g.close(); }
+    PQV = PQF.pqNone(); { const g = await exPage(); await wait(g, () => /Not measured yet/.test(document.getElementById('pq').textContent)); ok(!/internet-facing/.test(await g.textContent('#pq')), 'nothing read: no internet-facing figure invented'); await g.close(); }
+    PQV = null;
+    const HC = e.app.store.collection('exec_hist'), today = HC.get(day(0));
+    HC.put(Object.assign({}, today, { index: 40 }));
+    { const g = await exPage('unusually low'); const X = await kit(g);
+      ok(/Executive health index is 40 - unusually low against its own history/.test(X.ins) && /Method: robust z-score/.test(X.ins) && X.anom >= 1, 'a synthetic drop today: flagged with its usual range and method, the point marked: ' + X.ins.slice(0, 260));
+      ok(!X.held && /needs 3 more days of history \(11 of 14\)/.test(X.need), 'eleven days: no forecast drawn yet, the chart says how many more days it needs');
+      ok(X.tone === 'bad' || X.tone === 'warn', 'the verdict is no longer on track: ' + X.v); await g.close(); }
+    for (const h of HC.all(() => true)) HC.remove(h.id);
+    { const g = await exPage('needs'); const X = await kit(g);
+      ok(/Executive health index: needs 8 more days of history \(1 of 9\)/.test(X.ins) && /Needs more data/i.test(X.ins), 'a short history: needs N more days, nothing invented: ' + X.ins);
+      ok(/needs 13 more days of history \(1 of 14\)/.test(X.need) || X.ts, 'one day kept: drawn, the forecast waits'); await g.close(); }
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); await e.close(); Object.values(DPS).forEach((d) => d.cleanup()); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n);

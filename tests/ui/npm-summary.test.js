@@ -7,6 +7,8 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const DASH = path.resolve(__dirname, '../../ui');
 let n = 0, bad = 0; const ok = (c, m) => { n++; if (!c) { bad++; console.log('FAIL', m); } };
+// the node history (GET /netops/npm/history) - SYNTHETIC (fixtures/npm-history.js); NH null = not installed (404)
+const NF = require('./fixtures/npm-history'); let NH = null;
 let WHO = { user: 'omar.syn', role: 'operator' }, POLLS = 0, RUNNING = 0, ROUTE = true, UP = false, NOCR = true, BRIEFS = 0;
 // the SIEM's NOC intelligence (GET /netops/noc), SYNTHETIC: a gateway down covering two nodes, one anomaly, a forecast; a hostile device name
 const NOC = () => ({ at: Date.now(), total: 4, counts: { up: 1, warning: 0, critical: 3, unknown: 0, unpolled: 0 }, estate_score: 42,
@@ -27,6 +29,7 @@ const npm = () => { const ns = UP ? [node('sw-syn-1', 'up', ''), node('sw-syn-2'
     if (u === '/api/soc/netops/noc') return NOCR ? json(200, NOC()) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/noc/brief' && req.method === 'POST') { BRIEFS++; if (WHO.role === 'viewer') return json(403, { error: 'requires operator role' });
       return json(200, { ok: true, label: 'AI draft - verify', summary: 'Jeddah gateway down <b>bold</b>', priorities: [{ device: 'gw', why: 'gateway down', check: 'power and uplink', team: 'network', verified: true }, { device: 'ghost', why: 'x', check: 'y', verified: false }], watch: ['core-syn CPU'] }); }
+    if (u === '/api/soc/netops/npm/history') return NH ? json(200, NH) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/npm') { if (RUNNING > 0 && --RUNNING === 0) UP = true; return json(200, npm()); }   // the cycle ends after a few reads
     if (u === '/api/soc/netops/poll' && req.method === 'POST') { if (!ROUTE) return json(404, { error: 'not found' }); if (WHO.role === 'viewer') return json(403, { error: 'requires operator role' }); POLLS++; RUNNING = 2; return json(200, { started: true, running: true, devices: 2 }); }
     // Workflow Automation attention(who), synthetic, in the engine's shape: the network team's queue and a change waiting for approval
@@ -92,7 +95,20 @@ const npm = () => { const ns = UP ? [node('sw-syn-1', 'up', ''), node('sw-syn-2'
     ok(/run the update/.test(await p.textContent('#gauge')) && (await p.$$('#tree .node')).length === 2, 'an engine without the NOC intelligence says to update; the rest of the page still works'); await p.close(); NOCR = true;
     WHO = { user: 'syed', role: 'admin' }; ROUTE = false; p = await open(); await p.click('#pollnow'); await p.waitForTimeout(600);
     ok(/run the update/.test(await toastText(p)), 'an engine without the route says to run the update');
-    await p.close();
+    await p.close(); ROUTE = true;
+    // the kit and the AI insights strip: no history (404) - said, never zeros; the rule-based items from the NOC intelligence (the probable
+    // cause, the anomaly, nodes still learning); a synthetic spike in the node history flagged with its window and method; a short history
+    const K = (q) => q.evaluate(() => ({ ins: (document.getElementById('npm-ins').innerText || '').replace(/\s+/g, ' '), n: document.querySelectorAll('#npm-ins li').length,
+      nr: !!document.querySelector('#npm-ts figure[data-state="not-read"]'), band: !!document.querySelector('#npm-ts [data-zv-band]'), anom: document.querySelectorAll('#npm-ts [data-zv-anomaly]').length, sm: document.querySelectorAll('#npm-sm .zv-sm > [role=listitem]').length }));
+    const kopen = async (re) => { const q = await open(); await q.waitForFunction((x) => new RegExp(x).test((document.getElementById('npm-ins') || {}).textContent || ''), re, { timeout: 10000 }).catch(() => null); return q; };
+    p = await kopen('probable cause'); let X = await K(p);
+    ok(X.nr && /Node trends: the history is not available/.test(X.ins) && /HIGH 1 probable cause\(s\) behind the nodes down - GW-SYN/.test(X.ins) && /MEDIUM 1 node reading\(s\) far from their own baseline/.test(X.ins), 'no history: said; the probable cause and the anomaly as rule items: ' + X.ins.slice(0, 300));
+    ok(/1 node\(s\) still learning their own normal/.test(X.ins) && /Method: rule: one cause, one incident/.test(X.ins) && X.n <= 5, 'nodes still learning: needs more data; each item names its method'); await p.close();
+    NH = NF.npmHist({ spike: true }); p = await kopen('unusually high'); X = await K(p);
+    ok(/Nodes down or critical is 9 - unusually high against its own history/.test(X.ins) && /Window: 7 days, hourly/.test(X.ins) && /Method: robust z-score/.test(X.ins), 'a synthetic spike: flagged with its window and method: ' + X.ins.slice(0, 300));
+    ok(X.band && X.anom >= 1 && X.sm === 4 && !X.nr, 'the trend: the usual range, the unusual hour marked, four small multiples'); await p.close();
+    NH = NF.npmHist({ hours: 4 }); p = await kopen('needs 5 more hours'); X = await K(p);
+    ok(/Nodes down or critical: needs 5 more hours of history \(4 of 9\)/.test(X.ins), 'a short history: needs N more hours: ' + X.ins.slice(0, 300)); await p.close(); NH = null;
     ok(!errs.length, 'no page errors: ' + errs.slice(0, 3).join(' | '));
   } finally { await browser.close(); srv.close(); }
   console.log(bad ? 'FAILED ' + bad + '/' + n + ' checks' : 'OK ' + n + '/' + n + ' checks'); process.exit(bad ? 1 : 0);

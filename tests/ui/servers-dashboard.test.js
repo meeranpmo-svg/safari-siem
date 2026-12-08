@@ -66,6 +66,14 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     ok((await p.$$('#tiers .tier')).length === 5, 'five tier cards');
     ok(/not connected/.test(await p.textContent('.tier[data-tier="cloud"]')), 'cloud with no source says not connected');
     ok(/hosts down/.test(await p.textContent('.tier[data-tier="virt"]')), 'virtualization figures');
+    // the kit: bullets against the healthy line, a small multiple per tier, the AI insights strip with "needs more data" (3 daily points)
+    { await wait(p, () => /AI insights/.test(document.getElementById('sd-ins').textContent));
+      const X = await p.evaluate(() => ({ ins: document.getElementById('sd-ins').innerText.replace(/\s+/g, ' '), bl: !!document.querySelector('#sd-bl figure[data-zv=bullet] svg path'),
+        sm: document.querySelectorAll('#sd-sm .zv-sm > [role=listitem]').length }));
+      ok(X.bl && X.sm === 4, 'bullets for the connected tiers and a small multiple per tier with samples: ' + X.sm);
+      ok(/needs 6 more days of history \(3 of 9\)/.test(X.ins) && /Needs more data/i.test(X.ins), 'short history: needs more data: ' + X.ins.slice(0, 300));
+      ok(/Cloud not connected/.test(X.ins), 'a tier not connected is said in the strip, never healthy');
+      ok(/cluster resource\(s\) reach their limit within 30 days/.test(X.ins) && /DR replication stream\(s\) past their recovery point objective/.test(X.ins), 'rule items: capacity within 30 days, DR past RPO'); }
     // tier filters the feed
     await p.click('.tier[data-tier="db"]');
     ok(await wait(p, () => document.querySelectorAll('tr[data-issue]').length === 1 && /PRODSYN: health read failed/.test(document.getElementById('view').textContent)), 'a tier card filters the issue feed');
@@ -85,6 +93,12 @@ const XSS = '<img src=x onerror="window.__xss=1">';
     await p.click('#sample'); ok(await wait(p, () => /recorded/.test(document.body.textContent)), 'record today');
     ok(e.app.store.auditTail(20).some((a) => a.action === 'servers-dashboard.sample' && a.by === 'nora.syn'), 'sample audited');
     ok(!(await p.evaluate(() => window.__xss)), 'hostile finding title stayed text');
+    // 20 days of synthetic history at ~95: today's reading far below is an unusual value; the strip says so with its window
+    for (let d = 3; d <= 20; d++) for (const t of ['virt', 'servers', 'db', 'dr']) e.app.store.collection('sd_hist').put({ id: t + '@' + day(d), tier: t, day: day(d), t: Date.now() - d * 86400000, score: 94 + (d % 3), issues: 1 });
+    { const r = await ctx.newPage(); r.on('pageerror', (x) => errs.push(x.message)); await r.goto(url); await wait(r, () => /unusually low/.test(document.getElementById('sd-ins').textContent));
+      const ins = await r.evaluate(() => document.getElementById('sd-ins').innerText.replace(/\s+/g, ' '));
+      ok(/health is \d+ - unusually low/.test(ins) && /30 days, daily/.test(ins), 'synthetic history: an unusual-value insight with its window: ' + ins.slice(0, 300));
+      ok(!!(await r.$('#sd-sm [role=listitem]')), 'the multiples draw the longer history'); await r.close(); }
     // viewer
     WHO = { user: 'vera.syn', role: 'viewer' };
     const q = await ctx.newPage(); q.on('pageerror', (x) => errs.push(x.message)); await q.goto(url); await wait(q, () => !document.getElementById('main').hidden);

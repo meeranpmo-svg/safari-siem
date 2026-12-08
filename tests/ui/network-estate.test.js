@@ -38,6 +38,8 @@ const sigView = (o) => Object.assign({ set_up: true, templates: { total: 1, acti
 // DLP Detection & Response overview (GET /api/soc/dlp, the engine's shape) - SYNTHETIC counts; null = not installed (404)
 let DLPV = null;
 // Azure Cloud Servers' summary (GET /api/itam/azure-cloud/summary) - SYNTHETIC (fixtures/azure-summary.js); null = not installed (404)
+// the Operations Wall history (GET /api/itam/ops-wall/history) - SYNTHETIC (fixtures/ops-wall-history.js); OWH null = not installed (404)
+const OW = require('./fixtures/ops-wall-history'); let OWH = null;
 let PQV = null; const PQF = require('./fixtures/pqc-summary');
 let AZV = null, AZFAIL = false; const AZF = require('./fixtures/azure-summary');
 const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 24, role: 'operator', named: true,
@@ -83,6 +85,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/soc/netops/synthetic') return DYNV ? j(200, DYNV) : j(404, { error: 'not here' });
     if (u === '/auth/admin/config') return WHO.role === 'admin' ? j(200, { sso: SSOCFG }) : j(403, { error: 'administrators only' });
     if (u === '/api/itam/sso-groups') return WHO.role === 'viewer' ? j(403, { error: 'requires operator' }) : j(200, { open: { id: 'SSG-000003', status: 'proposed', by: 'omar.syn' }, applied: { mappings: [{ group: 'SENTRA-Net', role: 'operator' }, { group: 'SENTRA-NetAdm', role: 'admin' }] } });
+    if (u === '/api/itam/ops-wall/history') return OWH ? j(200, OWH) : j(404, { error: 'not found' });
     if (u === '/api/soc/netops/estate') { NREAD.estate++; return ESLOW ? setTimeout(() => j(200, E.createEstate(deps()).build()), ESLOW) : j(200, E.createEstate(deps()).build()); }
     if (u.startsWith('/api/')) return j(404, { error: 'not in this test' });
     fs.readFile(path.join(DASH, u.replace(/^\/dashboards\//, '/')), (e, d) => { if (e) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': u.endsWith('.js') ? 'application/javascript' : u.endsWith('.css') ? 'text/css' : 'text/html' }); r.end(d); }); });
@@ -294,6 +297,23 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     ok(/Nothing read yet - run a TLS scan/.test(await p.textContent('#pqcn')) && !/ 0 not read/.test(await p.textContent('#pqcn')), 'not read: guidance, no zeros'); await p.close();
     PQV = 'fail'; p = await open(); await p.waitForTimeout(800);
     ok(await p.$eval('#pqcc', (x) => x.hidden) && !(await p.$eval('#main', (x) => x.hidden)), 'the summary failing: the card is hidden, the page renders'); await p.close(); PQV = null;
+    // the fleet trend and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js)
+    { const KI = async (q) => q.evaluate(() => ({ ins: (document.getElementById('ne-ins').innerText || '').replace(/\s+/g, ' '), ts: document.getElementById('ne-ts').innerText.replace(/\s+/g, ' '),
+        st: document.querySelector('#ne-ts figure') ? document.querySelector('#ne-ts figure').getAttribute('data-state') : null, band: !!document.querySelector('#ne-ts [data-zv-band]'), anom: !!document.querySelector('#ne-ts [data-zv-anomaly]'),
+        sm: document.querySelectorAll('#ne-sm .zv-sm > [role=listitem]').length }));
+      const go = async (re) => { const q = await open(); await q.waitForFunction((r) => new RegExp(r, 'i').test(document.getElementById('ne-ins').innerText), re, { timeout: 10000 }).catch(() => null); return q; };
+      OWH = null; let q = await go('not on the server'), X = await KI(q);
+      ok(/1 of 3 FortiGate\(s\) not connected/.test(X.ins) && /1 licence\(s\) expired/.test(X.ins) && /1 FortiGate\(s\) with no active FortiCare support/.test(X.ins) && /2 device\(s\) behind the firmware target/.test(X.ins), 'rule items from the estate read');
+      ok(/history is not available \(the history is not on the server yet - run the update\)/.test(X.ins) && X.st === 'not-read' && /No history to chart/.test(X.ts), 'no history endpoint: the strip and the chart say so: ' + X.ins.slice(0, 200));
+      ok(/Needs more data/i.test(X.ins), 'the need item keeps its place in the strip'); await q.close();
+      OWH = OW.owHist({ empty: true }); q = await go('no sample'); X = await KI(q);
+      ok(/no sample in the last 7 days yet/.test(X.ins) && X.st === 'not-read', 'history answered with no sample: said, not drawn as 0'); await q.close();
+      OWH = OW.owHist({ spike: 'fw_attention' }); q = await go('unusually high'); X = await KI(q);
+      ok(/FortiGates needing attention is 11 - unusually high/.test(X.ins), 'synthetic spike: an unusual-value insight: ' + X.ins.slice(0, 240));
+      ok(X.band && X.anom && X.sm === 4, 'trend chart with its band, the anomaly point and 4 small multiples'); await q.close();
+      OWH = OW.owHist({ hours: 5 }); q = await go('needs'); X = await KI(q);
+      ok(/needs 4 more hours of history \(5 of 9\)/.test(X.ins), 'short history: needs more data: ' + X.ins.slice(0, 240)); await q.close();
+      OWH = null; }
     ok(!errs.length, 'no page errors: ' + errs.join(' | '));
   } finally { await browser.close(); srv.close(); }
   console.log((bad ? 'FAILED ' : 'ok ') + (n - bad) + '/' + n + ' network-estate checks'); process.exit(bad ? 1 : 0);

@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Servers, Cloud &amp; Applications</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-xlsx.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Servers, Cloud &amp; Applications</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-xlsx.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script><link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <style>
 :root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-ok:#2fb344;--d-warn:#f59f00;--d-bad:#e5484d;--d-acc:#5b8def}
@@ -29,13 +29,18 @@ table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;co
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2430;border:1px solid #2e3747;border-radius:10px;padding:10px 16px;z-index:9999;max-width:90vw}
 @media(max-width:1300px){.tiers{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:1100px){.hero{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}.tiers{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* the tier trend card and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js) */
+#sd-ins{margin:0 0 14px}.sdg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:14px}@media(max-width:1000px){.sdg{grid-template-columns:1fr}}.sdg h3{font-size:12px;margin:0 0 6px;color:var(--d-mute);font-weight:600}
 </style></head><body><main>
 <div class="top"><div><div class="eb">Servers &amp; Virtualization</div><h1>Servers, Cloud &amp; Applications</h1><div class="sm mute">The platforms the business runs on - virtualization, servers, databases, DR replication and cloud servers - from what the platform already measures. A tier with nothing connected says so; it is never shown as healthy.</div></div><div class="sp"></div>
  <span class="sm mute" id="me"></span><button class="btn" id="sample" type="button" hidden><i class="ti ti-camera"></i>Record today</button><button class="btn" id="xls" type="button"><i class="ti ti-file-spreadsheet"></i>Excel</button><button class="btn" id="refresh" type="button"><i class="ti ti-refresh"></i>Refresh</button></div>
 <div id="err" class="card" hidden></div>
 <div id="main" hidden>
  <section class="card hero"><div id="ring"></div><div class="kpis" id="kpis"></div></section>
+ <div id="sd-ins"></div>
  <div class="tiers" id="tiers"></div>
+ <section class="card" id="sd-trc"><h2>Each tier against the healthy line <span class="c">health 0-100 now, the line at 85 · the last 30 days of daily samples, with today's reading</span></h2>
+  <div class="sdg"><div><h3>Health now</h3><div id="sd-bl"></div></div><div><h3>Health per tier, daily</h3><div id="sd-sm"></div></div></div></section>
  <div class="tabs" id="tabs" role="tablist"></div>
  <div id="view"></div>
 </div>
@@ -89,7 +94,32 @@ table{width:100%;border-collapse:collapse;font-size:12.8px}th{text-align:left;co
         +'<div style="margin-top:6px">'+spark(t.trend,200,28)+'</div></button>';}).join('');
     var T=[['issues','alert-triangle','Issues ('+V.feed.length+')'],['capacity','chart-arrows-vertical','Capacity forecast'],['trends','chart-line','Health trend'],['sources','plug','Sources'],['ai','robot','AI analyst']];
     $('tabs').innerHTML=T.map(function(t){return '<button type="button" role="tab" data-tab="'+t[0]+'" aria-selected="'+(TAB===t[0])+'"><i class="ti ti-'+t[1]+'"></i>'+esc(t[2])+'</button>';}).join('');
-    $('view').innerHTML=TAB==='issues'?issuesView():TAB==='capacity'?capView():TAB==='trends'?trendView():TAB==='sources'?srcView():aiView();}
+    $('view').innerHTML=TAB==='issues'?issuesView():TAB==='capacity'?capView():TAB==='trends'?trendView():TAB==='sources'?srcView():aiView();
+    sdKit();}
+  // ---------- the kit (vendor/zyb-viz.js, vendor/zyb-insights.js): each tier's health against the healthy line, the daily trend per tier
+  // and the AI insights - deterministic, from the tiers' own daily samples (sd_hist) and today's reading; nothing invented, counts only
+  function today(){return new Date(Date.now()+3*3600000).toISOString().slice(0,10);}   /* the Riyadh day the engine keys samples by */
+  function tpts(t){var P=(t.trend||[]).map(function(p){return {t:Date.parse(p.day+'T12:00:00Z'),v:p.score};}),d=today();
+    if(t.score!=null&&!(t.trend||[]).some(function(p){return p.day===d;}))P.push({t:Date.parse(d+'T12:00:00Z'),v:t.score});return P;}
+  function sdKit(){var Z=window.zybViz,I=window.zybInsights;if(!V)return;
+    if(Z)try{var on=V.tiers.filter(function(t){return t.score!=null;});
+      if(on.length)Z.bullet($('sd-bl'),on.map(function(t){return {label:t.label,value:t.score,target:85,max:100,tone:t.score>=85?'ok':t.score>=60?'warn':'bad'};}),{title:'Health per tier against the healthy line (85)'});
+      else Z.empty($('sd-bl'),'No tier is connected yet - connect vCenter / Prism, Endpoint Central, the Oracle databases and DR Studio in Connections & Setup.',{notRead:true});
+      var it=V.tiers.filter(function(t){return tpts(t).length;}).map(function(t){return {name:t.label,points:tpts(t),unit:'',tone:t.anomaly?'bad':null};});
+      if(it.length)Z.multiples($('sd-sm'),{items:it,shared:true});else Z.empty($('sd-sm'),'No daily sample yet - one is recorded each day (and when an operator presses "Record today").',{notRead:true});}catch(e){console.warn('kit',e);}
+    if(!I)return;try{var L=[],nd=[],s=V.summary;
+      V.tiers.forEach(function(t){var P=tpts(t);if(!P.length)return;
+        I.insightsFor({id:'sd-'+t.id,name:t.label+' health',points:P,goodWhen:'up',step:'day',window:'30 days, daily',page:'servers-dashboard.html'}).forEach(function(x){
+          if(x.kind==='need'||x.kind==='forecast-need'){if(x.kind==='need')nd.push(x);}else if((x.kind==='anomaly'||x.kind==='trend'||x.kind==='change'||x.kind==='spikes')&&x.sev!=='info')L.push(x);});});
+      V.tiers.forEach(function(t){if(t.anomaly)L.push({id:'sd-drop-'+t.id,kind:'anomaly',sev:'high',score:7,statement:t.label+': an unusual drop in health - '+t.anomaly.why+'.',evidence:[['now',String(t.score)],['usual',String(t.anomaly.mean)]],method:'rule: today below the tier\'s own last 14 days (mean − 2 sd, at least 7 samples)',window:'14 days, daily',page:'servers-dashboard.html',computed:true});});
+      if(s.critical)L.push({id:'sd-crit',kind:'state',sev:'critical',score:9,statement:s.critical+' critical issue(s) open across the tiers - see Issues.',evidence:[['critical',String(s.critical)],['open',String(s.issues)]],method:'rule: the owning module rated the issue critical',window:'now',page:'servers-dashboard.html',computed:true});
+      var fc=((tierOf('virt')||{}).forecast||[]).filter(function(f){return f.days<=30;});
+      if(fc.length)L.push({id:'sd-cap',kind:'forecast',sev:'high',score:6,statement:fc.length+' cluster resource(s) reach their limit within 30 days - see Capacity forecast.',evidence:[['within 30 days',String(fc.length)],['soonest',fc.reduce(function(m,f){return Math.min(m,f.days);},999)+' days']],method:'rule: days to limit from the capacity collection\'s trend (short history marked indicative)',window:'capacity history',page:'servers-dashboard.html',computed:true});
+      var dr=(tierOf('dr')||{}).kpis||{};if(dr.past_rpo)L.push({id:'sd-rpo',kind:'state',sev:'high',score:6,statement:dr.past_rpo+' DR replication stream(s) past their recovery point objective.',evidence:[['past RPO',String(dr.past_rpo)],['streams',String(dr.streams||0)]],method:'rule: the last replicated point is older than the stream\'s RPO',window:'now',page:'servers-dashboard.html',computed:true});
+      var nc=V.tiers.filter(function(t){return t.state==='not_connected';});
+      if(nc.length)nd.unshift({id:'sd-nc',kind:'need',sev:'info',needMore:true,statement:nc.map(function(t){return t.label;}).join(', ')+' not connected - '+((nc[0].sources||[])[0]||'nothing reported yet')+'; until then '+(nc.length===1?'it is':'they are')+' never shown as healthy.',evidence:[['not connected',String(nc.length)],['tiers',String(V.tiers.length)]],method:'rule: a tier with no source reporting is not judged',window:'now',page:'servers-dashboard.html',computed:true});
+      // local workaround (kit: rank() puts "needs more data" last, so five findings would hide it): keep up to two places for the need items
+      var nk=Math.min(2,nd.length);I.strip($('sd-ins'),I.rank(L,5-nk).concat(nd.slice(0,nk)),{max:5,empty:'Nothing unusual in the tiers\' health or their issues.'});}catch(e){console.warn('insights',e);}}
   // ---------- issue feed
   function issuesView(){var rows=V.feed.filter(function(i){return (!F.tier||i.tier===F.tier)&&(!F.sev||i.severity===F.sev);});
     var bar='<div class="row" style="margin-bottom:10px"><select class="inp" id="fsev" style="max-width:180px"><option value="">every severity</option>'+['critical','high','medium','low'].map(function(x){return '<option value="'+x+'"'+(F.sev===x?' selected':'')+'>'+x+'</option>';}).join('')+'</select>'

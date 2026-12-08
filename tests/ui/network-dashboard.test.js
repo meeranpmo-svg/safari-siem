@@ -30,6 +30,8 @@ const DATA = {
   '/netops/nac': { connected: true, counts: { total: 420, unauthorized: 3, quarantined: 1 }, enforcement_pct: 92, endpoints: 420, bypass_count: 2 },
 };
 let MODE = 'full';
+// the node history (GET /api/soc/netops/npm/history) - SYNTHETIC (fixtures/npm-history.js); null = not installed (404)
+const NF = require('./fixtures/npm-history'); let NH = null;
 
 (async () => {
   const srv = http.createServer((q, r) => {
@@ -39,6 +41,7 @@ let MODE = 'full';
       const key = u.slice('/api/soc'.length);
       if (MODE === 'dead') return j(502, { error: 'the AI Network Engineer is not reachable' });
       if (MODE === 'one-dead' && key === '/netops/sdwan') return j(502, { error: 'down' });
+      if (key === '/netops/npm/history') return NH ? j(200, NH) : j(404, { error: 'not found' });
       const d = DATA[key]; return d ? j(200, d) : j(404, { error: 'not in this test' });
     }
     // Workflow Automation attention(who), synthetic, in the engine's shape (not installed when everything is dead)
@@ -80,6 +83,29 @@ let MODE = 'full';
   ok(await p.evaluate(() => !window.__xss) && !(await p.$('#cards img')), 'synthetic payloads are escaped, no injected node');
   await p.close();
 
+  // the trend card and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js)
+  { const K = async () => p.evaluate(() => ({ ins: (document.getElementById('nd-ins').innerText || '').replace(/\s+/g, ' '), ts: document.getElementById('nd-ts').innerText.replace(/\s+/g, ' '),
+      st: (document.querySelector('#nd-ts figure') || {}).getAttribute ? document.querySelector('#nd-ts figure').getAttribute('data-state') : null,
+      band: !!document.querySelector('#nd-ts [data-zv-band]'), anom: !!document.querySelector('#nd-ts [data-zv-anomaly]'), sm: document.querySelectorAll('#nd-sm .zv-sm > [role=listitem]').length,
+      need: (document.querySelector('#nd-ts [data-zv-need]') || {}).textContent || '' }));
+    const go = async (re) => { p = await open(); await p.waitForSelector('#cards .card'); await p.waitForFunction((r) => new RegExp(r, 'i').test(document.getElementById('nd-ins').innerText), re, { timeout: 10000 }).catch(() => null); };
+    NH = null; await go('not on the server'); let X = await K();
+    ok(/history is not available \(the history is not on the server yet - run the update\)/.test(X.ins) && X.st === 'not-read' && /No history to chart/.test(X.ts), 'no history endpoint: the strip and the chart say so, nothing drawn: ' + X.ins.slice(0, 160));
+    ok(/2 critical network incident|1 critical network incident/.test(X.ins) && /1 of 5 branch site\(s\) cannot reach the data centre/.test(X.ins) && /1 site\(s\) with every polled device down/.test(X.ins), 'rule items from the feeds: ' + X.ins);
+    ok(/Needs more data/i.test(X.ins) && /high/i.test(X.ins), 'the need item and severities in the strip');
+    await p.close();
+    NH = NF.npmHist({ empty: true }); await go('no sample'); X = await K();
+    ok(/no sample in the last 7 days yet/.test(X.ins) && X.st === 'not-read', 'history answered with no sample: said, not drawn as 0');
+    await p.close();
+    NH = NF.npmHist({ spike: true }); await go('unusually high'); X = await K();
+    ok(/Nodes down or critical is 9 - unusually high/.test(X.ins), 'synthetic spike: an unusual-value insight: ' + X.ins.slice(0, 200));
+    ok(X.band && X.anom && X.sm === 4, 'trend chart with its usual band, the anomaly point and 4 small multiples');
+    await p.close();
+    NH = NF.npmHist({ hours: 5 }); await go('needs'); X = await K();
+    ok(/needs 4 more hours of history \(5 of 9\)/.test(X.ins), 'short history: needs more data: ' + X.ins.slice(0, 200));
+    await p.close();
+    NH = null; }
+
   // one feed dead: its card says so, the rest still render
   { p = await open(); await p.waitForSelector('#cards .card'); await p.waitForFunction(() => !document.getElementById('wfcard').hidden, null, { timeout: 10000 }).catch(() => null);
     const k = await txt(p, 'wfk'), l = await txt(p, 'wfl');
@@ -95,6 +121,7 @@ let MODE = 'full';
   MODE = 'dead'; p = await open(); await p.waitForSelector('#cards .card');
   ok(/not reachable/i.test(await txt(p, 'kp')), 'all dead: KPI says the engineer is not reachable');
   ok(!/\b\d+ %/.test(await txt(p, 'cards')), 'all dead: no invented percentage');
+  ok(/history answered HTTP 502/.test(await txt(p, 'nd-ins')) && /No history to chart/.test(await txt(p, 'nd-ts')), 'all dead: the strip and the trend say the history could not be read');
   ok(await p.evaluate(() => document.getElementById('wfcard').hidden), 'Workflow Automation not installed: its card hidden');
   await p.close();
 

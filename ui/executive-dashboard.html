@@ -1,4 +1,4 @@
-<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Executive Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-xlsx.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-pqc.js"></script>
+<!doctype html><html lang="en" data-bs-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Executive Dashboard</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-xlsx.js"></script><script src="vendor/zyb-dyn-perf.js"></script><script src="vendor/zyb-wlan.js"></script><script src="vendor/zyb-azure.js"></script><script src="vendor/zyb-pqc.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
 <!-- Copyright (c) 2026 Citynet Work and Zyberon Information Technology, Saudi Arabia. All rights reserved. Proprietary and confidential - see LICENSE. -->
 <style>
 :root{--d-bg:#0b0d12;--d-panel:#12151c;--d-raise:#181c25;--d-line:#232837;--d-ink:#e7eaf0;--d-mute:#8b93a4;--d-ok:#2fb344;--d-warn:#f59f00;--d-bad:#e5484d;--d-acc:#5b8def}
@@ -28,6 +28,12 @@ table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;p
 .ans{white-space:pre-wrap;border:1px solid var(--d-line);border-radius:10px;padding:12px;margin-top:10px;background:var(--d-raise)}
 input[type=text]{background:#0d1017;color:inherit;border:1px solid var(--d-line);border-radius:8px;padding:7px 10px;font:inherit}
 .toast{position:fixed;right:18px;bottom:18px;background:#1d2330;border:1px solid #3a4258;border-radius:10px;padding:10px 14px;z-index:60}
+/* the one-glance verdict, the AI insights strip and the trend at a glance (vendor/zyb-viz.js, vendor/zyb-insights.js) */
+.exv{display:flex;gap:14px;align-items:center;flex-wrap:wrap;border:1px solid var(--d-line);border-inline-start:6px solid var(--d-acc);border-radius:14px;padding:14px 16px;margin-bottom:14px;background:var(--d-panel)}
+.exv[data-tone="ok"]{border-inline-start-color:var(--d-ok)}.exv[data-tone="warn"]{border-inline-start-color:var(--d-warn)}.exv[data-tone="bad"]{border-inline-start-color:var(--d-bad)}
+.exv .w{font:800 13px Inter,"Segoe UI",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}.exv[data-tone="ok"] .w{color:#5fd27a}.exv[data-tone="warn"] .w{color:#f5b544}.exv[data-tone="bad"] .w{color:#ff7b80}
+.exv .s{font-size:17px;font-weight:600;flex:1;min-width:260px}
+.ext{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px}@media(max-width:1000px){.ext{grid-template-columns:1fr}}.ext h3{font-size:12px;margin:0 0 6px;color:var(--d-mute);font-weight:600}
 @media print{.btn,#aicard,.lg{display:none!important}body{background:#fff;color:#000}.card,.pl,.att a{background:#fff;border-color:#ccc}}
 </style></head><body><main data-zyb-fluid>
 <div class="top"><div><div class="eb">Command center · CIO · CISO · board</div><h1>Executive Dashboard</h1><div class="mute sm">One health index for IT and cyber security, read live from the platform's own modules (Reporting Center, AI CISO, Risk Studio). What is not measured says so - it is never scored as good or bad. Trends and forecasts come from this dashboard's own daily history.</div></div>
@@ -35,7 +41,10 @@ input[type=text]{background:#0d1017;color:inherit;border:1px solid var(--d-line)
 <div class="banner bad" id="err" hidden></div>
 <div id="main" hidden>
 <div id="alert"></div>
+<div class="exv" id="ex-verdict" role="status"><span class="w">…</span><span class="s">Reading the platform…</span></div>
+<div id="ex-ins"></div>
 <div class="hero"><div class="card idx" id="idx"></div><div class="card"><h2>Five pillars <span class="c">score 0-100 · weight · change since a week ago · click for the detail page</span></h2><div class="pills" id="pills"></div></div></div>
+<div class="card" id="ex-trc"><h2>The trend at a glance <span class="c">the health index per day with its usual range, unusual days marked, and a forecast once two weeks are kept · each pillar on its own scale</span></h2><div class="ext"><div><h3>Health index, daily</h3><div id="ex-ts"></div></div><div><h3>The five pillars, daily</h3><div id="ex-sm"></div></div></div></div>
 <div class="card chart"><h2>Health index over time <span class="c" id="chc"></span></h2><div class="lg" id="lg"></div><div id="chart"></div></div>
 <div class="grid2">
 <div class="card"><h2>Needs the executive <span class="c">decisions waiting, risks above appetite, what got worse, what is not measured - ranked</span></h2><div class="att" id="att"></div></div>
@@ -82,7 +91,10 @@ input[type=text]{background:#0d1017;color:inherit;border:1px solid var(--d-line)
     var ST={ok:['reading','v-ok'],not_installed:['not installed','v-mute'],not_connected:['not connected','v-warn'],error:['error','v-bad'],restricted:['restricted','v-mute']};
     $('cov').innerHTML='<table><tbody>'+(v.sections||[]).map(function(s){var st=ST[s.state]||[s.state,'v-mute'];return '<tr><td>'+esc(s.title)+(s.state!=='ok'&&s.note?'<div class="mute sm">'+esc(s.note)+'</div>':'')+'</td><td>'+pill(st[0],st[1])+'</td></tr>';}).join('')
       +(v.sources||[]).filter(function(s){return s.state!=='ok';}).map(function(s){return '<tr><td>'+esc(s.name)+(s.error?'<div class="mute sm">'+esc(s.error)+'</div>':'')+'</td><td>'+pill(s.state,s.state==='error'?'v-bad':'v-mute')+'</td></tr>';}).join('')+'</tbody></table>';
-    ai();}
+    ai();
+    try{verdict();}catch(e){console.warn('verdict',e);}
+    try{glance();}catch(e){console.warn('trends',e);}
+    try{exIns();}catch(e){console.warn('insights',e);}}
   function chart(){var H=V.history||[],m=V.ml||{};
     var keys=['index'].concat(V.pillars.map(function(p){return p.id;}));
     $('lg').innerHTML=keys.map(function(k){var nm=k==='index'?'Index':(V.pillars.find(function(p){return p.id===k;})||{}).name;return '<button type="button" data-line="'+k+'" aria-pressed="'+(!!SHOW[k])+'" style="border-color:'+COLS[k]+'">'+esc(nm)+'</button>';}).join('');
@@ -158,12 +170,47 @@ input[type=text]{background:#0d1017;color:inherit;border:1px solid var(--d-line)
     var t=function(x,l,cc){return '<div style="min-width:150px" data-pqk="'+esc(l)+'"><div style="font-size:24px;font-weight:700'+(cc?';color:var(--d-'+cc+')':'')+'">'+esc(String(x))+'</div><div class="k">'+esc(l)+'</div></div>';};
     var why=[];if(K.tls_f)why.push(K.tls_f+' service(s) on failing TLS (grade F)');if(K.high_priority)why.push(K.high_priority+' high-priority system(s) on quantum-vulnerable encryption');
     var road=K.phase?'post-quantum roadmap phase '+K.phase+' of '+nr(K.phases)+(K.phase_progress==null?'':' ('+K.phase_progress+'%)'):'post-quantum roadmap not started';
-    var verdict='Cryptography: '+(c==='ok'?'on track':'action needed')+' - '+(why.length?why.join('; '):'no failing TLS, no high-priority system exposed')+'; '+road+'.';
+    // internet-facing systems on quantum-vulnerable encryption: the summary's own count (internet_vulnerable), said only when it was read
+    var iv=K.internet_vulnerable==null?'':'; '+K.internet_vulnerable+' internet-facing system(s) quantum-vulnerable';
+    var verdict='Cryptography: '+(c==='ok'?'on track':'action needed')+' - '+(why.length?why.join('; '):'no failing TLS, no high-priority system exposed')+'; '+road+iv+'.';
     $('pq').innerHTML='<p id="pqv"><span class="pill v-'+c+'" data-pq="'+esc(S.tone)+'">'+esc(c==='bad'?'action needed':c==='warn'?'needs a look':'on track')+'</span> '+esc(verdict)+'</p>'
       +'<div style="display:flex;gap:22px;flex-wrap:wrap;margin-bottom:10px">'+t(pc(K.vulnerable_pct)+' / '+pc(K.hybrid_pct)+' / '+pc(K.pq_pct),'crypto assets vulnerable / hybrid / post-quantum','')
       +t(nr(K.high_priority),'high-priority systems on vulnerable encryption',K.high_priority?'warn':K.high_priority===0?'ok':'')+t('F '+nr(K.tls_f)+' · C '+nr(K.tls_c),'TLS grades F / C',K.tls_f?'bad':K.tls_c?'warn':K.tls_f===0?'ok':'')
-      +t(nr(K.tls_legacy),'services still on TLS 1.0 / 1.1',K.tls_legacy?'warn':K.tls_legacy===0?'ok':'')+'</div>'
-      +'<p class="mute sm">Post-quantum not deployed yet is expected today. The IT team acts on Post-Quantum Readiness and Certificates; every fix is approved by a second person.</p>';},function(){$('pqcard').hidden=true; /* not readable: the card stays hidden */});}
+      +t(nr(K.tls_legacy),'services still on TLS 1.0 / 1.1',K.tls_legacy?'warn':K.tls_legacy===0?'ok':'')+(K.internet_vulnerable==null?'':t(K.internet_vulnerable,'internet-facing systems quantum-vulnerable',K.internet_vulnerable?'warn':'ok'))+'</div>'
+      +'<p class="mute sm">Post-quantum not deployed yet is expected today. The IT team acts on Post-Quantum Readiness and Certificates; every fix is approved by a second person.</p>';
+    PQS=S;try{exIns();}catch(e){console.warn('insights',e);}},function(){$('pqcard').hidden=true; /* not readable: the card stays hidden */});}
+  // ---- the one-glance verdict, the trend at a glance and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js): from this
+  // dashboard's own figures and its daily history only - deterministic and explainable (robust z-score, Theil-Sen trend, damped Holt
+  // forecast), no AI model; a pillar not measured is said and left out, never scored as good or bad; text through textContent only
+  var PQS=null;
+  function cap(x){x=String(x||'');return x.charAt(0).toUpperCase()+x.slice(1);}
+  function hpts(f){return (V.history||[]).map(function(h){return {t:Date.parse(h.day+'T12:00:00Z'),v:f(h)};});}
+  function pgOf(p){return safeLink(p.page)==='#'?'':p.page;}
+  function verdict(){var v=V,m=v.ml||{},t=m.trend,el=$('ex-verdict'),nm=v.pillars.filter(function(p){return !p.measured;}),parts=[];
+    var tone=v.index==null?'':v.index<50?'bad':v.index<70||(t&&t.verdict==='worsening')||m.unusual?'warn':'ok';
+    if(v.index==null)parts.push('The health index is withheld: '+(v.withheld_why||'too few pillars are measured'));
+    else parts.push(cap(v.grade)+' - '+v.index+' of 100'+(t?', '+t.verdict+' ('+(t.per_week>0?'+':'')+t.per_week+' a week)':', trend after 7 days'));
+    if(m.unusual)parts.push('unusual today (usually '+m.unusual.usual+')');
+    parts.push(v.decisions_waiting?v.decisions_waiting+' decision(s) waiting for you':'no decision waiting');
+    if(v.risks&&v.risks.over_appetite)parts.push(v.risks.over_appetite+' risk(s) above appetite');
+    if(nm.length)parts.push(nm.length+' area(s) not measured: '+nm.map(function(p){return p.name;}).join(', '));
+    el.setAttribute('data-tone',tone);
+    el.querySelector('.w').textContent=tone==='ok'?'✓ On track':tone==='warn'?'! Needs a look':tone==='bad'?'✕ Act now':'– Not measured';
+    el.querySelector('.s').textContent=parts.join(' · ')+'.';}
+  function glance(){var Z=window.zybViz;if(!Z)return;var H=V.history||[];
+    if(!H.length){Z.empty($('ex-ts'),'No daily history yet - the index is recorded once a day when it can be computed, so the trend starts tomorrow.',{notRead:true});Z.empty($('ex-sm'),'The pillars show here once a few days are kept.',{notRead:true});return;}
+    Z.timeseries($('ex-ts'),{title:'Executive health index, daily',series:[{name:'Health index',points:hpts(function(h){return h.index;})}],anomaly:{k:3.5},forecast:{h:7},step:'day',empty:'The index was withheld on every day kept.'});
+    Z.multiples($('ex-sm'),{items:V.pillars.map(function(p){return {name:p.name+(p.measured?'':' - not measured'),points:hpts(function(h){return (h.pillars||{})[p.id];}),href:pgOf(p)};}),shared:false});}
+  function exIns(){var I=window.zybInsights;if(!I||!V)return;var H=V.history||[],win=H.length+' day(s), daily',L=[];
+    L=L.concat(I.insightsFor({id:'exec-index',name:'Executive health index',points:hpts(function(h){return h.index;}),goodWhen:'up',step:'day',window:win,page:'executive-dashboard.html'}).filter(function(x){return x.kind!=='steady'&&x.kind!=='forecast-need';/* the chart says how many more days the forecast needs */}));
+    V.pillars.forEach(function(p){
+      if(!p.measured){L.push({id:'exec-gap-'+p.id,kind:'gap',sev:'low',score:1,statement:p.name+' is not measured'+(p.why?' ('+p.why+')':'')+' - it is left out of the index, never scored as good or bad.',evidence:[['weight',p.weight+'%']],method:'rule: a pillar with no source is left out of the index',window:'today',page:pgOf(p),computed:true});return;}
+      L=L.concat(I.insightsFor({id:'exec-'+p.id,name:p.name,points:hpts(function(h){return (h.pillars||{})[p.id];}),goodWhen:'up',step:'day',window:win,page:pgOf(p)}).filter(function(x){return (x.kind==='anomaly'||x.kind==='trend'||x.kind==='change')&&x.sev!=='info';/* a pillar is raised only when it moves the wrong way */}));});
+    if(V.decisions_waiting)L.push({id:'exec-decisions',kind:'state',sev:'medium',score:3,statement:V.decisions_waiting+' decision(s) wait for the executive - each is listed under Needs the executive.',evidence:[['waiting',String(V.decisions_waiting)]],method:'rule: a decision waiting for a person stays here until it is taken',window:'now',page:'',computed:true});
+    var Q=PQS;if(Q&&Q.configured){var f=Q.findings[0];
+      if(f&&f.sev!=='low')L.push({id:'exec-pqc',kind:'state',sev:f.sev==='high'?'high':'medium',score:f.sev==='high'?8:5,statement:'Cryptography: '+f.t+'.',evidence:[['TLS F',Q.kpis.tls_f==null?'not read':String(Q.kpis.tls_f)],['high priority',Q.kpis.high_priority==null?'not read':String(Q.kpis.high_priority)]],method:'rule: any TLS grade F is red; high-priority vulnerable (score ≥ 70) is amber',window:'latest scan',page:'pqc-readiness.html',computed:true});
+      L.push({id:'exec-pqc-need',kind:'need',sev:'info',needMore:true,statement:'Cryptography: no history is kept yet, so its trend needs more data - the card shows the latest scan.',evidence:[],method:'no method run - no history',window:'latest scan',page:'pqc-readiness.html',computed:true});}
+    I.strip($('ex-ins'),L,{max:5,empty:'Nothing unusual in the index, the pillars or their history.'});}
   function load(){$('err').hidden=true;wf();dp();wl();az();pq();return req('GET','/exec-dashboard').then(function(v){V=v;$('main').hidden=false;draw();},function(e){$('main').hidden=true;$('err').hidden=false;$('err').textContent=e.status===404?'The Executive Dashboard is not installed on the server yet - run the update (update-platform.ps1).':e.message;});}
   function run(q,btn){btn.disabled=true;var t=btn.textContent;btn.textContent='Writing…';return req('POST','/exec-dashboard/brief',q?{question:q}:{}).then(function(r){ANS=r;ai();},function(e){btn.disabled=false;btn.textContent=t;toast(e.message);});}
   document.addEventListener('click',function(ev){var t=ev.target.closest('button');if(!t)return;
