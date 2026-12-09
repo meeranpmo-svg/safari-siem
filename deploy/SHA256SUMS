@@ -1647,7 +1647,7 @@ e3e1d7494e8bcbe90c8536c5e44c84258961f32bf5d48c4d97f0541f85da3c54  ui/vendor/zyb-
 8a391bbc5074606178fb81850b29a7aecd3ac80200d14ab6f81c978329945124  ui/vendor/zyb-poc-nextgen.js
 0dcee082e5e0116c0f3bb5105882e4c8eccea0c162237846750394a8264289d4  ui/vendor/zyb-poc-noc.js
 300bb7cefc4cf6a6e582341613819707e33045dc451720f0faf5ddb92db9c51a  ui/vendor/zyb-poc-print.js
-c6c69d1c45ae13f5f7b7dc9f256456c1b0310ffa8ffb904a5ebe6fd3da056049  ui/vendor/zyb-poc-rec.js
+9f133b4ba6057bc8718a32281090578dbdfcfc275963fd4b6802617aac9a3fbb  ui/vendor/zyb-poc-rec.js
 7e6fb6223366e40c19a2339d4aedfd3f45fb8165a7f729f93965dc37fb4c5c05  ui/vendor/zyb-poc-soc.js
 58d3f13417277f73c481aca6b47ee5cd1fdc469ad1196ee43fe0a35961b37dc5  ui/vendor/zyb-poc-team.js
 d509b70fe9ad9b2045adb394181e419ca609b8fc32a4dbba71bc0c12119e22a8  ui/vendor/zyb-poc-veeam.js
