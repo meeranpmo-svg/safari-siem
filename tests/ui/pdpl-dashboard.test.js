@@ -83,7 +83,8 @@ async function server(e, who) {
     ok(/Not assessed/.test(await p.textContent('#p-transfer .legend')) && /with gaps/.test(await p.textContent('#p-transfer')), 'transfer outcomes');
     ok((await p.$$eval('#p-work tbody tr', (x) => x.length)) > 0 && /\d+ overdue/.test(await p.textContent('#h-work')), 'work queue from the Privacy Office');
     ok((await p.$$eval('.stack span', (x) => x.every((s) => s.getAttribute('title')))), 'every bar segment has a tooltip');
-    ok(await p.evaluate(() => (window.ZYB_NAV || []).some((a) => a.id === 'pdpl' && a.pages[0].h === 'pdpl-dashboard.html')), 'first page of the PDPL menu');
+    // the dashboard is in the PDPL menu (the menu leads with Group Companies, the Privacy Cockpit and the roadmap since 5df0ae9; its order is not this page's concern)
+    ok(await p.evaluate(() => (window.ZYB_NAV || []).some((a) => a.id === 'pdpl' && a.pages.some((x) => x.h === 'pdpl-dashboard.html'))), 'in the PDPL menu');
     await p.screenshot({ path: path.join(__dirname, 'pdpl-dashboard.png'), fullPage: true });
     // the kit: the open requests and breaches bucketed by their legal clock (counts only), the strip's rule items - no reference, no subject
     ok(!!(await p.$('#pd-dl figure.zv[data-zv="bars"]')) && /Overdue/.test(await p.textContent('#pd-dl')), 'DSAR deadline buckets: a bar chart with the overdue bucket');

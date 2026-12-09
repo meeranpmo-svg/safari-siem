@@ -37,6 +37,10 @@ function clean(v) {
   if (v && typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v)) o[clean(k)] = clean(x); return o; }
   return v;
 }
+// a history answer ({series: {...}}) is ranked by how many points it holds, not by its size: an empty 7-day hourly history (168 nulls
+// per series) is larger than one with real points. Any other answer ranks 0 here, so the largest one still wins.
+const vals = (b) => { let n = 0; const walk = (v) => { if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.values(v).forEach(walk); else if (typeof v === 'number') n++; };
+  if (b && b.series && typeof b.series === 'object') walk(b.series); return n; };
 const empty = (b) => { if (!b || typeof b !== 'object') return true; if (b.error) return true; const s = JSON.stringify(b); return s.length < 40; };
 
 function build() {
@@ -45,7 +49,8 @@ function build() {
     for (const line of fs.readFileSync(path.join(REC, f), 'utf8').split('\n')) {
       if (!line) continue; let r; try { r = JSON.parse(line); } catch (e) { continue; /* a line cut by a killed test */ }
       if (empty(r.body)) continue;
-      if (!best[r.path] || r.size > best[r.path].size) best[r.path] = r;
+      r.vals = vals(r.body);
+      if (!best[r.path] || r.vals > best[r.path].vals || (r.vals === best[r.path].vals && r.size > best[r.path].size)) best[r.path] = r;
       if (r.page) (pages[r.page] = pages[r.page] || new Set()).add(clean(r.path));
     }
   }

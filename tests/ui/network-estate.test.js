@@ -113,7 +113,9 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     const l1 = await p.$$eval('#lic tbody tr', (x) => x.length); await p.click('[data-lf="all"]'); const l2 = await p.$$eval('#lic tbody tr', (x) => x.length);
     ok(l1 === 3 && l2 === 5, 'licence chips: due ' + l1 + ', all ' + l2);
     ok(/No active FortiCare support: FW-SYN-RUH/.test(await p.textContent('#nosup')), 'devices without support named');
-    ok(!!(await p.$('#fw a[href="fortigate-fleet.html"]')) && !!(await p.$('#sw a[href="network-engineer.html"]')), 'Manage links into the four-eyes workflows');
+    { // the brand's page for each (zybPageFor: the Safari brand manages FortiGates on FortiGate Administration and switches on the H3C Switch Manager)
+      const [fh, sh] = await p.evaluate(() => ['fortigate-fleet.html', 'network-engineer.html'].map((x) => (window.zybPageFor ? window.zybPageFor(x) : x)));
+      ok(!!(await p.$('#fw a[href="' + fh + '"]')) && !!(await p.$('#sw a[href="' + sh + '"]')), 'Manage links into the four-eyes workflows (' + fh + ', ' + sh + ')'); }
     ok(!(await p.evaluate(() => window.PWN)) && /<img src=x/.test(await p.textContent('#fw')), 'a hostile name stays text');
     // in-page management: propose from a row, from a suggestion; switch task only on Cisco IOS; backup
     p.on('dialog', (d) => d.accept('not in the change window'));

@@ -177,7 +177,12 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   const base = 'http://127.0.0.1:' + srv.address().port + '/ops-command.html?standalone=1';
   const back = async () => { await p.goto(base); await p.waitForSelector('#p-fw canvas', { timeout: 15000 }); await p.waitForTimeout(600); };
   const lands = async (fn, re, m, there) => { await Promise.all([p.waitForURL(re, { timeout: 8000 }).catch(() => null), fn()]); ok(re.test(p.url()), m + ': ' + p.url()); if (there) ok(await p.waitForFunction(there, null, { timeout: 10000 }).then(() => true, () => false), m + ' - and the page shows it'); await back(); };
-  ok((await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',') === 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html,usecase-library.html,browsing-monitor.html,dynamics-performance.html', 'every tile names its module');
+  // a brand that turns a page off sends its links to the page that does the job (zybPageFor: the Safari brand has no FortiManager, so
+  // fortigate-fleet -> fortigate-admin); the expected modules go through the same mapping
+  const pageFor = (h) => p.evaluate((x) => (window.zybPageFor ? window.zybPageFor(x) : x), h);
+  { const want = []; for (const h of 'fortigate-fleet.html,fortigate-nac.html,ndr.html,hyperv.html,cucm.html,aramco-ccc.html,ai-team.html,server-availability.html,crowdstrike.html,fortigate-admin.html,fortigate-fleet.html,sso-access.html,synthetic.html,usecase-library.html,browsing-monitor.html,dynamics-performance.html'.split(',')) want.push(await pageFor(h));
+    const got = (await p.$$eval('#kp .t[data-go]', (L) => L.map((t) => t.getAttribute('data-go')))).join(',');
+    ok(got === want.join(','), 'every tile names its module' + (got === want.join(',') ? '' : ': ' + got)); }
   // Dynamics 365 performance: the p95 tile, the panel says where the slowdown sits with counts, the findings on the attention list
   // with what to do - and no person's name (an operator's view carries them; the summary never shows them)
   ok(/Dynamics 365 p95 1,600 ms p95 form load · normally 1,500 ms/.test((await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ')), 'the Dynamics performance tile');
@@ -231,7 +236,8 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   await lands(() => p.click('#p-ndr h2'), /\/ndr\.html$/, 'its title too');
   await lands(async () => { const b = await barAt('c-hv', 1, 0); await p.mouse.click(b.x, b.y); }, /\/hyperv\.html#host=HV-SYN-01$/, 'a Hyper-V bar opens that host', () => { const e = document.getElementById('hvhost-hv-syn-01'); return e && /solid/.test(e.style.outline); });
   await lands(async () => { const b = await barAt('c-wk', 0, 0); await p.mouse.click(b.x, b.y); }, /\/ai-team\.html#(engineer=AI%20Firewall%20Engineer%20\(FortiGate\)|view=eng)$/, 'an engineer bar opens that engineer (then its card on the Engineers view)', () => { const c = document.querySelector('#team [data-engid="fw-eng-syn"]'); return c && /solid/.test(c.style.outline) && document.getElementById('team').classList.contains('at-on'); });
-  await lands(() => p.click('#att .act'), /\/fortigate-fleet\.html$/, 'a finding opens its module');
+  { const fl = (await pageFor('fortigate-fleet.html')).replace(/[.?#]/g, '\\$&');
+    await lands(() => p.click('#att .act'), new RegExp('/' + fl + '$'), 'a finding opens its module'); }
   await lands(async () => { await p.focus('#p-cc'); await p.keyboard.press('Enter'); }, /\/aramco-ccc\.html$/, 'Enter on a focused panel');
   // the FortiGates' own logs: on the fleet panel; one that stopped goes on the attention list
   ok(await p.waitForFunction(() => /1 of 2 sending/.test((document.getElementById('fw-siem') || {}).textContent || '')).then(() => true, () => false), 'fleet panel: FortiGate logs in the SIEM');
