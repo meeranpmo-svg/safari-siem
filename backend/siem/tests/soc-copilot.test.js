@@ -463,3 +463,61 @@ test('Azure status: counts and states for analysts, VM names with the open SIEM 
     assert.match(w3.calls[1].messages.at(-1).content[0].content, /not linked to this SIEM/);
   } finally { w3.cleanup(); }
 });
+
+test('ISP load status: counts and ISP links only - no user name even when the module data has one; one link by id; bad link refused; not running says so', async () => {
+  // what netops/isp-load.js answers in-process (deps.ispLoad) - SYNTHETIC, with user names planted where a projection could leak them
+  const { LINK_RE } = require('../engine/netops/isp-load');
+  const parseLink = (v) => { const m = LINK_RE.exec(String(v)); if (!m) throw Object.assign(new Error('link must be <FortiGate>/<interface>'), { status: 400 }); return { fortigate: m[1], interface: m[2], id: m[1] + '/' + m[2] }; };
+  const link = (id, isp, util, extra) => Object.assign({ id, fortigate: 'FGT-SYN-01', interface: id.split('/')[1], isp_name: isp, state: 'up', basis: 'logs', util_of: 'contract',
+    util: { in: { current: util, avg: util - 10, peak: util + 5, p95: util + 2 }, out: { current: 10, avg: 8, peak: 20, p95: 15 } }, mbps: { in: { current: 40, avg: 30, peak: 60, p95: 55 }, out: { current: 4, avg: 3, peak: 6, p95: 5 } },
+    contract: { down_mbps: 100, up_mbps: 50 }, sla: { latency_ms: 21, jitter_ms: 2, loss_pct: 0, out_of_sla: false, read: true, health_checks: [{ health_check: 'hc-syn', who: 'user.syn' }] },
+    share_pct: 80, bytes: 9e9, sessions: 1200, users: 3, top_users: [{ who: 'user.syn', bytes: 5e9 }], user: 'user.syn', src_ip: '10.0.0.5',
+    top_apps: [{ app: 'YouTube', bytes: 4e9, share_pct: 44, who: 'user.syn' }], flags: ['saturated', 'user.syn'], forecast: { cross_in_days: 12, at: '2026-12-21', text: 'reaches 90 % in about 12 days', user: 'user.syn' } }, extra || {});
+  const V = { configured: true, at: '2026-12-09T09:00:00.000Z', kpis: { fortigates: 1, links: 2, up: 2, down: 0, out_of_sla: 0, saturated: 1, forecasts: 1, users_online: 3, busiest: { id: 'FGT-SYN-01/wan1', name: 'ISP-SYN fibre', pct: 92, of: 'contract' }, top_user: 'user.syn' },
+    links: [link('FGT-SYN-01/wan1', 'ISP-SYN fibre', 90), link('FGT-SYN-01/wan2', 'ISP-SYN lte', 12, { flags: [], forecast: null })],
+    findings: [{ kind: 'saturated', severity: 'high', link: 'FGT-SYN-01/wan1', title: 'ISP-SYN fibre (FGT-SYN-01/wan1) at 92 %', evidence: { users: ['user.syn'] } }, { kind: 'unusual-user', severity: 'high', link: 'FGT-SYN-01/wan1', title: 'user.syn moved 5 GB' }],
+    users: { top: [{ who: 'user.syn' }] } };
+  let reads = 0;
+  const ispLoad = { parseLink, summary: async () => { reads++; return Object.assign({}, V, { busy_pct: 80, forecast_days: 30, connect: [] }); }, view: async () => V };
+  const w = world({ ispLoad }); try {
+    w.set([turn([use('i1', 'isp_load_status', {}), use('i2', 'isp_load_status', { link: 'FGT-SYN-01/wan2' })]), say('wan1 (ISP-SYN fibre) is at 92 % and forecast to reach 90 % in about 12 days - see ISP Load.')]);
+    const r = await w.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'Is our internet saturated?' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(w.calls[0].tools.some((t) => t.name === 'isp_load_status'), 'offered to an analyst');
+    assert.match(w.calls[0].system, /isp_load_status/); assert.match(w.calls[0].system, /which ISP is busiest/);
+    const desc = w.calls[0].tools.find((t) => t.name === 'isp_load_status').description; assert.match(desc, /COUNTS ONLY, never a user name/);
+    const [a, b] = w.calls[1].messages.at(-1).content.map((x) => x.content);
+    assert.match(a, /<untrusted/i, 'framed as untrusted data');
+    assert.match(a, /"saturated":1/); assert.match(a, /"user_count":3/); assert.match(a, /"app":"YouTube"/); assert.match(a, /"cross_in_days":12/); assert.match(a, /"share_pct":80/); assert.match(a, /"p95":92/);
+    assert.ok(!/user\.syn|10\.0\.0\.5|top_user|unusual-user/.test(a + b), 'no user name, IP or per-user finding in the tool result');
+    assert.match(b, /FGT-SYN-01\/wan2/); assert.ok(!/FGT-SYN-01\/wan1"/.test(b.replace(/"busiest":\{[^}]*\}/, '')), 'one link asked: only that link');
+    assert.equal(r.body.proposals.length, 0, 'nothing proposed');
+    assert.ok(!w.calls.some((c) => (c.tools || []).some((t) => /isp|sdwan|steer/i.test(t.name) && t.name !== 'isp_load_status')), 'one read-only ISP tool, no steering tool');
+  } finally { w.cleanup(); }
+  // an operator gets the same counts-only answer: names are never in the copilot
+  const wo = world({ ispLoad }); try {
+    wo.set([turn([use('o1', 'isp_load_status', {})]), say('Counts.')]);
+    await wo.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'operator', user: 'op.syn', body: { question: 'Who uses the STC link?' } });
+    assert.ok(!/user\.syn/.test(wo.calls[1].messages.at(-1).content[0].content), 'no user name for an operator either');
+  } finally { wo.cleanup(); }
+  const n0 = reads;
+  const wx = world({ ispLoad }); try {
+    wx.set([turn([use('x1', 'isp_load_status', { link: 'FGT-SYN-01/wan1; DROP TABLE' }), use('x2', 'isp_load_status', { user: 'user.syn' })]), say('Refused.')]);
+    await wx.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'ISP?' } });
+    for (const res of wx.calls[1].messages.at(-1).content) assert.ok(res.is_error || /not allowed|invalid/i.test(res.content), 'a bad link / extra input is refused: ' + JSON.stringify(res));
+  } finally { wx.cleanup(); }
+  assert.equal(reads, n0, 'the refused calls did not read the module');
+  const wv = world({ ispLoad }); try {
+    const r = await wv.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'viewer', user: 'vic.syn', body: { question: 'ISP?' } });
+    assert.equal(r.status, 403, 'the copilot refuses a viewer'); assert.equal(wv.calls.length, 0);
+  } finally { wv.cleanup(); }
+  const wn = world(); try {
+    wn.set([turn([use('n1', 'isp_load_status', {})]), say('Not running.')]);
+    await wn.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'ISP?' } });
+    const t = wn.calls[1].messages.at(-1).content[0].content; assert.match(t, /"configured":false/); assert.match(t, /ISP Load is not running/);
+  } finally { wn.cleanup(); }
+  const wf = world({ ispLoad: { parseLink, summary: async () => ({ configured: false, kpis: {}, connect: [{ text: 'Send the FortiGate traffic logs' }] }), view: async () => ({ links: [], findings: [] }) } }); try {
+    wf.set([turn([use('f1', 'isp_load_status', {})]), say('Not connected.')]);
+    await wf.api.call('POST', '/api/soc/soc/copilot/ask', { role: 'analyst', user: 'ana.syn', body: { question: 'ISP?' } });
+    const t = wf.calls[1].messages.at(-1).content[0].content; assert.match(t, /"configured":false/); assert.match(t, /Send the FortiGate traffic logs/);
+  } finally { wf.cleanup(); }
+});

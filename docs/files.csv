@@ -1191,6 +1191,7 @@ siem,engine/netops/evidence.js,live,used by siem:docs/AI-NETWORK-ENGINEER-BUILD.
 siem,engine/netops/fwfacts.js,live,used by siem:docs/NETOPS.md,15523
 siem,engine/netops/http.js,live,used by siem:docs/AI-NETWORK-ENGINEER-BUILD.md,3873
 siem,engine/netops/inventory.js,live,used by siem:docs/AI-NETWORK-ENGINEER-BUILD.md,11662
+siem,engine/netops/isp-load.js,live,used by siem:engine/main.js,71667
 siem,engine/netops/nac.js,live,used by siem:engine/netops/routes.js,25673
 siem,engine/netops/ncm.js,live,used by siem:engine/netops/routes.js,10660
 siem,engine/netops/netmap.js,live,used by siem:engine/netops/routes.js,22446
@@ -1664,6 +1665,7 @@ siem,tests/netops-branches.test.js,test (kept),tests live code,12500
 siem,tests/netops-changelog.test.js,test (kept),tests live code,11100
 siem,tests/netops-cli.test.js,test (kept),tests live code,18981
 siem,tests/netops-connectivity.test.js,test (kept),tests live code,17491
+siem,tests/netops-isp-load.test.js,test (kept),tests live code,24602
 siem,tests/netops-nac.test.js,test (kept),tests live code,11676
 siem,tests/netops-ncm.test.js,test (kept),tests live code,9666
 siem,tests/netops-netmap.test.js,test (kept),tests live code,13747
@@ -1922,6 +1924,7 @@ ui,iso-gap-start.html,live,used by ui:install-dashboards.sh,9274
 ui,iso-lifecycle.html,live,used by ui:install-dashboards.sh,22932
 ui,iso-roadmap.html,live,used by ui:install-dashboards.sh,6114
 ui,iso27001.html,live,used by ui:install-dashboards.sh,34204
+ui,isp-load.html,live,used by ui:vendor/zyb-nav.js,33013
 ui,issues.html,live,used by ui:install-dashboards.sh,15747
 ui,it-audit.html,live,used by ui:install-dashboards.sh,21364
 ui,itam-overview.html,live,used by ui:install-dashboards.sh,13625
@@ -2236,6 +2239,7 @@ uitest,exchange-hybrid.test.js,test (kept),tests live code,9439
 uitest,exchange-reports.test.js,test (kept),tests live code,18454
 uitest,executive-dashboard.test.js,test (kept),tests live code,10684
 uitest,facilities.test.js,test (kept),tests live code,10395
+uitest,fixtures/isp-summary.js,test (kept),tests live code,2895
 uitest,form-hints.test.js,test (kept),tests live code,7888
 uitest,framework-library.test.js,test (kept),tests live code,4048
 uitest,frameworks-x.test.js,test (kept),tests live code,7998
@@ -2286,6 +2290,7 @@ uitest,ipam.test.js,test (kept),tests live code,8150
 uitest,iso-gap-start.test.js,test (kept),tests live code,8794
 uitest,iso-lifecycle.test.js,test (kept),tests live code,7943
 uitest,iso27001.test.js,test (kept),tests live code,13873
+uitest,isp-load.test.js,test (kept),tests live code,18923
 uitest,issues.test.js,test (kept),tests live code,6811
 uitest,it-audit.test.js,test (kept),tests live code,7743
 uitest,itam-overview.test.js,test (kept),tests live code,6781
@@ -2566,6 +2571,7 @@ ui,vendor/zyb-gapwiz.js,live,used by ui:install-dashboards.sh,39822
 ui,vendor/zyb-home.js,live,used by ui:install-dashboards.sh,17675
 ui,vendor/zyb-intel.js,live,used by ui:compliance-overview.html,29553
 ui,vendor/zyb-ipam.js,live,used by ui:install-dashboards.sh,17930
+ui,vendor/zyb-isp.js,live,used by ui:ops-command.html,5911
 ui,vendor/zyb-itamcols.js,live,used by ui:vendor/zyb-menu.js,9653
 ui,vendor/zyb-itamdel.js,live,used by ui:install-dashboards.sh,39655
 ui,vendor/zyb-lang.js,live,used by ui:install-dashboards.sh,66740

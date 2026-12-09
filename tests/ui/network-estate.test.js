@@ -41,6 +41,8 @@ let DLPV = null;
 // the Operations Wall history (GET /api/itam/ops-wall/history) - SYNTHETIC (fixtures/ops-wall-history.js); OWH null = not installed (404)
 const OW = require('./fixtures/ops-wall-history'); let OWH = null;
 let PQV = null; const PQF = require('./fixtures/pqc-summary');
+// the ISP load summary (GET /api/soc/netops/isp-load/summary) - SYNTHETIC (fixtures/isp-summary.js); null = 404, 'fail' = 500
+let ISV = null; const ISF = require('./fixtures/isp-summary');
 let AZV = null, AZFAIL = false; const AZF = require('./fixtures/azure-summary');
 const dlpView = (o) => Object.assign({ at: new Date().toISOString(), window_h: 24, role: 'operator', named: true,
   kpis: { open: 4, high: 1, medium: 2, people: 3, exposed_files: 1, proposals_waiting: 1 },
@@ -77,6 +79,7 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     if (u === '/api/itam/email-signatures/summary') return SIGV ? j(200, SIGV) : j(404, { error: 'not here' });
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? j(200, MBV) : j(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
     if (M365OFF && /\/vendor\/zyb-org\.js$/.test(u)) { r.writeHead(200, { 'Content-Type': 'application/javascript' }); return r.end(offOrgJs()); }
+    if (u === '/api/soc/netops/isp-load/summary') return ISV === 'fail' ? j(500, { error: 'internal error' }) : ISV ? j(200, ISV) : j(404, { error: 'not here' });
     if (u === '/api/itam/certs/pqc/summary') return PQV === 'fail' ? j(500, { error: 'internal error' }) : PQV ? j(200, PQV) : j(404, { error: 'not here' });
     if (u === '/api/itam/azure-cloud/summary') return AZFAIL ? j(500, { error: 'internal error' }) : AZV ? j(200, AZV) : j(404, { error: 'not here' });
     if (u === '/api/soc/dlp') return DLPV ? j(200, DLPV) : j(404, { error: 'not here' });
@@ -299,6 +302,28 @@ const deps = () => ({ now: () => T0, h3cInstance: CONNECTED ? { firmware: () => 
     ok(/Nothing read yet - run a TLS scan/.test(await p.textContent('#pqcn')) && !/ 0 not read/.test(await p.textContent('#pqcn')), 'not read: guidance, no zeros'); await p.close();
     PQV = 'fail'; p = await open(); await p.waitForTimeout(800);
     ok(await p.$eval('#pqcc', (x) => x.hidden) && !(await p.$eval('#main', (x) => x.hidden)), 'the summary failing: the card is hidden, the page renders'); await p.close(); PQV = null;
+    // ISP load (zyb-isp.js): no engine → no card; healthy → counts and ISP link names, a bullet per link that opens ISP Load filtered to it;
+    // saturated + forecast → red, findings listed (also in the AI insights strip); hostile ISP name stays text; not connected → what to connect; failing → hidden
+    p = await open(); await p.waitForTimeout(600); ok(await p.$eval('#ispc', (x) => x.hidden), 'no ISP load summary: no card'); await p.close();
+    ISV = ISF.isView(); p = await open(); await p.waitForSelector('#ispc:not([hidden]) #ispb [role=button]');
+    { const t = (await p.textContent('#ispn')).replace(/\s+/g, ' ');
+      ok(await p.$eval('#ispn [data-isp]', (x) => x.getAttribute('data-isp')) === 'ok' && /2 of 2 ISP link\(s\) up · busiest ISP-SYN fibre 42 % · 0 out of SLA · 0 saturation forecast\(s\) · 0 FortiGate\(s\) imbalanced/.test(t), 'ISP healthy: green, counts and the busiest link: ' + t.slice(0, 200));
+      ok((await p.$$('#ispb [role=button]')).length === 2 && await p.$eval('#ispn a[href="isp-load.html"]', () => true).catch(() => false), 'a bullet per ISP link, and a link to ISP Load');
+      await Promise.all([p.waitForURL(/isp-load\.html\?link=FGT-SYN-01%2Fwan1$/, { timeout: 8000 }), p.click('#ispb [role=button] >> nth=0')]);
+      ok(/isp-load\.html\?link=FGT-SYN-01%2Fwan1$/.test(p.url()), 'clicking a link bullet opens ISP Load filtered to that link: ' + p.url()); }
+    await p.close();
+    ISV = ISF.isBad('ISP-SYN <img src=x onerror=window.__xss=1>'); p = await open(); await p.waitForSelector('#ispc:not([hidden]) #ispb [role=button]');
+    { const t = (await p.textContent('#ispn')).replace(/\s+/g, ' ');
+      ok(await p.$eval('#ispn [data-isp]', (x) => x.getAttribute('data-isp')) === 'bad' && /at 96 % \(95th percentile\)/.test(t) && /reaches 90 % in about 12 days/.test(t), 'saturated + forecast: red, the findings listed');
+      ok(/ISP-SYN <img src=x onerror=window.__xss=1>/.test(t) && !(await p.$('#ispn img')) && !(await p.evaluate(() => window.__xss)), 'a hostile ISP name stays text');
+      await p.waitForFunction(() => /ISP: .*at 96 %/.test(document.getElementById('ne-ins').innerText), null, { timeout: 8000 }).catch(() => null);
+      ok(/ISP: .*at 96 % \(95th percentile\)/.test(await p.$eval('#ne-ins', (e) => e.innerText)), 'the saturated ISP link goes into the AI insights strip'); }
+    await p.close();
+    ISV = ISF.isNone(); p = await open(); await p.waitForSelector('#ispc:not([hidden]) [data-isp="none"]');
+    { const t = await p.textContent('#ispn'); ok(/Not measured yet - Send the FortiGate traffic logs with "Log Allowed Traffic: All Sessions"/.test(t) && !/0 of 0/.test(t) && !(await p.$('#ispb [role=button]')), 'ISP not connected: what to connect, no zeros, no chart'); }
+    await p.close();
+    ISV = 'fail'; p = await open(); await p.waitForTimeout(800);
+    ok(await p.$eval('#ispc', (x) => x.hidden) && !(await p.$eval('#main', (x) => x.hidden)), 'the ISP summary failing: the card is hidden, the page renders'); await p.close(); ISV = null;
     // the fleet trend and the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js)
     { const KI = async (q) => q.evaluate(() => ({ ins: (document.getElementById('ne-ins').innerText || '').replace(/\s+/g, ' '), ts: document.getElementById('ne-ts').innerText.replace(/\s+/g, ' '),
         st: document.querySelector('#ne-ts figure') ? document.querySelector('#ne-ts figure').getAttribute('data-state') : null, band: !!document.querySelector('#ne-ts [data-zv-band]'), anom: !!document.querySelector('#ne-ts [data-zv-anomaly]'),

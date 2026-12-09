@@ -119,6 +119,7 @@ hostile labels) is `tests/ui/zyb-viz.test.js`.
 |---|---|---|
 | `GET /api/itam/ops-wall/history?days=1..8&step=day\|hour&metric=<id>` | viewer | The Operations Wall's 10-minute samples as means per Riyadh day or hour, for 26 measures. Counts only, `null` when there is no sample. |
 | `GET /api/soc/netops/npm/history?days=1..8&step=day\|hour&metric=<id>` | viewer | The network node counts (up, warning, down or critical, not polled, interfaces at 70 % or more, managed) sampled every 10 minutes and kept 8 days, as means per Riyadh day or hour. Counts only, no node name, `null` when not sampled. |
+| `GET /api/soc/netops/isp-load/history?days=1..8&step=day\|hour&metric=<id>&link=<FortiGate>/<interface>` | viewer | One ISP link (an SD-WAN member): utilisation (of the contract or the port speed), in / out Mbps, bytes from the traffic logs, latency / jitter / loss from `net_metrics` (the LAN poller, or the module's own 5-minute sampler for standalone FortiGates), as means per Riyadh day or hour; metric one of `util_pct`, `util_in_pct`, `util_out_pct`, `in_mbps`, `out_mbps`, `bytes`, `latency_ms`, `jitter_ms`, `loss_pct`. No user name, `null` when not sampled, 404 for an unknown link. |
 | `GET /api/itam/servers-dashboard` → `.tiers[].trend` | viewer | Each platform tier's daily health for 30 days |
 | `GET /api/itam/ciso/overview` → `.trend` | viewer | The AI CISO's daily snapshot for up to 90 days: overall posture, domains, risks, critical risks, decisions |
 | `GET /api/itam/ciso/insights` → `.alerts.series` | viewer | Alerts per day for 30 days |

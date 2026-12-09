@@ -53,6 +53,9 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
   const AZF = require('./fixtures/azure-summary'); let AZV = AZF.azView();
   // Post-quantum readiness summary (GET /api/itam/certs/pqc/summary, counts only) - SYNTHETIC (fixtures/pqc-summary.js), for the card and pqc_status
   const PQF = require('./fixtures/pqc-summary'); let PQV = PQF.pqView(), PQFAIL = false;
+  // ISP load summary (GET /api/soc/netops/isp-load/summary, counts and ISP link names only) - SYNTHETIC (fixtures/isp-summary.js); null = 404, 'fail' = 500
+  const ISF = require('./fixtures/isp-summary'); let ISV = null;
+  const ispLoad = { parseLink: (v) => { const m = /^(.+)\/(.+)$/.exec(String(v)); return { fortigate: m[1], interface: m[2], id: v }; }, summary: async () => ISV, view: async () => ({ links: [], findings: [] }) };
   const DLPV = { at: new Date(NOW).toISOString(), window_h: 24, role: 'viewer', named: false, kpis: { open: 4, high: 1, medium: 2, people: 2, proposals_waiting: 1 }, proposals: 1, connected: { actions_enabled: false },
     channels: [['email', 'Outbound email', 'ok', 1, 0], ['sharing', 'OneDrive / SharePoint sharing', 'ok', 1, 0], ['web', 'Web uploads (FortiGate)', 'ok', 2, 1], ['usb', 'USB / removable media', 'no data', 0, 0],
       ['print', 'Printing ' + XSS, 'not connected', 0, 0], ['at_rest', 'Files at rest', 'ok', 0, 0], ['camera', 'Photos (deterrence)', 'off', 0, 0]]
@@ -68,7 +71,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     exo: { ready: true, runner: { state: 'ok' } }, logo: { set: true, reachable: true } };
   let SIGV = SIG0;
   const api = fakeApi({ realRanks: true }); require(path.join(SIEM, 'engine/soc/browsing')).register(api, { ch, config, log: quietLog, now: () => NOW });
-  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, azureSummary: async () => AZV, pqcSummary: async () => PQV, m365Backup: async () => MBV, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
+  require(path.join(SIEM, 'engine/soc/copilot-routes')).register(api, { dynPerf: DPX.engine, h3cWlan: WLX.engine, dlpInstance: { overview: () => DLPV }, azureSummary: async () => AZV, pqcSummary: async () => PQV, ispLoad, m365Backup: async () => MBV, emailSignatures: async () => SIGV, ch, useCases: { view: async () => UCV() }, state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true, syntheticInstance: { view: () => SYNV }, fmgApi: { fleet: () => FLEET } });
   // the real analyst routes too: the automatic triage settings (GET / PUT /soc/analyst/settings, admin to change, audited)
   require(path.join(SIEM, 'engine/soc/analyst-routes')).register(api, { state, alerts, cases, config, log: quietLog, sdk: FakeAnthropic, noTimers: true });
   const a1 = alerts.raise({ rule_id: 'SENTRA-AUTH-001', rule_name: 'Brute force then success', severity: 3, group: { user: 'dave' }, fields: {}, summary: 'synthetic', ts_first: NOW - 2 * H, ts_last: NOW - H, source: 'engine', count: 3 }).alert;
@@ -79,6 +82,7 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/soc/netops/synthetic') return json(200, SYNV);
     if (u.pathname === '/api/itam/azure-cloud/summary') return json(200, AZV);
+    if (u.pathname === '/api/soc/netops/isp-load/summary') return ISV === 'fail' ? json(500, { error: 'internal error' }) : ISV ? json(200, ISV) : json(404, { error: 'not here' });
     if (u.pathname === '/api/itam/certs/pqc/summary') return PQFAIL ? json(500, { error: 'internal error' }) : json(200, PQV);
     if (u.pathname === '/api/soc/dlp') return json(200, DLPV);
     if (u.pathname === '/api/itam/m365-backup/summary') return json(200, MBV);
@@ -209,6 +213,29 @@ const say = (text) => turn([{ type: 'text', text }], 'end_turn');
     PQFAIL = true; await p.goto(url); await wait(p, () => !document.getElementById('azc').hidden); await p.waitForTimeout(600);
     ok(await p.$eval('#pqcc', (x) => x.hidden) && !(await p.$eval('#azc', (x) => x.hidden)), 'the summary failing: the card is hidden, the rest of the page renders');
     PQFAIL = false; PQV = PQF.pqView(); await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
+    // ISP load (zyb-isp.js): no engine → no card; healthy → counts and ISP link names, green, a link to ISP Load, three questions answered from
+    // the copilot's read-only isp_load_status tool; saturated + forecast → red with the findings; hostile ISP name stays text; not connected → guide; failing → hidden
+    ok(await p.$eval('#ispc', (x) => x.hidden), 'no ISP load summary: no card');
+    ISV = ISF.isView(); await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('ispc').hidden && !!document.querySelector('#ispb [data-isp]')), 'the ISP load card');
+    let isb = (await p.textContent('#ispb')).replace(/\s+/g, ' ');
+    ok((await p.getAttribute('#ispb [data-isp]', 'data-isp')) === 'ok' && /2 of 2 ISP link\(s\) up · busiest ISP-SYN fibre \(FGT-SYN-01\) 42 %/.test(isb) && /0 out of SLA · 0 saturated · 0 saturation forecast\(s\) · 0 FortiGate\(s\) imbalanced/.test(isb) && !(await p.$('[data-isp-att]')), 'ISP healthy: counts, green, no attention: ' + isb.slice(0, 240));
+    ok((await p.$$('[data-isq]')).length === 3 && await p.$eval('#ispb a[href="isp-load.html"]', () => true).catch(() => false), 'three questions; links to ISP Load');
+    script = [turn([use('is1', 'isp_load_status', {})]), say('The busiest ISP is ISP-SYN fibre at 42 % (synthetic).')];
+    await p.click('[data-isq="busy"]');
+    ok(await wait(p, () => /busiest ISP is ISP-SYN fibre at 42 %/.test(document.getElementById('chat').textContent) && /read: isp_load_status/.test(document.getElementById('chat').textContent)), 'Is our internet saturated? answered from isp_load_status');
+    ISV = ISF.isBad('ISP-SYN <img src=x onerror=window.__xss=1>'); await p.goto(url);
+    ok(await wait(p, () => !!document.querySelector('#ispb [data-isp="bad"]')), 'a saturated link: red');
+    isb = (await p.textContent('#ispb')).replace(/\s+/g, ' ');
+    ok((await p.$$('[data-isp-att]')).length === 2 && /at 96 % \(95th percentile\)/.test(isb) && /reaches 90 % in about 12 days/.test(isb), 'attention: saturated and the forecast');
+    ok(/ISP-SYN <img src=x onerror=window.__xss=1>/.test(isb) && !(await p.$('#ispb img')) && !(await p.evaluate(() => window.__xss)), 'a hostile ISP name stays text');
+    ISV = ISF.isNone(); await p.goto(url);
+    ok(await wait(p, () => !document.getElementById('ispc').hidden && !!document.querySelector('#ispb [data-isp-guide]')), 'ISP not connected: guidance');
+    isb = (await p.textContent('#ispb')).replace(/\s+/g, ' ');
+    ok(/Not measured yet - Send the FortiGate traffic logs/.test(isb) && !/0 of 0/.test(isb) && !(await p.$('[data-isq]')), 'not connected: what to connect, no zeros, no questions');
+    ISV = 'fail'; await p.goto(url); await wait(p, () => !document.getElementById('pqcc').hidden); await p.waitForTimeout(600);
+    ok(await p.$eval('#ispc', (x) => x.hidden) && !(await p.$eval('#pqcc', (x) => x.hidden)), 'the ISP summary failing: the card is hidden, the rest of the page renders');
+    ISV = null; await p.goto(url); await wait(p, () => !document.getElementById('main').hidden);
     // Email signatures: the card (coverage, rules in sync / drifted / missing, last read-back, approvals - counts only, no markup), links to
     // Email Signatures and M365 & AD Audit, and three one-click questions answered from the copilot's read-only email_signature_status tool
     ok(await wait(p, () => !document.getElementById('sgc').hidden && /coverage/.test(document.getElementById('sgb').textContent)), 'the email signatures card');

@@ -116,6 +116,11 @@ let SDV = null; const sdQ = [];
 const sdView = (o) => ({ configured: true, at: NOW, note: '', page: 'sdwan-steering.html', kpis: Object.assign({ fortigates: 2, read: 2, rules: 7, links: 5, links_down: 0, links_out_of_sla: 0, rules_links_bad: 0, shadowed: 0, unused: 0, implicit_apps: 0, recommendations: 0, plans_waiting: 0, computed: 2 }, o || {}) });
 // Post-quantum readiness summary (GET /api/itam/certs/pqc/summary, engine/pqc.js shape) - SYNTHETIC counts; null = 404, 'fail' = 500
 let PQV = null; const pqQ = []; const { pqView } = require('./fixtures/pqc-summary');
+// ISP load summary (GET /api/soc/netops/isp-load/summary, engine/netops/isp-load.js shape) - SYNTHETIC counts and ISP link names only; null = 404, 'fail' = 500
+let ISV = null; const isQ = [];
+const isView = (o) => Object.assign({ configured: true, at: NOW, page: 'isp-load.html', busy_pct: 80, forecast_days: 30, connect: [], note: 'Counts and ISP links only - no user name.',
+  kpis: Object.assign({ fortigates: 1, links: 2, up: 2, down: 0, unknown: 0, out_of_sla: 0, saturated: 0, imbalanced: 0, failover_seen: 0, forecasts: 0, judged: 2, busiest: { id: 'FGT-SYN-01/wan1', name: 'ISP-SYN fibre', fortigate: 'FGT-SYN-01', pct: 42, of: 'contract' }, users_online: 3 }, (o || {}).kpis || {}),
+  links: [{ id: 'FGT-SYN-01/wan1', fortigate: 'FGT-SYN-01', interface: 'wan1', isp_name: 'ISP-SYN fibre', state: 'up', util_pct: 42, util_of: 'contract', flags: [] }], findings: (o || {}).findings || [] }, (o || {}).top || {});
 let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
 (async () => {
   const srv = http.createServer((req, res) => {
@@ -135,6 +140,7 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
     if (u === '/api/soc/netops/h3c-wlan') return WLX ? WLX.get(WHOROLE).then((r) => json(r.status, r.body)) : json(404, { error: 'not found' });
     if (u === '/api/soc/netops/fortigate-admin/sdwan/summary') { sdQ.push(u); return SDV === 'fail' ? json(500, { error: 'internal error' }) : SDV ? json(200, SDV) : json(404, { error: 'not found' }); }
     if (u === '/api/itam/ops-wall/history') { owQ.push(req.url); return OWH === 'fail' ? json(500, { error: 'internal error' }) : OWH ? json(200, OWH) : json(404, { error: 'not found' }); }
+    if (u === '/api/soc/netops/isp-load/summary') { isQ.push(u); return ISV === 'fail' ? json(500, { error: 'internal error' }) : ISV ? json(200, ISV) : json(404, { error: 'not found' }); }
     if (u === '/api/itam/certs/pqc/summary') { pqQ.push(u); return PQV === 'fail' ? json(500, { error: 'internal error' }) : PQV ? json(200, PQV) : json(404, { error: 'not found' }); }
     if (u === '/api/soc/soc/swarm/summary') { swQ.push(u); return SWV ? json(200, SWV) : json(404, { error: 'The AI Security Swarm is not part of this installation' }); }
     if (u === '/api/itam/m365-backup/summary') { mbQ.push(u); return MBV ? json(200, MBV) : json(404, { error: 'Microsoft 365 Backup is not part of this installation' }); }
@@ -529,6 +535,28 @@ let WHOROLE = 'operator'; const asked = [], dutyQ = [], fwQ = [];
   ok(!(await p.$('#p-pqc')) && !/Crypto assets read/.test(await pqText()), 'the summary failing: no post-quantum tile or panel');
   ok(await p.$('#p-fw canvas') && await p.$('#p-nac'), 'the summary failing: the rest of the page still draws');
   PQV = null;
+  // ISP load (counts and ISP link names only): healthy → green tile + panel opening ISP Load; a saturated link + a forecast → red tile,
+  // attention items opening ISP Load (through zybPageFor); not configured → what to connect, no tile, no zeros; failing → no card
+  const isText = async () => (await p.$eval('#kp', (e) => e.innerText)).replace(/\s+/g, ' ');
+  const ispPage = await pageFor('isp-load.html');
+  ok(!/ISP links up/.test(await isText()) && !(await p.$('#p-isp')), 'no ISP tile or panel while the module answers 404');
+  ISV = isView(); await back();
+  ok(isQ.length > 0, 'the ISP load summary is asked');
+  ok(/ISP links up 2 \/ 2 ISP links up · busiest ISP-SYN fibre 42 % · 0 out of SLA/.test(await isText()) && await p.$eval('#kp .t[data-go="' + ispPage + '"]', (t) => /\bok\b/.test(t.className)).catch(() => false), 'healthy: the ISP tile is green and opens ISP Load: ' + (await isText()).slice(-200));
+  ok(/2 of 2 ISP link\(s\) up · busiest ISP-SYN fibre 42 % · 0 out of SLA · 0 saturated · 0 saturation forecast\(s\)/.test(await p.$eval('#p-isp', (e) => e.textContent)) && await p.$eval('#p-isp', (e) => e.getAttribute('data-go')) === ispPage, 'healthy: the ISP panel with its counts');
+  ok(!(await p.$$eval('#att .act', (L) => L.filter((a) => /ISP load · /.test(a.textContent)).length)), 'healthy: no ISP attention item');
+  ISV = isView({ kpis: { saturated: 1, forecasts: 1, out_of_sla: 1, busiest: { id: 'FGT-SYN-01/wan1', name: 'ISP-SYN fibre <img src=x>', fortigate: 'FGT-SYN-01', pct: 96, of: 'contract' } },
+    findings: [{ kind: 'saturated', severity: 'high', link: 'FGT-SYN-01/wan1', title: 'ISP-SYN fibre (FGT-SYN-01/wan1) at 96 % (95th percentile) of its contracted bandwidth' }, { kind: 'forecast', severity: 'medium', link: 'FGT-SYN-01/wan2', title: 'ISP-SYN LTE reaches 90 % in about 12 days' }, { kind: 'app-mix', severity: 'low', link: 'FGT-SYN-01/wan1', title: 'not for the attention list' }] }); await back();
+  ok(await p.$eval('#kp .t[data-go="' + ispPage + '"]', (t) => /bad/.test(t.className)).catch(() => false), 'a saturated link: red');
+  { const ia = await p.$$eval('#att .act', (L) => L.filter((a) => /ISP load · /.test(a.textContent)).map((a) => [a.textContent.replace(/\s+/g, ' '), a.getAttribute('data-go')]));
+    ok(ia.length === 2 && /at 96 % \(95th percentile\)/.test(ia[0][0]) && /reaches 90 % in about 12 days/.test(ia[1][0]) && ia.every((x) => x[1] === ispPage), 'saturated and forecast on the attention list, opening ISP Load: ' + JSON.stringify(ia)); }
+  ok(!(await p.$('#kp img')), 'a hostile ISP name stays text');
+  await lands(() => p.click('#att .act[data-go="' + ispPage + '"]'), new RegExp(ispPage.replace('.', '\\.')), 'an ISP finding opens ISP Load');
+  ISV = { configured: false, at: NOW, kpis: { links: 0, users_online: null }, connect: [{ what: 'traffic logs', text: 'No FortiGate traffic log in 7 days - send them with "Log Allowed Traffic: All Sessions".' }, { what: 'polling', text: 'Poll the FortiGate.' }] }; await back();
+  ok(/Not measured yet - No FortiGate traffic log in 7 days/.test(await p.$eval('#p-isp', (e) => e.textContent).catch(() => '')) && !/ISP links up/.test(await isText()), 'not configured: what to connect, no tile, no zeros');
+  ISV = 'fail'; await back();
+  ok(!(await p.$('#p-isp')) && !/ISP links up/.test(await isText()) && await p.$('#p-fw canvas'), 'the summary failing: no ISP tile or panel, the rest draws');
+  ISV = null;
   // Estate at a glance + the AI insights strip (vendor/zyb-viz.js, vendor/zyb-insights.js): health score fused from each module's state
   // (named points), the module matrix, small multiples and the hour-of-week heatmap from the Operations Wall's hourly history;
   // insights from that history (unusual hour, trend, what changed since yesterday); no history: "needs more data", nothing invented

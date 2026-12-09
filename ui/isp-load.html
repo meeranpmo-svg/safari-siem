@@ -1,0 +1,235 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP Load &amp; SD-WAN Usage</title><script src="vendor/zyb-org.js"></script><script src="vendor/zyb-dash.js"></script><script src="vendor/zyb-insights.js"></script><script src="vendor/zyb-viz.js"></script>
+<!-- Copyright (c) 2026 Zyberon Information Technology. All rights reserved. Proprietary and confidential - see LICENSE. -->
+<!-- ISP Load & SD-WAN Usage over /api/soc/netops/isp-load (engine/netops/isp-load.js): per FortiGate and per ISP link (SD-WAN member) the
+     load against the contracted bandwidth (measured by the poller's interface counters, or approximated from the traffic logs), the SLA of
+     the health checks, the share of the SD-WAN traffic, the applications and the users on each link (user COUNTS for every role; names for
+     operators and administrators only, each view audited - PDPL), and explainable findings (saturation forecast, unusual hours, application
+     mix). MONITORING ONLY: nothing here changes a FortiGate - steering changes are four-eyes plans on SD-WAN steering. Nothing is invented:
+     what was not read says what to connect. -->
+<style>
+:root{color-scheme:dark;--bg:#0B0C10;--panel:#13151B;--raise:#1A1D25;--border:#2E3440;--edge:#252933;--text:#ECEEF2;--title:#fff;--mute:#8C93A1;--ok:#3fb950;--warn:#e3b341;--bad:#ff7b72;--info:#79b8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+main{max-width:1480px;margin:0 auto;padding:16px 16px 48px}
+.top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}.top h1{margin:0;font-size:21px;color:var(--title)}
+.eb{font:500 11px ui-monospace,Consolas,monospace;letter-spacing:.08em;color:var(--mute);text-transform:uppercase}.sp{flex:1}
+.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 12px}
+.card{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:14px;min-width:0;margin:0 0 12px}
+.card h2{margin:0 0 10px;font-size:15px;color:var(--title);display:flex;gap:8px;align-items:center;flex-wrap:wrap}.card h2 .c{color:var(--mute);font-weight:400;font-size:12px}
+button,select,input{font:13px "Segoe UI",system-ui,sans-serif;background:var(--raise);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:6px 10px}
+button{font-weight:600;cursor:pointer}button:hover{border-color:#4a5162}a{color:var(--info)}
+table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;font-weight:500;color:var(--mute);padding:6px 8px;border-bottom:1px solid var(--edge);white-space:nowrap}td{padding:6px 8px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top}
+.tw{overflow-x:auto}.mut{color:var(--mute)}.sm{font-size:12px}.err{color:var(--bad)}.note{color:var(--mute);font-size:12px;margin-top:8px}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(127,140,160,.18);margin:1px 3px 1px 0}
+.pill.bad{background:rgba(255,123,114,.16);color:var(--bad)}.pill.warn{background:rgba(227,179,65,.16);color:var(--warn)}.pill.ok{background:rgba(63,185,80,.16);color:var(--ok)}.pill.info{background:rgba(121,184,255,.14);color:var(--info)}
+.lg{display:grid;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));gap:12px}@media(max-width:560px){.lg{grid-template-columns:1fr}}
+.lc{background:var(--raise);border:1px solid var(--edge);border-radius:11px;padding:12px;cursor:pointer;min-width:0}.lc:hover{border-color:#4a5162}.lc.on{border-color:var(--info);box-shadow:0 0 0 1px var(--info) inset}
+.lc h3{margin:0;font-size:14px;color:var(--title)}.lc .hd{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin:0 0 8px}
+.lcg{display:grid;grid-template-columns:150px minmax(0,1fr);gap:10px;align-items:center}@media(max-width:560px){.lcg{grid-template-columns:1fr}}
+.sla{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}.sla>div{background:rgba(255,255,255,.03);border-radius:7px;padding:6px 8px}.sla .l{font-size:11px;color:var(--mute)}.sla .v{font-weight:700}
+.apps{margin:8px 0 0;padding:0;list-style:none;font-size:12.5px}.apps li{display:flex;gap:8px;justify-content:space-between;border-top:1px solid rgba(255,255,255,.05);padding:3px 0}
+.g2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}@media(max-width:900px){.g2{grid-template-columns:1fr}}
+.ni{background:var(--raise);border:1px dashed var(--border);border-radius:9px;padding:12px;color:var(--mute);font-size:12.5px;line-height:1.5}.ni b{color:var(--text)}.ni li{margin:3px 0}
+.flt{display:none;align-items:center;gap:8px;background:rgba(121,184,255,.1);border:1px solid rgba(121,184,255,.35);border-radius:8px;padding:6px 10px;margin:0 0 12px}.flt.on{display:flex}
+.row{cursor:pointer}.row:hover{background:rgba(255,255,255,.04)}.mx td.h{text-align:right;font-variant-numeric:tabular-nums}
+.det{background:var(--raise);border:1px solid var(--edge);border-radius:9px;padding:12px;margin-top:10px}
+.set td input{width:100%;min-width:70px}.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1f242d;border:1px solid #2e3440;border-radius:9px;padding:9px 14px;z-index:9999}
+@media print{.top button,.top select{display:none}body{background:#fff;color:#000}.card,.lc{border-color:#ccc;background:#fff}}
+</style></head><body><main>
+<div class="top"><div><div class="eb">Network · SD-WAN · ISP links</div><h1>ISP Load &amp; SD-WAN Usage</h1><div class="mut sm">The load on each internet link, the applications and the users on it - monitoring only; steering changes are four-eyes plans on <a id="steer" href="sdwan-steering.html">SD-WAN steering</a>.</div></div><span class="sp"></span>
+  <label class="sm mut">Window <select id="win"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option></select></label>
+  <button type="button" id="setb" hidden>Settings</button><button type="button" id="rf">⟳ Refresh</button><span class="mut sm" id="up"></span></div>
+<div class="k" id="kk"></div>
+<div id="isp-ins"></div>
+<div id="con"></div>
+<div class="flt" id="flt"><span>Showing <b id="fltn"></b> - applications and users of this link</span><span class="sp"></span><button type="button" id="fltx">Show all links</button></div>
+<section class="card" id="linkc"><h2>ISP links <span class="c" id="linkn"></span></h2><div class="lg" id="links"></div>
+  <p class="note">Utilisation is against the contracted bandwidth an administrator typed (Settings), else against the port speed the poller reads, else not judged. "Measured" = the poller's interface counters; "approximate" = the bytes of the logged sessions per bucket (a session is logged when it ends). Click a link to filter the applications and users.</p></section>
+<section class="card" id="setc" hidden><h2>Settings <span class="c">administrators - the ISP's name and contracted Mbps per link, and the thresholds</span></h2><div id="set"></div></section>
+<div class="g2">
+  <section class="card" id="appc"><h2>Applications <span class="c" id="appn"></span></h2><div id="apps-tm"></div><div class="tw" id="apps-list"></div><div id="appd"></div></section>
+  <section class="card" id="userc"><h2>Users <span class="c" id="usern"></span></h2><div id="users"></div><div id="userd"></div></section>
+</div>
+<section class="card" id="mxc"><h2>Application × ISP link <span class="c">bytes in the window · darker = more of that link's traffic</span></h2><div class="tw" id="apps-mx"></div></section>
+</main>
+<script>
+(function () {
+  'use strict';
+  var esc = (window.zybDetail && window.zybDetail.esc) || function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var $ = function (id) { return document.getElementById(id); }, Z = function () { return window.zybViz; };
+  var pg = function (h) { return typeof window.zybPageFor === 'function' ? window.zybPageFor(h) : h; };
+  var V = null, A = null, U = null, HIST = {}, FILTER = null, ROLE = 'viewer';
+  try { var lp = new URLSearchParams(location.search).get('link'); if (lp && /^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,34}$/.test(lp)) FILTER = lp; } catch (e) { FILTER = null; /* no URL parameter support: all links */ }
+  function req(m, u, b) { return new Promise(function (ok) { var x = new XMLHttpRequest(); x.open(m, '/api/soc/netops/isp-load' + u); x.withCredentials = true; x.timeout = m === 'GET' ? 60000 : 30000; x.zybQuiet = true; /* the page says what failed */
+    if (b) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) { j = null; /* not JSON: said below */ } ok({ status: x.status, j: j, ok: x.status >= 200 && x.status < 300 && !!j }); };
+    x.onerror = x.ontimeout = function () { ok({ status: 0, j: null, ok: false }); /* not reachable: said below */ }; x.send(b ? JSON.stringify(b) : null); }); }
+  function why(r, what) { return r.status === 404 ? what + ' is not on this SIEM yet - run the update.' : r.status === 403 ? 'Not part of your role.' : r.status === 0 ? 'The SIEM engine is not reachable.' : what + ' could not be read' + (r.j && r.j.error ? ': ' + r.j.error : ' (HTTP ' + r.status + ')') + '.'; }
+  function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 4000); }
+  function fmtB(b) { if (b == null) return '–'; var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0; b = Number(b); while (b >= 1024 && i < 4) { b /= 1024; i++; } return (i ? b.toFixed(b >= 100 ? 0 : 1) : b) + ' ' + u[i]; }
+  function nm(l) { return l.isp_name || l.interface; }
+  function hours() { return Number($('win').value) || 24; }
+  function lq() { return FILTER ? '&link=' + encodeURIComponent(FILTER) : ''; }
+  var FL = { saturated: ['bad', 'Saturated'], down: ['bad', 'Down'], 'out-of-sla': ['warn', 'Out of SLA'], 'failover-seen': ['warn', 'Failover seen'], imbalance: ['warn', 'Imbalance'], 'no-data': ['', 'No data'] };
+
+  /* ---------------- tiles ---------------- */
+  function tiles() {
+    var z = Z(), el = $('kk'); el.textContent = ''; if (!z) return;
+    var mk = function () { var d = document.createElement('div'); el.appendChild(d); return d; };
+    if (!V || !V.configured) {
+      ['Links up / down', 'Busiest ISP', 'Links out of SLA', 'Saturation forecasts', 'Users online'].forEach(function (l) { z.kpi(mk(), { label: l, notRead: 'not connected - see below' }); }); return; }
+    var K = V.kpis, b = K.busiest;
+    z.kpi(mk(), { label: 'Links up / down', value: K.up + ' / ' + K.down, sub: K.links + ' ISP link(s) on ' + K.fortigates + ' FortiGate(s)' + (K.unknown ? ' · ' + K.unknown + ' state not read' : ''), tone: K.down ? 'bad' : 'ok' });
+    if (b) z.kpi(mk(), { label: 'Busiest ISP', value: b.pct, unit: '%', sub: b.name + ' · ' + b.fortigate + ' · of the ' + (b.of === 'contract' ? 'contract' : 'port speed'), tone: b.pct >= V.settings.busy_pct ? 'bad' : b.pct >= V.settings.busy_pct * 0.75 ? 'warn' : 'ok' });
+    else z.kpi(mk(), { label: 'Busiest ISP', notRead: 'no utilisation judged - set the contracted Mbps (Settings) or poll the FortiGate' });
+    z.kpi(mk(), { label: 'Links out of SLA', value: K.out_of_sla, sub: V.sources.health_checks ? 'against the health-check SLA targets' : 'health checks not read', tone: K.out_of_sla ? 'warn' : 'ok' });
+    z.kpi(mk(), { label: 'Saturation forecasts', value: K.forecasts, sub: 'reaching ' + V.settings.forecast_pct + ' % within ' + V.settings.forecast_days + ' days', tone: K.forecasts ? 'warn' : 'ok' });
+    if (K.users_online != null) z.kpi(mk(), { label: 'Users online', value: K.users_online, sub: 'distinct users on SD-WAN links in the last 15 minutes (a count)' });
+    else z.kpi(mk(), { label: 'Users online', notRead: 'needs the traffic logs with user names (FSSO)' });
+  }
+  /* ---------------- not connected ---------------- */
+  function connect() {
+    var C = (V && V.connect) || [];
+    $('con').innerHTML = C.length ? '<div class="card"><h2>What to connect</h2><div class="ni"><ul>' + C.map(function (c) { return '<li><b>' + esc(c.what) + '</b>: ' + esc(c.text) + '</li>'; }).join('') + '</ul></div></div>' : '';
+  }
+  /* ---------------- link cards ---------------- */
+  function cards() {
+    var el = $('links'); el.textContent = '';
+    if (!V || !V.links || !V.links.length) { if (Z()) Z().empty(el, V ? 'No ISP link seen yet. ' + ((V.connect && V.connect[0] && V.connect[0].text) || '') : 'Not read.', { notRead: true, title: 'No ISP link' }); $('linkn').textContent = ''; return; }
+    $('linkn').textContent = V.links.length + ' link(s) · window ' + (V.hours === 168 ? '7 days' : V.hours + ' h');
+    V.links.forEach(function (l) {
+      var c = document.createElement('div'); c.className = 'lc' + (FILTER === l.id ? ' on' : ''); c.setAttribute('data-link', l.id); c.setAttribute('role', 'button'); c.setAttribute('tabindex', '0');
+      var st = l.state === 'up' ? 'ok' : l.state === 'down' ? 'bad' : '';
+      c.innerHTML = '<div class="hd"><h3>' + esc(nm(l)) + '</h3><span class="mut sm">' + esc(l.fortigate) + ' · ' + esc(l.interface) + (l.member ? '' : ' · not in the SD-WAN read') + '</span><span class="sp"></span><span class="pill ' + st + '">' + esc(l.state) + '</span>'
+        + l.flags.map(function (f) { var x = FL[f] || ['', f]; return '<span class="pill ' + x[0] + '" data-flag="' + esc(f) + '">' + esc(x[1]) + '</span>'; }).join('') + '</div>'
+        + '<div class="lcg"><div data-k="g"></div><div><div data-k="b"></div><div class="sm mut" data-k="facts"></div></div></div><div data-k="ts"></div><div class="sm" data-k="fc"></div>'
+        + '<div class="sla"><div><div class="l">Latency</div><div class="v" data-k="lat"></div><div data-k="slat"></div></div><div><div class="l">Jitter</div><div class="v" data-k="jit"></div><div data-k="sjit"></div></div><div><div class="l">Loss</div><div class="v" data-k="los"></div><div data-k="slos"></div></div></div>'
+        + '<ul class="apps" data-k="apps"></ul>';
+      el.appendChild(c); var q = function (k) { return c.querySelector('[data-k="' + k + '"]'); };
+      try { drawCard(l, q); } catch (e) { console.warn('isp card', e); }
+    });
+  }
+  function drawCard(l, q) {
+    var z = Z(), busy = V.settings.busy_pct, cur = l.util_of ? Math.max(l.util.in.current || 0, l.util.out.current || 0) : null;
+    var con = l.contract ? (l.contract.down_mbps || '?') + ' / ' + (l.contract.up_mbps || '?') + ' Mbps contracted' : 'no contract set';
+    if (z) z.gauge(q('g'), { label: 'Utilisation now', value: cur, max: 100, unit: '%', size: 140, bands: [{ to: busy * 0.75, tone: 'ok' }, { to: busy, tone: 'warn' }, { to: 100, tone: 'bad' }],
+      sub: l.util_of === 'contract' ? 'of ' + con : l.util_of === 'port' ? 'of the port speed - ' + con : 'set the contracted Mbps (Settings)' });
+    if (z && l.util_of) z.bullet(q('b'), [{ label: 'Download p95', value: l.util.in.p95, target: busy, max: 100, unit: '%' }, { label: 'Upload p95', value: l.util.out.p95, target: busy, max: 100, unit: '%' }], { title: 'p95 utilisation against the busy threshold (' + busy + ' %)' });
+    else q('b').innerHTML = '<div class="ni">Utilisation is <b>not judged</b> for this link: ' + esc(l.basis ? 'type its contracted Mbps in Settings (the port speed is not polled).' : 'nothing measures its load yet - poll the FortiGate or send its traffic logs.') + '</div>';
+    var mm = function (s) { return s && s.current != null ? s.current + ' now · ' + s.avg + ' avg · ' + s.peak + ' peak · ' + s.p95 + ' p95' : 'not read'; };
+    q('facts').innerHTML = '<div>Download Mbps: ' + esc(mm(l.mbps.in)) + '</div><div>Upload Mbps: ' + esc(mm(l.mbps.out)) + '</div><div>' + esc(l.basis_text || 'load not measured') + '</div>'
+      + '<div>Share of the SD-WAN bytes: <b>' + esc(l.share_pct == null ? '–' : l.share_pct + ' %') + '</b> · ' + esc(fmtB(l.bytes)) + ' · ' + esc(l.sessions == null ? '–' : l.sessions) + ' sessions · ' + esc(l.users == null ? '–' : l.users) + ' user(s)</div>';
+    var S = l.series || {}, pts = function (a) { return (a || []).map(function (v, i) { return { t: S.from + i * S.bucket_ms, v: v }; }); };
+    if (z) { if (S.bucket_ms && ((S.in_mbps || []).some(function (v) { return v != null; }) || (S.out_mbps || []).some(function (v) { return v != null; })))
+        z.timeseries(q('ts'), { title: nm(l) + ' throughput', series: [{ name: 'Download Mbps', points: pts(S.in_mbps), slot: 1 }, { name: 'Upload Mbps', points: pts(S.out_mbps), slot: 2 }], anomaly: { k: 3.5 }, forecast: { h: 6 }, unit: 'Mbps', step: 'hour' });
+      else z.empty(q('ts'), 'No throughput in this window - ' + (l.basis ? 'nothing carried' : 'poll the FortiGate or send its traffic logs with "Log Allowed Traffic: All Sessions".'), { notRead: !l.basis }); }
+    var f = l.forecast; q('fc').innerHTML = f ? '<span class="pill ' + (f.ok && f.cross_in_days != null ? 'warn' : 'info') + '" data-k2="fc">Forecast</span> ' + esc(f.text) + (f.ok ? ' <span class="mut">· ' + esc(f.method) + '</span>' : '') : '';
+    var sv = function (v, u) { return v == null ? '–' : v + ' ' + u; }, worst = (l.sla.health_checks || []).filter(function (h) { return h.met === false; })[0];
+    q('lat').textContent = sv(l.sla.latency_ms, 'ms'); q('jit').textContent = sv(l.sla.jitter_ms, 'ms'); q('los').textContent = sv(l.sla.loss_pct, '%');
+    if (worst) q('lat').parentNode.parentNode.title = 'Out of SLA on ' + worst.health_check;
+    [['latency_ms', 'slat', 'Latency'], ['jitter_ms', 'sjit', 'Jitter'], ['loss_pct', 'slos', 'Loss']].forEach(function (m) { var H = HIST[m[0]], s = H && H.series && H.series[l.id];
+      if (z && s && s.filter(function (v) { return v != null; }).length >= 2) z.spark(q(m[1]), s, { label: m[2] + ' (7 days, hourly)', height: 24 }); else q(m[1]).innerHTML = '<span class="mut sm">' + (l.sla.read ? 'no history yet' : 'health check not read') + '</span>'; });
+    q('apps').innerHTML = (l.top_apps || []).length ? l.top_apps.map(function (a) { return '<li><span>' + esc(a.app) + '</span><span class="mut">' + esc(fmtB(a.bytes)) + (a.share_pct != null ? ' · ' + esc(a.share_pct) + ' %' : '') + '</span></li>'; }).join('') : '<li class="mut">No application in the logs of this link (Application Control on the rules names them).</li>';
+  }
+  /* ---------------- AI insights ---------------- */
+  function insights() {
+    var I = window.zybInsights; if (!I) return;
+    try {
+      var L = [], SEV = { high: 'high', medium: 'medium', low: 'low' };
+      ((V && V.findings) || []).forEach(function (f, i) {
+        var ev = []; Object.keys(f.evidence || {}).forEach(function (k) { var v = f.evidence[k]; if ((typeof v === 'number' || typeof v === 'string') && ev.length < 4 && k !== 'method' && k !== 'text') ev.push([k.replace(/_/g, ' '), String(v)]); });
+        L.push({ id: 'isp-' + i, kind: f.kind === 'forecast' ? 'forecast' : f.kind === 'unusual-hour' ? 'anomaly' : 'state', sev: SEV[f.severity] || 'low', score: f.severity === 'high' ? 7 : f.severity === 'medium' ? 4 : 1, statement: f.title + (f.page ? ' - advisory: review steering.' : ''),
+          evidence: ev, method: f.method || 'rule: ' + f.kind + ' (thresholds in Settings)', window: f.window || (V.hours === 168 ? '7 days' : V.hours + ' h'), page: f.page ? pg(f.page) : 'isp-load.html', computed: true });
+      });
+      ((V && V.links) || []).forEach(function (l) { if (l.forecast && !l.forecast.ok && l.forecast.need) L.push({ id: 'isp-need-' + l.id, kind: 'need', sev: 'info', needMore: true, statement: nm(l) + ' saturation forecast: ' + l.forecast.text + '.', evidence: [['days', String(l.forecast.days || 0)]], method: l.forecast.method || 'Theil-Sen', window: '28 days', page: 'isp-load.html', computed: true }); });
+      if (V && !V.configured) L.push({ id: 'isp-nc', kind: 'need', sev: 'info', needMore: true, statement: 'No ISP link is measured yet - connect the traffic logs, the SD-WAN read key and polling (see What to connect).', evidence: [], method: 'no method run - no data', window: 'now', page: 'isp-load.html', computed: true });
+      I.strip($('isp-ins'), L, { max: 5, title: 'AI insights', empty: 'Nothing unusual on the ISP links in this window.', note: 'Computed in code from your data - advisory; steering changes are plans a different person approves.' });
+    } catch (e) { console.warn('isp insights', e); }
+  }
+  /* ---------------- applications ---------------- */
+  function drawApps(r) {
+    A = r && r.ok ? r.j : null; var z = Z();
+    $('appn').textContent = FILTER ? 'on ' + FILTER : 'all ISP links'; $('appd').textContent = '';
+    if (!A) { $('apps-list').innerHTML = '<div class="ni">' + esc(why(r, 'The applications view')) + '</div>'; $('apps-tm').textContent = ''; $('apps-mx').textContent = ''; return; }
+    if (!A.configured || !A.apps || !A.apps.length) { $('apps-tm').textContent = ''; $('apps-list').innerHTML = '<div class="ni">' + esc(A.note || ((A.connect && A.connect[0] && A.connect[0].text) || 'No application in this window.')) + '</div>'; $('apps-mx').innerHTML = '<div class="mut">Nothing to compare yet.</div>'; return; }
+    if (z) z.treemap($('apps-tm'), { title: 'Applications by bytes', items: A.apps.slice(0, 12).map(function (a) { return { label: a.app, value: a.bytes }; }), unit: 'B', height: 170, onSelect: function (i) { appDetail(A.apps[i].app); } });
+    $('apps-list').innerHTML = '<table><thead><tr><th>Application</th><th>Bytes</th><th>Sessions</th><th>Category</th><th>Risk</th><th>Users</th><th>Trend</th></tr></thead><tbody>' + A.apps.slice(0, 25).map(function (a) {
+      var ch = a.trend && a.trend.change_pct; return '<tr class="row app-row" data-app="' + esc(a.app) + '"><td>' + esc(a.app) + '</td><td>' + esc(fmtB(a.bytes)) + '</td><td>' + esc(a.sessions) + '</td><td>' + esc(a.category || '–') + '</td><td>' + esc(a.risk || '–') + '</td><td>' + esc(a.users == null ? '–' : a.users) + '</td><td>' + (ch == null ? '<span class="mut">new</span>' : esc((ch > 0 ? '+' : '') + ch + ' %')) + '</td></tr>'; }).join('') + '</tbody></table>';
+    // the matrix: app x link, each cell its share of that link's bytes
+    var links = A.links || [], top = A.apps.slice(0, 15), lt = {}; (A.per_link || []).forEach(function (p) { lt[p.link] = (lt[p.link] || 0) + p.bytes; });
+    var cell = {}; (A.per_link || []).forEach(function (p) { cell[p.app + '|' + p.link] = p.bytes; });
+    var lname = function (id) { var l = ((V && V.links) || []).filter(function (x) { return x.id === id; })[0]; return l ? nm(l) : id; };
+    $('apps-mx').innerHTML = links.length ? '<table class="mx"><thead><tr><th>Application</th>' + links.map(function (id) { return '<th>' + esc(lname(id)) + '</th>'; }).join('') + '</tr></thead><tbody>' + top.map(function (a) {
+      return '<tr><th scope="row">' + esc(a.app) + '</th>' + links.map(function (id) { var b = cell[a.app + '|' + id], s = b && lt[id] ? Math.round(b / lt[id] * 100) : 0;
+        return '<td class="h" style="background:rgba(79,155,216,' + (s / 100 * 0.8).toFixed(2) + ')" title="' + esc(s + ' % of ' + lname(id)) + '">' + (b ? esc(fmtB(b)) : '<span class="mut">–</span>') + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>' : '<div class="mut">Nothing to compare yet.</div>';
+  }
+  function appDetail(app) {
+    var a = A && A.apps.filter(function (x) { return x.app === app; })[0]; if (!a) return;
+    $('appd').innerHTML = '<div class="det" id="app-detail"><b>' + esc(a.app) + '</b> <span class="mut">' + esc(a.category || '') + (a.risk ? ' · risk ' + esc(a.risk) : '') + '</span><div class="sm">' + esc(fmtB(a.bytes)) + ' · ' + esc(a.sessions) + ' sessions · ' + esc(a.users == null ? '–' : a.users) + ' user(s) · previous window ' + esc(fmtB(a.trend.previous_bytes)) + '</div>'
+      + '<div data-k="sp"></div><table><tbody>' + a.links.map(function (l) { return '<tr><td>' + esc(l.link) + '</td><td>' + esc(fmtB(l.bytes)) + '</td></tr>'; }).join('') + '</tbody></table><div class="note">Moving it to another link is a steering plan: <a href="' + esc(pg('sdwan-steering.html')) + '">SD-WAN steering</a>.</div></div>';
+    if (Z()) Z().spark($('appd').querySelector('[data-k="sp"]'), a.trend.series, { label: a.app + ' bytes', height: 28 });
+  }
+  /* ---------------- users ---------------- */
+  function drawUsers(r) {
+    U = r && r.ok ? r.j : null; $('userd').textContent = ''; $('usern').textContent = FILTER ? 'on ' + FILTER : 'all ISP links';
+    if (!U) { $('users').innerHTML = '<div class="ni">' + esc(why(r, 'The users view')) + '</div>'; return; }
+    if (!U.configured) { $('users').innerHTML = '<div class="ni">' + esc((U.connect && U.connect[0] && U.connect[0].text) || 'Not connected.') + '</div>'; return; }
+    var h = '<table><thead><tr><th>Link</th><th>Users</th><th>&lt;100 MB</th><th>100 MB-1 GB</th><th>1-10 GB</th><th>&gt;10 GB</th><th>No identity</th></tr></thead><tbody>' + (U.links || []).map(function (l) { var d = l.distribution;
+      return '<tr><td>' + esc(l.isp_name ? l.isp_name + ' · ' + l.link : l.link) + '</td><td><b>' + esc(l.users) + '</b></td><td>' + esc(d.under_100mb) + '</td><td>' + esc(d.mb100_to_1gb) + '</td><td>' + esc(d.gb1_to_10gb) + '</td><td>' + esc(d.over_10gb) + '</td><td>' + esc(l.no_identity.share_pct == null ? '–' : l.no_identity.share_pct + ' % of bytes') + '</td></tr>'; }).join('') + '</tbody></table>';
+    if (!U.named) h += '<div class="ni" id="users-why">' + esc(U.top && U.top.why ? U.top.why : 'Names are for operators and administrators (PDPL).') + '</div>';
+    else { var T = U.top || {}; h += Object.keys(T).map(function (id) { return '<h3 class="sm" style="margin:12px 0 4px">' + esc(id) + '</h3><table><thead><tr><th>User</th><th>Download</th><th>Upload</th><th>Top apps on this link</th><th></th></tr></thead><tbody>' + T[id].map(function (u) {
+        return '<tr class="row user-row" data-user="' + esc(u.who) + '"><td>' + esc(u.who) + '</td><td>' + esc(fmtB(u.download)) + '</td><td>' + esc(fmtB(u.upload)) + '</td><td>' + esc(u.top_apps.map(function (a) { return a.app; }).join(', ') || '–') + '</td><td>' + (u.unusual ? '<span class="pill warn" title="' + esc(u.unusual.why) + '">unusual for this user - an indicator, not proof</span>' : '') + '</td></tr>'; }).join('') + '</tbody></table>'; }).join('');
+      h += '<div class="note">' + esc(U.note) + ' This view with names was recorded in the audit log.</div>'; }
+    $('users').innerHTML = h + (U.named ? '' : '<div class="note">' + esc(U.note) + '</div>');
+  }
+  function userDetail(who) {
+    $('userd').innerHTML = '<div class="det mut">Loading ' + esc(who) + '…</div>';
+    req('GET', '/users?hours=' + hours() + lq() + '&user=' + encodeURIComponent(who)).then(function (r) {
+      if (!r.ok || !r.j.user) { $('userd').innerHTML = '<div class="det err">' + esc(why(r, 'This user\'s detail')) + '</div>'; return; }
+      var u = r.j.user; $('userd').innerHTML = '<div class="det" id="user-detail"><b>' + esc(u.who) + '</b> <span class="mut">- an indicator, not proof; this view is audited</span>' + (u.unusual ? '<div class="sm"><span class="pill warn">unusual</span> ' + esc(u.unusual.why) + '</div>' : '')
+        + '<table><thead><tr><th>Link</th><th>Download</th><th>Upload</th><th>Sessions</th></tr></thead><tbody>' + u.links.map(function (l) { return '<tr><td>' + esc(l.link) + '</td><td>' + esc(fmtB(l.download)) + '</td><td>' + esc(fmtB(l.upload)) + '</td><td>' + esc(l.sessions) + '</td></tr>'; }).join('') + '</tbody></table>'
+        + '<table><thead><tr><th>Application</th><th>Link</th><th>Bytes</th></tr></thead><tbody>' + u.apps.slice(0, 15).map(function (a) { return '<tr><td>' + esc(a.app) + '</td><td>' + esc(a.link) + '</td><td>' + esc(fmtB(a.bytes)) + '</td></tr>'; }).join('') + '</tbody></table><div data-k="sp"></div></div>';
+      if (Z()) Z().spark($('userd').querySelector('[data-k="sp"]'), u.series, { label: u.who + ' bytes', height: 28 }); });
+  }
+  /* ---------------- settings (administrators) ---------------- */
+  function drawSettings() {
+    if (!V) return; var s = V.settings || {}, L = V.links || [];
+    $('set').innerHTML = '<table class="set"><thead><tr><th>Link</th><th>ISP name</th><th>Download Mbps</th><th>Upload Mbps</th></tr></thead><tbody>' + L.map(function (l) {
+      return '<tr data-fgt="' + esc(l.fortigate) + '" data-if="' + esc(l.interface) + '"><td>' + esc(l.id) + '</td><td><input data-f="isp_name" maxlength="60" value="' + esc(l.isp_name || '') + '"></td><td><input data-f="down_mbps" type="number" min="0.1" step="any" value="' + esc(l.contract && l.contract.down_mbps != null ? l.contract.down_mbps : '') + '"></td><td><input data-f="up_mbps" type="number" min="0.1" step="any" value="' + esc(l.contract && l.contract.up_mbps != null ? l.contract.up_mbps : '') + '"></td></tr>'; }).join('') + '</tbody></table>'
+      + '<div class="row" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">' + [['busy_pct', 'Busy %'], ['forecast_pct', 'Forecast threshold %'], ['forecast_days', 'Forecast within days'], ['imbalance_share_pct', 'Imbalance: busiest share %'], ['idle_share_pct', 'Imbalance: idle share %'], ['min_imbalance_mb', 'Imbalance: at least MB']].map(function (k) {
+        return '<label class="sm mut">' + esc(k[1]) + ' <input data-t="' + k[0] + '" type="number" style="width:90px" value="' + esc(s[k[0]]) + '"></label>'; }).join('') + '<button type="button" id="setsave">Save</button></div>';
+  }
+  function saveSettings() {
+    var b = { links: [] }; Array.prototype.forEach.call($('set').querySelectorAll('tr[data-fgt]'), function (tr) {
+      var o = { fortigate: tr.getAttribute('data-fgt'), interface: tr.getAttribute('data-if') }; Array.prototype.forEach.call(tr.querySelectorAll('input'), function (i) { var f = i.getAttribute('data-f'), v = i.value.trim(); if (v !== '') o[f] = f === 'isp_name' ? v : Number(v); }); b.links.push(o); });
+    Array.prototype.forEach.call($('set').querySelectorAll('input[data-t]'), function (i) { if (i.value.trim() !== '') b[i.getAttribute('data-t')] = Number(i.value); });
+    req('PUT', '/settings', b).then(function (r) { if (r.ok) { toast('Saved - recorded in the audit log.'); load(); } else toast(why(r, 'The settings')); });
+  }
+  /* ---------------- loading ---------------- */
+  function setFilter(id) { FILTER = id; $('flt').className = 'flt' + (id ? ' on' : ''); $('fltn').textContent = id || ''; Array.prototype.forEach.call(document.querySelectorAll('.lc'), function (c) { c.classList.toggle('on', c.getAttribute('data-link') === id); }); loadDetail(); }
+  function loadDetail() { var h = hours(); req('GET', '/apps?hours=' + h + lq()).then(drawApps); req('GET', '/users?hours=' + h + lq()).then(drawUsers); }
+  function load() {
+    var h = hours(); $('steer').href = pg('sdwan-steering.html');
+    var hist = ['latency_ms', 'jitter_ms', 'loss_pct'].map(function (m) { return req('GET', '/history?days=7&step=hour&metric=' + m).then(function (r) { HIST[m] = r.ok ? r.j : null; }); });
+    req('GET', '/links?hours=' + h).then(function (r) {
+      if (!r.ok) { V = null; $('kk').innerHTML = '<p class="err">' + esc(why(r, 'ISP Load')) + '</p>'; $('links').innerHTML = ''; $('con').innerHTML = ''; insights(); return; }
+      V = r.j; ROLE = V.role || 'viewer'; $('setb').hidden = ROLE !== 'admin';
+      tiles(); connect(); cards(); insights(); if (!$('setc').hidden) drawSettings();
+      Promise.all(hist).then(function () { try { cards(); } catch (e) { console.warn('isp cards', e); } });
+      $('up').textContent = 'updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    });
+    setFilter(FILTER);
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target; if (!t.closest) return;
+    var c = t.closest('.lc'); if (c && !t.closest('button,a,.zv-tbtn,table')) { var id = c.getAttribute('data-link'); setFilter(FILTER === id ? null : id); return; }
+    var a = t.closest('.app-row'); if (a) { appDetail(a.getAttribute('data-app')); return; }
+    var u = t.closest('.user-row'); if (u) { userDetail(u.getAttribute('data-user')); return; }
+    if (t.id === 'setsave') saveSettings();
+  });
+  document.addEventListener('keydown', function (e) { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('lc')) { e.preventDefault(); var id = e.target.getAttribute('data-link'); setFilter(FILTER === id ? null : id); } });
+  $('fltx').addEventListener('click', function () { setFilter(null); });
+  $('win').addEventListener('change', load); $('rf').addEventListener('click', load);
+  $('setb').addEventListener('click', function () { $('setc').hidden = !$('setc').hidden; if (!$('setc').hidden) drawSettings(); });
+  load(); setInterval(function () { if (!document.hidden) load(); }, 120000);
+})();
+</script></body></html>

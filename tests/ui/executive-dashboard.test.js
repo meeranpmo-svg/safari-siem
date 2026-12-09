@@ -50,10 +50,13 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
   const AZF = require('./fixtures/azure-summary'); let AZV = null;
   // Post-quantum readiness summary - SYNTHETIC (fixtures/pqc-summary.js); PQV null = the real engine (nothing read), PQFAIL = the request fails
   const PQF = require('./fixtures/pqc-summary'); let PQV = null, PQFAIL = false;
+  // ISP load summary (GET /api/soc/netops/isp-load/summary) - SYNTHETIC counts (fixtures/isp-summary.js); ISV null = 404 (not installed), 'fail' = 500
+  const ISF = require('./fixtures/isp-summary'); let ISV = null;
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), json = (c, b) => { res.writeHead(c, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (u.pathname === '/dashboards/whoami.json') return json(200, WHO);
     if (u.pathname === '/api/itam/azure-cloud/summary') return AZV ? json(200, AZV) : json(404, { error: 'not found' });
+    if (u.pathname === '/api/soc/netops/isp-load/summary') return ISV === 'fail' ? json(500, { error: 'internal error' }) : ISV ? json(200, ISV) : json(404, { error: 'not here' });
     if (u.pathname === '/api/itam/certs/pqc/summary' && (PQFAIL || PQV)) return PQFAIL ? json(500, { error: 'internal error' }) : json(200, PQV);
     if (u.pathname.startsWith('/api/itam/')) {
       const h = Object.assign({}, req.headers, { 'x-sentra-proxy-secret': H.SECRET, 'x-auth-user': WHO.user, 'x-auth-role': WHO.role });
@@ -147,6 +150,29 @@ const K = (key, label, value, unit) => ({ key, label, value, unit: unit || '', g
     PQFAIL = true; { const g0 = await ctx.newPage(); g0.on('pageerror', (x) => errs.push(x.message)); await g0.goto(url); await wait(g0, () => document.querySelectorAll('.pl').length === 5); await g0.waitForTimeout(800);
       ok(!(await g0.isVisible('#pqcard')) && (await g0.$$('.pl')).length === 5, 'the summary failing: the card is hidden, the rest of the page renders'); await g0.close(); }
     PQFAIL = false; PQV = null;
+    // Internet links (ISP): no engine → no card; healthy → "Internet capacity healthy", counts only, no forecast sentence; saturated +
+    // forecast → "Act now" with "forecast to reach capacity within 30 days" and the strip item; a hostile ISP name never shows (counts only);
+    // not connected → "Not measured yet", no zeros; failing → hidden
+    const isPage = async (re) => { const g = await ctx.newPage(); g.on('pageerror', (x) => errs.push(x.message)); await g.goto(url); const okg = await wait(g, (x) => new RegExp(x).test((document.getElementById('isp') || {}).textContent || ''), re); return [g, okg]; };
+    { const g0 = await ctx.newPage(); g0.on('pageerror', (x) => errs.push(x.message)); await g0.goto(url); await wait(g0, () => document.querySelectorAll('.pl').length === 5); await g0.waitForTimeout(600);
+      ok(!(await g0.isVisible('#ispcard')), 'no ISP load summary: no internet links card'); await g0.close(); }
+    ISV = ISF.isView(); [g, okg] = await isPage('Internet capacity healthy');
+    gx = (await g.$eval('#isp', (x) => x.innerText)).replace(/\s+/g, ' ');
+    ok(okg && (await g.getAttribute('#isp [data-isp]', 'data-isp')) === 'ok' && /Internet capacity healthy - 2 of 2 internet link\(s\) up, the busiest at 42% of its capacity\./.test(gx), 'ISP healthy: the verdict in business terms: ' + gx.slice(0, 220));
+    ok(!/forecast/i.test(gx) && /0\s*links below their quality target/.test(gx) && !/ISP-SYN|FGT-SYN/.test(gx), 'no forecast sentence without a forecast; counts only, no link or device name');
+    ok(/isp-load\.html$/.test(await g.getAttribute('#isplink', 'href')), 'Detail opens ISP Load'); await g.close();
+    ISV = ISF.isBad('ISP-SYN <img src=x onerror=window.__xss=1>'); [g, okg] = await isPage('Act now');
+    gx = (await g.$eval('#isp', (x) => x.innerText)).replace(/\s+/g, ' ');
+    ok(okg && (await g.getAttribute('#isp [data-isp]', 'data-isp')) === 'bad' && /1 link\(s\) at capacity; 1 link\(s\) below their quality target; 1 link\(s\) forecast to reach capacity within 30 days/.test(gx), 'saturated + forecast: Act now, the forecast said: ' + gx.slice(0, 260));
+    ok(!/ISP-SYN|<img/.test(gx) && !(await g.$('#isp img')) && !(await g.evaluate(() => window.__xss)), 'a hostile ISP name never reaches the executive card');
+    ok(await wait(g, () => /Internet links: 1 link\(s\) at capacity/.test(document.getElementById('ex-ins').textContent)), 'the ISP rule item in the AI insights strip'); await g.close();
+    ISV = ISF.isView({ kpis: { forecasts: 1 } }); [g, okg] = await isPage('Needs a look');
+    ok(okg && /1 link\(s\) forecast to reach capacity within 30 days/.test(await g.textContent('#isp')), 'a forecast only: needs a look, with the forecast'); await g.close();
+    ISV = ISF.isNone(); [g, okg] = await isPage('Not measured yet');
+    gx = await g.textContent('#isp'); ok(okg && /connects the FortiGate traffic logs \/ polling/.test(gx) && !(await g.$('#isp [data-isp]')) && !/0 \/ 0|0%/.test(gx), 'ISP not connected: not measured, no zeros'); await g.close();
+    ISV = 'fail'; { const g0 = await ctx.newPage(); g0.on('pageerror', (x) => errs.push(x.message)); await g0.goto(url); await wait(g0, () => document.querySelectorAll('.pl').length === 5); await g0.waitForTimeout(800);
+      ok(!(await g0.isVisible('#ispcard')) && (await g0.$$('.pl')).length === 5, 'the ISP summary failing: the card is hidden, the rest of the page renders'); await g0.close(); }
+    ISV = null;
     // the one-glance verdict, the trend at a glance (vendor/zyb-viz.js) and the AI insights strip (vendor/zyb-insights.js) from the
     // dashboard's own SYNTHETIC daily history: the verdict in business words; the index with its usual range and the pillars as small
     // multiples; a rising index found with its method and window; a pillar not measured said, never scored; cryptography's

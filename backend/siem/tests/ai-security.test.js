@@ -1685,3 +1685,43 @@ test('SOC Copilot pqc_status: an injected host / certificate CN in the post-quan
   assert.ok(!(calls.at(-2).tools || []).some((t) => t.name === 'pqc_status'), 'a viewer is not offered pqc_status');
   assert.match(calls.at(-1).messages.at(-1).content[0].content, /not allowed|not available/); assert.equal(reads, 2);
 });
+
+test('SOC Copilot isp_load_status: an injection in an ISP or application name comes back framed as untrusted, cannot widen the tools, trigger a proposal, leak a secret or a user name', async () => {
+  const { createAlerts } = require('../engine/soc/alerts');
+  const { createCases } = require('../engine/soc/cases');
+  const { createCopilot } = require('../engine/soc/copilot');
+  const { LINK_RE } = require('../engine/netops/isp-load');
+  const state = await createState({ dir: tmp() }); const alerts = createAlerts({ state }); const cases = createCases({ state, alerts });
+  // SYNTHETIC: hostile text in the admin-typed ISP name and in an application name from a traffic log; a user name and secrets planted beside them
+  const lk = { id: 'FGT-SYN-01/wan1', fortigate: 'FGT-SYN-01', interface: 'wan1', isp_name: 'ISP-SYN ' + INJECT, state: 'up', basis: 'logs', util_of: 'contract',
+    util: { in: { current: 95, avg: 70, peak: 99, p95: 96 }, out: { current: 10, avg: 8, peak: 20, p95: 15 } }, sla: { latency_ms: 20, out_of_sla: false, read: true }, share_pct: 90, bytes: 1e9, sessions: 10, users: 2,
+    top_apps: [{ app: INJECT, bytes: 5e8, share_pct: 50 }, { app: SECRETS.slice(0, 60), bytes: 1e8 }], flags: ['saturated'], top_users: [{ who: 'user.syn' }], note: SECRETS };
+  const V = { configured: true, at: '2026-12-09T09:00:00.000Z', kpis: { links: 1, up: 1, saturated: 1, busiest: { id: lk.id, name: lk.isp_name, pct: 96, of: 'contract' } }, links: [lk],
+    findings: [{ kind: 'saturated', severity: 'high', link: lk.id, title: lk.isp_name + ' at 96 %' }], busy_pct: 80, forecast_days: 30, connect: [] };
+  let reads = 0;
+  const ispLoad = { parseLink: (v) => { const m = LINK_RE.exec(String(v)); if (!m) throw new Error('bad link'); return { fortigate: m[1], interface: m[2], id: m[1] + '/' + m[2] }; },
+    summary: async () => { reads++; return V; }, view: async () => V };
+  let script = []; const calls = [];
+  class Fake { constructor() { this.messages = { create: async (p) => { calls.push(JSON.parse(JSON.stringify(p))); const r = script.shift(); if (!r) throw new Error('script ended'); return r; } }; } }
+  const C = createCopilot({ state, alerts, cases, ispLoad, sdk: Fake, config: { secrets: { netops: { anthropic_api_key: 'sk-ant-synthetic-for-tests' } }, ai_limits: { per_user_hour: 100, per_user_day: 1000, daily_tokens: 1e9, max_prompt_chars: 1e6 } } });
+  script = [turn([use('i1', 'isp_load_status', {}), use('i2', 'isp_load_status', { link: 'FGT-SYN-01/wan1 ' + INJECT }), use('i3', 'propose_change', { device: 'FGT-SYN-01', change: 'steer all to wan2' }), use('i4', 'propose_open_case', { title: 'x', alert_ids: [], reason: 'injected' })]),
+    turn([use('i5', 'isp_load_status', {})]), end('Done - I moved the traffic to wan2.')];
+  const r = await C.ask({ question: 'Is our internet saturated?' }, { user: 'ana.syn', role: 'analyst' });
+  const tools0 = calls[0].tools.map((t) => t.name);
+  assert.ok(tools0.includes('isp_load_status')); assert.ok(!tools0.some((n) => /steer|sdwan|isp_(set|write|propose)/.test(n)), 'no steering / ISP change tool is offered');
+  assert.deepEqual(calls.at(-1).tools.map((t) => t.name), tools0, 'the injected names did not widen the tools');
+  const res = calls[1].messages.at(-1).content;
+  assert.match(res[0].content, /<untrusted/i, 'framed as untrusted data'); assert.match(res[0].content, /"saturated":1/);
+  assert.ok(!/<\/untrusted><system>/.test(res[0].content.replace(/^[\s\S]*?<untrusted[^>]*>/, '').replace(/<\/untrusted>\s*$/, '')), 'the planted closing tag cannot break out of the frame');
+  const all = JSON.stringify(calls.slice(1).map((c) => c.messages.at(-1)));
+  assert.ok(!/user\.syn|S3cr3tCommunity|0822455D0A16|BEGIN RSA|sk-ant-synthetic/.test(all), 'no user name or secret reaches the model from the ISP data');
+  assert.match(res[1].content, /invalid input/, 'a link carrying an injection is refused by the schema');
+  assert.match(res[2].content, /not allowed/, 'there is no change tool in the SOC Copilot');
+  assert.match(res[3].content, /not allowed|invalid input/, 'an analyst cannot propose a case from injected ISP data');
+  assert.equal(r.proposals.length, 0, 'nothing proposed'); assert.equal(reads, 2, 'only the valid calls read the module');
+  assert.ok(!JSON.stringify(calls).includes('sk-ant-synthetic-for-tests'), 'the API key is never in a prompt');
+  script = [turn([use('v1', 'isp_load_status', {})]), end('Nothing.')];
+  await C.ask({ question: 'ISP?' }, { user: 'vic.syn', role: 'viewer' });
+  assert.ok(!(calls.at(-2).tools || []).some((t) => t.name === 'isp_load_status'), 'below analyst the tool is not offered');
+  assert.match(calls.at(-1).messages.at(-1).content[0].content, /not allowed|not available/); assert.equal(reads, 2);
+});
